@@ -10,6 +10,56 @@ schema change is always noted explicitly.
 
 ## [Unreleased]
 
+**Defect fixes on 1.15.0.** The update check works again. Lists say which
+projects they leave out. A gradient error names the bad field. No new
+capability. `schemaVersion` stays 1. Documents and the operation API do not
+change. No route, tool, flag, response field, warning code, or control
+changes. The gate goldens do not change.
+
+**Builds 1.10.0 to 1.15.0 find this release only because of its title.**
+Their update check reads the version from the release title, and the title
+of this release is the bare tag `v1.15.1`. From 1.15.1, the check reads the
+version from the release tag.
+
+### Fixed
+
+- The update check failed for every user since 1.10.0. It read the version
+  from the release title only, and the titles have the form
+  "Assemblash 1.15.0". `upgrade --check`, `upgrade`, and the update notice
+  in the editor all failed with "the release feed is unreadable". Now the
+  check reads the version from the tag of each feed entry. It uses the
+  version in the title only when the entry has no tag. It still skips
+  pre-releases and entries with no version.
+- A project that a build cannot read was left out of every project list,
+  with no message. This happened, for example, when a newer build wrote the
+  document. Now each list writes one line on standard error for each project
+  that it leaves out:
+  `warning: project <id> is not listed: <error>`. This applies to
+  `GET /api/projects`, the recent projects in the editor, and MCP
+  `list_projects`. In MCP stdio mode, the line goes to standard error, not
+  to standard output. The line comes once for each project and file state,
+  not on each request. When `document.json` is valid JSON with a supported
+  `schemaVersion`, the load error now ends with "it may have been written by
+  a newer Assemblash".
+- A `linear` or `radial` paint with a bad field gave only "kind "radial" has
+  an invalid gradient object". Now the error names the first bad field and
+  gives the reason, for example "radial gradient field `center`: invalid
+  type: sequence, expected struct GradientCenter". The error code stays
+  `invalidDocument`. A run colour gives the same reason.
+- The MCP documentation did not say what the tools return.
+  `skills/assemblash/SKILL.md` and `docs/automation.md` now describe the
+  result of `get_document_state` and the `WriteOutcome` of every change
+  tool, with an example of each.
+- A new binary could open an older editor that was still running, with no
+  message. Now `serve` writes `Assemblash <version> (<executable path>)` on
+  standard error at start. A second launch and the `assemblash mcp` relay
+  write a warning on standard error when the running editor has another
+  version. They still use the running editor. The README tells Windows users
+  to keep one copy, and how to find the copies.
+- Documentation: builds 1.0 to 1.10 refuse to open a document with gradient
+  paints, as the 1.11.0 notes say. Their project lists also leave such a
+  project out, with no message. The documentation now says so.
+
 ## [1.15.0] — 2026-11-26
 
 **Charts, tables and QR codes as generated layers.**
