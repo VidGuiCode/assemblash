@@ -189,7 +189,8 @@ Do not set and clear the image in one request.
 CLI uses `canvas set --background-image <ASSET_ID> --background-image-fit cover`.
 CLI uses `canvas set --clear-background-image` to remove it.
 The canvas colour appears below the image. All layers appear above it.
-Release 1.10.0 refuses documents with gradient paints.
+Release 1.10.0 refuses to open documents with gradient paints.
+Its project lists leave such a project out and do not say why. The project is not deleted.
 It preserves `backgroundImage` as an unknown field, but its renderer ignores the image.
 Use 1.11.0 or newer to edit these documents.
 
@@ -510,6 +511,69 @@ prints the whole array as JSON on stdout instead and leaves stderr quiet.
 - In the `insert_layer_tree` input schema and the `get_document_state` output
   schema, the `children` of a group is an untyped object. Each child has the
   same layer shape as an item of `layers`.
+
+## What the MCP tools return
+
+`get_document_state` returns `project`, `version`, and `document`. The layers
+are in `document.layers`, not at the top level. A group keeps its child layers
+in `children`.
+
+```json
+{
+  "project": "demo",
+  "version": 1,
+  "document": {
+    "schemaVersion": 1,
+    "id": "doc_01M8HD41MVVXZGC24NRV1NVJS1",
+    "version": 1,
+    "canvas": { "width": 400.0, "height": 200.0, "background": "#ffffff" },
+    "assets": [],
+    "layers": [
+      {
+        "id": "layer_01M8HD41NJWXHHV8XD1T99BAQR",
+        "name": "Box",
+        "transform": { "x": 20.0, "y": 20.0, "width": 100.0, "height": 50.0, "rotation": 0.0 },
+        "opacity": 1.0,
+        "visible": true,
+        "locked": false,
+        "protected": false,
+        "readOnly": false,
+        "blendMode": "normal",
+        "effects": [],
+        "type": "shape",
+        "shape": { "kind": "rect", "cornerRadius": 0.0 },
+        "fill": "#3366ff"
+      }
+    ]
+  }
+}
+```
+
+Each change tool returns a `WriteOutcome` with these fields:
+
+- `version`: the document version after the change. A dry run does not change
+  it.
+- `dryRun`: `true` when the call only reports what it would do.
+- `transaction`: the ID of the undo step. A dry run has no `transaction`.
+- `created`, `changed`, `removed`: layer IDs. The ID of a new layer is
+  `created[0]`.
+- `warnings`: the same codes as an export, for the layers that the change
+  touched. The field is absent when there is no warning.
+
+This is the result of `add_shape_layer` for the layer above:
+
+```json
+{
+  "version": 1,
+  "dryRun": false,
+  "transaction": "txn_01M8HD41NJJ2A3QZEM91GQC3H0",
+  "created": ["layer_01M8HD41NJWXHHV8XD1T99BAQR"],
+  "changed": [],
+  "removed": []
+}
+```
+
+Send the next change with `expectedVersion` set to `version`.
 
 ## HTTP notes
 
