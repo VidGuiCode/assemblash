@@ -1410,3 +1410,29 @@ fn a_plain_layer_takes_negative_spacing_and_refuses_a_nonpositive_advance() {
     text(&mut doc).letter_spacing = -64.0;
     assert!(doc_to_svg(&doc, fonts.font_set(), &AssetHrefs::new()).is_ok());
 }
+
+/// DEF-33: a plain layer with a character its face lacks says so; the same
+/// text with runs still refuses.
+#[test]
+fn a_plain_layer_warns_about_a_character_its_face_has_no_glyph_for() {
+    let fonts = fonts();
+    let dir = std::path::Path::new(".");
+    let codes = |doc: &Document| {
+        assemblash_renderer::export_warnings(doc, fonts.font_set(), dir)
+            .into_iter()
+            .filter(|warning| warning.code == "textMissingGlyph")
+            .map(|warning| warning.message)
+            .collect::<Vec<_>>()
+    };
+    let doc = document("A B");
+    assert!(codes(&doc).is_empty());
+
+    let mut doc = document("A \u{2192} B \u{2190}");
+    let messages = codes(&doc);
+    assert_eq!(messages.len(), 1, "one warning for each layer: {messages:?}");
+    assert!(messages[0].contains("U+2192"), "{}", messages[0]);
+    assert!(messages[0].contains("layer_text"), "{}", messages[0]);
+
+    styled(&mut doc);
+    refuses(&doc, TextFailureKind::MissingGlyph);
+}

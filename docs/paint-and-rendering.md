@@ -258,6 +258,7 @@ An export reports problems that did not stop it:
 | `wordBrokenMidWord` | One word is too wide for its layer box, so the engine splits it. |
 | `textOverflowsBox` | The text is taller than its layer box. |
 | `textCoveredByLayer` | A later sibling layer covers the text. |
+| `textMissingGlyph` | The font has no glyph for a character of the text. |
 | `cannotMeasureText` | The engine cannot measure a text layer. |
 | `lockReclaimed` | The server cleared a stale project lock before the export. HTTP and MCP only. |
 | `contentOutsideMargins` | Print proofing. Text leaves the safe area, or other content crosses a margin line and stops before the trim edge. |

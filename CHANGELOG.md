@@ -10,6 +10,16 @@ schema change is always noted explicitly.
 
 ## [Unreleased]
 
+### Added
+
+- Warning `textMissingGlyph`. A plain text layer has a character that its
+  font face has no glyph for. The warning gives the layer, the first such
+  character and its `U+` code. Before, the renderer drew that character from
+  another loaded font, or as an empty box, and the export reported no
+  warning. Exports and the write responses of HTTP and MCP report it.
+  Layers with styled runs or justified text still refuse the character with
+  `missingTextGlyph`.
+
 ### Changed
 
 - A text layer accepts a negative `letterSpacing`, as a run already does. A
