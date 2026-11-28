@@ -10,6 +10,8 @@ schema change is always noted explicitly.
 
 ## [Unreleased]
 
+## [1.15.1] — YYYY-MM-DD
+
 **Defect fixes on 1.15.0.** The update check works again. Lists say which
 projects they leave out. A gradient error names the bad field. No new
 capability. `schemaVersion` stays 1. Documents and the operation API do not
