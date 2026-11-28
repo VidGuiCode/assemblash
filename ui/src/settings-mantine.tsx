@@ -146,6 +146,10 @@ function SettingsModal({ controller }: { controller: { current: SettingsControll
                   <Checkbox id="setting-update-check" label={t("updates.dailyCheckSetting")} />
                   <Text size="sm" c="dimmed">{t("updates.dailyCheckBeforeCommand")} <code>assemblash upgrade</code>{t("updates.dailyCheckAfterCommand")}</Text>
                   <Text id="update-note" component="p" size="sm" c="dimmed" hidden aria-live="polite" />
+                  <Stack id="setting-program" gap={2}>
+                    <Text size="sm"><span data-i18n="settings.version">{t("settings.version")}</span> <code id="setting-version" /></Text>
+                    <Text size="sm"><span data-i18n="settings.executable">{t("settings.executable")}</span> <code id="setting-executable" style={{ wordBreak: "break-all" }} /></Text>
+                  </Stack>
                   <Button id="shutdown" type="button" color="red" variant="light" hidden leftSection={<i className="ph ph-power" aria-hidden="true" />}>{t("app.stop")}</Button>
                 </Stack>
               </Accordion.Panel>

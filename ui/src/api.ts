@@ -136,12 +136,30 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
  * the page to look through it.
  */
 export async function listProjects(query = "", limit = 200): Promise<ProjectSummary[]> {
+  return (await listProjectsWithUnreadable(query, limit)).projects;
+}
+
+/** A project this build cannot read, with the reason. */
+export interface UnreadableProject {
+  id: string;
+  reason: string;
+}
+
+/**
+ * The workspace's projects, and the projects this build cannot read.
+ *
+ * An older server sends no `unreadable` field; the list is then empty.
+ */
+export async function listProjectsWithUnreadable(
+  query = "",
+  limit = 200,
+): Promise<{ projects: ProjectSummary[]; unreadable: UnreadableProject[] }> {
   const parameters = new URLSearchParams({ limit: String(limit) });
   if (query) parameters.set("query", query);
-  const body = await request<{ projects: ProjectSummary[] }>(
+  const body = await request<{ projects: ProjectSummary[]; unreadable?: UnreadableProject[] }>(
     `/api/projects?${parameters.toString()}`,
   );
-  return body.projects;
+  return { projects: body.projects, unreadable: body.unreadable ?? [] };
 }
 
 /** The most recently modified projects, newest first. */
@@ -568,6 +586,11 @@ export interface ServerInfo {
   schemaVersion: number;
   /** Whether this server may be stopped from here. */
   canShutdown: boolean;
+  /**
+   * Path of the running program. Sent from 1.16.0; absent from an older
+   * server, and `null` when the server cannot tell.
+   */
+  executable?: string | null;
 }
 
 export async function serverInfo(): Promise<ServerInfo> {

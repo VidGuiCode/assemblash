@@ -142,8 +142,8 @@ The main routes:
 
 | Route | Purpose |
 | --- | --- |
-| `GET /api/version`, `GET /api/schema/document`, `GET /api/schema/operation`, `GET /api/capabilities` | Report the version, serve the JSON Schemas, and serve the capability listing. |
-| `GET, POST /api/projects` | List projects and create a project. |
+| `GET /api/version`, `GET /api/schema/document`, `GET /api/schema/operation`, `GET /api/capabilities` | Report the version and the path of the running program (`executable`), serve the JSON Schemas, and serve the capability listing. |
+| `GET, POST /api/projects` | List projects and create a project. The list has `projects` and `unreadable`. `unreadable` holds `{id, reason}` for each project that this build cannot read. |
 | `GET /api/page-sets`, `GET /api/page-sets/{name}` | List the page sets and resolve one set to its ordered pages. Read-only. |
 | `GET, DELETE /api/projects/{id}`, `POST /api/projects/{id}/rename` | Read a project summary, delete a project, and rename a project. |
 | `GET /api/projects/{id}/document` | Read the document. |

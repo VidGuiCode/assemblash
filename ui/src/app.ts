@@ -5320,8 +5320,8 @@ async function loadProjects(select?: string): Promise<readonly api.ProjectSummar
   const query = dom.search.value.trim();
   // Filtered by the engine against its cache: a workspace of two hundred
   // projects should not be sent here in full for this page to look through it.
-  const projects = await api.listProjects(query);
-  fillProjectOptions(projects, query);
+  const { projects, unreadable } = await api.listProjectsWithUnreadable(query);
+  fillProjectOptions(projects, query, unreadable);
   // The page sets are few, so the picker filters them itself. A list that
   // does not read costs only the page-set rows.
   try {
@@ -5335,10 +5335,14 @@ async function loadProjects(select?: string): Promise<readonly api.ProjectSummar
 }
 
 /** Updates the visible project list from the latest API response. */
-function fillProjectOptions(projects: readonly api.ProjectSummary[], query: string): void {
+function fillProjectOptions(
+  projects: readonly api.ProjectSummary[],
+  query: string,
+  unreadable: readonly api.UnreadableProject[] = [],
+): void {
   listedProjects = projectListKey(projects);
   for (const project of projects) if (project.name) listedNames.set(project.id, project.name);
-  projectPicker.setProjects(projects, query, state.project);
+  projectPicker.setProjects(projects, query, state.project, unreadable);
 }
 // --- following other clients ----------------------------------------------------
 //
@@ -5444,7 +5448,7 @@ async function followOtherClients(): Promise<void> {
   following = true;
   try {
     const query = dom.search.value.trim();
-    const projects = await api.listProjects(query);
+    const { projects, unreadable } = await api.listProjectsWithUnreadable(query);
     // The person may have started something while the list was on its way.
     if (!followIsQuiet()) return;
     void drawAgentsConnected();
@@ -5452,7 +5456,7 @@ async function followOtherClients(): Promise<void> {
     // Not while the person has the project list open: replacing its options
     // closes it under their pointer.
     if (projectListKey(projects) !== listedProjects && document.activeElement !== document.getElementById("project-search")) {
-      fillProjectOptions(projects, query);
+      fillProjectOptions(projects, query, unreadable);
       if (!state.project) void drawRecents().catch(() => undefined);
     }
 
@@ -5577,6 +5581,10 @@ void guard("start", async () => {
   // manager or in a container owns its own lifetime.
   const info = await api.serverInfo();
   dom.shutdown.hidden = !info.canShutdown;
+  // Which program serves this page: with two copies on one machine, the
+  // person can see which one runs (DEF-36).
+  el<HTMLElement>("setting-version").textContent = info.version;
+  el<HTMLElement>("setting-executable").textContent = info.executable ?? "—";
   try {
     await fontsPanel.reload();
   } catch {

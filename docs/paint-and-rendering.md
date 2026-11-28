@@ -304,7 +304,7 @@ The 1.3.0 warning code `svgAssetTextWithoutFont` still exists. This case now giv
 ## Compatibility
 
 - Gradient paints need 1.11.0. Builds 1.0 to 1.10 refuse to open or export a document with gradient paints. They can also refuse a project whose journal holds gradient operations.
-- Builds 1.0 to 1.15.0 do not show a project that they cannot read in their project lists. They do not say why. The project is not deleted. Open it with a newer build. From 1.15.1, each list writes one line on standard error for each project that it leaves out.
+- Builds 1.0 to 1.15.0 do not show a project that they cannot read in their project lists. They do not say why. The project is not deleted. Open it with a newer build. From 1.15.1, each list writes one line on standard error for each project that it leaves out. From 1.16.0, the HTTP and MCP project lists also have an `unreadable` field, and the project picker shows each such project as a row that you cannot select.
 - Release 1.10.0 keeps `backgroundImage` when it loads a document. Its renderer ignores the image. The canvas colour stays visible.
 - Recovery with 1.10.0 can discard image metadata from a newer `updateCanvas` journal entry.
 - Unknown fields survive inside `clip`, `crop`, `stroke`, `shape`, and the effect stack.

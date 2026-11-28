@@ -23,6 +23,7 @@ export interface ProjectPicker {
     projects: readonly api.ProjectSummary[],
     query: string,
     currentProject: string | null,
+    unreadable?: readonly api.UnreadableProject[],
   ): void;
   /** Update the selected id after an app-side project change. */
   setCurrentProject(projectId: string | null): void;
@@ -38,6 +39,8 @@ type PickerState = {
   projects: readonly api.ProjectSummary[];
   query: string;
   currentProject: string | null;
+  /** Projects this build cannot read. Shown as disabled rows, never opened. */
+  unreadable: readonly api.UnreadableProject[];
 };
 
 type Controller = {
@@ -70,6 +73,7 @@ function ProjectPickerView({ host, controller, boundary }: {
     projects: [],
     query: "",
     currentProject: null,
+    unreadable: [],
   });
   const [query, setQuery] = useState("");
   const queryRef = useRef("");
@@ -196,7 +200,11 @@ function ProjectPickerView({ host, controller, boundary }: {
     });
   }
 
-  const matched = state.projects.length === 0 && sets.length === 0
+  // Filtered here: the engine leaves an unreadable project out of its search.
+  const needle = query.trim().toLocaleLowerCase();
+  const unreadable = state.unreadable.filter((project) =>
+    !needle || project.id.toLocaleLowerCase().includes(needle));
+  const matched = state.projects.length === 0 && sets.length === 0 && unreadable.length === 0
     ? state.query ? t("projects.noMatching") : t("projects.none")
     : "";
   const activeDescendant = open && activeIndex >= 0 && activeIndex < optionCount
@@ -302,6 +310,24 @@ function ProjectPickerView({ host, controller, boundary }: {
             </span>
           </Button>
         ))}
+        {unreadable.map((project) => (
+          <Button
+            key={`unreadable:${project.id}`}
+            className="project-option project-option-unreadable"
+            styles={projectOptionStyles}
+            type="button"
+            variant="subtle"
+            disabled
+            title={project.reason}
+            data-unreadable-project={project.id}
+            role="option"
+            aria-disabled="true"
+            aria-selected={false}
+          >
+            <strong>{project.id}</strong>
+            <span className="project-option-count">{t("projects.unreadable")}</span>
+          </Button>
+        ))}
         {sets.length > 0
           ? <p className="project-options-heading" role="presentation">{t("pageSets.heading")}</p>
           : null}
@@ -349,8 +375,9 @@ export function mountProjectPicker(
     projects: readonly api.ProjectSummary[],
     query: string,
     currentProject: string | null,
+    unreadable: readonly api.UnreadableProject[] = [],
   ): void {
-    controller.setProjects({ projects, query, currentProject });
+    controller.setProjects({ projects, query, currentProject, unreadable });
   }
 
   return {

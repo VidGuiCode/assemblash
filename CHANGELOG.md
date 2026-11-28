@@ -19,6 +19,15 @@ schema change is always noted explicitly.
   warning. Exports and the write responses of HTTP and MCP report it.
   Layers with styled runs or justified text still refuse the character with
   `missingTextGlyph`.
+- Project lists have a new field `unreadable`: one `{id, reason}` for each
+  project that this build cannot read. `GET /api/projects`,
+  `GET /api/projects/recent` and MCP `list_projects` send it. It is always
+  present, and empty when every project loads. The project picker in the
+  editor shows each such project as a row that you cannot select. The row
+  shows the reason when you hold the pointer on it.
+- `GET /api/version` has a new field `executable`: the path of the running
+  program, or `null` when the system cannot give it. Settings, part
+  "Application", shows the version and this path.
 
 ### Changed
 

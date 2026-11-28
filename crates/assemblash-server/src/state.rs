@@ -153,6 +153,29 @@ struct Inner {
     unlisted: Mutex<BTreeMap<String, FileState>>,
 }
 
+/// A project that a list left out, because this build cannot read it.
+///
+/// Listed in the `unreadable` field of the HTTP and MCP project lists
+/// (DEF-32), so a person or agent sees that the project is there.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UnreadableProject {
+    /// The project id: the directory name under `projects/`.
+    pub id: String,
+    /// Why the project does not load, as the load error says it.
+    pub reason: String,
+}
+
+impl UnreadableProject {
+    /// From a project id and its load error.
+    pub fn new(id: &ProjectId, error: &dyn std::fmt::Display) -> Self {
+        Self {
+            id: id.as_str().to_owned(),
+            reason: error.to_string(),
+        }
+    }
+}
+
 /// The modification time and size of a file, which change when it is
 /// written.
 type FileState = (Option<std::time::SystemTime>, u64);
@@ -323,13 +346,22 @@ impl AppState {
         Some(run(&guard))
     }
 
-    /// Brings the cache up to date with the projects directory.
-    pub fn refresh_index(&self) {
+    /// Brings the cache up to date with the projects directory, and answers
+    /// the projects it left out because they do not load.
+    ///
+    /// A project that does not load is never in the cache, so each refresh
+    /// reads it again and the answer is complete. Without a cache the answer
+    /// is empty: the caller scans the directory itself.
+    pub fn refresh_index(&self) -> Vec<UnreadableProject> {
+        let mut unreadable = Vec::new();
         self.with_index(|index| {
             index.refresh_reporting(&self.inner.workspace, &mut |id, error| {
                 self.report_unlisted(id, error);
+                unreadable.push(UnreadableProject::new(id, error));
             })
         });
+        unreadable.sort_by(|a, b| a.id.cmp(&b.id));
+        unreadable
     }
 
     /// Says on standard error that a list left out project `id`, because it

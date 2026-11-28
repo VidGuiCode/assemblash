@@ -215,6 +215,9 @@ struct Version {
     /// Reported rather than discovered, so the page offers the button only
     /// when it would work. Nobody should be shown a control that does nothing.
     can_shutdown: bool,
+    /// Path of the running program, or `null` when the system cannot say
+    /// (1.16.0). With two copies on one machine, this says which one runs.
+    executable: Option<String>,
 }
 
 /// Refuses a request that does not present the token, when one is required.
@@ -325,6 +328,9 @@ async fn version(axum::Extension(policy): axum::Extension<crate::Shutdown>) -> J
         version: env!("CARGO_PKG_VERSION"),
         schema_version: assemblash_core::SCHEMA_VERSION,
         can_shutdown: policy == crate::Shutdown::Allowed,
+        executable: std::env::current_exe()
+            .ok()
+            .map(|path| path.display().to_string()),
     })
 }
 
@@ -976,6 +982,9 @@ fn summarise(id: &ProjectId, document: &Document) -> ProjectSummary {
 #[serde(rename_all = "camelCase")]
 struct ProjectList {
     projects: Vec<ProjectSummary>,
+    /// Projects this build cannot read. Always present; empty when every
+    /// project loads (1.16.0).
+    unreadable: Vec<crate::state::UnreadableProject>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1014,10 +1023,11 @@ async fn recent_projects(
     Query(query): Query<ProjectQuery>,
 ) -> Result<Json<ProjectList>, ApiError> {
     let limit = query.limit.unwrap_or(12).min(DEFAULT_LIMIT);
-    state.refresh_index();
+    let unreadable = state.refresh_index();
     if let Some(projects) = state.with_index(|index| index.recents(limit)) {
         return Ok(Json(ProjectList {
             projects: projects.iter().map(summarise_indexed).collect(),
+            unreadable,
         }));
     }
     list_projects(
@@ -1073,7 +1083,9 @@ async fn list_projects(
     // a project whose document.json has not changed costs one `stat` and one
     // indexed lookup, so this stays cheap, and the alternative would put that
     // cost on every edit instead of on the one request that needs it.
-    state.refresh_index();
+    let mut unreadable = state.refresh_index();
+    let needle = wanted.to_lowercase();
+    unreadable.retain(|project| project.id.to_lowercase().contains(&needle));
 
     // The cache answers a search without opening a single document, which is
     // the difference between a workspace of two hundred projects being usable
@@ -1088,12 +1100,15 @@ async fn list_projects(
         if !projects.is_empty() || !wanted.is_empty() {
             return Ok(Json(ProjectList {
                 projects: projects.iter().map(summarise_indexed).collect(),
+                unreadable,
             }));
         }
         // An empty cache and no query: fall through and scan, so a workspace
         // whose cache has not been refreshed yet still lists.
     }
 
+    // The scan reads every project, so it finds the unreadable ones itself.
+    let mut unreadable = Vec::new();
     let mut projects = Vec::new();
     for id in state.workspace().projects()? {
         // Read from disk rather than opening a session: listing must not take
@@ -1107,12 +1122,14 @@ async fn list_projects(
             // standard error says that it was left out.
             Err(error) => {
                 state.report_unlisted(&id, &error);
+                if id.as_str().to_lowercase().contains(&needle) {
+                    unreadable.push(crate::state::UnreadableProject::new(&id, &error));
+                }
                 continue;
             }
         }
     }
     if !wanted.is_empty() {
-        let needle = wanted.to_lowercase();
         projects.retain(|project| {
             project.id.as_str().to_lowercase().contains(&needle)
                 || project
@@ -1122,7 +1139,10 @@ async fn list_projects(
         });
     }
     projects.truncate(limit);
-    Ok(Json(ProjectList { projects }))
+    Ok(Json(ProjectList {
+        projects,
+        unreadable,
+    }))
 }
 
 /// Width a thumbnail is rendered at.
