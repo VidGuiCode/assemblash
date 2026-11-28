@@ -10,6 +10,17 @@ schema change is always noted explicitly.
 
 ## [Unreleased]
 
+### Changed
+
+- A text layer accepts a negative `letterSpacing`, as a run already does. A
+  negative value moves the characters nearer. A value that gives a character
+  an advance of zero or less is refused with `invalidTextSpacing` when the
+  layer renders. The CLI flags `add-text --letter-spacing` and
+  `set --letter-spacing` accept a negative number.
+  **Releases 1.15.1 and older do not open a document with a negative layer
+  `letterSpacing`.** They refuse it with `invalidDocument`, and a project
+  list leaves the project out.
+
 ## [1.15.1] — 2026-11-29
 
 **Defect fixes on 1.15.0.** The update check works again. Lists say which

@@ -1195,7 +1195,7 @@
           "$ref": "#/$defs/FontStyle"
         },
         "letterSpacing": {
-          "description": "Extra space between characters, in pixels.\n\nPart of measurement, not just of drawing: wrapping, the text-layout\nendpoint and the export all add it per gap, so a line measured here is\nthe line that renders.",
+          "description": "Extra space between characters, in pixels. Any finite number; a\nnegative value tightens the text (1.16.0 and later).\n\nPart of measurement, not just of drawing: wrapping, the text-layout\nendpoint and the export all add it per gap, so a line measured here is\nthe line that renders.",
           "type": "number",
           "format": "double"
         },
@@ -1586,7 +1586,7 @@
           ]
         },
         "letterSpacing": {
-          "description": "Text layers: letter spacing, in pixels.",
+          "description": "Text layers: letter spacing, in pixels. Any finite number; a negative\nvalue tightens the text.",
           "type": [
             "number",
             "null"

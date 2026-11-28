@@ -393,7 +393,7 @@ export type TextLayer = {
   fontWeight?: number;
   /** Upright or italic, resolved with the weight. */
   fontStyle?: FontStyle;
-  /** Extra space between characters, in pixels. */
+  /** Extra space between characters, in pixels. Any finite number; a */
   letterSpacing?: number;
   /** Glyph stroke, painted centred on the outline with */
   stroke?: Stroke | null;
@@ -543,7 +543,7 @@ export type PresetProperties = {
   fontWeight?: number | null;
   /** Text layers: upright or italic. */
   fontStyle?: FontStyle | null;
-  /** Text layers: letter spacing, in pixels. */
+  /** Text layers: letter spacing, in pixels. Any finite number; a negative */
   letterSpacing?: number | null;
   /** Text layers: vertical alignment in the box. */
   verticalAlign?: VerticalAlign | null;

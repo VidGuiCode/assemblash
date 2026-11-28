@@ -90,7 +90,7 @@ A generic family name, such as `sans-serif`, is not sufficient. The font store n
 | `paragraphSpacing` | Extra pixels between explicit paragraphs. The default is `0`. |
 | `fontWeight` | `100` to `900`. The default is `400`. |
 | `fontStyle` | `normal` or `italic`. The default is `normal`. |
-| `letterSpacing` | Extra space between characters, in pixels. The default is `0`. |
+| `letterSpacing` | Extra space between characters, in pixels. The default is `0`. A negative value moves the characters nearer. Release 1.16.0 and later accept a negative value. Older releases do not open a document with a negative value. |
 | `stroke` | The glyph stroke. A `none` fill with a stroke gives outlined text. |
 | `verticalAlign` | `top`, `middle`, or `bottom`. The default is `top`. |
 | `runs` | Raw styled runs. |

@@ -103,8 +103,8 @@ enum Command {
         /// Upright or italic.
         #[arg(long, value_enum, default_value_t = FontStyleArg::Normal)]
         font_style: FontStyleArg,
-        /// Letter spacing, in pixels.
-        #[arg(long, default_value_t = 0.0)]
+        /// Letter spacing, in pixels. A negative value tightens the text.
+        #[arg(long, default_value_t = 0.0, allow_negative_numbers = true)]
         letter_spacing: f64,
         /// Where the text block sits vertically in the box.
         #[arg(long, value_enum, default_value_t = VerticalAlignArg::Top)]
@@ -856,8 +856,9 @@ enum Command {
         /// Text layers: `normal` or `italic`.
         #[arg(long, value_enum)]
         font_style: Option<FontStyleArg>,
-        /// Text layers: letter spacing, in pixels.
-        #[arg(long)]
+        /// Text layers: letter spacing, in pixels. A negative value tightens
+        /// the text.
+        #[arg(long, allow_negative_numbers = true)]
         letter_spacing: Option<f64>,
         /// Text layers: where the text block sits vertically in the box.
         #[arg(long, value_enum)]

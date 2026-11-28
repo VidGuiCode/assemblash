@@ -290,13 +290,7 @@ fn check_justified_exact_fit(spacing: f64) {
                 .collect::<Vec<_>>()
         };
         assert_eq!(positions(&actual), positions(&expected_layout));
-        if spacing < 0.0 {
-            assert!(matches!(
-                doc_to_svg(&doc, fonts.font_set(), &AssetHrefs::new()),
-                Err(RenderError::InvalidDocument(_))
-            ));
-            continue;
-        }
+        // A negative layer spacing renders since 1.16.0 (DEF-37).
         let expected = doc_to_svg(&reference, fonts.font_set(), &AssetHrefs::new()).unwrap();
         let rendered = doc_to_svg(&doc, fonts.font_set(), &AssetHrefs::new()).unwrap();
         compare_pixels(&expected, &rendered, &fonts, "justified exact fit");
@@ -1385,4 +1379,34 @@ fn exact_face_selection_prefers_normal_width_then_actual_italic_and_preserves_fi
             assemblash_renderer::fonts::read_metrics(&first, 0).as_ref()
         );
     }
+}
+
+/// DEF-37: a plain layer takes a negative spacing, as runs do, and refuses one
+/// that leaves a character with no advance.
+#[test]
+fn a_plain_layer_takes_negative_spacing_and_refuses_a_nonpositive_advance() {
+    let fonts = fonts();
+    let mut doc = document("xx");
+    text(&mut doc).letter_spacing = -2.0;
+    assert!(assemblash_core::validate::validate(&doc).is_ok());
+    let svg = doc_to_svg(&doc, fonts.font_set(), &AssetHrefs::new()).unwrap();
+    assert!(svg.contains("letter-spacing=\"-2\""), "{svg}");
+    assert!(svg_to_pixmap(&svg, &fonts, 1.0).is_ok());
+
+    text(&mut doc).letter_spacing = -64.0;
+    assert!(matches!(
+        doc_to_svg(&doc, fonts.font_set(), &AssetHrefs::new()),
+        Err(RenderError::TextLayout {
+            source: TextLayoutError::Unsupported {
+                kind: TextFailureKind::InvalidSpacing,
+                character_index: 0,
+                ..
+            },
+            ..
+        })
+    ));
+    // The last character takes no spacing, so one character is never refused.
+    let mut doc = document("x");
+    text(&mut doc).letter_spacing = -64.0;
+    assert!(doc_to_svg(&doc, fonts.font_set(), &AssetHrefs::new()).is_ok());
 }

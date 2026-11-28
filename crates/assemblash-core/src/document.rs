@@ -441,7 +441,8 @@ pub struct TextLayer {
     /// Upright or italic, resolved with the weight.
     #[serde(default, skip_serializing_if = "FontStyle::is_normal")]
     pub font_style: FontStyle,
-    /// Extra space between characters, in pixels.
+    /// Extra space between characters, in pixels. Any finite number; a
+    /// negative value tightens the text (1.16.0 and later).
     ///
     /// Part of measurement, not just of drawing: wrapping, the text-layout
     /// endpoint and the export all add it per gap, so a line measured here is

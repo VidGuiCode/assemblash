@@ -1437,7 +1437,7 @@
               "default": "normal"
             },
             "letterSpacing": {
-              "description": "Extra space between characters, in pixels.",
+              "description": "Extra space between characters, in pixels. Any finite number; a\nnegative value tightens the text.",
               "type": "number",
               "format": "double",
               "default": 0.0
@@ -2123,7 +2123,7 @@
           ]
         },
         "letterSpacing": {
-          "description": "Text layers: new letter spacing, in pixels.",
+          "description": "Text layers: new letter spacing, in pixels. Any finite number; a\nnegative value tightens the text.",
           "type": [
             "number",
             "null"
@@ -2477,7 +2477,7 @@
           ]
         },
         "letterSpacing": {
-          "description": "Text layers: letter spacing, in pixels.",
+          "description": "Text layers: letter spacing, in pixels. Any finite number; a negative\nvalue tightens the text.",
           "type": [
             "number",
             "null"

@@ -302,7 +302,7 @@ export type CreateLayer = ({
   fontWeight?: number;
   /** Upright or italic. */
   fontStyle?: FontStyle;
-  /** Extra space between characters, in pixels. */
+  /** Extra space between characters, in pixels. Any finite number; a */
   letterSpacing?: number;
   /** Glyph stroke, painted centred with `paint-order="stroke"`. */
   stroke?: Stroke | null;
@@ -509,7 +509,7 @@ export type UpdateLayer = {
   fontWeight?: number | null;
   /** Text layers: new font style. */
   fontStyle?: FontStyle | null;
-  /** Text layers: new letter spacing, in pixels. */
+  /** Text layers: new letter spacing, in pixels. Any finite number; a */
   letterSpacing?: number | null;
   /** Text layers: new vertical alignment. */
   verticalAlign?: VerticalAlign | null;
@@ -599,7 +599,7 @@ export type PresetProperties = {
   fontWeight?: number | null;
   /** Text layers: upright or italic. */
   fontStyle?: FontStyle | null;
-  /** Text layers: letter spacing, in pixels. */
+  /** Text layers: letter spacing, in pixels. Any finite number; a negative */
   letterSpacing?: number | null;
   /** Text layers: vertical alignment in the box. */
   verticalAlign?: VerticalAlign | null;
