@@ -108,20 +108,20 @@ pub struct ExportResult {
 /// crate does not change the renderer. Nothing constructs this type: it exists
 /// so an agent is told what the field holds, and
 /// `the_warning_shape_matches_the_warning_that_is_sent` keeps the two honest.
+///
+/// Inlined, with short descriptions (1.16.0, DEF-38): it is in the output
+/// schema of every write tool, and a shared `$defs` entry was copied into
+/// each one. The full list of codes is in `docs/text-and-fonts.md`.
 #[derive(Debug, Clone, JsonSchema)]
-#[schemars(rename_all = "camelCase")]
+#[schemars(rename_all = "camelCase", inline)]
 pub struct ExportWarningShape {
-    /// Machine-readable code: `wordBrokenMidWord`, `textOverflowsBox`, or
-    /// `lockReclaimed`. Switch on this; the message is for a person. (Since
-    /// 1.5.0 an SVG asset whose text has no loaded font is refused outright,
-    /// so `svgAssetTextWithoutFont` is no longer produced.)
+    /// Code to switch on, for example `textOverflowsBox`.
     pub code: String,
-    /// What happened, in the voice the operation layer refuses in.
+    /// For a person.
     pub message: String,
-    /// The layer responsible, when one layer is.
+    /// The layer, when one layer applies.
     pub layer_id: Option<String>,
-    /// The project of the page the warning is about. Only a page-set export
-    /// sets it.
+    /// The page's project, in a page-set export only.
     pub project: Option<String>,
 }
 

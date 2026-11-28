@@ -282,7 +282,7 @@ The server has read tools for documents, layers, validation, history, and render
 | Analysis | `find_overlaps`, `list_capabilities` |
 | Fonts | `list_fonts`, `install_font_pack`, `remove_font_family` |
 
-In the `insert_layer_tree` input schema and the `get_document_state` output schema, the `children` of a group is an untyped object. Each child has the same layer shape as an item of `layers`. A group can hold more groups. This prevents a schema that refers to itself, which some MCP clients refuse.
+In the `insert_layer_tree` input schema, the `children` of a group is an untyped object. Each child has the same layer shape as an item of `layers`. A group can hold more groups. This prevents a schema that refers to itself, which some MCP clients refuse.
 
 `create_project` creates a project. These tools have behaviour that their names do not tell:
 
@@ -315,6 +315,8 @@ While an agent is connected, the editor shows "1 AI agent connected" in its stat
 For agents that work in a checkout of this repository, the skill is `skills/assemblash/SKILL.md`. It explains the document-first workflow and the guarantees that an integration must keep.
 
 ### What the tools return
+
+From 1.16.0, `get_document_state`, `get_history`, and `list_presets` advertise no output schema. These schemas were the largest part of the `tools/list` answer. The tools still return structured content, as below. The document schema is `GET /api/schema/document`.
 
 `get_document_state` returns `project`, `version`, and `document`. The layers are in `document.layers`, not at the top level. A group keeps its child layers in `children`.
 

@@ -2191,11 +2191,12 @@ impl AssemblashMcp {
     async fn list_presets(
         &self,
         Parameters(args): Parameters<crate::server::ProjectArgs>,
-    ) -> Result<Json<crate::backend::PresetList>, ErrorData> {
-        self.backend()
+    ) -> Result<rmcp::model::CallToolResult, ErrorData> {
+        let presets = self
+            .backend()
             .presets(self.resolve_project(args.project).as_deref())
-            .map(Json)
-            .map_err(to_error)
+            .map_err(to_error)?;
+        crate::server::structured(&presets)
     }
 
     /// Stores a named style bundle.

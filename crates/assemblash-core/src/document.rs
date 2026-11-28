@@ -957,17 +957,17 @@ pub enum LineMarker {
     Other(serde_json::Value),
 }
 
-/// One adjustment in a layer's effect stack.
+/// One adjustment in a layer's effect stack, tagged by `type`.
 ///
-/// Tagged by `type`, so the JSON reads as what it is. [`Effect::Other`] keeps
-/// an effect written by a newer build verbatim and refuses to render it —
-/// the same bargain as [`BlendMode::Other`]: never lose it, never guess at it.
-///
-/// Brightness, contrast, and saturation use multipliers. Hue rotation uses degrees.
-///
-/// Every known variant also carries a `#[serde(flatten)]` capture map
-/// (D27): a key this build does not know rides along verbatim instead of
-/// being dropped on the next save.
+/// An effect type from a newer build is kept and refused at render time.
+// The text above is in every tool schema that holds an effect, so it stays
+// short (DEF-38). [`Effect::Other`] keeps an effect written by a newer build
+// verbatim and refuses to render it — the same bargain as
+// [`BlendMode::Other`]: never lose it, never guess at it. Brightness,
+// contrast, and saturation use multipliers; hue rotation uses degrees. Every
+// known variant also carries a `#[serde(flatten)]` capture map (D27): a key
+// this build does not know rides along verbatim instead of being dropped on
+// the next save.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Effect {
@@ -1217,15 +1217,16 @@ impl Effect {
 
 /// How a layer composites onto what is beneath it.
 ///
-/// The whole CSS separable-and-non-separable set, every one of which was
-/// checked to rasterize before it was named here — a mode that only
-/// round-trips would be a promise the pixels do not keep.
-///
-/// [`BlendMode::Other`] is what a mode written by some newer build becomes:
-/// preserved verbatim, because losing it would mean a document came back
-/// damaged, but **refused at render time** rather than quietly composited as
-/// `normal`. Silently drawing the wrong thing is the worse failure: it looks
-/// like it worked.
+/// A mode from a newer build is kept and refused at render time.
+// The text above is in every tool schema that holds a blend mode, so it
+// stays short (DEF-38). This is the whole CSS separable-and-non-separable
+// set, every one of which was checked to rasterize before it was named here —
+// a mode that only round-trips would be a promise the pixels do not keep.
+// [`BlendMode::Other`] is what a mode written by some newer build becomes:
+// preserved verbatim, because losing it would mean a document came back
+// damaged, but refused at render time rather than quietly composited as
+// `normal`. Silently drawing the wrong thing is the worse failure: it looks
+// like it worked.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum BlendMode {

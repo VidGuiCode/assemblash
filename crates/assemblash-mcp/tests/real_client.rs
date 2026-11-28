@@ -859,6 +859,13 @@ async fn every_tool_schema_is_an_object() {
 
     let tools = client.list_all_tools().await.unwrap();
     assert!(!tools.is_empty());
+    // DEF-38: the listing an agent reads at the start of every session.
+    // 446 024 bytes with 63 tools before 1.16.0 removed the largest output
+    // schemas, and 310 746 after (the JSON-RPC answer, measured with the
+    // binary). The cap leaves room for a few more tools, not for a return of
+    // what was removed.
+    let size = serde_json::to_string(&tools).unwrap().len();
+    assert!(size < 340_000, "tools/list is {size} bytes");
     for tool in &tools {
         assert_eq!(
             tool.input_schema.get("type").and_then(Value::as_str),
@@ -1024,32 +1031,18 @@ async fn no_tool_schema_has_a_ref_cycle() {
         "{schema:#}"
     );
 
-    // The same in the document that `get_document_state` returns: the
-    // document's own layer list stays typed, and only the group children
-    // inside the layer definition are the plain object.
-    let state = tools
-        .iter()
-        .find(|tool| tool.name == "get_document_state")
-        .expect("get_document_state is listed");
-    let schema = Value::Object(
-        (**state
-            .output_schema
-            .as_ref()
-            .expect("get_document_state has an outputSchema"))
-        .clone(),
-    );
-    assert_eq!(
-        schema["properties"]["document"]["$ref"], "#/$defs/Document",
-        "{schema:#}"
-    );
-    assert_eq!(
-        schema["$defs"]["Document"]["properties"]["layers"]["items"]["$ref"], "#/$defs/Layer",
-        "{schema:#}"
-    );
-    assert_eq!(
-        schema["$defs"]["GroupLayer"]["properties"]["children"]["items"], plain_child,
-        "{schema:#}"
-    );
+    // 1.16.0 (DEF-38): the largest read results advertise no output schema.
+    // They still answer with structured content.
+    for name in ["get_document_state", "get_history", "list_presets"] {
+        let tool = tools
+            .iter()
+            .find(|tool| tool.name == name)
+            .unwrap_or_else(|| panic!("{name} is listed"));
+        assert!(
+            tool.output_schema.is_none(),
+            "{name} should not advertise an output schema"
+        );
+    }
 
     client.cancel().await.unwrap();
 }

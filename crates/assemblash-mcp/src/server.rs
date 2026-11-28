@@ -21,8 +21,8 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::backend::{
-    Backend, DocumentState, FontStoreListing, HistoryReport, LayerList, LayerSummary,
-    OverlapReport, PageSetList, ProjectList, SvgRender, ValidationReport,
+    Backend, FontStoreListing, LayerList, LayerSummary, OverlapReport, PageSetList, ProjectList,
+    SvgRender, ValidationReport,
 };
 
 /// Which project a tool is about.
@@ -264,6 +264,21 @@ impl AssemblashMcp {
 
 /// Turns a shared engine error into an MCP tool error carrying the same
 /// machine-readable code the HTTP API reports.
+/// A result with structured content and no advertised output schema.
+///
+/// For the read tools whose output schema was the largest part of
+/// `tools/list` (DEF-38): `get_document_state`, `get_history` and
+/// `list_presets`. The result is the same JSON as before, in
+/// `structuredContent` and as text. `docs/automation.md` ("What the tools
+/// return") describes it, and the document schema is `GET /api/schema/document`.
+pub(crate) fn structured(
+    value: &impl serde::Serialize,
+) -> Result<rmcp::model::CallToolResult, ErrorData> {
+    let value = serde_json::to_value(value)
+        .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
+    Ok(rmcp::model::CallToolResult::structured(value))
+}
+
 pub(crate) fn to_error(error: assemblash_server::ApiError) -> ErrorData {
     ErrorData::invalid_request(
         error.message().to_owned(),
@@ -335,11 +350,12 @@ impl AssemblashMcp {
     async fn get_document_state(
         &self,
         Parameters(args): Parameters<ProjectArgs>,
-    ) -> Result<Json<DocumentState>, ErrorData> {
-        self.backend
+    ) -> Result<rmcp::model::CallToolResult, ErrorData> {
+        let state = self
+            .backend
             .document_state(self.read_project(args.project).as_deref())
-            .map(Json)
-            .map_err(to_error)
+            .map_err(to_error)?;
+        structured(&state)
     }
 
     /// Every layer, flattened.
@@ -393,11 +409,12 @@ impl AssemblashMcp {
     async fn get_history(
         &self,
         Parameters(args): Parameters<ProjectArgs>,
-    ) -> Result<Json<HistoryReport>, ErrorData> {
-        self.backend
+    ) -> Result<rmcp::model::CallToolResult, ErrorData> {
+        let history = self
+            .backend
             .history(self.read_project(args.project).as_deref())
-            .map(Json)
-            .map_err(to_error)
+            .map_err(to_error)?;
+        structured(&history)
     }
 
     /// A rendered PNG.

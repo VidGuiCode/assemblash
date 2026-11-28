@@ -70,6 +70,13 @@ schema change is always noted explicitly.
 
 ### Changed
 
+- The MCP `tools/list` answer is smaller: 310 746 bytes instead of
+  446 024 with the 63 tools of this release. `get_document_state`,
+  `get_history` and `list_presets` advertise no output schema; they still
+  return structured content. The warning shape in the output schemas of the
+  write tools is inline, with short descriptions. The `Effect` and
+  `BlendMode` schema descriptions are shorter. The JSON that the tools send
+  does not change.
 - A text layer accepts a negative `letterSpacing`, as a run already does. A
   negative value moves the characters nearer. A value that gives a character
   an advance of zero or less is refused with `invalidTextSpacing` when the

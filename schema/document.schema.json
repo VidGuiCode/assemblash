@@ -632,7 +632,7 @@
       "additionalProperties": true
     },
     "BlendMode": {
-      "description": "How a layer composites onto what is beneath it.\n\nThe whole CSS separable-and-non-separable set, every one of which was\nchecked to rasterize before it was named here — a mode that only\nround-trips would be a promise the pixels do not keep.\n\n[`BlendMode::Other`] is what a mode written by some newer build becomes:\npreserved verbatim, because losing it would mean a document came back\ndamaged, but **refused at render time** rather than quietly composited as\n`normal`. Silently drawing the wrong thing is the worse failure: it looks\nlike it worked.",
+      "description": "How a layer composites onto what is beneath it.\n\nA mode from a newer build is kept and refused at render time.",
       "anyOf": [
         {
           "description": "Plain source-over compositing.",
@@ -721,7 +721,7 @@
       ]
     },
     "Effect": {
-      "description": "One adjustment in a layer's effect stack.\n\nTagged by `type`, so the JSON reads as what it is. [`Effect::Other`] keeps\nan effect written by a newer build verbatim and refuses to render it —\nthe same bargain as [`BlendMode::Other`]: never lose it, never guess at it.\n\nBrightness, contrast, and saturation use multipliers. Hue rotation uses degrees.\n\nEvery known variant also carries a `#[serde(flatten)]` capture map\n(D27): a key this build does not know rides along verbatim instead of\nbeing dropped on the next save.",
+      "description": "One adjustment in a layer's effect stack, tagged by `type`.\n\nAn effect type from a newer build is kept and refused at render time.",
       "anyOf": [
         {
           "description": "Interpolates between the original and inverted RGB channels. Alpha stays unchanged.",

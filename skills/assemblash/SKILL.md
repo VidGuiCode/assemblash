@@ -542,9 +542,11 @@ prints the whole array as JSON on stdout instead and leaves stderr quiet.
   `regenerate_layer`, and `set_layer_meta`. 1.14.0 added the read-only
   `list_page_sets` and `get_page_set`. Before 1.14.0, the surface held 53
   tools.
-- In the `insert_layer_tree` input schema and the `get_document_state` output
-  schema, the `children` of a group is an untyped object. Each child has the
-  same layer shape as an item of `layers`.
+- In the `insert_layer_tree` input schema, the `children` of a group is an
+  untyped object. Each child has the same layer shape as an item of `layers`.
+- From 1.16.0, `get_document_state`, `get_history` and `list_presets`
+  advertise no output schema. They still return structured content; the
+  shapes are under "What the tools return" in `docs/automation.md`.
 
 ## What the MCP tools return
 
