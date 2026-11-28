@@ -94,6 +94,13 @@ For example, the Windows file of release 1.15.0 is
 
 - **Windows:** double-click the `.exe` file. If Windows shows "Windows
   protected your PC", click **More info**, then **Run anyway**.
+
+  Keep only one copy of Assemblash on your computer. If an older copy is
+  still running, a new copy opens the older editor. To find the copies on your
+  `PATH`, run `where.exe assemblash` in a terminal. Then run
+  `assemblash --version` to see which version runs. At start, the console
+  window shows the version and the path of the program. It also shows a
+  warning when the running editor has another version.
 - **Debian or Ubuntu:** install the file with
   `sudo apt install ./assemblash_<version>_amd64.deb`. Then open Assemblash
   from the application menu.

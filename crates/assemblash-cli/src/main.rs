@@ -3062,6 +3062,16 @@ fn run(command: Command) -> Result<(), CliError> {
             let workspace = open_workspace(workspace)?;
             let root = workspace.root().to_path_buf();
 
+            // Which program this is, and where it is: with two copies on a
+            // machine, the console says which one started.
+            eprintln!(
+                "Assemblash {} ({})",
+                env!("CARGO_PKG_VERSION"),
+                std::env::current_exe()
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_else(|_| "unknown path".to_owned())
+            );
+
             // The one passive check of the whole program (decision D28, U1 +
             // U2): consented by `updateCheck = "notify"`, at most once every
             // 24 hours, exactly one attempt. A failure is one typed line on
@@ -3094,6 +3104,9 @@ fn run(command: Command) -> Result<(), CliError> {
                     workspace.config().token.as_deref(),
                 ) {
                     println!("{url}");
+                    if let Some(warning) = assemblash_server::instance::version_warning(&root) {
+                        eprintln!("{warning}");
+                    }
                     eprintln!("Assemblash is already running; opening it.");
                     assemblash_server::instance::open_browser(&url);
                     return Ok(());
