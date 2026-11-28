@@ -742,8 +742,13 @@ impl Backend {
                     // Read from disk rather than opening a session: listing
                     // must not take a lock on every project in the workspace.
                     let directory = state.workspace().project_dir(&id);
-                    if let Ok(document) = assemblash_core::storage::load(&directory) {
-                        projects.push(summarise(id.as_str(), &document));
+                    match assemblash_core::storage::load(&directory) {
+                        Ok(document) => projects.push(summarise(id.as_str(), &document)),
+                        // Left out of the list, and said on standard error:
+                        // in stdio mode, standard output is the protocol.
+                        Err(error) => {
+                            state.report_unlisted(&id, &error);
+                        }
                     }
                 }
                 Ok(ProjectList { projects })

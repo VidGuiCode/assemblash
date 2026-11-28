@@ -163,6 +163,16 @@ impl Index {
     /// failing the refresh — the project's own endpoint still reports exactly
     /// what is wrong with it.
     pub fn refresh(&self, workspace: &Workspace) -> usize {
+        self.refresh_reporting(workspace, &mut |_, _| {})
+    }
+
+    /// [`Index::refresh`], and `report` is told about each project that does
+    /// not load, with its error. Such a project is left out of the cache.
+    pub fn refresh_reporting(
+        &self,
+        workspace: &Workspace,
+        report: &mut dyn FnMut(&ProjectId, &crate::storage::StorageError),
+    ) -> usize {
         let Ok(ids) = workspace.projects() else {
             return 0;
         };
@@ -228,7 +238,10 @@ impl Index {
                     );
                     indexed += 1;
                 }
-                Err(_) => self.forget(id),
+                Err(error) => {
+                    report(id, &error);
+                    self.forget(id);
+                }
             }
         }
 
@@ -390,6 +403,27 @@ mod tests {
             drop(crate::Session::create(&directory, document, None).unwrap());
         }
         (scratch, workspace)
+    }
+
+    #[test]
+    fn a_project_that_does_not_load_is_reported_and_left_out() {
+        let (_scratch, workspace) = workspace_with(&[("alpha", None), ("beta", None)]);
+        let beta = workspace.project_dir(&ProjectId::new("beta".to_owned()).unwrap());
+        std::fs::write(beta.join("document.json"), "{ not json").unwrap();
+        let index = Index::open(workspace.root()).unwrap();
+
+        let mut reported = Vec::new();
+        let indexed = index.refresh_reporting(&workspace, &mut |id, error| {
+            reported.push((id.as_str().to_owned(), error.to_string()));
+        });
+        assert_eq!(indexed, 1);
+        assert_eq!(index.len(), 1);
+        assert_eq!(reported.len(), 1, "{reported:?}");
+        assert_eq!(reported[0].0, "beta");
+        assert!(
+            reported[0].1.contains("not a readable document"),
+            "{reported:?}"
+        );
     }
 
     #[test]

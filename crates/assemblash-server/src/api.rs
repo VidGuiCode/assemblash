@@ -1103,8 +1103,12 @@ async fn list_projects(
             Ok(document) => projects.push(summarise(&id, &document)),
             // A directory that no longer reads as a project is left out of the
             // list rather than failing the whole request; the project's own
-            // endpoint still reports exactly what is wrong with it.
-            Err(_) => continue,
+            // endpoint still reports exactly what is wrong with it, and
+            // standard error says that it was left out.
+            Err(error) => {
+                state.report_unlisted(&id, &error);
+                continue;
+            }
         }
     }
     if !wanted.is_empty() {

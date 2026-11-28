@@ -52,12 +52,16 @@ pub enum StorageError {
     },
 
     /// `document.json` is not valid JSON, or does not match the schema.
-    #[error("{path} is not a readable document: {source}")]
+    #[error("{path} is not a readable document: {source}{hint}")]
     MalformedDocument {
         /// File involved.
         path: PathBuf,
         /// Underlying cause.
         source: serde_json::Error,
+        /// Appended to the message: [`NEWER_BUILD_HINT`] when the file is
+        /// valid JSON with a `schemaVersion` this build supports, otherwise
+        /// empty.
+        hint: &'static str,
     },
 
     /// The document parsed, but is not valid.
@@ -142,6 +146,7 @@ pub fn save(document: &Document, project_dir: &Path) -> Result<(), StorageError>
         StorageError::MalformedDocument {
             path: document_path.clone(),
             source,
+            hint: "",
         }
     })?;
     json.push('\n');
@@ -176,6 +181,7 @@ pub fn load(project_dir: &Path) -> Result<Document, StorageError> {
         serde_json::from_str(&json).map_err(|source| StorageError::MalformedDocument {
             path: document_path.clone(),
             source,
+            hint: newer_build_hint(&json),
         })?;
 
     validate(&document).map_err(|source| StorageError::InvalidDocument {
@@ -194,6 +200,27 @@ pub fn load(project_dir: &Path) -> Result<Document, StorageError> {
     }
 
     Ok(document)
+}
+
+/// What a load error adds when a newer build probably wrote the file.
+pub const NEWER_BUILD_HINT: &str = "; it may have been written by a newer Assemblash";
+
+/// [`NEWER_BUILD_HINT`] when `json` is valid JSON whose `schemaVersion` this
+/// build supports, so only the typed parse failed; otherwise empty.
+///
+/// A newer build adds fields and kinds within the same `schemaVersion`, and
+/// this build cannot read them. Damaged JSON, or another schema version, has
+/// another cause and gets no hint.
+fn newer_build_hint(json: &str) -> &'static str {
+    let supported = serde_json::from_str::<serde_json::Value>(json)
+        .ok()
+        .and_then(|value| value.get("schemaVersion")?.as_u64())
+        == Some(u64::from(crate::SCHEMA_VERSION));
+    if supported {
+        NEWER_BUILD_HINT
+    } else {
+        ""
+    }
 }
 
 /// Re-hashes every asset file and reports the first that no longer matches
@@ -460,6 +487,32 @@ mod tests {
             load(dir.path()),
             Err(StorageError::NotAProject { .. })
         ));
+    }
+
+    #[test]
+    fn a_document_this_build_cannot_read_names_a_newer_build() {
+        let (dir, document) = project();
+        save(&document, dir.path()).unwrap();
+        let path = dir.path().join(DOCUMENT_FILE);
+        let mut value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        // A field this build cannot read, inside a supported schemaVersion.
+        value["canvas"]["width"] = serde_json::json!("wide");
+        std::fs::write(&path, value.to_string()).unwrap();
+        let error = load(dir.path()).unwrap_err();
+        assert!(matches!(error, StorageError::MalformedDocument { .. }));
+        assert!(error.to_string().ends_with(NEWER_BUILD_HINT), "{error}");
+
+        // Damaged JSON has another cause: no hint.
+        std::fs::write(&path, "{ not json").unwrap();
+        let error = load(dir.path()).unwrap_err();
+        assert!(!error.to_string().contains("newer Assemblash"), "{error}");
+
+        // Another schemaVersion: no hint either.
+        value["schemaVersion"] = serde_json::json!(99);
+        std::fs::write(&path, value.to_string()).unwrap();
+        let error = load(dir.path()).unwrap_err();
+        assert!(!error.to_string().contains("newer Assemblash"), "{error}");
     }
 
     #[test]
