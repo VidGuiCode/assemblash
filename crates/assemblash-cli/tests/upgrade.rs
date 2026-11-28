@@ -129,6 +129,17 @@ fn atom() -> String {
     )
 }
 
+/// The feed in the shape GitHub serves it: a free-text title, the tag only in
+/// `<id>` and `<link>`, and an `archive/spike/…` entry first (DEF-31).
+fn real_shape_atom() -> String {
+    let tag = latest_tag();
+    let base = "https://github.com/VidGuiCode/assemblash/releases/tag";
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>         <feed xmlns=\"http://www.w3.org/2005/Atom\">         <entry><id>tag:github.com,2008:Repository/1/archive/spike/pdf-reproducibility</id>         <link rel=\"alternate\" type=\"text/html\" href=\"{base}/archive%2Fspike%2Fpdf-reproducibility\"/>         <title>archive/spike/pdf-reproducibility</title></entry>         <entry><id>tag:github.com,2008:Repository/1/{tag}</id>         <link rel=\"alternate\" type=\"text/html\" href=\"{base}/{tag}\"/>         <title>Assemblash {}</title></entry></feed>",
+        next_patch_version()
+    )
+}
+
 fn temp_dir(tag: &str) -> PathBuf {
     let root =
         std::env::temp_dir().join(format!("assemblash-upgrade-{tag}-{}", std::process::id()));
@@ -210,6 +221,32 @@ fn upgrade_check_prints_both_versions_over_a_local_feed() {
         "{stdout}"
     );
     assert_eq!(server.count(), 1, "the check is exactly one request");
+}
+
+#[test]
+fn upgrade_check_reads_the_tag_of_a_real_shape_feed() {
+    let server = FixtureServer::start(vec![(
+        "/releases.atom".to_owned(),
+        real_shape_atom().into_bytes(),
+    )]);
+    let workspace = temp_dir("check-real-shape");
+    let output = run(
+        env!("CARGO_BIN_EXE_assemblash").as_ref(),
+        &["upgrade", "--check"],
+        Some(&server),
+        &workspace,
+        &[],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains(&format!("latest: {}", next_patch_version())),
+        "{stdout}"
+    );
 }
 
 #[test]
