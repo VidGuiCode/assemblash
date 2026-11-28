@@ -272,6 +272,8 @@ In the `insert_layer_tree` input schema and the `get_document_state` output sche
 `create_project` creates a project. These tools have behaviour that their names do not tell:
 
 - `set_layer_box` sets absolute position, size, and rotation in one undoable change.
+- `apply_operations` applies 1 to 500 operations of the operation schema in order, as one change with one undo step. It takes `label` (1 to 120 characters) and `operations`, and the usual `expectedVersion` and `dryRun`. If one operation is refused, nothing changes. `created` lists the new layer ids in order. The HTTP route with the same limits is `POST /api/projects/{id}/operation-batches`.
+- `add_shape_layer` and `add_image_layer` take optional `clip` and `effects`, with the same values as `update_layer`. The create and the update are one change.
 - `import_asset` imports an image or an SVG from `filename` and `dataBase64` (standard base64, at most 64 MiB after decoding). It returns the asset id for `add_image_layer` or `add_svg_layer`. It uses the same rules as `POST /api/projects/{id}/assets`, and it sanitizes an SVG. It takes no path. The import is not an undo step.
 - `add_svg_layer` draws an imported SVG asset.
 - `render_document` returns the vector render of the document as text.

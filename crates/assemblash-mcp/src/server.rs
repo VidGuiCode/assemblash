@@ -197,6 +197,23 @@ impl AssemblashMcp {
             .map_err(to_error)
     }
 
+    /// Applies a create, with a clip and effects when the tool got them.
+    pub(crate) fn create_with(
+        &self,
+        envelope: &crate::writes::WriteEnvelope,
+        operation: assemblash_core::Operation,
+        clip: Option<assemblash_core::document::Clip>,
+        effects: Option<Vec<assemblash_core::document::Effect>>,
+    ) -> Result<Json<crate::writes::WriteOutcome>, ErrorData> {
+        if clip.is_none() && effects.is_none() {
+            return self.write(envelope, operation);
+        }
+        self.backend
+            .create_with(&self.resolved(envelope), operation, clip, effects)
+            .map(Json)
+            .map_err(to_error)
+    }
+
     /// Adds a generated layer, resolving the project first.
     pub(crate) fn add_generated(
         &self,

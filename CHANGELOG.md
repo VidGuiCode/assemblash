@@ -25,6 +25,16 @@ schema change is always noted explicitly.
   present, and empty when every project loads. The project picker in the
   editor shows each such project as a row that you cannot select. The row
   shows the reason when you hold the pointer on it.
+- MCP tool `apply_operations`: `label` and `operations`, and the usual
+  `expectedVersion`, `dryRun` and `actor`. It applies 1 to 500 operations of
+  the operation schema in order, as one change: one version check, one
+  history entry, one undo step. If one operation is refused, nothing
+  changes. `created` lists the new layer ids in order. The limits are the
+  same as for `POST /api/projects/{id}/operation-batches`.
+- MCP `add_shape_layer` and `add_image_layer` take optional `clip` and
+  `effects`, with the same values as `update_layer`. The tool sends the
+  create and the update as one change, so one undo removes the layer. The
+  `create` operation does not change.
 - MCP tool `import_asset`: `filename` and `dataBase64`, and optional
   `project`. It imports an image or an SVG from its bytes in standard base64,
   with the same file-name rule, size limit (64 MiB) and SVG sanitizer as

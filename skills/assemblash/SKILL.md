@@ -313,7 +313,9 @@ dashed, and a line can end in markers.
 ## Clipping, cropping, and flips (1.8.0 and newer)
 
 Check the running binary first. Three update-only properties arrived in 1.8.0.
-None of them can be set when a layer is created; set them afterwards.
+The operation that creates a layer cannot set them; set them afterwards. From
+1.16.0, the MCP tools `add_shape_layer` and `add_image_layer` take `clip` and
+`effects`, and send the create and the update as one change.
 
 - **`clip`** masks a layer to its own box. It is an object tagged by `shape`:
   `{"shape":"rect","cornerRadius":12}` or `{"shape":"ellipse"}`. The geometry
@@ -478,6 +480,16 @@ prints the whole array as JSON on stdout instead and leaves stderr quiet.
   (`#rrggbb` or `#rrggbbaa`) and `name`. It also becomes the current project,
   so later calls need not repeat it. A server started with `--project` refuses
   it.
+- `apply_operations` (1.16.0) — `label` (1 to 120 characters) and
+  `operations` (1 to 500 objects of the operation schema, tagged by `op`),
+  and optional `project`, `expectedVersion`, `dryRun`, `actor`. The
+  operations apply in order as one change: one version check, one history
+  entry, one undo step. If one operation is refused, nothing changes.
+  `created` lists the new layer ids in order. Example:
+  `{"label":"Nudge","operations":[{"op":"move","id":"<LAYER_ID>","dx":10,"dy":0}]}`.
+- `add_shape_layer` and `add_image_layer` (1.16.0) take optional `clip` and
+  `effects`, with the same values as `update_layer`. The create and the
+  update are one change, so one undo removes the layer.
 - `import_asset` (1.16.0) — `filename` and `dataBase64`, and optional
   `project`. It imports an image (`png`, `jpeg`, `webp`, `gif`) or an SVG
   from its bytes in standard base64, at most 64 MiB after decoding. It returns

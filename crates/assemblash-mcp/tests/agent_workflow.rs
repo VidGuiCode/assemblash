@@ -221,3 +221,173 @@ async fn import_asset_refuses_bad_input_and_changes_nothing() {
 
     client.cancel().await.unwrap();
 }
+
+/// Adds a rectangle and answers its id.
+async fn rectangle(client: &RunningService<RoleClient, ()>, x: f64) -> String {
+    let added = invoke(
+        client,
+        "add_shape_layer",
+        json!({ "project": "poster", "shape": "rect", "x": x, "y": 0, "width": 20, "height": 20 }),
+    )
+    .await
+    .unwrap();
+    added["created"][0].as_str().unwrap().to_owned()
+}
+
+fn layer_x(document: &Value, id: &str) -> f64 {
+    document["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|layer| layer["id"] == id)
+        .unwrap_or_else(|| panic!("no layer {id} in {document}"))["transform"]["x"]
+        .as_f64()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn apply_operations_is_one_change_and_one_undo() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("workspace");
+    workspace(&root);
+    let client = connect(&root).await;
+    let first = rectangle(&client, 0.0).await;
+    let second = rectangle(&client, 40.0).await;
+    let before = document(&root);
+    let version = before["version"].as_u64().unwrap();
+
+    let moves = json!([
+        { "op": "move", "id": first, "dx": 5.0, "dy": 0.0 },
+        { "op": "move", "id": second, "dx": 7.0, "dy": 0.0 },
+        { "op": "move", "id": first, "dx": 1.0, "dy": 0.0 }
+    ]);
+
+    // A dry run reports and saves nothing.
+    let dry = invoke(
+        &client,
+        "apply_operations",
+        json!({ "project": "poster", "label": "Nudge", "operations": moves, "dryRun": true }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(dry["dryRun"], true, "{dry}");
+    assert_eq!(document(&root), before);
+
+    // A stale version is refused, and nothing changes.
+    let stale = invoke(
+        &client,
+        "apply_operations",
+        json!({ "project": "poster", "label": "Nudge", "operations": moves,
+                "expectedVersion": version - 1 }),
+    )
+    .await
+    .expect_err("a stale version was accepted");
+    assert!(stale.to_lowercase().contains("version"), "{stale}");
+    assert_eq!(document(&root), before);
+
+    // One refused operation refuses the batch.
+    let refused = invoke(
+        &client,
+        "apply_operations",
+        json!({ "project": "poster", "label": "Nudge", "operations": [
+            { "op": "move", "id": first, "dx": 5.0, "dy": 0.0 },
+            { "op": "move", "id": "layer_missing", "dx": 5.0, "dy": 0.0 }
+        ] }),
+    )
+    .await
+    .expect_err("a batch with a missing layer was accepted");
+    assert!(refused.contains("layer_missing"), "{refused}");
+    assert_eq!(document(&root), before);
+
+    // Bad input is refused before anything is read.
+    for (arguments, expected) in [
+        (
+            json!({ "project": "poster", "label": " ", "operations": moves }),
+            "label",
+        ),
+        (
+            json!({ "project": "poster", "label": "x", "operations": [] }),
+            "at least one",
+        ),
+        (
+            json!({ "project": "poster", "label": "x",
+                    "operations": [{ "op": "move", "id": first, "dx": 1.0, "dy": 0.0, "extra": 1 }] }),
+            "operation 0",
+        ),
+    ] {
+        let error = invoke(&client, "apply_operations", arguments.clone())
+            .await
+            .expect_err(&format!("{arguments} was accepted"));
+        assert!(error.contains(expected), "{arguments}: {error}");
+    }
+    assert_eq!(document(&root), before);
+
+    let applied = invoke(
+        &client,
+        "apply_operations",
+        json!({ "project": "poster", "label": "Nudge", "operations": moves,
+                "expectedVersion": version }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(applied["dryRun"], false);
+    assert!(applied["transaction"].is_string(), "{applied}");
+    let after = document(&root);
+    assert_eq!(layer_x(&after, &first), 6.0);
+    assert_eq!(layer_x(&after, &second), 47.0);
+
+    // One undo reverts all three operations.
+    invoke(&client, "undo", json!({ "project": "poster" }))
+        .await
+        .unwrap();
+    let undone = document(&root);
+    assert_eq!(layer_x(&undone, &first), 0.0);
+    assert_eq!(layer_x(&undone, &second), 40.0);
+
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_shape_takes_clip_and_effects_at_create_in_one_change() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("workspace");
+    workspace(&root);
+    let client = connect(&root).await;
+
+    let added = invoke(
+        &client,
+        "add_shape_layer",
+        json!({ "project": "poster", "shape": "rect", "x": 10, "y": 10, "width": 50, "height": 40,
+                "clip": { "shape": "ellipse" },
+                "effects": [{ "type": "blur", "radius": 3 }] }),
+    )
+    .await
+    .unwrap();
+    let created = added["created"].as_array().unwrap();
+    assert_eq!(created.len(), 1, "{added}");
+    let id = created[0].as_str().unwrap();
+    let document_now = document(&root);
+    let layer = &document_now["layers"][0];
+    assert_eq!(layer["id"], id);
+    assert_eq!(layer["clip"]["shape"], "ellipse", "{layer}");
+    assert_eq!(layer["effects"][0]["type"], "blur", "{layer}");
+
+    // A dry run with effects saves nothing.
+    invoke(
+        &client,
+        "add_shape_layer",
+        json!({ "project": "poster", "shape": "ellipse", "x": 0, "y": 0, "width": 5, "height": 5,
+                "effects": [{ "type": "blur", "radius": 1 }], "dryRun": true }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(document(&root)["layers"].as_array().unwrap().len(), 1);
+
+    // One undo removes the layer with its clip and effects.
+    invoke(&client, "undo", json!({ "project": "poster" }))
+        .await
+        .unwrap();
+    assert_eq!(document(&root)["layers"], json!([]));
+
+    client.cancel().await.unwrap();
+}

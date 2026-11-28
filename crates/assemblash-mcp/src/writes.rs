@@ -171,7 +171,184 @@ pub struct OpenedProject {
     pub note: Option<String>,
 }
 
+/// Operations compiled against a copy of the document, before any is saved.
+///
+/// Each operation is applied to `candidate` in turn, so a later one sees what
+/// an earlier one did, and the ids it generated are recorded. The batch is
+/// then applied to the session with those ids replayed: the saved layers get
+/// the same ids the copy did.
+#[derive(Debug)]
+pub struct Compiler {
+    candidate: assemblash_core::Document,
+    compiled: Vec<Operation>,
+    ids: assemblash_server::batch::RecordingIds,
+    created: Vec<LayerId>,
+    changed: Vec<LayerId>,
+    removed: Vec<LayerId>,
+}
+
+impl Compiler {
+    /// Applies one operation to the copy and records it.
+    pub fn apply(
+        &mut self,
+        operation: Operation,
+    ) -> Result<assemblash_core::ops::OpOutcome, ApiError> {
+        let outcome = assemblash_server::batch::apply_compiled(
+            &mut self.candidate,
+            operation,
+            &mut self.compiled,
+            &mut self.ids,
+        )?;
+        self.created.extend(outcome.created.iter().cloned());
+        self.changed.extend(outcome.changed.iter().cloned());
+        self.removed.extend(outcome.removed.iter().cloned());
+        Ok(outcome)
+    }
+}
+
+/// The most operations one `apply_operations` call takes, as the HTTP batch
+/// route.
+pub const MAX_BATCH_OPERATIONS: usize = 500;
+
 impl Backend {
+    /// Applies operations that [`Compiler`] builds, as one transaction.
+    ///
+    /// One version check, one journal entry, one undo step. A dry run
+    /// compiles every operation against a copy and saves nothing, so it also
+    /// checks an operation that depends on an earlier one in the batch.
+    pub fn apply_compiled(
+        &self,
+        envelope: &WriteEnvelope,
+        label: &str,
+        build: impl FnOnce(&mut Compiler) -> Result<(), ApiError>,
+    ) -> Result<WriteOutcome, ApiError> {
+        let opened = self.open(envelope.project.as_deref())?;
+        let mut session = lock_project(&opened)?;
+        if let Some(expected) = envelope.expected_version {
+            if expected != session.version() {
+                return Err(assemblash_core::SessionError::VersionConflict {
+                    expected,
+                    actual: session.version(),
+                }
+                .into());
+            }
+        }
+        let mut compiler = Compiler {
+            candidate: session.document().clone(),
+            compiled: Vec::new(),
+            ids: assemblash_server::batch::RecordingIds::default(),
+            created: Vec::new(),
+            changed: Vec::new(),
+            removed: Vec::new(),
+        };
+        build(&mut compiler)?;
+
+        if envelope.dry_run {
+            // A layer made in this batch and then changed is reported once,
+            // as created.
+            let created = compiler.created;
+            let changed: Vec<LayerId> = compiler
+                .changed
+                .into_iter()
+                .filter(|id| !created.contains(id))
+                .collect();
+            return Ok(WriteOutcome {
+                version: session.version(),
+                dry_run: true,
+                transaction: None,
+                created: ids(&created),
+                changed: ids(&changed),
+                removed: ids(&compiler.removed),
+                warnings: Vec::new(),
+            });
+        }
+
+        let mut replay = assemblash_server::batch::ReplayThenUlid::new(compiler.ids.raws);
+        let (outcome, transaction) = session.apply_batch(
+            label,
+            &compiler.compiled,
+            &actor_of(envelope),
+            now_millis(),
+            envelope.expected_version,
+            &mut replay,
+        )?;
+        let touched = [outcome.created.clone(), outcome.changed.clone()].concat();
+        let document = session.document().clone();
+        let directory = session.project_dir().to_path_buf();
+        drop(session);
+        Ok(WriteOutcome {
+            version: version_of_document(&document),
+            dry_run: false,
+            transaction: Some(transaction.to_string()),
+            created: ids(&outcome.created),
+            changed: ids(&outcome.changed),
+            removed: ids(&outcome.removed),
+            warnings: self.warnings_for(&document, &directory, &touched),
+        })
+    }
+
+    /// `apply_operations`: operations in order, as one transaction.
+    ///
+    /// The same limits as `POST /api/projects/{id}/operation-batches`: 1 to
+    /// 500 operations, and a label of 1 to 120 characters.
+    pub fn apply_operations(
+        &self,
+        envelope: &WriteEnvelope,
+        label: &str,
+        operations: Vec<Operation>,
+    ) -> Result<WriteOutcome, ApiError> {
+        if operations.is_empty() {
+            return Err(ApiError::bad_request(
+                "apply_operations needs at least one operation",
+            ));
+        }
+        if operations.len() > MAX_BATCH_OPERATIONS {
+            return Err(ApiError::bad_request(format!(
+                "apply_operations takes at most {MAX_BATCH_OPERATIONS} operations"
+            )));
+        }
+        let label = label.trim();
+        if label.is_empty() || label.chars().count() > 120 {
+            return Err(ApiError::bad_request(
+                "the label of apply_operations must contain 1 to 120 characters",
+            ));
+        }
+        self.apply_compiled(envelope, label, |compiler| {
+            for operation in operations {
+                compiler.apply(operation)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// A create, then the clip and effects of the new layer, as one change.
+    ///
+    /// `CreateLayer` has no clip and no effects, and the operation API is
+    /// stable, so the tool sends a create and an update in one transaction:
+    /// one undo removes the layer.
+    pub fn create_with(
+        &self,
+        envelope: &WriteEnvelope,
+        create: Operation,
+        clip: Option<assemblash_core::document::Clip>,
+        effects: Option<Vec<assemblash_core::document::Effect>>,
+    ) -> Result<WriteOutcome, ApiError> {
+        self.apply_compiled(envelope, "Add layer", |compiler| {
+            let outcome = compiler.apply(create)?;
+            let id = outcome
+                .created
+                .first()
+                .cloned()
+                .ok_or_else(|| ApiError::bad_request("the create made no layer"))?;
+            compiler.apply(Operation::Update(assemblash_core::ops::UpdateLayer {
+                clip: clip.map(Some),
+                effects,
+                ..assemblash_core::ops::UpdateLayer::new(id)
+            }))?;
+            Ok(())
+        })
+    }
+
     /// Imports an asset from bytes: the MCP form of the HTTP upload.
     ///
     /// The same file-name rule, the same size cap, and the same importer as

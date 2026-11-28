@@ -231,6 +231,16 @@ pub struct AddShapeArgs {
     /// Human-facing layer name.
     #[serde(default)]
     pub name: Option<String>,
+    /// A mask at create, as `update_layer` takes it:
+    /// `{"shape":"rect","cornerRadius":12}` or `{"shape":"ellipse"}`. Sent
+    /// with the create as one change, so one undo removes the layer.
+    #[serde(default)]
+    pub clip: Option<Clip>,
+    /// An effect stack at create, as `update_layer` takes it:
+    /// `[{"type":"dropShadow","dx":0,"dy":4,"blur":8,"color":"#00000066"}]`.
+    /// Sent with the create as one change.
+    #[serde(default)]
+    pub effects: Option<Vec<Effect>>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -251,6 +261,16 @@ pub struct AddImageArgs {
     /// Human-facing layer name.
     #[serde(default)]
     pub name: Option<String>,
+    /// A mask at create, as `update_layer` takes it:
+    /// `{"shape":"rect","cornerRadius":12}` or `{"shape":"ellipse"}`. Sent
+    /// with the create as one change, so one undo removes the layer.
+    #[serde(default)]
+    pub clip: Option<Clip>,
+    /// An effect stack at create, as `update_layer` takes it:
+    /// `[{"type":"dropShadow","dx":0,"dy":4,"blur":8,"color":"#00000066"}]`.
+    /// Sent with the create as one change.
+    #[serde(default)]
+    pub effects: Option<Vec<Effect>>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -912,6 +932,22 @@ pub struct RemoveFontFamilyArgs {
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyOperationsArgs {
+    #[serde(flatten)]
+    pub write: WriteEnvelope,
+    /// The name of the change in the history: 1 to 120 characters.
+    pub label: String,
+    /// The operations, in order: 1 to 500. Each is an object of the
+    /// operation schema (`GET /api/schema/operation`, or the `operations`
+    /// part of `list_capabilities`), tagged by `op`. Example:
+    /// `{"op":"move","id":"<LAYER_ID>","dx":10,"dy":0}`. An unknown property
+    /// is refused.
+    #[schemars(with = "Vec<serde_json::Map<String, serde_json::Value>>")]
+    pub operations: Vec<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ImportAssetArgs {
     /// Project to import into. Omit to use the one `open_project` selected,
@@ -1067,7 +1103,12 @@ impl AssemblashMcp {
                 stroke,
             },
         });
-        self.write(&args.write, operation)
+        self.create_with(
+            &args.write,
+            operation,
+            args.clip.clone(),
+            args.effects.clone(),
+        )
     }
 
     /// Adds an image layer for an asset already in the document.
@@ -1089,7 +1130,12 @@ impl AssemblashMcp {
                 fit: args.fit.unwrap_or_default(),
             },
         });
-        self.write(&args.write, operation)
+        self.create_with(
+            &args.write,
+            operation,
+            args.clip.clone(),
+            args.effects.clone(),
+        )
     }
 
     /// Adds an SVG layer for an asset already in the document.
@@ -1879,6 +1925,33 @@ impl AssemblashMcp {
     ) -> Result<Json<FontRemovalReport>, ErrorData> {
         self.backend()
             .remove_font_family(&args.family)
+            .map(Json)
+            .map_err(to_error)
+    }
+
+    /// Applies several operations as one change.
+    #[tool(
+        description = "Apply several operations of the operation schema, in order, as one \
+                       change: one expectedVersion check, one history entry, one undo step. \
+                       If one operation is refused, nothing changes. `created` lists the new \
+                       layer ids in order. Supports dryRun. At most 500 operations."
+    )]
+    async fn apply_operations(
+        &self,
+        Parameters(args): Parameters<ApplyOperationsArgs>,
+    ) -> Result<Json<WriteOutcome>, ErrorData> {
+        let mut operations = Vec::with_capacity(args.operations.len());
+        for (index, value) in args.operations.iter().enumerate() {
+            assemblash_core::ops::check_properties(value).map_err(|error| {
+                ErrorData::invalid_request(format!("operation {index}: {error}"), None)
+            })?;
+            let operation: Operation = serde_json::from_value(value.clone()).map_err(|error| {
+                ErrorData::invalid_request(format!("operation {index}: {error}"), None)
+            })?;
+            operations.push(operation);
+        }
+        self.backend()
+            .apply_operations(&self.resolved(&args.write), &args.label, operations)
             .map(Json)
             .map_err(to_error)
     }
