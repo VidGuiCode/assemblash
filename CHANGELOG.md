@@ -25,6 +25,12 @@ schema change is always noted explicitly.
   present, and empty when every project loads. The project picker in the
   editor shows each such project as a row that you cannot select. The row
   shows the reason when you hold the pointer on it.
+- MCP tool `import_asset`: `filename` and `dataBase64`, and optional
+  `project`. It imports an image or an SVG from its bytes in standard base64,
+  with the same file-name rule, size limit (64 MiB) and SVG sanitizer as
+  `POST /api/projects/{id}/assets`. It returns the asset id for
+  `add_image_layer` and `add_svg_layer`. It takes no path. Before, an agent
+  could use only an asset that was already in the project.
 - `GET /api/version` has a new field `executable`: the path of the running
   program, or `null` when the system cannot give it. Settings, part
   "Application", shows the version and this path.

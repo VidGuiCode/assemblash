@@ -433,7 +433,7 @@ const FONT_BODY_LIMIT: usize = 64 * 1024 * 1024;
 /// side effect. Until 1.6.0 this route ran under axum's 2 MB default, which
 /// meant a photograph from a phone was refused — with a plain-text 413, not
 /// the envelope every other failure uses (DEF-20).
-const ASSET_BODY_LIMIT: usize = 64 * 1024 * 1024;
+pub const ASSET_BODY_LIMIT: usize = 64 * 1024 * 1024;
 
 /// The ceiling each upload route enforces.
 ///
@@ -2141,7 +2141,7 @@ async fn upload_asset(
 /// Not "the last dot in the string": a name like `../../evil.png` has a
 /// perfectly good extension and must still be refused, because accepting the
 /// name at all is the mistake.
-fn extension_of(filename: &str) -> Result<String, ApiError> {
+pub fn extension_of(filename: &str) -> Result<String, ApiError> {
     if filename.contains('/')
         || filename.contains('\\')
         || filename.contains("..")

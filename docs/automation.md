@@ -272,6 +272,7 @@ In the `insert_layer_tree` input schema and the `get_document_state` output sche
 `create_project` creates a project. These tools have behaviour that their names do not tell:
 
 - `set_layer_box` sets absolute position, size, and rotation in one undoable change.
+- `import_asset` imports an image or an SVG from `filename` and `dataBase64` (standard base64, at most 64 MiB after decoding). It returns the asset id for `add_image_layer` or `add_svg_layer`. It uses the same rules as `POST /api/projects/{id}/assets`, and it sanitizes an SVG. It takes no path. The import is not an undo step.
 - `add_svg_layer` draws an imported SVG asset.
 - `render_document` returns the vector render of the document as text.
 - `find_overlaps` returns the same pairs and order as the CLI and the HTTP API.

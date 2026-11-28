@@ -30,7 +30,7 @@ use crate::backend::{
     FontInstallReport, FontRemovalReport, ProjectDeleted, ProjectRenamed, ProjectSummary,
 };
 use crate::server::{to_error, AssemblashMcp};
-use crate::writes::{ExportResult, OpenedProject, WriteEnvelope, WriteOutcome};
+use crate::writes::{ExportResult, ImportedAsset, OpenedProject, WriteEnvelope, WriteOutcome};
 
 /// A box: where a layer sits and how big it is.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -242,8 +242,8 @@ pub struct AddImageArgs {
     pub placement: PlacementArgs,
     #[serde(flatten)]
     pub box_: BoxArgs,
-    /// Id of an asset already in the document, as `get_document_state`
-    /// reports it. There is no tool that imports a file from a path.
+    /// Id of an asset already in the document, as `get_document_state` or
+    /// `import_asset` reports it. No tool imports a file from a path.
     pub asset: String,
     /// How the image fills its box: `fill`, `contain`, or `cover`.
     #[serde(default)]
@@ -263,8 +263,8 @@ pub struct AddSvgArgs {
     #[serde(flatten)]
     pub box_: BoxArgs,
     /// Id of an SVG asset already in the document, as `get_document_state`
-    /// reports it. There is no tool that imports a file from a path, and none
-    /// that takes markup: an asset is sanitised when it is imported, so
+    /// or `import_asset` reports it. No tool imports a file from a path, and
+    /// none takes markup for a layer: an asset is sanitised when it is imported, so
     /// everything drawn from one is safe by construction.
     pub asset: String,
     /// How the graphic fills its box: `fill`, `contain`, or `cover`.
@@ -912,6 +912,22 @@ pub struct RemoveFontFamilyArgs {
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ImportAssetArgs {
+    /// Project to import into. Omit to use the one `open_project` selected,
+    /// or the single project this server holds.
+    #[serde(default)]
+    pub project: Option<String>,
+    /// A plain file name with an extension, such as `logo.svg` or
+    /// `photo.png`. The extension gives the type. A name with a path in it
+    /// is refused.
+    pub filename: String,
+    /// The file's bytes in standard base64 (RFC 4648, with or without `=`
+    /// padding). Whitespace is ignored. At most 64 MiB after decoding.
+    pub data_base64: String,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DeleteProjectArgs {
     /// Project to delete, as `list_projects` reports it.
@@ -1056,8 +1072,9 @@ impl AssemblashMcp {
 
     /// Adds an image layer for an asset already in the document.
     #[tool(
-        description = "Add an image layer for an asset already imported into the project. \
-                       There is no tool that imports a file from a path."
+        description = "Add an image layer for an asset already in the project. Import one \
+                       first with import_asset (its bytes in base64). No tool imports a file \
+                       from a path."
     )]
     async fn add_image_layer(
         &self,
@@ -1078,9 +1095,9 @@ impl AssemblashMcp {
     /// Adds an SVG layer for an asset already in the document.
     #[tool(
         description = "Add a vector graphic layer for an SVG asset already imported into the \
-                       project. There is no tool that imports a file from a path, and none \
-                       that takes markup: an SVG is sanitised on the way in, so a layer can \
-                       only ever draw one that already was."
+                       project. Import one first with import_asset. No tool imports a file \
+                       from a path, and none takes markup for a layer: an SVG is sanitised on \
+                       the way in, so a layer can only ever draw one that already was."
     )]
     async fn add_svg_layer(
         &self,
@@ -1866,6 +1883,32 @@ impl AssemblashMcp {
             .map_err(to_error)
     }
 
+    /// Imports an image or SVG file into a project, from base64 bytes.
+    #[tool(
+        description = "Import an image (png, jpeg, webp, gif) or SVG file into a project, from \
+                       its bytes in base64. Returns the asset id for add_image_layer or \
+                       add_svg_layer. An SVG is sanitised on the way in, as an upload in the \
+                       editor is. There is no path argument. The import is not an undo step."
+    )]
+    async fn import_asset(
+        &self,
+        Parameters(args): Parameters<ImportAssetArgs>,
+    ) -> Result<Json<ImportedAsset>, ErrorData> {
+        let bytes = decode_base64(&args.data_base64).ok_or_else(|| {
+            ErrorData::invalid_request(
+                "dataBase64 is not standard base64: use the characters A-Z, a-z, 0-9, + and /, \
+                 with optional = padding"
+                    .to_owned(),
+                None,
+            )
+        })?;
+        let project = self.resolve_project(args.project);
+        self.backend()
+            .import_asset(project.as_deref(), &args.filename, bytes)
+            .map(Json)
+            .map_err(to_error)
+    }
+
     /// Deletes a project.
     #[tool(
         description = "Delete a project from the workspace: directory, document, history, and \
@@ -2240,4 +2283,73 @@ pub struct ApplyPresetArgs {
     /// Apply to a locked layer.
     #[serde(default)]
     pub allow_locked: Option<bool>,
+}
+
+/// Decodes standard base64 (RFC 4648 section 4), with or without `=` padding.
+///
+/// ASCII whitespace is skipped, so a wrapped value decodes. Anything else that
+/// is not in the alphabet, a misplaced `=`, or a length that cannot be base64
+/// answers `None`. The URL-safe alphabet is refused, not guessed at.
+fn decode_base64(text: &str) -> Option<Vec<u8>> {
+    let mut values = Vec::with_capacity(text.len());
+    let mut padding = 0usize;
+    for byte in text.bytes() {
+        if byte.is_ascii_whitespace() {
+            continue;
+        }
+        if byte == b'=' {
+            padding += 1;
+            continue;
+        }
+        if padding > 0 {
+            return None;
+        }
+        values.push(match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        });
+    }
+    let remainder = values.len() % 4;
+    if padding > 2 || remainder == 1 || (padding > 0 && !(values.len() + padding).is_multiple_of(4))
+    {
+        return None;
+    }
+    let mut out = Vec::with_capacity(values.len() / 4 * 3 + 2);
+    for chunk in values.chunks(4) {
+        let mut word = 0u32;
+        for (index, value) in chunk.iter().enumerate() {
+            word |= u32::from(*value) << (18 - 6 * index);
+        }
+        let bytes = word.to_be_bytes();
+        out.extend_from_slice(&bytes[1..chunk.len()]);
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod base64_tests {
+    use super::decode_base64;
+
+    #[test]
+    fn standard_base64_decodes_with_and_without_padding() {
+        assert_eq!(decode_base64("TWFu").unwrap(), b"Man");
+        assert_eq!(decode_base64("TWE=").unwrap(), b"Ma");
+        assert_eq!(decode_base64("TWE").unwrap(), b"Ma");
+        assert_eq!(decode_base64("TQ==").unwrap(), b"M");
+        assert_eq!(decode_base64("TQ").unwrap(), b"M");
+        assert_eq!(decode_base64("TW\nFu").unwrap(), b"Man");
+        assert_eq!(decode_base64("").unwrap(), b"");
+    }
+
+    #[test]
+    fn anything_else_is_refused() {
+        for bad in ["T", "TW=u", "TQ===", "TW-_", "TWFu!", "T==="] {
+            assert!(decode_base64(bad).is_none(), "{bad:?}");
+        }
+    }
 }

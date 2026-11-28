@@ -478,6 +478,13 @@ prints the whole array as JSON on stdout instead and leaves stderr quiet.
   (`#rrggbb` or `#rrggbbaa`) and `name`. It also becomes the current project,
   so later calls need not repeat it. A server started with `--project` refuses
   it.
+- `import_asset` (1.16.0) — `filename` and `dataBase64`, and optional
+  `project`. It imports an image (`png`, `jpeg`, `webp`, `gif`) or an SVG
+  from its bytes in standard base64, at most 64 MiB after decoding. It returns
+  `asset` (the id), `path`, `hash`, `mediaType`, `width`, `height` and
+  `version`. An SVG is sanitized on the way in. The tool takes no path: in
+  hosted mode a path names a file on the server. Use the id with
+  `add_image_layer` or `add_svg_layer`. The import is not an undo step.
 - `add_svg_layer` — `asset`, `x`, `y`, `width`, `height`, and optional
   `rotation`, `fit`, `parent`, `index`, `name`. An asset id only: a layer can
   draw only an asset that was already imported and sanitized, and no tool takes

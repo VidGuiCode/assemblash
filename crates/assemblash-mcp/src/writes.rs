@@ -125,6 +125,31 @@ pub struct ExportWarningShape {
     pub project: Option<String>,
 }
 
+/// What `import_asset` reports.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportedAsset {
+    /// The new asset's id. Give it to `add_image_layer` or `add_svg_layer`.
+    pub asset: String,
+    /// The stored file, under the project's `assets/` folder. The name is
+    /// the content hash, not the given file name.
+    pub path: String,
+    /// `sha256:` and the hash of the stored bytes. For an SVG, the hash of
+    /// the sanitised file.
+    pub hash: String,
+    /// The media type, from the file name's extension.
+    pub media_type: String,
+    /// Pixel width of a raster image. Absent for an SVG, or when this build
+    /// cannot read the size.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    /// Pixel height, as `width`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// The document version after the import.
+    pub version: u64,
+}
+
 /// Which project later calls should assume.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -147,6 +172,50 @@ pub struct OpenedProject {
 }
 
 impl Backend {
+    /// Imports an asset from bytes: the MCP form of the HTTP upload.
+    ///
+    /// The same file-name rule, the same size cap, and the same importer as
+    /// `POST /api/projects/{id}/assets`, so an SVG is sanitised and the file
+    /// is named by its hash. There is no path argument: in hosted mode a path
+    /// would name a file on the server, not on the agent's machine.
+    pub fn import_asset(
+        &self,
+        project: Option<&str>,
+        filename: &str,
+        bytes: Vec<u8>,
+    ) -> Result<ImportedAsset, ApiError> {
+        let extension = assemblash_server::api::extension_of(filename)?;
+        if bytes.len() > assemblash_server::api::ASSET_BODY_LIMIT {
+            return Err(ApiError::new(
+                assemblash_server::StatusCode::PAYLOAD_TOO_LARGE,
+                "payloadTooLarge",
+                format!(
+                    "the asset is {} bytes; the limit is {} bytes",
+                    bytes.len(),
+                    assemblash_server::api::ASSET_BODY_LIMIT
+                ),
+            ));
+        }
+        let opened = self.open(project)?;
+        let mut session = lock_project(&opened)?;
+        let (asset, _) = assemblash_core::storage::import_asset_bytes(
+            session.project_dir(),
+            bytes,
+            &extension,
+            &mut UlidIdSource,
+        )?;
+        session.register_asset(asset.clone())?;
+        Ok(ImportedAsset {
+            asset: asset.id.to_string(),
+            path: asset.path,
+            hash: asset.hash,
+            media_type: asset.media_type,
+            width: asset.width,
+            height: asset.height,
+            version: session.version(),
+        })
+    }
+
     /// Applies one operation, with every safeguard a mutating tool owes.
     ///
     /// The single choke point. A tool that wanted to reach past it would have
