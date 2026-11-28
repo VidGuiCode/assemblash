@@ -2039,8 +2039,14 @@ pub struct RenderVariantsArgs {
     /// Project holding the template. Omit to use the one in use.
     #[serde(default)]
     pub project: Option<String>,
-    /// One entry per variant.
-    pub variants: Vec<VariantArgs>,
+    /// One entry per variant. Give this or `csv`, not both.
+    #[serde(default)]
+    pub variants: Option<Vec<VariantArgs>>,
+    /// The variants as CSV text: a header row with a `name` column and one
+    /// column for each slot, then one row for each variant. An empty cell
+    /// gives no value. A column that names no slot is refused.
+    #[serde(default)]
+    pub csv: Option<String>,
     /// Multiplier on the canvas size.
     #[serde(default)]
     pub scale: Option<f32>,
@@ -2087,19 +2093,34 @@ impl AssemblashMcp {
     #[tool(
         description = "Render a template once for each set of slot values and write the files \
                        into the project's exports directory: PNGs by default, or one PDF with \
-                       a page for each variant when format is pdf. The template is not modified, \
-                       and the same values always produce the same bytes."
+                       a page for each variant when format is pdf. Give the values as \
+                       `variants`, or as `csv` text with a `name` column and one column for each \
+                       slot. The template is not modified, and the same values always produce \
+                       the same bytes."
     )]
     async fn render_variants(
         &self,
         Parameters(args): Parameters<RenderVariantsArgs>,
     ) -> Result<Json<assemblash_server::render::RenderedVariants>, ErrorData> {
         let project = self.resolve_project(args.project.clone());
-        let variants: Vec<serde_json::Value> = args
-            .variants
-            .iter()
-            .map(|variant| serde_json::json!({ "name": variant.name, "values": variant.values }))
-            .collect();
+        let source = match (&args.variants, &args.csv) {
+            (Some(variants), None) => crate::server::VariantSource::List(
+                variants
+                    .iter()
+                    .map(|variant| {
+                        serde_json::json!({ "name": variant.name, "values": variant.values })
+                    })
+                    .collect(),
+            ),
+            (None, Some(csv)) => crate::server::VariantSource::Csv(csv.clone()),
+            _ => {
+                return Err(ErrorData::invalid_request(
+                    "give the variants as `variants` or as `csv`, not both and not neither"
+                        .to_owned(),
+                    None,
+                ))
+            }
+        };
         let settings = assemblash_server::render::ExportSettings::from_request(
             args.format.as_deref(),
             args.quality,
@@ -2111,7 +2132,7 @@ impl AssemblashMcp {
         self.variants(
             project.as_deref(),
             args.scale.unwrap_or(1.0),
-            &variants,
+            source,
             settings,
             name.as_deref(),
         )

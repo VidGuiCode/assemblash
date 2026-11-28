@@ -436,3 +436,164 @@ fn server_json(server: &Serving, path: &str) -> serde_json::Value {
     );
     serde_json::from_slice(&response.body).unwrap()
 }
+
+/// A workspace with the `flyer` template and the font store, as the test
+/// above builds it. Answers the workspace and the font store.
+fn template_workspace(scratch: &Path) -> (PathBuf, PathBuf) {
+    let workspace = scratch.join("data");
+    run(&["workspace", "--workspace", workspace.to_str().unwrap()]);
+    let store = workspace.join("fonts");
+    run(&[
+        "font",
+        "add",
+        font_dir().join("NotoSans-Subset.ttf").to_str().unwrap(),
+        "--license",
+        "OFL-1.1",
+        "--font-store",
+        store.to_str().unwrap(),
+    ]);
+    let project = workspace.join("projects").join("flyer");
+    let project_arg = project.to_str().unwrap();
+    run(&["new", project_arg, "--width", "400", "--height", "200"]);
+    let layer = run(&[
+        "add-text",
+        project_arg,
+        "--text",
+        "placeholder",
+        "--font",
+        "Noto Sans",
+        "--size",
+        "32",
+        "--x",
+        "10",
+        "--y",
+        "10",
+        "--width",
+        "380",
+        "--height",
+        "80",
+        "--font-store",
+        store.to_str().unwrap(),
+    ])
+    .trim()
+    .to_owned();
+    declare_slot(&project, &layer);
+    (workspace, store)
+}
+
+/// Name and hash for each line `assemblash variants` prints.
+fn printed_hashes(printed: &str) -> Vec<(String, String)> {
+    printed
+        .lines()
+        .map(|line| {
+            let mut fields = line.split('\t');
+            let name = fields.next().expect("a name").to_owned();
+            let hash = fields.nth(1).expect("a hash").to_owned();
+            (name, hash)
+        })
+        .collect()
+}
+
+/// 1.16.0: the same values as CSV and as JSON give the same files, on the
+/// command line and over HTTP, and a CSV column that names no slot is refused
+/// with the column named.
+#[test]
+fn a_variants_csv_renders_the_same_files_as_json() {
+    let scratch = tempfile::tempdir().unwrap();
+    let (workspace, store) = template_workspace(scratch.path());
+    let project = workspace.join("projects").join("flyer");
+    let project_arg = project.to_str().unwrap();
+    let store_arg = store.to_str().unwrap();
+
+    let json_file = scratch.path().join("values.json");
+    std::fs::write(
+        &json_file,
+        serde_json::json!([
+            { "name": "alpha", "values": { "headline": "Alpha, first" } },
+            { "name": "beta", "values": { "headline": "Beta \"two\"" } }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let csv = "name,headline\r\nalpha,\"Alpha, first\"\r\nbeta,\"Beta \"\"two\"\"\"\r\n";
+    let csv_file = scratch.path().join("values.csv");
+    std::fs::write(&csv_file, csv).unwrap();
+
+    let from_json = printed_hashes(&run(&[
+        "variants",
+        project_arg,
+        "--values",
+        json_file.to_str().unwrap(),
+        "--font-store",
+        store_arg,
+    ]));
+    let from_csv = printed_hashes(&run(&[
+        "variants",
+        project_arg,
+        "--csv",
+        csv_file.to_str().unwrap(),
+        "--font-store",
+        store_arg,
+    ]));
+    assert_eq!(from_json.len(), 2);
+    assert_eq!(from_csv, from_json, "CSV and JSON disagree");
+
+    // A column that names no slot: refused, named, and nothing is written.
+    let exports = project.join("exports");
+    std::fs::remove_dir_all(&exports).unwrap();
+    let bad = scratch.path().join("bad.csv");
+    std::fs::write(&bad, "name,headline,subtitle\nalpha,A,B\n").unwrap();
+    let output = Command::new(binary())
+        .args(["variants", project_arg, "--csv"])
+        .arg(&bad)
+        .args(["--font-store", store_arg])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("\"subtitle\""), "{stderr}");
+    assert!(!exports.exists(), "a refused batch wrote files");
+
+    let server = Serving::start(&workspace);
+    let post = |body: serde_json::Value| {
+        http::request(
+            "POST",
+            &server.url("/api/projects/flyer/variants"),
+            Some(body.to_string().as_bytes()),
+        )
+    };
+    let response = post(serde_json::json!({ "csv": csv }));
+    assert_eq!(
+        response.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&response.body)
+    );
+    let batch: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+    let from_http: Vec<(String, String)> = batch["variants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|variant| {
+            (
+                variant["name"].as_str().unwrap().to_owned(),
+                variant["hash"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(from_http, from_json, "HTTP CSV and CLI JSON disagree");
+
+    let refused = post(serde_json::json!({ "csv": "name,subtitle\nalpha,B\n" }));
+    assert_eq!(refused.status, 422);
+    let error: serde_json::Value = serde_json::from_slice(&refused.body).unwrap();
+    assert_eq!(error["error"]["code"], "templateRefused", "{error}");
+    assert_eq!(error["error"]["details"]["column"], "subtitle", "{error}");
+
+    let no_name = post(serde_json::json!({ "csv": "headline\nAlpha\n" }));
+    assert_eq!(no_name.status, 422);
+    let error: serde_json::Value = serde_json::from_slice(&no_name.body).unwrap();
+    assert_eq!(error["error"]["code"], "invalidCsv", "{error}");
+
+    let both = post(serde_json::json!({ "csv": csv, "variants": [] }));
+    assert_eq!(both.status, 400);
+}

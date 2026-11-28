@@ -25,6 +25,14 @@ schema change is always noted explicitly.
   present, and empty when every project loads. The project picker in the
   editor shows each such project as a row that you cannot select. The row
   shows the reason when you hold the pointer on it.
+- Variants from CSV. `assemblash variants --csv <FILE>`, and `csv` instead
+  of `variants` in `POST /api/projects/{id}/variants` and MCP
+  `render_variants`. The first row holds the column names: `name` gives the
+  file name of each variant, and each other column is a slot name. An empty
+  cell gives no value. A column that is not a slot name is refused with
+  `templateRefused` before anything renders, and `details.column` names it.
+  A CSV with no `name` column is refused with `invalidCsv`. The same values
+  as CSV and as JSON give the same files.
 - MCP tool `apply_operations`: `label` and `operations`, and the usual
   `expectedVersion`, `dryRun` and `actor`. It applies 1 to 500 operations of
   the operation schema in order, as one change: one version check, one

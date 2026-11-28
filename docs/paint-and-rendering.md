@@ -227,6 +227,22 @@ A batch of variants takes `format` and `quality`, with the same rules.
 - A variants PDF has no print geometry.
 - A `pdf` batch with no variant is refused with `invalidPageSelection`, and no file is written.
 
+From 1.16.0, a batch can come from CSV text instead of a list. Use `assemblash variants <PROJECT> --csv <FILE>`, or send `csv` instead of `variants` to `POST /api/projects/{id}/variants` or MCP `render_variants`.
+
+- The first row holds the column names. Column `name` gives the file name of each variant. Each other column is the name of a slot.
+- Each next row is one variant.
+- An empty cell gives no value. The slot then keeps the content of the template, or a required slot is refused.
+- A column that is not the name of a slot is refused with `templateRefused`. The message and `details.column` give the column. No file is written.
+- A CSV with no `name` column, a column two times, or a row with a different number of fields is refused with `invalidCsv`.
+- The reader is the same as for a chart or table CSV (RFC 4180, at most 1 MiB).
+- The same values as CSV and as JSON give the same files.
+
+```csv
+name,headline,price
+small,Small,£9
+plain,Plain,
+```
+
 ### Refusals
 
 A refused export writes no file. The engine checks the format fields before it reads a project.

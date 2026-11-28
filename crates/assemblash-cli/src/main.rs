@@ -560,8 +560,13 @@ enum Command {
         /// Project directory holding the template.
         project: PathBuf,
         /// JSON file of variants: `[{ "name": "...", "values": { ... } }]`.
+        #[arg(long, conflicts_with = "csv", required_unless_present = "csv")]
+        values: Option<PathBuf>,
+        /// CSV file of variants: a header row with a `name` column and one
+        /// column for each slot, then one row for each variant. An empty
+        /// cell gives no value. A column that names no slot is refused.
         #[arg(long)]
-        values: PathBuf,
+        csv: Option<PathBuf>,
         /// Multiplier on the canvas size.
         #[arg(long, default_value_t = 1.0)]
         scale: f32,
@@ -3009,6 +3014,7 @@ fn run(command: Command) -> Result<(), CliError> {
         Command::Variants {
             project,
             values,
+            csv,
             scale,
             format,
             quality,
@@ -3020,11 +3026,21 @@ fn run(command: Command) -> Result<(), CliError> {
             let settings = render::ExportSettings::from_request(format.as_deref(), quality, None)
                 .map_err(api_error)?;
             let name = render::variants_pdf_name(settings, name).map_err(api_error)?;
-            let text = read_text_file(&values)?;
-            let variants: Vec<render::Variant> = serde_json::from_str(&text)?;
+            // Read before the project, as before: a missing file is the
+            // first thing to report.
+            let json = values.as_deref().map(read_text_file).transpose()?;
+            let csv = csv.as_deref().map(read_text_file).transpose()?;
 
             let session = Session::open_read_only(&project)?;
             let document = session.document().clone();
+            let variants: Vec<render::Variant> = match (json, csv) {
+                (Some(text), _) => serde_json::from_str(&text)?,
+                (None, Some(text)) => {
+                    render::variants_from_csv(&text, &document).map_err(api_error)?
+                }
+                // clap requires one of the two.
+                (None, None) => Vec::new(),
+            };
             let store = FontStore::open(&font_store)?;
             let rendered = render::fonts_for(&document, &store)
                 .and_then(|fonts| {

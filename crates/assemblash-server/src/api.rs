@@ -2674,8 +2674,13 @@ async fn get_slots(
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct VariantsRequest {
-    /// One entry per variant to render.
-    variants: Vec<render::Variant>,
+    /// One entry per variant to render. Give this or `csv`, not both.
+    #[serde(default)]
+    variants: Option<Vec<render::Variant>>,
+    /// The variants as CSV text: a header row with a `name` column and one
+    /// column for each slot, then one row for each variant (1.16.0).
+    #[serde(default)]
+    csv: Option<String>,
     /// Multiplier on the canvas size.
     #[serde(default = "one")]
     scale: f32,
@@ -2706,9 +2711,17 @@ async fn render_variants(
         render::ExportSettings::from_request(request.format.as_deref(), request.quality, None)?;
     let name = render::variants_pdf_name(settings, request.name)?;
     let (document, directory) = read_for_render(&state, id)?;
+    let variants = match (request.variants, request.csv) {
+        (Some(variants), None) => variants,
+        (None, Some(csv)) => render::variants_from_csv(&csv, &document)?,
+        _ => {
+            return Err(ApiError::bad_request(
+                "give the variants as `variants` or as `csv`, not both and not neither",
+            ))
+        }
+    };
     let fonts = state.fonts_for(&document)?;
     let scale = request.scale;
-    let variants = request.variants;
     let rendered =
         tokio::task::spawn_blocking(move || -> Result<render::RenderedVariants, ApiError> {
             render::render_variants_as(

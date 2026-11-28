@@ -1439,6 +1439,88 @@ pub struct Variant {
     pub values: assemblash_core::SlotValues,
 }
 
+/// The column of a variants CSV that holds each variant's file stem.
+pub const CSV_NAME_COLUMN: &str = "name";
+
+/// Variants from CSV text, checked against the template's slots.
+///
+/// The first row holds the column names. Column `name` gives each variant's
+/// file stem; every other column is a slot name. An empty cell gives no value,
+/// so the slot keeps the template's own content, or a required slot is refused
+/// as it is for JSON. A column that names no slot is refused before anything
+/// renders, with the column named, rather than ignored (the DEF-1 lesson).
+/// The same reader and the same 1 MiB limit as a chart or table CSV.
+pub fn variants_from_csv(text: &str, template: &Document) -> Result<Vec<Variant>, ApiError> {
+    let refused = |reason: String| {
+        ApiError::new(
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+            "invalidCsv",
+            format!("variants CSV: {reason}"),
+        )
+    };
+    let rows =
+        assemblash_export::generate::parse_csv(text).map_err(crate::generated::generate_error)?;
+    let mut rows = rows.into_iter();
+    let header = rows
+        .next()
+        .ok_or_else(|| refused("there is no header row with the column names".to_owned()))?;
+    let mut seen = std::collections::BTreeSet::new();
+    for column in &header {
+        if !seen.insert(column.as_str()) {
+            return Err(refused(format!("column {column:?} is there twice")));
+        }
+    }
+    let name_index = header
+        .iter()
+        .position(|column| column == CSV_NAME_COLUMN)
+        .ok_or_else(|| {
+            refused(format!(
+                "there is no {CSV_NAME_COLUMN:?} column; it gives each variant's file name"
+            ))
+        })?;
+    let slots = assemblash_core::templates::slot_names(template);
+    for column in &header {
+        if column != CSV_NAME_COLUMN && !slots.contains(column) {
+            return Err(ApiError::new(
+                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                "templateRefused",
+                assemblash_core::TemplateError::NoSuchSlot {
+                    name: column.clone(),
+                    available: slots.join(", "),
+                }
+                .to_string(),
+            )
+            .with_details(serde_json::json!({ "column": column })));
+        }
+    }
+    let mut variants = Vec::new();
+    for (index, row) in rows.enumerate() {
+        // The header is row 1, so the first variant is row 2.
+        let row_number = index + 2;
+        if row.len() != header.len() {
+            return Err(refused(format!(
+                "row {row_number} has {} fields and the header has {}",
+                row.len(),
+                header.len()
+            )));
+        }
+        let mut name = String::new();
+        let mut values = assemblash_core::SlotValues::new();
+        for (column, (heading, cell)) in header.iter().zip(row).enumerate() {
+            if column == name_index {
+                name = cell;
+            } else if !cell.is_empty() {
+                values.insert(heading.clone(), cell);
+            }
+        }
+        if name.is_empty() {
+            return Err(refused(format!("row {row_number} has no name")));
+        }
+        variants.push(Variant { name, values });
+    }
+    Ok(variants)
+}
+
 /// What one rendered variant is, and what made it.
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]

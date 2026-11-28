@@ -207,7 +207,7 @@ curl -o deck.pdf http://127.0.0.1:8787/api/projects/cover/exports/deck.pdf
 
 `GET .../exports/{file}` serves the `.png`, `.svg`, `.pdf`, `.jpg`, and `.webp` files of the `exports/` directory, with the media type of the format. A JPEG export is always `<name>.jpg`.
 
-`POST .../variants` takes `variants`, `scale`, `format`, `quality`, and `name`. A `pdf` batch writes one PDF with one page for each variant. See [Variants](paint-and-rendering.md#variants).
+`POST .../variants` takes `variants` or `csv`, and `scale`, `format`, `quality`, and `name`. A `pdf` batch writes one PDF with one page for each variant. See [Variants](paint-and-rendering.md#variants).
 
 An error has one envelope. The common codes are:
 
@@ -283,7 +283,7 @@ In the `insert_layer_tree` input schema and the `get_document_state` output sche
 
 `export_document` returns the same `warnings` array as the other interfaces. It refuses to replace a file of the same name unless the call passes `overwrite`. It takes an optional `colorSpace`. Only `srgb` is accepted.
 
-`export_document` also takes `format`, `quality`, `pages`, and `print`, with the same rules as HTTP. A page-set export writes to the exports of `project`. That project does not have to be a page of the set. `render_variants` takes `format`, `quality`, and `name`.
+`export_document` also takes `format`, `quality`, `pages`, and `print`, with the same rules as HTTP. A page-set export writes to the exports of `project`. That project does not have to be a page of the set. `render_variants` takes `format`, `quality`, and `name`, and `variants` or `csv`.
 
 ```json
 { "project": "cover", "format": "pdf", "pages": "deck:1,3", "name": "deck" }

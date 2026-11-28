@@ -115,8 +115,8 @@ kits, customer assets, or downstream workflow data.
   one journalled change. `update_layer` does not change the box.
 - `export_document` refuses to replace a file of the same name. Pass
   `overwrite` only when you mean to replace it.
-- `assemblash variants` for deterministic template variants. Its `--values` is
-  already a file path.
+- `assemblash variants` for deterministic template variants. Its `--values`
+  (JSON) and `--csv` (1.16.0) take a file path.
 
 For exact arguments, payloads, and supported properties, use
 `assemblash --help` and the committed schemas. Do not guess.
@@ -441,6 +441,11 @@ prints the whole array as JSON on stdout instead and leaves stderr quiet.
   `format`, `quality`, and `name`. `pdf` writes one PDF, `exports/<name>.pdf`
   (`variants.pdf` without a name), one page for each variant in order. `name`
   with another format is refused with `variantsNameNeedsPdf`.
+- From 1.16.0 a batch can be CSV: `--csv <FILE>`, or `csv` instead of
+  `variants` in HTTP and MCP. Row 1 holds the column names: `name` for the
+  file name, and one column for each slot. An empty cell gives no value. A
+  column that is not a slot name is refused with `templateRefused`, and
+  `details.column` names it.
 - Other refusals: `exportFormatNotSupported`, `exportQualityOutOfRange`,
   `exportQualityNotApplicable`, `printNeedsPdf`, `invalidPageSelection`,
   `timestampNeedsPng` (CLI), and `exportEncodingFailed`. HTTP answers `422`.

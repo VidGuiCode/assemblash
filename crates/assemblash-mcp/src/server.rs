@@ -168,21 +168,28 @@ impl AssemblashMcp {
         &self,
         project: Option<&str>,
         scale: f32,
-        variants: &[serde_json::Value],
+        source: VariantSource,
         settings: assemblash_server::render::ExportSettings,
         name: Option<&str>,
     ) -> Result<Json<assemblash_server::render::RenderedVariants>, ErrorData> {
-        // Reparsed into the server crate's own type so there is one definition
-        // of what a variant is, rather than a second that could drift.
-        let parsed: Vec<assemblash_server::render::Variant> = variants
-            .iter()
-            .map(|value| serde_json::from_value(value.clone()))
-            .collect::<Result<_, _>>()
-            .map_err(|error| ErrorData::invalid_request(error.to_string(), None))?;
-        self.backend
-            .render_variants_with(project, scale, &parsed, settings, name)
-            .map(Json)
-            .map_err(to_error)
+        let result = match source {
+            VariantSource::List(variants) => {
+                // Reparsed into the server crate's own type so there is one
+                // definition of what a variant is, rather than a second that
+                // could drift.
+                let parsed: Vec<assemblash_server::render::Variant> = variants
+                    .iter()
+                    .map(|value| serde_json::from_value(value.clone()))
+                    .collect::<Result<_, _>>()
+                    .map_err(|error| ErrorData::invalid_request(error.to_string(), None))?;
+                self.backend
+                    .render_variants_with(project, scale, &parsed, settings, name)
+            }
+            VariantSource::Csv(text) => self
+                .backend
+                .render_csv_variants_with(project, scale, &text, settings, name),
+        };
+        result.map(Json).map_err(to_error)
     }
 
     /// Applies an operation through the one choke point.
@@ -547,4 +554,13 @@ mod tests {
         assert_eq!(base64(b"f"), "Zg==");
         assert_eq!(base64(b"foobar"), "Zm9vYmFy");
     }
+}
+
+/// Where `render_variants` takes its variants from.
+#[derive(Debug, Clone)]
+pub(crate) enum VariantSource {
+    /// A list of `{name, values}` objects.
+    List(Vec<serde_json::Value>),
+    /// CSV text with a `name` column and one column for each slot.
+    Csv(String),
 }
