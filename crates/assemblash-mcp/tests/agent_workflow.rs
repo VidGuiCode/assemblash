@@ -3,7 +3,8 @@
 //! * `import_asset` — an image or SVG from base64 bytes, so an agent needs no
 //!   file on the server's disk (A2);
 //! * `apply_operations` — several operations as one change (A3);
-//! * `clip` and `effects` on `add_shape_layer` and `add_image_layer` (A3).
+//! * `clip` and `effects` on `add_shape_layer` and `add_image_layer` (A3);
+//! * `duplicate_project` — a copy with fresh ids, to start from a template.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -388,6 +389,43 @@ async fn a_shape_takes_clip_and_effects_at_create_in_one_change() {
         .await
         .unwrap();
     assert_eq!(document(&root)["layers"], json!([]));
+
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn duplicate_project_makes_a_copy_with_fresh_ids() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("workspace");
+    workspace(&root);
+    let client = connect(&root).await;
+    let shape = rectangle(&client, 0.0).await;
+
+    let copied = invoke(
+        &client,
+        "duplicate_project",
+        json!({ "project": "poster", "newProject": "poster-2", "name": "Second" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(copied["id"], "poster-2", "{copied}");
+    let copy: Value = serde_json::from_str(
+        &std::fs::read_to_string(root.join("projects/poster-2/document.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(copy["name"], "Second");
+    assert_eq!(copy["layers"].as_array().unwrap().len(), 1);
+    assert_ne!(copy["layers"][0]["id"], shape.as_str());
+    assert_ne!(copy["id"], document(&root)["id"]);
+
+    let taken = invoke(
+        &client,
+        "duplicate_project",
+        json!({ "project": "poster", "newProject": "poster-2" }),
+    )
+    .await
+    .expect_err("a taken id was accepted");
+    assert!(taken.contains("already there"), "{taken}");
 
     client.cancel().await.unwrap();
 }

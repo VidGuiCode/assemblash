@@ -25,6 +25,15 @@ schema change is always noted explicitly.
   present, and empty when every project loads. The project picker in the
   editor shows each such project as a row that you cannot select. The row
   shows the reason when you hold the pointer on it.
+- Project copies with fresh ids. `assemblash new <P> --from <SOURCE>`,
+  `POST /api/projects/{id}/duplicate` (`{id, name?}`, `201`, or
+  `409 projectExists`), and MCP `duplicate_project`. The copy has the same
+  layers, slots, assets and canvas, fresh document, layer and asset ids, and
+  an empty history. Every reference to an old id follows, also in fields
+  this build does not know. Each asset file is copied and checked against
+  its hash. The copy renders the same pixels. A PNG export of it is not
+  byte-identical to one of the source, because a PNG export records the
+  document id.
 - Variants from CSV. `assemblash variants --csv <FILE>`, and `csv` instead
   of `variants` in `POST /api/projects/{id}/variants` and MCP
   `render_variants`. The first row holds the column names: `name` gives the

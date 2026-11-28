@@ -63,6 +63,10 @@ enum Command {
         /// Human-facing document name.
         #[arg(long)]
         name: Option<String>,
+        /// Project directory to copy. The new project gets the same layers,
+        /// slots, assets and canvas, with fresh ids and an empty history.
+        #[arg(long, value_name = "PROJECT", conflicts_with_all = ["width", "height", "background"])]
+        from: Option<PathBuf>,
     },
 
     /// Appends a text layer.
@@ -2349,9 +2353,21 @@ fn run(command: Command) -> Result<(), CliError> {
             height,
             background,
             name,
+            from,
         } => {
             if project.join(storage::DOCUMENT_FILE).exists() {
                 return Err(CliError::ProjectExists { path: project });
+            }
+            if let Some(source) = from {
+                let document = assemblash_core::copy::duplicate(
+                    &source,
+                    &project,
+                    name,
+                    now_millis(),
+                    &mut UlidIdSource,
+                )?;
+                println!("{}", document.id);
+                return Ok(());
             }
             let mut document = Document::new(&mut UlidIdSource, width, height);
             document.name = name;

@@ -1079,6 +1079,20 @@ impl Backend {
         })
     }
 
+    /// Copies a project with fresh ids. See `AppState::duplicate_project`.
+    pub fn duplicate_project(
+        &self,
+        project: &str,
+        to: &str,
+        name: Option<String>,
+    ) -> Result<ProjectSummary, ApiError> {
+        let state = self.workspace_state("duplicate_project")?;
+        let id = ProjectId::new(project)?;
+        let new = ProjectId::new(to)?;
+        let document = state.duplicate_project(&id, &new, name)?;
+        Ok(summarise(new.as_str(), &document))
+    }
+
     /// Renames a project. See `AppState::rename_project`.
     pub fn rename_project(&self, project: &str, to: &str) -> Result<ProjectRenamed, ApiError> {
         let state = self.workspace_state("rename_project")?;

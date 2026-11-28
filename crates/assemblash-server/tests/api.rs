@@ -2209,6 +2209,56 @@ fn an_asset_over_the_body_limit_is_refused_in_the_usual_envelope() {
     assert_eq!(accepted.status, 201, "{}", accepted.json());
 }
 
+// --- 1.16.0: project duplicate ------------------------------------------------
+
+#[test]
+fn a_project_can_be_duplicated_over_http() {
+    let harness = Harness::start();
+    create_project(&harness, "source");
+    // Open in this server: the copy reads the saved file.
+    let source = http::get(&harness.url("/api/projects/source/document")).json();
+
+    let response = http::post_json(
+        &harness.url("/api/projects/source/duplicate"),
+        &json!({ "id": "copy", "name": "The copy" }),
+    );
+    assert_eq!(response.status, 201, "{}", response.json());
+    assert_eq!(response.json()["id"], "copy");
+    let copy = http::get(&harness.url("/api/projects/copy/document")).json();
+    assert_ne!(copy["id"], source["id"]);
+    assert_eq!(copy["name"], "The copy");
+    assert_eq!(copy["version"], 0);
+    assert_eq!(copy["canvas"], source["canvas"]);
+
+    let listed = http::get(&harness.url("/api/projects")).json();
+    let ids: Vec<&str> = listed["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|project| project["id"].as_str().unwrap())
+        .collect();
+    assert!(ids.contains(&"copy"), "{listed}");
+
+    // A taken id is a conflict, and a missing source is a 404.
+    let response = http::post_json(
+        &harness.url("/api/projects/source/duplicate"),
+        &json!({ "id": "copy" }),
+    );
+    assert_eq!(response.status, 409, "{}", response.json());
+    assert_eq!(error_code(&response), "projectExists");
+    let response = http::post_json(
+        &harness.url("/api/projects/nowhere/duplicate"),
+        &json!({ "id": "other" }),
+    );
+    assert_eq!(response.status, 404, "{}", response.json());
+    let response = http::post_json(
+        &harness.url("/api/projects/source/duplicate"),
+        &json!({ "id": "../escape" }),
+    );
+    assert_eq!(response.status, 400, "{}", response.json());
+    assert!(!harness.root().join(PROJECTS_DIR).join("other").exists());
+}
+
 // --- 1.10.0: project delete/rename, and write warnings (DEF-28) ---------------
 
 #[test]

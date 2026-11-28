@@ -481,6 +481,12 @@ prints the whole array as JSON on stdout instead and leaves stderr quiet.
 
 ## MCP tools beyond the read/mutate set
 
+- `duplicate_project` (1.16.0) — `project` and `newProject`, and optional
+  `name`. It makes a new project as a copy, with fresh document, layer and
+  asset ids and an empty history. Use it to start from a template without a
+  change to the template. The copy does not become the current project. The
+  CLI form is `assemblash new <P> --from <SOURCE>`; the HTTP form is
+  `POST /api/projects/{id}/duplicate`.
 - `create_project` — `project`, `width`, `height`, and optional `background`
   (`#rrggbb` or `#rrggbbaa`) and `name`. It also becomes the current project,
   so later calls need not repeat it. A server started with `--project` refuses

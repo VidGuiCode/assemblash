@@ -971,6 +971,19 @@ pub struct DeleteProjectArgs {
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DuplicateProjectArgs {
+    /// Project to copy, as `list_projects` reports it.
+    pub project: String,
+    /// The id of the new project. Letters, digits, hyphens, and
+    /// underscores; one already taken is refused.
+    pub new_project: String,
+    /// The document name of the copy. The source's name when omitted.
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RenameProjectArgs {
     /// Project to rename, as `list_projects` reports it.
@@ -1998,6 +2011,24 @@ impl AssemblashMcp {
             .map_err(to_error)?;
         self.forget_current_project(&args.project);
         Ok(Json(deleted))
+    }
+
+    /// Copies a project into a new one.
+    #[tool(
+        description = "Make a new project as a copy of another: the same layers, slots, assets \
+                       and canvas, with fresh document, layer and asset ids and an empty \
+                       history, so it renders the same and starts its own undo. Use it to start \
+                       from a template without changing it. The new id must not be taken. The \
+                       copy does not become the current project."
+    )]
+    async fn duplicate_project(
+        &self,
+        Parameters(args): Parameters<DuplicateProjectArgs>,
+    ) -> Result<Json<crate::backend::ProjectSummary>, ErrorData> {
+        self.backend()
+            .duplicate_project(&args.project, &args.new_project, args.name)
+            .map(Json)
+            .map_err(to_error)
     }
 
     /// Renames a project.

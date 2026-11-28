@@ -846,6 +846,42 @@ impl AppState {
         Ok(())
     }
 
+    /// Makes project `to` as a copy of project `id`, with fresh ids and an
+    /// empty history (`assemblash_core::copy::duplicate`).
+    ///
+    /// The source may be open here or in another process: it is read from
+    /// disk, and every change is saved there before it is answered. The copy
+    /// is not opened. Refused when `to` is taken.
+    pub fn duplicate_project(
+        &self,
+        id: &ProjectId,
+        to: &ProjectId,
+        name: Option<String>,
+    ) -> Result<Document, ApiError> {
+        let source = self.inner.workspace.existing_project_dir(id)?;
+        let target = self.inner.workspace.project_dir(to);
+        if target
+            .join(assemblash_core::storage::DOCUMENT_FILE)
+            .exists()
+        {
+            return Err(ApiError::new(
+                axum::http::StatusCode::CONFLICT,
+                "projectExists",
+                format!("a project named {} is already there", to.as_str()),
+            )
+            .with_details(serde_json::json!({ "id": to.as_str() })));
+        }
+        let document = assemblash_core::copy::duplicate(
+            &source,
+            &target,
+            name,
+            crate::api::now_millis(),
+            &mut assemblash_core::ids::UlidIdSource,
+        )?;
+        let _ = self.refresh_index();
+        Ok(document)
+    }
+
     /// Renames a project by renaming its directory.
     ///
     /// The same closing and lock refusals as [`AppState::delete_project`] —

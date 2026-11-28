@@ -113,6 +113,14 @@ assemblash add-rect ./poster --x 40 --y 200 --width 240 --height 96 --fill '#1d1
 assemblash export ./poster --out poster.png --font-store ./assemblash-fonts
 ```
 
+`assemblash new <PROJECT> --from <SOURCE>` makes a new project as a copy of another project (1.16.0). The copy has the same layers, slots, assets, and canvas. It has fresh document, layer, and asset IDs and an empty history. The engine copies each asset file and checks it against its hash. `--name` sets the document name of the copy. `--from` does not combine with `--width`, `--height`, or `--background`.
+
+```sh
+assemblash new ./poster-2 --from ./poster --name "Poster, second run"
+```
+
+A PNG export of the copy has the same pixels as an export of the source. The two files are not identical: each PNG export records the document ID in a text chunk, and the copy has a new document ID.
+
 `--format` selects another export format. With `--pages`, the pages come from a page set of the workspace, and the one path is the output file:
 
 ```sh
@@ -146,6 +154,7 @@ The main routes:
 | `GET, POST /api/projects` | List projects and create a project. The list has `projects` and `unreadable`. `unreadable` holds `{id, reason}` for each project that this build cannot read. |
 | `GET /api/page-sets`, `GET /api/page-sets/{name}` | List the page sets and resolve one set to its ordered pages. Read-only. |
 | `GET, DELETE /api/projects/{id}`, `POST /api/projects/{id}/rename` | Read a project summary, delete a project, and rename a project. |
+| `POST /api/projects/{id}/duplicate` | Make a new project as a copy, with fresh IDs and an empty history. The body is `{ "id": "<NEW_ID>", "name": "<NAME>" }`; `name` is optional. The answer is `201` with the new project summary, or `409 projectExists`. |
 | `GET /api/projects/{id}/document` | Read the document. |
 | `GET /api/projects/{id}/validate` | Validate the document. |
 | `POST /api/projects/{id}/operations` | Apply one operation. |
@@ -260,7 +269,7 @@ The server has read tools for documents, layers, validation, history, and render
 
 | Tool family | Examples |
 | --- | --- |
-| Projects | `create_project`, `list_projects`, `rename_project`, `delete_project` |
+| Projects | `create_project`, `list_projects`, `duplicate_project`, `rename_project`, `delete_project` |
 | Page sets | `list_page_sets`, `get_page_set` |
 | Layers | `add_text_layer`, `add_shape_layer`, `add_svg_layer`, `update_layer`, `set_layer_box`, `insert_layer_tree` |
 | Rendering and export | `render_document`, `export_document` |

@@ -124,6 +124,7 @@ pub fn router_with_limits(
             get(project_summary).delete(delete_project),
         )
         .route("/api/projects/{id}/rename", post(rename_project))
+        .route("/api/projects/{id}/duplicate", post(duplicate_project))
         .route("/api/projects/{id}/document", get(get_document))
         .route(
             "/api/projects/{id}/recover-lock",
@@ -1312,6 +1313,38 @@ async fn rename_project(
     Ok(Json(ProjectRenamed {
         project: to.as_str().to_owned(),
     }))
+}
+
+/// `POST /api/projects/{id}/duplicate`: the new project's id, and an
+/// optional document name.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DuplicateProjectRequest {
+    /// The id of the new project.
+    id: String,
+    /// The document name of the copy. The source's name when omitted.
+    #[serde(default)]
+    name: Option<String>,
+}
+
+/// Makes a new project as a copy of this one (1.16.0): fresh ids, an empty
+/// history, the assets copied and checked. `201` with the new project's
+/// summary; `409 projectExists` when the id is taken.
+async fn duplicate_project(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    ApiJson(request): ApiJson<DuplicateProjectRequest>,
+) -> Result<(StatusCode, Json<ProjectSummary>), ApiError> {
+    let id = ProjectId::new(id)?;
+    let to = ProjectId::new(request.id)?;
+    let name = request.name;
+    let summary = tokio::task::spawn_blocking(move || -> Result<ProjectSummary, ApiError> {
+        let document = state.duplicate_project(&id, &to, name)?;
+        Ok(summarise(&to, &document))
+    })
+    .await
+    .map_err(join_error)??;
+    Ok((StatusCode::CREATED, Json(summary)))
 }
 
 async fn get_document(
