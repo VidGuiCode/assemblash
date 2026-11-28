@@ -140,6 +140,9 @@ request. The tag comes after the merge.
 9. **Publish.** Create the draft release. Verify the assets and the checksums.
    Download one archive and run it. Then publish as the latest release.
 
+The release title is the bare tag, for example `v1.15.1`. Builds before 1.15.1
+read the version from the title.
+
 The Homebrew formula needs the hashes of the published archives. Update it in
 one short pull request after publication.
 
