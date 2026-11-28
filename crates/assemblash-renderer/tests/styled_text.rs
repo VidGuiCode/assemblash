@@ -1429,7 +1429,11 @@ fn a_plain_layer_warns_about_a_character_its_face_has_no_glyph_for() {
 
     let mut doc = document("A \u{2192} B \u{2190}");
     let messages = codes(&doc);
-    assert_eq!(messages.len(), 1, "one warning for each layer: {messages:?}");
+    assert_eq!(
+        messages.len(),
+        1,
+        "one warning for each layer: {messages:?}"
+    );
     assert!(messages[0].contains("U+2192"), "{}", messages[0]);
     assert!(messages[0].contains("layer_text"), "{}", messages[0]);
 
