@@ -692,6 +692,10 @@ enum Command {
     #[command(subcommand, name = "page-set")]
     PageSet(PageSetCommand),
 
+    /// Copies a project out of the workspace.
+    #[command(subcommand)]
+    Project(ProjectCommand),
+
     /// Manages the access token a non-loopback bind requires.
     #[command(subcommand)]
     Token(TokenCommand),
@@ -1303,6 +1307,32 @@ enum TokenCommand {
         /// Workspace to change. Defaults to this machine's.
         #[arg(long, env = "ASSEMBLASH_WORKSPACE")]
         workspace: Option<PathBuf>,
+    },
+}
+
+/// Works on a whole project.
+#[derive(Debug, Subcommand)]
+enum ProjectCommand {
+    /// Writes a plain copy of a project into a folder, for example a Git
+    /// folder.
+    ///
+    /// The copy keeps the ids: it is the same project in another place, not
+    /// a duplicate (use `new --from` for that). It holds `document.json` and
+    /// the asset files the document lists, each checked against its hash.
+    /// The lock file is never copied. Prints each file written, relative to
+    /// the folder, one on each line.
+    Export {
+        /// Project directory to copy.
+        project: PathBuf,
+        /// Folder to write the copy into. It must not exist, or be empty.
+        #[arg(long)]
+        to: PathBuf,
+        /// Also copy `exports/`.
+        #[arg(long)]
+        exports: bool,
+        /// Also copy `history/`, so the copy keeps its undo steps.
+        #[arg(long)]
+        history: bool,
     },
 }
 
@@ -3083,6 +3113,23 @@ fn run(command: Command) -> Result<(), CliError> {
         Command::PageSet(command) => run_page_set(command),
 
         Command::Token(command) => run_token(command),
+
+        Command::Project(ProjectCommand::Export {
+            project,
+            to,
+            exports,
+            history,
+        }) => {
+            let written = assemblash_core::copy::export_copy(
+                &project,
+                &to,
+                assemblash_core::copy::ExportCopyOptions { exports, history },
+            )?;
+            for path in written {
+                println!("{path}");
+            }
+            Ok(())
+        }
 
         Command::Serve {
             workspace,

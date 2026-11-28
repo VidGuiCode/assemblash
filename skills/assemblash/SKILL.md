@@ -115,6 +115,10 @@ kits, customer assets, or downstream workflow data.
   one journalled change. `update_layer` does not change the box.
 - `export_document` refuses to replace a file of the same name. Pass
   `overwrite` only when you mean to replace it.
+- `assemblash new <P> --from <SOURCE>` (1.16.0) for a copy with fresh ids,
+  and `assemblash project export <P> --to <FOLDER>` for a plain copy with the
+  same ids, for example into a Git folder. The plain copy never holds the
+  lock file; `--exports` and `--history` add those folders.
 - `assemblash variants` for deterministic template variants. Its `--values`
   (JSON) and `--csv` (1.16.0) take a file path.
 

@@ -207,3 +207,73 @@ fn new_from_a_project_renders_the_same_with_fresh_ids_and_no_history() {
     assert!(!mixed.status.success());
     assert!(!scratch.path().join("p3").exists());
 }
+
+#[test]
+fn project_export_writes_a_plain_copy_without_the_lock() {
+    let scratch = tempfile::tempdir().unwrap();
+    let source = source_project(scratch.path());
+    // As if an editor had the project open.
+    std::fs::write(source.join(".assemblash-lock"), "{}").unwrap();
+    std::fs::create_dir_all(source.join("exports")).unwrap();
+    std::fs::write(source.join("exports").join("old.png"), b"png").unwrap();
+
+    let target = scratch.path().join("git").join("poster");
+    let printed = run(&[
+        "project",
+        "export",
+        source.to_str().unwrap(),
+        "--to",
+        target.to_str().unwrap(),
+    ]);
+    let source_document = document(&source);
+    let asset = source_document["assets"][0]["path"].as_str().unwrap();
+    assert_eq!(
+        printed.lines().collect::<Vec<_>>(),
+        ["assets/".to_owned() + asset, "document.json".to_owned()]
+    );
+    // The same project: the same bytes and the same ids.
+    assert_eq!(
+        std::fs::read(target.join("document.json")).unwrap(),
+        std::fs::read(source.join("document.json")).unwrap()
+    );
+    assert!(!target.join(".assemblash-lock").exists());
+    assert!(!target.join("exports").exists());
+    assert!(!target.join("history").exists());
+    // It opens and exports.
+    let from_copy = export_png(&target, &scratch.path().join("copy.png"));
+    let from_source = export_png(&source, &scratch.path().join("source.png"));
+    assert_eq!(from_copy, from_source);
+
+    // A folder that is not empty is refused.
+    let refused = Command::new(binary())
+        .args(["project", "export"])
+        .arg(&source)
+        .arg("--to")
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("not empty"));
+
+    // --exports and --history add those folders.
+    let full = scratch.path().join("full");
+    let printed = run(&[
+        "project",
+        "export",
+        source.to_str().unwrap(),
+        "--to",
+        full.to_str().unwrap(),
+        "--exports",
+        "--history",
+    ]);
+    assert!(
+        printed.lines().any(|line| line == "exports/old.png"),
+        "{printed}"
+    );
+    assert!(
+        printed.lines().any(|line| line.starts_with("history/")),
+        "{printed}"
+    );
+    assert!(!full.join(".assemblash-lock").exists());
+    assert!(run(&["history", full.to_str().unwrap()]).trim() != "position 0 of 0");
+}

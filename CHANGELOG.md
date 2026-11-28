@@ -25,6 +25,12 @@ schema change is always noted explicitly.
   present, and empty when every project loads. The project picker in the
   editor shows each such project as a row that you cannot select. The row
   shows the reason when you hold the pointer on it.
+- `assemblash project export <P> --to <FOLDER>`: a plain copy of a project
+  with the same ids, for a folder outside the workspace, for example a Git
+  folder. It writes `document.json` and the asset files the document lists,
+  each checked against its hash. `--exports` and `--history` add those
+  folders. It never copies the lock file. The folder must not exist, or must
+  be empty.
 - Project copies with fresh ids. `assemblash new <P> --from <SOURCE>`,
   `POST /api/projects/{id}/duplicate` (`{id, name?}`, `201`, or
   `409 projectExists`), and MCP `duplicate_project`. The copy has the same
