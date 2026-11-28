@@ -180,11 +180,15 @@ impl TextLayer {
                 ),
             };
             if let Some(color) = &color {
+                // A `linear` or `radial` object that failed its schema is
+                // also `Other`; validation names its bad field.
                 if let Color::Other(other) = color {
-                    return Err(error(
-                        "color",
-                        format!("unsupported paint kind {:?}", other.kind),
-                    ));
+                    if !matches!(other.kind.as_str(), "linear" | "radial") {
+                        return Err(error(
+                            "color",
+                            format!("unsupported paint kind {:?}", other.kind),
+                        ));
+                    }
                 }
                 let mut errors = Vec::new();
                 crate::validate::check_color(color, "run color", &mut errors);

@@ -196,6 +196,21 @@ fn invalid_known_values_refuse_only_interpretation_with_source_indices() {
 }
 
 #[test]
+fn a_malformed_gradient_run_colour_names_its_bad_field() {
+    let run = json!({"text":"x","color":{"kind":"radial","center":[0.5,0.5],
+        "stops":[{"offset":0,"color":"#000000"},{"offset":1,"color":"#ffffff"}]}});
+    let (document, _) = fixture(json!([{"text":"é"},run]));
+    let error = text(&document).interpreted_runs().unwrap_err();
+    assert_eq!(error.field, "color");
+    assert!(
+        error
+            .reason
+            .contains("radial gradient field `center`: invalid type: sequence"),
+        "{error}"
+    );
+}
+
+#[test]
 fn serialized_creation_persists_raw_fields_and_replays_history() {
     let directory = tempfile::tempdir().unwrap();
     let mut ids = SequentialIdSource::new();
