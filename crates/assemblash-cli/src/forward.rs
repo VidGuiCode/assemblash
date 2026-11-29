@@ -1,0 +1,508 @@
+//! Sending a change to the running editor.
+//!
+//! The editor (`assemblash serve`) holds the lock of every project it has
+//! open. A mutating command that finds the project locked asks whether a
+//! verified editor serves the project's workspace. When one does, the
+//! command sends its operations to that editor's HTTP API instead of failing
+//! with `projectLocked`. The editor applies them through the same operation
+//! layer, so there is still one writer, one journal and one history.
+//!
+//! `--no-forward` turns this off. A project that is not in a workspace, or a
+//! workspace with no editor, gives today's `projectLocked` error.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use assemblash_core::history::Actor;
+use assemblash_core::ids::UlidIdSource;
+use assemblash_core::ops::{OpOutcome, Operation};
+use assemblash_core::session::{Session, SessionError};
+use assemblash_core::storage::StorageError;
+use assemblash_core::svg_import::SvgImportReport;
+use assemblash_core::workspace::{ProjectId, Workspace, PROJECTS_DIR};
+use assemblash_core::{storage, AssetId, Document};
+use assemblash_export::generate::{ChartType, GeneratedSpec};
+use assemblash_server::instance;
+use serde_json::{json, Value};
+
+use crate::{now_millis, CliError};
+
+/// Set once from `--no-forward`, before any command runs.
+static NO_FORWARD: AtomicBool = AtomicBool::new(false);
+
+/// Records the `--no-forward` flag.
+pub(crate) fn set_no_forward(no_forward: bool) {
+    NO_FORWARD.store(no_forward, Ordering::Relaxed);
+}
+
+/// Loopback, but a generated chart or a large upload can take a while.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Why a locked project was not sent to the editor.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum NotForwarded {
+    /// `--no-forward` was given.
+    Disabled,
+    /// The command, with these options, has no editor route that gives the
+    /// same result. The text says which option.
+    Unsupported(&'static str),
+}
+
+impl NotForwarded {
+    fn hint(self) -> String {
+        match self {
+            Self::Disabled => {
+                "--no-forward is set, so the change was not sent to the editor".to_owned()
+            }
+            Self::Unsupported(why) => format!(
+                "this command cannot go to the editor ({why}); close the project in the \
+                 editor, then run the command again"
+            ),
+        }
+    }
+}
+
+/// The project a command changes: here, or in the running editor.
+pub(crate) enum Target {
+    /// This process holds the project.
+    Local(Session),
+    /// The editor holds the project; changes go over its HTTP API.
+    Remote(RemoteProject),
+}
+
+/// Opens a project for a command that can go to the editor.
+///
+/// `announce_recovery` prints a note when the document had to be rebuilt
+/// from history. The commands that printed it before still print it; the
+/// others stay silent, as before.
+pub(crate) fn open_target(project: &Path, announce_recovery: bool) -> Result<Target, CliError> {
+    open_target_unless(project, announce_recovery, None)
+}
+
+/// [`open_target`], for a command that goes to the editor only without some
+/// options. `refuse` names the option that keeps this run here.
+pub(crate) fn open_target_unless(
+    project: &Path,
+    announce_recovery: bool,
+    refuse: Option<&'static str>,
+) -> Result<Target, CliError> {
+    match Session::open(project, now_millis()) {
+        Ok(session) => {
+            if announce_recovery && session.recovered_from_interrupted_write() {
+                eprintln!("recovered an interrupted write: the document was rebuilt from history");
+            }
+            Ok(Target::Local(session))
+        }
+        Err(error @ SessionError::Locked { .. }) => {
+            if let Some(why) = refuse {
+                return Err(locked(project, error, why));
+            }
+            if NO_FORWARD.load(Ordering::Relaxed) {
+                return Err(refusal(error, NotForwarded::Disabled));
+            }
+            match RemoteProject::find(project) {
+                Some(remote) => {
+                    eprintln!(
+                        "assemblash: {} is open in the editor at {}; the change is sent there",
+                        project.display(),
+                        remote.base
+                    );
+                    Ok(Target::Remote(remote))
+                }
+                None => Err(error.into()),
+            }
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// The `projectLocked` error for a command that does not go to the editor.
+///
+/// `why` names the option that keeps it here. The hint is added only when it
+/// applies: `--no-forward`, or an editor that serves the project. Anything
+/// else is today's error, unchanged.
+pub(crate) fn locked(project: &Path, error: SessionError, why: &'static str) -> CliError {
+    if !matches!(error, SessionError::Locked { .. }) {
+        return error.into();
+    }
+    if NO_FORWARD.load(Ordering::Relaxed) {
+        return refusal(error, NotForwarded::Disabled);
+    }
+    if RemoteProject::find(project).is_some() {
+        return refusal(error, NotForwarded::Unsupported(why));
+    }
+    error.into()
+}
+
+fn refusal(error: SessionError, reason: NotForwarded) -> CliError {
+    CliError::NotForwarded {
+        locked: error.to_string(),
+        hint: reason.hint(),
+    }
+}
+
+impl Target {
+    /// The document as it is now.
+    pub(crate) fn document(&mut self) -> Result<&Document, CliError> {
+        match self {
+            Self::Local(session) => Ok(session.document()),
+            Self::Remote(remote) => remote.document(),
+        }
+    }
+
+    /// Applies one operation through the operation layer.
+    pub(crate) fn apply(
+        &mut self,
+        operation: &Operation,
+        actor: &Actor,
+        expected_version: Option<u64>,
+    ) -> Result<OpOutcome, CliError> {
+        match self {
+            Self::Local(session) => Ok(session
+                .apply(
+                    operation,
+                    actor,
+                    now_millis(),
+                    expected_version,
+                    &mut UlidIdSource,
+                )?
+                .0),
+            Self::Remote(remote) => remote.apply(operation, actor, expected_version),
+        }
+    }
+
+    /// Undoes the last step and names the transaction it undid.
+    pub(crate) fn undo(&mut self, actor: &Actor) -> Result<String, CliError> {
+        match self {
+            Self::Local(session) => Ok(session
+                .undo(actor, now_millis(), &mut UlidIdSource)?
+                .to_string()),
+            Self::Remote(remote) => remote.history_step("undo", actor),
+        }
+    }
+
+    /// Redoes the last undone step and names the transaction it redid.
+    pub(crate) fn redo(&mut self, actor: &Actor) -> Result<String, CliError> {
+        match self {
+            Self::Local(session) => Ok(session
+                .redo(actor, now_millis(), &mut UlidIdSource)?
+                .to_string()),
+            Self::Remote(remote) => remote.history_step("redo", actor),
+        }
+    }
+
+    /// Imports an asset file and records it on the document.
+    ///
+    /// Importing changes the project directory rather than the layer tree,
+    /// so it is not an operation; the layer that references the asset goes
+    /// through the operation layer as usual.
+    pub(crate) fn import(
+        &mut self,
+        file: &Path,
+    ) -> Result<(AssetId, Option<SvgImportReport>), CliError> {
+        match self {
+            Self::Local(session) => {
+                let project = session.project_dir().to_path_buf();
+                let (asset, report) =
+                    storage::import_asset_reporting(&project, file, &mut UlidIdSource)?;
+                let asset_id = asset.id.clone();
+                session.register_asset(asset)?;
+                Ok((asset_id, report))
+            }
+            Self::Remote(remote) => remote.import(file),
+        }
+    }
+}
+
+/// A project that the running editor holds.
+pub(crate) struct RemoteProject {
+    /// The editor's URL, for example `http://127.0.0.1:8787`.
+    base: String,
+    token: Option<String>,
+    id: String,
+    /// The document as last read, until the next change.
+    document: Option<Document>,
+    /// The version of the document a command read. The next change is sent
+    /// against it, so the editor refuses a change that was built from a
+    /// document someone has changed since.
+    read_version: Option<u64>,
+}
+
+// Written by hand so the token cannot reach a log through a derived `Debug`.
+impl std::fmt::Debug for RemoteProject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RemoteProject")
+            .field("base", &self.base)
+            .field("id", &self.id)
+            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+impl RemoteProject {
+    /// The editor that serves the workspace this project is in, if any.
+    ///
+    /// The project must be `<workspace>/projects/<id>`, the workspace must
+    /// record a running editor, and that editor must say it serves this
+    /// workspace. The token is the workspace's own, as the MCP relay uses.
+    pub(crate) fn find(project: &Path) -> Option<Self> {
+        let directory = std::fs::canonicalize(project).ok()?;
+        let id = directory.file_name()?.to_str()?.to_owned();
+        ProjectId::new(id.clone()).ok()?;
+        let projects = directory.parent()?;
+        if projects.file_name()? != PROJECTS_DIR {
+            return None;
+        }
+        let root: PathBuf = projects.parent()?.to_path_buf();
+        instance::read(&root).ok().flatten()?;
+        let token = Workspace::open_existing(&root)
+            .ok()
+            .and_then(|workspace| workspace.config().token.clone())
+            .filter(|token| !token.is_empty());
+        match instance::verified_editor(&root, token.as_deref()) {
+            Ok(Some(editor)) => {
+                if let Some(warning) = instance::version_warning(&root) {
+                    eprintln!("{warning}");
+                }
+                Some(Self {
+                    base: editor.url.trim_end_matches('/').to_owned(),
+                    token,
+                    id,
+                    document: None,
+                    read_version: None,
+                })
+            }
+            Ok(None) => None,
+            Err((editor, reason)) => {
+                eprintln!(
+                    "assemblash: not using the server at {}: {reason}",
+                    editor.url
+                );
+                None
+            }
+        }
+    }
+
+    fn url(&self, route: &str) -> String {
+        format!("{}/api/projects/{}/{route}", self.base, self.id)
+    }
+
+    fn agent() -> ureq::Agent {
+        ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_global(Some(REQUEST_TIMEOUT))
+            .build()
+            .into()
+    }
+
+    /// One request; the JSON answer, or the editor's error as a CLI error.
+    fn send(
+        &self,
+        method: &str,
+        url: &str,
+        body: Option<(&str, Vec<u8>)>,
+    ) -> Result<Value, CliError> {
+        let agent = Self::agent();
+        let unreachable = |error: ureq::Error| CliError::EditorUnreachable {
+            url: self.base.clone(),
+            message: error.to_string(),
+        };
+        let authorization = self.token.as_ref().map(|token| format!("Bearer {token}"));
+        let mut response = match (method, body) {
+            ("GET", _) => {
+                let mut request = agent.get(url);
+                if let Some(value) = &authorization {
+                    request = request.header("Authorization", value);
+                }
+                request.call().map_err(unreachable)?
+            }
+            ("PUT", body) => {
+                let (content_type, bytes) = body.unwrap_or(("application/json", Vec::new()));
+                let mut request = agent.put(url).header("Content-Type", content_type);
+                if let Some(value) = &authorization {
+                    request = request.header("Authorization", value);
+                }
+                request.send(&bytes[..]).map_err(unreachable)?
+            }
+            (_, body) => {
+                let (content_type, bytes) = body.unwrap_or(("application/json", Vec::new()));
+                let mut request = agent.post(url).header("Content-Type", content_type);
+                if let Some(value) = &authorization {
+                    request = request.header("Authorization", value);
+                }
+                request.send(&bytes[..]).map_err(unreachable)?
+            }
+        };
+        let status = response.status().as_u16();
+        let answer: Result<Value, _> = serde_json::from_reader(response.body_mut().as_reader());
+        if (200..300).contains(&status) {
+            return answer.map_err(|error| CliError::EditorUnreachable {
+                url: self.base.clone(),
+                message: format!("its answer was not readable: {error}"),
+            });
+        }
+        let answer = answer.unwrap_or(Value::Null);
+        let error = &answer["error"];
+        Err(CliError::Editor {
+            code: error["code"].as_str().unwrap_or("editorError").to_owned(),
+            message: error["message"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("the editor at {} answered {status}", self.base)),
+        })
+    }
+
+    fn post_json(&self, route: &str, body: &Value) -> Result<Value, CliError> {
+        let bytes = serde_json::to_vec(body)?;
+        self.send("POST", &self.url(route), Some(("application/json", bytes)))
+    }
+
+    fn document(&mut self) -> Result<&Document, CliError> {
+        if self.document.is_none() {
+            let answer = self.send("GET", &self.url("document"), None)?;
+            let document: Document = serde_json::from_value(answer)?;
+            self.read_version = Some(document.version);
+            self.document = Some(document);
+        }
+        // Filled above; the `ok_or` only satisfies the type.
+        self.document.as_ref().ok_or_else(|| CliError::Editor {
+            code: "editorError".to_owned(),
+            message: "the editor sent no document".to_owned(),
+        })
+    }
+
+    /// The version to send with a change: the caller's, or the one read.
+    fn expected(&mut self, expected_version: Option<u64>) -> Option<u64> {
+        let read = self.read_version.take();
+        self.document = None;
+        expected_version.or(read)
+    }
+
+    fn apply(
+        &mut self,
+        operation: &Operation,
+        actor: &Actor,
+        expected_version: Option<u64>,
+    ) -> Result<OpOutcome, CliError> {
+        let mut body = json!({
+            "operation": serde_json::to_value(operation)?,
+            "actor": actor,
+        });
+        if let Some(version) = self.expected(expected_version) {
+            body["expectedVersion"] = json!(version);
+        }
+        let answer = self.post_json("operations", &body)?;
+        Ok(serde_json::from_value(answer)?)
+    }
+
+    fn history_step(&mut self, route: &str, actor: &Actor) -> Result<String, CliError> {
+        self.document = None;
+        self.read_version = None;
+        let answer = self.post_json(route, &json!({ "actor": actor }))?;
+        Ok(answer["transaction"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned())
+    }
+
+    fn import(&mut self, file: &Path) -> Result<(AssetId, Option<SvgImportReport>), CliError> {
+        self.document = None;
+        self.read_version = None;
+        let bytes = std::fs::read(file).map_err(|source| StorageError::Io {
+            operation: "reading",
+            path: file.to_path_buf(),
+            source,
+        })?;
+        let extension = file
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .filter(|e| !e.is_empty())
+            .ok_or_else(|| StorageError::UnknownAssetType {
+                path: file.to_path_buf(),
+            })?;
+        // The editor sanitises an SVG too, with the same code. This run is
+        // for the report and for the same error a local import gives.
+        let report = if extension == "svg" {
+            let source = String::from_utf8(bytes.clone()).map_err(|_| StorageError::NotText {
+                path: file.to_path_buf(),
+            })?;
+            let (_, report) = assemblash_core::svg_import::sanitize(&source).map_err(|source| {
+                StorageError::UnsafeSvg {
+                    path: file.to_path_buf(),
+                    source,
+                }
+            })?;
+            Some(report)
+        } else {
+            None
+        };
+        let url = format!("{}?filename=upload.{extension}", self.url("assets"));
+        let answer = self.send("POST", &url, Some(("application/octet-stream", bytes)))?;
+        let id = answer["asset"]["id"]
+            .as_str()
+            .ok_or_else(|| CliError::Editor {
+                code: "editorError".to_owned(),
+                message: "the editor named no asset".to_owned(),
+            })?;
+        Ok((AssetId::new(id.to_owned()), report))
+    }
+
+    /// `POST …/generated-layers`. Prints what the local command prints.
+    pub(crate) fn add_generated(
+        &mut self,
+        spec: &GeneratedSpec,
+        placement: &assemblash_server::generated::Placement,
+        actor: &Actor,
+        expected_version: Option<u64>,
+    ) -> Result<(String, String), CliError> {
+        let mut body = json!({
+            "spec": spec,
+            "actor": actor,
+        });
+        if let Some(transform) = &placement.transform {
+            body["transform"] = serde_json::to_value(transform)?;
+        }
+        if let Some(name) = &placement.name {
+            body["name"] = json!(name);
+        }
+        if let Some(version) = self.expected(expected_version) {
+            body["expectedVersion"] = json!(version);
+        }
+        let answer = self.post_json("generated-layers", &body)?;
+        Ok(generated_answer(&answer))
+    }
+
+    /// `PUT …/generated-layers/{layer}`.
+    pub(crate) fn regenerate(
+        &mut self,
+        layer: &str,
+        spec: Option<&GeneratedSpec>,
+        chart_type: Option<ChartType>,
+        actor: &Actor,
+        expected_version: Option<u64>,
+    ) -> Result<(String, String), CliError> {
+        let mut body = json!({ "actor": actor });
+        if let Some(spec) = spec {
+            body["spec"] = serde_json::to_value(spec)?;
+        }
+        if let Some(chart_type) = chart_type {
+            body["chartType"] = serde_json::to_value(chart_type)?;
+        }
+        if let Some(version) = self.expected(expected_version) {
+            body["expectedVersion"] = json!(version);
+        }
+        let bytes = serde_json::to_vec(&body)?;
+        let url = self.url(&format!("generated-layers/{layer}"));
+        let answer = self.send("PUT", &url, Some(("application/json", bytes)))?;
+        Ok(generated_answer(&answer))
+    }
+}
+
+fn generated_answer(answer: &Value) -> (String, String) {
+    (
+        answer["layer"].as_str().unwrap_or_default().to_owned(),
+        answer["assetHash"].as_str().unwrap_or_default().to_owned(),
+    )
+}

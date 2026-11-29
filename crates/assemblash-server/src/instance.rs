@@ -117,6 +117,102 @@ pub fn running_url_with_token(workspace_root: &Path, token: Option<&str>) -> Opt
     answers(&running.url, token).then_some(running.url)
 }
 
+/// A running editor: its loopback URL and its process id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Editor {
+    /// The URL the editor serves, as recorded in [`INSTANCE_FILE`].
+    pub url: String,
+    /// The recorded process id, or 0 when the record has none.
+    pub pid: u32,
+}
+
+/// The editor that `workspace_root` records, when it answers.
+///
+/// This is the first half of the check: something answers on the recorded
+/// loopback address and says it is Assemblash. [`serves_workspace`] is the
+/// second half.
+pub fn recorded_editor(workspace_root: &Path, token: Option<&str>) -> Option<Editor> {
+    let url = running_url_with_token(workspace_root, token)?;
+    let pid = read(workspace_root)
+        .ok()
+        .flatten()
+        .map_or(0, |running| running.pid);
+    Some(Editor { url, pid })
+}
+
+/// The editor that serves the workspace at `workspace_root`, if one runs.
+///
+/// `Ok(None)`: no editor is recorded, or the recorded one does not answer.
+/// `Err`: an editor answers, but it does not serve this workspace; the
+/// string says why. The `assemblash mcp` relay and the CLI both use this
+/// check, so they agree on which editor to use. Loopback only.
+pub fn verified_editor(
+    workspace_root: &Path,
+    token: Option<&str>,
+) -> Result<Option<Editor>, (Editor, String)> {
+    let Some(editor) = recorded_editor(workspace_root, token) else {
+        return Ok(None);
+    };
+    match serves_workspace(&editor.url, token, workspace_root) {
+        Ok(()) => Ok(Some(editor)),
+        Err(reason) => Err((editor, reason)),
+    }
+}
+
+/// Short: checking a server must not hold anything up.
+const CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Whether the server at `base` says that it serves the workspace at `root`.
+///
+/// The server answers `GET /api/agent-access` with the workspace it serves.
+/// The two paths are compared as canonical paths.
+pub fn serves_workspace(base: &str, token: Option<&str>, root: &Path) -> Result<(), String> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(CHECK_TIMEOUT))
+        .build()
+        .into();
+    let mut request = agent.get(format!("{base}/api/agent-access"));
+    if let Some(token) = token {
+        request = request.header("Authorization", format!("Bearer {token}"));
+    }
+    let mut response = request
+        .call()
+        .map_err(|error| format!("it did not answer: {error}"))?;
+    let status = response.status().as_u16();
+    if status != 200 {
+        return Err(format!(
+            "it has no MCP endpoint for agents (status {status}); it may be an older version"
+        ));
+    }
+    let access: serde_json::Value = response
+        .body_mut()
+        .read_to_string()
+        .map_err(|error| error.to_string())
+        .and_then(|text| serde_json::from_str(&text).map_err(|error| error.to_string()))
+        .map_err(|error| format!("its answer was not readable: {error}"))?;
+    let served = access
+        .get("workspace")
+        .and_then(serde_json::Value::as_str)
+        .ok_or("its answer names no workspace")?;
+    if same_directory(Path::new(served), root) {
+        Ok(())
+    } else {
+        Err(format!(
+            "it serves the workspace {served}, not {}",
+            root.display()
+        ))
+    }
+}
+
+/// Whether two paths name one directory, however they are spelled.
+pub fn same_directory(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
 /// Whether an Assemblash server answers at a loopback URL.
 ///
 /// Only loopback: the record is a file in the workspace, and a workspace can
@@ -219,6 +315,17 @@ mod tests {
                 .as_str()
             )
         );
+    }
+
+    #[test]
+    fn two_spellings_of_one_directory_are_the_same_workspace() {
+        let scratch = tempfile::tempdir().unwrap();
+        let dir = scratch.path().to_path_buf();
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let dotted = dir.join(".").join("sub").join("..");
+        assert!(same_directory(&dir, &dotted));
+        assert!(!same_directory(&dir, &dir.join("sub")));
+        assert!(!same_directory(&dir, &dir.join("missing")));
     }
 
     #[test]

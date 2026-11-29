@@ -30,6 +30,9 @@ use assemblash_renderer::store::{FontStore, FontStoreError};
 use assemblash_renderer::{doc_to_svg, svg_to_pixmap, ExportWarning};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
+mod forward;
+use forward::{open_target, Target};
+
 #[derive(Debug, Parser)]
 #[command(name = "assemblash", version, about = "Deterministic document engine")]
 struct Cli {
@@ -37,6 +40,10 @@ struct Cli {
     /// not there, serve, and open a browser.
     #[command(subcommand)]
     command: Option<Command>,
+    /// Never send a change to a running editor. A project that the editor
+    /// has open then fails with `projectLocked`, as before 1.16.0.
+    #[arg(long, global = true)]
+    no_forward: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -2163,15 +2170,9 @@ fn run_set(
     change: LayerChange,
     who: &ActorArgs,
 ) -> Result<(), CliError> {
-    let mut session = Session::open(project, now_millis())?;
-    let update = change.into_update(session.document(), layer)?;
-    let (outcome, _) = session.apply(
-        &Operation::Update(update),
-        &who.actor(),
-        now_millis(),
-        who.expect_version,
-        &mut UlidIdSource,
-    )?;
+    let mut target = open_target(project, false)?;
+    let update = change.into_update(target.document()?, layer)?;
+    let outcome = target.apply(&Operation::Update(update), &who.actor(), who.expect_version)?;
     for id in &outcome.changed {
         println!("{id}");
     }
@@ -2185,6 +2186,7 @@ fn main() -> ExitCode {
     // never stop the program from starting.
     assemblash_renderer::update::remove_old_binary();
     let cli = Cli::parse();
+    forward::set_no_forward(cli.no_forward);
     let command = cli.command.unwrap_or(Command::Serve {
         workspace: None,
         port: None,
@@ -2242,6 +2244,12 @@ enum CliError {
     PaintJson { source: serde_json::Error },
     #[error(transparent)]
     Session(#[from] SessionError),
+    #[error("{locked} (projectLocked); {hint}")]
+    NotForwarded { locked: String, hint: String },
+    #[error("{message}")]
+    Editor { code: String, message: String },
+    #[error("the editor at {url} did not answer: {message}")]
+    EditorUnreachable { url: String, message: String },
     #[error("{} ({})", .0, .0.code())]
     PageSet(#[from] assemblash_core::page_sets::PageSetError),
     #[error("--{flag} takes one number or four numbers as top,right,bottom,left, got {value:?}")]
@@ -2447,9 +2455,9 @@ fn run(command: Command) -> Result<(), CliError> {
             if let Some(directory) = &font_store {
                 check_family_installed(directory, &font)?;
             }
-            let mut session = open_session(&project)?;
+            let mut target = open_target(&project, true)?;
             let outcome = add_layer(
-                &mut session,
+                &mut target,
                 NewLayerKind::Text {
                     text,
                     font_family: font,
@@ -2489,9 +2497,9 @@ fn run(command: Command) -> Result<(), CliError> {
             box_,
             who,
         } => {
-            let mut session = open_session(&project)?;
+            let mut target = open_target(&project, true)?;
             let outcome = add_layer(
-                &mut session,
+                &mut target,
                 NewLayerKind::Shape {
                     shape: ShapeKind::Rect {
                         corner_radius,
@@ -2519,9 +2527,9 @@ fn run(command: Command) -> Result<(), CliError> {
             box_,
             who,
         } => {
-            let mut session = open_session(&project)?;
+            let mut target = open_target(&project, true)?;
             let outcome = add_layer(
-                &mut session,
+                &mut target,
                 NewLayerKind::Shape {
                     shape: ShapeKind::Ellipse {
                         extra: Extras::new(),
@@ -2547,9 +2555,9 @@ fn run(command: Command) -> Result<(), CliError> {
             box_,
             who,
         } => {
-            let mut session = open_session(&project)?;
+            let mut target = open_target(&project, true)?;
             let outcome = add_layer(
-                &mut session,
+                &mut target,
                 NewLayerKind::Shape {
                     shape: ShapeKind::Line {
                         marker_start: None,
@@ -2577,9 +2585,9 @@ fn run(command: Command) -> Result<(), CliError> {
             who,
         } => {
             let d = input.or(d).ok_or(CliError::NoPath)?;
-            let mut session = open_session(&project)?;
+            let mut target = open_target(&project, true)?;
             let outcome = add_layer(
-                &mut session,
+                &mut target,
                 NewLayerKind::Shape {
                     shape: ShapeKind::Path {
                         d,
@@ -2608,10 +2616,10 @@ fn run(command: Command) -> Result<(), CliError> {
             who,
         } => {
             let file = input.or(file).ok_or(CliError::NoInput)?;
-            let mut session = open_session(&project)?;
-            let asset_id = import_into(&mut session, &file)?.0;
+            let mut target = open_target(&project, true)?;
+            let asset_id = target.import(&file)?.0;
             let outcome = add_layer(
-                &mut session,
+                &mut target,
                 NewLayerKind::Image {
                     asset: asset_id,
                     fit: fit.into(),
@@ -2632,10 +2640,10 @@ fn run(command: Command) -> Result<(), CliError> {
             who,
         } => {
             let file = input.or(file).ok_or(CliError::NoInput)?;
-            let mut session = open_session(&project)?;
-            let (asset_id, report) = import_into(&mut session, &file)?;
+            let mut target = open_target(&project, true)?;
+            let (asset_id, report) = target.import(&file)?;
             let outcome = add_layer(
-                &mut session,
+                &mut target,
                 NewLayerKind::Svg {
                     asset: asset_id,
                     fit: fit.into(),
@@ -2758,7 +2766,22 @@ fn run(command: Command) -> Result<(), CliError> {
                     })
                 })
                 .transpose()?;
-            let mut session = open_session(&project)?;
+            // The editor draws with its own workspace fonts.
+            let refuse = (!fonts.names_nothing()).then_some("a font option is set");
+            let mut session = match forward::open_target_unless(&project, true, refuse)? {
+                Target::Local(session) => session,
+                Target::Remote(mut remote) => {
+                    let (layer, asset_hash) = remote.regenerate(
+                        &layer,
+                        spec.as_ref(),
+                        chart_type,
+                        &who.actor(),
+                        who.expect_version,
+                    )?;
+                    println!("{layer}\t{asset_hash}");
+                    return Ok(());
+                }
+            };
             let layer = assemblash_core::LayerId::new(layer);
             let drawn = match &spec {
                 Some(spec) => spec.clone(),
@@ -2889,15 +2912,15 @@ fn run(command: Command) -> Result<(), CliError> {
         }
 
         Command::Undo { project, who } => {
-            let mut session = open_session(&project)?;
-            let transaction = session.undo(&who.actor(), now_millis(), &mut UlidIdSource)?;
+            let mut target = open_target(&project, true)?;
+            let transaction = target.undo(&who.actor())?;
             println!("{transaction}");
             Ok(())
         }
 
         Command::Redo { project, who } => {
-            let mut session = open_session(&project)?;
-            let transaction = session.redo(&who.actor(), now_millis(), &mut UlidIdSource)?;
+            let mut target = open_target(&project, true)?;
+            let transaction = target.redo(&who.actor())?;
             println!("{transaction}");
             Ok(())
         }
@@ -2939,9 +2962,9 @@ fn run(command: Command) -> Result<(), CliError> {
             edge,
             who,
         } => {
-            let mut session = open_session(&project)?;
+            let mut target = open_target(&project, true)?;
             run_layout(
-                &mut session,
+                &mut target,
                 Operation::Align {
                     ids: layer_ids(&layers),
                     edge: edge.into(),
@@ -2956,9 +2979,9 @@ fn run(command: Command) -> Result<(), CliError> {
             axis,
             who,
         } => {
-            let mut session = open_session(&project)?;
+            let mut target = open_target(&project, true)?;
             run_layout(
-                &mut session,
+                &mut target,
                 Operation::CenterOnCanvas {
                     ids: layer_ids(&layers),
                     axis: axis.into(),
@@ -2973,9 +2996,9 @@ fn run(command: Command) -> Result<(), CliError> {
             axis,
             who,
         } => {
-            let mut session = open_session(&project)?;
+            let mut target = open_target(&project, true)?;
             run_layout(
-                &mut session,
+                &mut target,
                 Operation::Distribute {
                     ids: layer_ids(&layers),
                     axis: axis.into(),
@@ -2991,7 +3014,7 @@ fn run(command: Command) -> Result<(), CliError> {
             edge,
             who,
         } => {
-            let mut session = open_session(&project)?;
+            let mut project_target = open_target(&project, true)?;
             let target = match to {
                 Some(other) => SnapTarget::Layer {
                     id: assemblash_core::LayerId::new(other),
@@ -3000,7 +3023,7 @@ fn run(command: Command) -> Result<(), CliError> {
                 None => SnapTarget::Canvas { edge: edge.into() },
             };
             run_layout(
-                &mut session,
+                &mut project_target,
                 Operation::SnapTo {
                     id: assemblash_core::LayerId::new(layer),
                     target,
@@ -3369,7 +3392,7 @@ fn run(command: Command) -> Result<(), CliError> {
             no_margins,
             who,
         }) => {
-            let mut session = Session::open(&project, now_millis())?;
+            let mut target = open_target(&project, false)?;
             let background = if no_background {
                 Some(None)
             } else {
@@ -3381,7 +3404,7 @@ fn run(command: Command) -> Result<(), CliError> {
                     fit: background_image_fit.unwrap_or(Fit::Fill).into(),
                     extra: Extras::new(),
                 });
-            session.apply(
+            target.apply(
                 &Operation::UpdateCanvas(UpdateCanvas {
                     width,
                     height,
@@ -3393,9 +3416,7 @@ fn run(command: Command) -> Result<(), CliError> {
                     margins: optional_insets("margins", margins, no_margins)?,
                 }),
                 &who.actor(),
-                now_millis(),
                 who.expect_version,
-                &mut UlidIdSource,
             )?;
             Ok(())
         }
@@ -3568,8 +3589,8 @@ fn run_slot(command: SlotCommand) -> Result<(), CliError> {
             required,
             who,
         } => {
-            let mut session = Session::open(&project, now_millis())?;
-            session.apply(
+            let mut target = open_target(&project, false)?;
+            target.apply(
                 &Operation::DefineSlot {
                     slot: assemblash_core::Slot {
                         name: name.clone(),
@@ -3581,9 +3602,7 @@ fn run_slot(command: SlotCommand) -> Result<(), CliError> {
                     },
                 },
                 &who.actor(),
-                now_millis(),
                 who.expect_version,
-                &mut UlidIdSource,
             )?;
             println!("{name}");
             Ok(())
@@ -3599,12 +3618,12 @@ fn run_slot(command: SlotCommand) -> Result<(), CliError> {
             required,
             who,
         } => {
-            let mut session = Session::open(&project, now_millis())?;
+            let mut target = open_target(&project, false)?;
             // Read the slot as it is and change only what was asked for: an
             // update that silently cleared the description because it was not
             // repeated would be a trap.
-            let current = session
-                .document()
+            let current = target
+                .document()?
                 .slots
                 .iter()
                 .find(|slot| slot.name == name)
@@ -3621,25 +3640,21 @@ fn run_slot(command: SlotCommand) -> Result<(), CliError> {
                 extra: current.extra.clone(),
             };
             let renamed = slot.name.clone();
-            session.apply(
+            target.apply(
                 &Operation::UpdateSlot { name, slot },
                 &who.actor(),
-                now_millis(),
                 who.expect_version,
-                &mut UlidIdSource,
             )?;
             println!("{renamed}");
             Ok(())
         }
 
         SlotCommand::Remove { project, name, who } => {
-            let mut session = Session::open(&project, now_millis())?;
-            session.apply(
+            let mut target = open_target(&project, false)?;
+            target.apply(
                 &Operation::RemoveSlot { name: name.clone() },
                 &who.actor(),
-                now_millis(),
                 who.expect_version,
-                &mut UlidIdSource,
             )?;
             println!("{name}");
             Ok(())
@@ -3661,8 +3676,8 @@ fn run_preset(command: PresetCommand) -> Result<(), CliError> {
             let properties =
                 inline_or_file(properties, properties_file)?.ok_or(CliError::NoProperties)?;
             let properties: assemblash_core::PresetProperties = serde_json::from_str(&properties)?;
-            let mut session = Session::open(&project, now_millis())?;
-            session.apply(
+            let mut target = open_target(&project, false)?;
+            target.apply(
                 &Operation::DefinePreset {
                     preset: assemblash_core::Preset {
                         name: name.clone(),
@@ -3672,9 +3687,7 @@ fn run_preset(command: PresetCommand) -> Result<(), CliError> {
                     },
                 },
                 &who.actor(),
-                now_millis(),
                 who.expect_version,
-                &mut UlidIdSource,
             )?;
             println!("{name}");
             Ok(())
@@ -3694,13 +3707,11 @@ fn run_preset(command: PresetCommand) -> Result<(), CliError> {
         }
 
         PresetCommand::Delete { project, name, who } => {
-            let mut session = Session::open(&project, now_millis())?;
-            session.apply(
+            let mut target = open_target(&project, false)?;
+            target.apply(
                 &Operation::DeletePreset { name: name.clone() },
                 &who.actor(),
-                now_millis(),
                 who.expect_version,
-                &mut UlidIdSource,
             )?;
             println!("{name}");
             Ok(())
@@ -3713,17 +3724,15 @@ fn run_preset(command: PresetCommand) -> Result<(), CliError> {
             allow_locked,
             who,
         } => {
-            let mut session = Session::open(&project, now_millis())?;
-            let (outcome, _) = session.apply(
+            let mut target = open_target(&project, false)?;
+            let outcome = target.apply(
                 &Operation::ApplyPreset {
                     id: assemblash_core::LayerId::new(layer),
                     preset,
                     allow_locked,
                 },
                 &who.actor(),
-                now_millis(),
                 who.expect_version,
-                &mut UlidIdSource,
             )?;
             for id in &outcome.changed {
                 println!("{id}");
@@ -3734,18 +3743,8 @@ fn run_preset(command: PresetCommand) -> Result<(), CliError> {
 }
 
 /// Applies a layout operation and reports which layers actually moved.
-fn run_layout(
-    session: &mut Session,
-    operation: Operation,
-    who: &ActorArgs,
-) -> Result<(), CliError> {
-    let (outcome, _) = session.apply(
-        &operation,
-        &who.actor(),
-        now_millis(),
-        who.expect_version,
-        &mut UlidIdSource,
-    )?;
+fn run_layout(target: &mut Target, operation: Operation, who: &ActorArgs) -> Result<(), CliError> {
+    let outcome = target.apply(&operation, &who.actor(), who.expect_version)?;
     for id in &outcome.changed {
         println!("{id}");
     }
@@ -3765,37 +3764,6 @@ fn chosen_or_all(document: &Document, raw: &[String]) -> Vec<assemblash_core::La
     } else {
         layer_ids(raw)
     }
-}
-
-/// Opens a project for editing, saying plainly when it had to be repaired.
-fn open_session(project: &Path) -> Result<Session, CliError> {
-    let session = Session::open(project, now_millis())?;
-    if session.recovered_from_interrupted_write() {
-        eprintln!("recovered an interrupted write: the document was rebuilt from history");
-    }
-    Ok(session)
-}
-
-/// Imports an asset into an open project and records it on the document.
-///
-/// Importing changes the project directory rather than the layer tree, so it
-/// is not an operation; the layer that references the asset goes through the
-/// operation layer as usual.
-fn import_into(
-    session: &mut Session,
-    file: &Path,
-) -> Result<
-    (
-        assemblash_core::AssetId,
-        Option<assemblash_core::svg_import::SvgImportReport>,
-    ),
-    CliError,
-> {
-    let project = session.project_dir().to_path_buf();
-    let (asset, report) = storage::import_asset_reporting(&project, file, &mut UlidIdSource)?;
-    let asset_id = asset.id.clone();
-    session.register_asset(asset)?;
-    Ok((asset_id, report))
 }
 
 fn operation_name(operation: &Operation) -> &'static str {
@@ -3837,7 +3805,7 @@ fn operation_name(operation: &Operation) -> &'static str {
 /// through the same operations (PRD §7.2), so validation, history, and
 /// protection cannot be bypassed by one of them.
 fn add_layer(
-    session: &mut Session,
+    target: &mut Target,
     kind: NewLayerKind,
     box_: &BoxArgs,
     who: &ActorArgs,
@@ -3851,13 +3819,7 @@ fn add_layer(
         name: box_.layer_name.clone(),
         kind,
     });
-    let (outcome, _) = session.apply(
-        &operation,
-        &who.actor(),
-        now_millis(),
-        who.expect_version,
-        &mut UlidIdSource,
-    )?;
+    let outcome = target.apply(&operation, &who.actor(), who.expect_version)?;
 
     // Opacity is not part of creating a layer, so it is a second operation on
     // the layer that was just made.
@@ -3867,13 +3829,7 @@ fn add_layer(
                 opacity: Some(box_.opacity),
                 ..assemblash_core::ops::UpdateLayer::new(id.clone())
             };
-            session.apply(
-                &Operation::Update(set_opacity),
-                &who.actor(),
-                now_millis(),
-                None,
-                &mut UlidIdSource,
-            )?;
+            target.apply(&Operation::Update(set_opacity), &who.actor(), None)?;
         }
     }
     Ok(outcome)
@@ -3887,16 +3843,32 @@ fn add_generated(
     who: &ActorArgs,
 ) -> Result<(), CliError> {
     let loaded = generator_fonts(fonts, spec)?;
-    let mut session = open_session(project)?;
-    let outcome = assemblash_server::generated::add(
-        &mut session,
-        spec,
-        loaded.font_set(),
-        box_.placement(),
-        &who.actor(),
-        who.expect_version,
-    )?;
-    println!("{}\t{}", outcome.layer, outcome.asset_hash);
+    // The editor draws with its own workspace fonts and places a box without
+    // a size at the origin, so only those runs give the same result there.
+    let refuse = if !fonts.names_nothing() {
+        Some("a font option is set")
+    } else if box_.width.is_none() && (box_.x != 0.0 || box_.y != 0.0) {
+        Some("--x or --y is set without --width and --height")
+    } else {
+        None
+    };
+    let (layer, asset_hash) = match forward::open_target_unless(project, true, refuse)? {
+        Target::Local(mut session) => {
+            let outcome = assemblash_server::generated::add(
+                &mut session,
+                spec,
+                loaded.font_set(),
+                box_.placement(),
+                &who.actor(),
+                who.expect_version,
+            )?;
+            (outcome.layer.to_string(), outcome.asset_hash)
+        }
+        Target::Remote(mut remote) => {
+            remote.add_generated(spec, &box_.placement(), &who.actor(), who.expect_version)?
+        }
+    };
+    println!("{layer}\t{asset_hash}");
     Ok(())
 }
 

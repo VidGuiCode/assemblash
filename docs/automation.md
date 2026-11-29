@@ -148,6 +148,44 @@ assemblash set ./poster --layer <LAYER_ID> --color '#1d1d1f' --size 72 --line-he
 assemblash set ./poster --layer <LAYER_ID> --weight 700 --letter-spacing 3
 ```
 
+### A project that is open in the editor
+
+The editor (`assemblash serve`) locks each project that it has open. From 1.16.0, a CLI command that changes such a project sends the change to the editor. The editor applies the change through the same operation layer. The history of the editor records it, and an undo in the editor reverts it.
+
+The command sends the change only when all of these conditions are true:
+
+- The project folder is `<WORKSPACE>/projects/<ID>`.
+- The workspace records a running editor in `running.json`, on a loopback address.
+- The editor answers and says that it serves this workspace.
+
+The command uses the access token of the workspace, if the workspace has one. It prints the same output as a local run, for example the ID of a new layer. It also writes one line on standard error:
+
+```text
+assemblash: ./data/projects/demo is open in the editor at http://127.0.0.1:8787; the change is sent there
+```
+
+If the editor has a different version, a warning line follows. The command sends `--expect-version` to the editor. A change that the command made from a read of the document is sent against the version that it read. A refusal from the editor has the same message as a refusal of a local run.
+
+These commands send the change to the editor: `add-text`, `add-rect`, `add-ellipse`, `add-line`, `add-path`, `add-image`, `add-svg`, `set`, `style`, `canvas set`, `undo`, `redo`, `align`, `center`, `distribute`, `snap`, `slot define`, `slot update`, `slot remove`, `preset define`, `preset delete`, and `preset apply`.
+
+These commands send the change to the editor only without some options:
+
+| Command | The change stays local when |
+| --- | --- |
+| `add-chart`, `add-table` | A font option is set (`--font`, `--font-dir`, `--font-store`, or `ASSEMBLASH_FONT_STORE`). The editor uses the fonts of its workspace. |
+| `add-chart`, `add-table`, `add-qr` | `--x` or `--y` is set without `--width` and `--height`. The editor puts such a layer at the origin. |
+| `regenerate` | A font option is set. |
+
+In these cases the command fails with `projectLocked` and a hint. Close the project in the editor, then run the command again.
+
+`--no-forward` stops this. The command then fails with `projectLocked`, as before 1.16.0. It is a global flag: it can come before or after the command name.
+
+```sh
+assemblash --no-forward add-rect ./data/projects/demo
+```
+
+A project outside a workspace, or a workspace with no running editor, gives the `projectLocked` error as before.
+
 ## HTTP API
 
 `assemblash serve` listens on `127.0.0.1` by default. It needs no configuration. Every server also serves MCP at `/mcp`. `serve` prints the MCP URL on standard error.
@@ -397,7 +435,7 @@ A process that stops unexpectedly can leave the lock file of a project behind. A
 - On a synchronized project folder, a process ID from another computer proves nothing.
 - The server reports every automatic clear in the server log, in the editor, and as a `lockReclaimed` export warning.
 
-Never delete a `.assemblash-lock` file while a process uses the project. A `projectLocked` refusal means that another process has the project open. Connect the agent to that editor.
+Never delete a `.assemblash-lock` file while a process uses the project. A `projectLocked` refusal means that another process has the project open. Connect the agent to that editor. A CLI command sends its change to that editor. See [A project that is open in the editor](#a-project-that-is-open-in-the-editor).
 
 ## Self-hosting and tokens
 

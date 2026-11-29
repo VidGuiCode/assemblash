@@ -106,6 +106,16 @@ kits, customer assets, or downstream workflow data.
   usually means that the person has the project open in the editor. Connect
   to the running editor instead. If the lock is really stale, a person decides:
   in the editor's recovery dialog, or with `assemblash unlock`.
+- From 1.16.0, a CLI command that changes a project sends the change to the
+  running editor when the editor has that project open. The project must be
+  `<workspace>/projects/<id>`, and the editor must serve that workspace. The
+  output is the same as a local run. Standard error gets one line:
+  `assemblash: <project> is open in the editor at <url>; the change is sent
+  there`. `--expect-version` goes to the editor. `add-chart`, `add-table`,
+  `add-qr` and `regenerate` stay local with a font option, or with `--x` or
+  `--y` and no `--width` and `--height`; they then fail with `projectLocked`
+  and a hint. `--no-forward` (a global flag) keeps the old `projectLocked`
+  refusal.
 - An `expectedVersion` conflict is normal when a person edits the same
   project. Read the document again, then retry the change.
 - Read the `warnings` in a write result. You cannot see the picture: these

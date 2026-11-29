@@ -67,6 +67,22 @@ schema change is always noted explicitly.
 - `GET /api/version` has a new field `executable`: the path of the running
   program, or `null` when the system cannot give it. Settings, part
   "Application", shows the version and this path.
+- A CLI command that changes a project sends the change to the running
+  editor when the editor has the project open. Before, the
+  command failed with `projectLocked`. The project must be
+  `<workspace>/projects/<id>`, and a loopback editor must serve that
+  workspace. The output is the same as a local run. Standard error gets one
+  line: `assemblash: <project> is open in the editor at <url>; the change is
+  sent there`. `--expect-version` goes to the editor. These commands send
+  the change: `add-text`, `add-rect`, `add-ellipse`, `add-line`, `add-path`,
+  `add-image`, `add-svg`, `set`, `style`, `canvas set`, `undo`, `redo`,
+  `align`, `center`, `distribute`, `snap`, `slot define|update|remove` and
+  `preset define|delete|apply`. `add-chart`, `add-table`, `add-qr` and
+  `regenerate` send it too, with two exceptions: a font option, and `--x`
+  or `--y` with no `--width` and `--height`. Then they fail with
+  `projectLocked` and a hint. The global flag `--no-forward` keeps the old refusal. The
+  `assemblash mcp` relay and the CLI use one shared check for the editor
+  (`instance::verified_editor`).
 
 ### Changed
 
