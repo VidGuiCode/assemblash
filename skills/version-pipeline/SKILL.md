@@ -130,6 +130,8 @@ The tag starts the Release workflow. All 14 jobs must pass.
 ## Stage 9 — publish
 
 - Create the draft release from the changelog section.
+- The release title is the bare tag, for example `v1.15.1`. Builds before
+  1.15.1 read the version from the title. Keep this rule for every release.
 - Verify the assets: six archives, the Debian packages, and `SHA256SUMS`.
 - Download one archive. Run `--version` and the smoke checks.
 - Publish the draft as the latest release.

@@ -492,6 +492,11 @@ impl Relay {
         match serves_workspace(&candidate.0, self.token.as_deref(), &self.root) {
             Ok(()) => {
                 self.rejected = None;
+                // Written once for each editor the relay moves to: the next
+                // check returns early for the confirmed editor.
+                if let Some(warning) = assemblash_server::instance::version_warning(&self.root) {
+                    eprintln!("{warning}");
+                }
                 Some(candidate)
             }
             Err(reason) => {

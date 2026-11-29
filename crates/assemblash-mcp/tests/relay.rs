@@ -158,6 +158,10 @@ impl Relay {
     }
 
     fn start_with(root: &Path, environment: &[(&str, &str)]) -> Self {
+        Self::start_with_stderr(root, environment, Stdio::null())
+    }
+
+    fn start_with_stderr(root: &Path, environment: &[(&str, &str)], stderr: Stdio) -> Self {
         let mut command = Command::new(binary());
         for (name, value) in environment {
             command.env(name, value);
@@ -168,7 +172,7 @@ impl Relay {
             .env_remove("ASSEMBLASH_FONT_STORE")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(stderr)
             .spawn()
             .unwrap();
         let stdout = child.stdout.take().unwrap();
@@ -436,6 +440,53 @@ fn a_record_that_names_another_workspace_is_not_used() {
     assert!(!workspace_b.join("projects/only-in-a").exists());
     relay.finish();
     drop(editor_b);
+}
+
+/// A relay to an editor of another version says so on standard error, and
+/// still uses it.
+#[test]
+fn an_editor_of_another_version_is_used_with_a_warning() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = workspace(scratch.path());
+    let editor = Editor::start(&root, false);
+    let (status, _) = editor.api(
+        "POST",
+        "/api/projects",
+        Some(json!({ "id": "demo", "width": 100.0, "height": 100.0 })),
+    );
+    assert_eq!(status, 201);
+    let (status, _) = editor.api("GET", "/api/projects/demo/document", None);
+    assert_eq!(status, 200);
+
+    // The record of an older editor: only its version differs.
+    let record = root.join("running.json");
+    let mut running: Value =
+        serde_json::from_str(&std::fs::read_to_string(&record).unwrap()).unwrap();
+    running["version"] = json!("1.10.0");
+    std::fs::write(&record, running.to_string()).unwrap();
+
+    let log = scratch.path().join("relay.stderr");
+    let mut relay =
+        Relay::start_with_stderr(&root, &[], std::fs::File::create(&log).unwrap().into());
+    let state = relay
+        .call("get_document_state", json!({ "project": "demo" }))
+        .unwrap_or_else(|error| panic!("the relayed read was refused: {error}"));
+    assert_eq!(state["version"], 0);
+    // The editor holds the lock, so the read went through the editor.
+    assert_eq!(lock_pid(&root, "demo"), Some(u64::from(editor.child.id())));
+    relay.finish();
+
+    let stderr = std::fs::read_to_string(&log).unwrap();
+    let expected = format!(
+        "warning: the running editor is Assemblash 1.10.0, this program is {}",
+        env!("CARGO_PKG_VERSION")
+    );
+    assert_eq!(
+        stderr.lines().filter(|line| *line == expected).count(),
+        1,
+        "{stderr}"
+    );
+    drop(editor);
 }
 
 /// An export still running on the local target does not hold the switch to

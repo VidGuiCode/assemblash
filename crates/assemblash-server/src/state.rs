@@ -145,7 +145,17 @@ struct Inner {
     /// channel — so whichever surface a client looks at first learns about it,
     /// and it is not repeated forever afterwards.
     reclaimed: Mutex<Vec<ReclaimEvent>>,
+    /// Projects a list left out because they do not load, each with the
+    /// `document.json` modification time and size when it was reported.
+    ///
+    /// A list runs on every request, so the line on standard error is written
+    /// once for each project and file state, not once for each request.
+    unlisted: Mutex<BTreeMap<String, FileState>>,
 }
+
+/// The modification time and size of a file, which change when it is
+/// written.
+type FileState = (Option<std::time::SystemTime>, u64);
 
 // Hand-written: a fetcher is a trait object, and requiring `Debug` of every
 // implementation only to print a placeholder here would be a worse trade than
@@ -236,6 +246,7 @@ impl AppState {
                 font_manifest,
                 reclaim_stale_locks,
                 reclaimed: Mutex::new(Vec::new()),
+                unlisted: Mutex::new(BTreeMap::new()),
             }),
         }
     }
@@ -314,7 +325,37 @@ impl AppState {
 
     /// Brings the cache up to date with the projects directory.
     pub fn refresh_index(&self) {
-        self.with_index(|index| index.refresh(&self.inner.workspace));
+        self.with_index(|index| {
+            index.refresh_reporting(&self.inner.workspace, &mut |id, error| {
+                self.report_unlisted(id, error);
+            })
+        });
+    }
+
+    /// Says on standard error that a list left out project `id`, because it
+    /// does not load.
+    ///
+    /// Every list path calls this for each project it skips: the cache
+    /// refresh, the directory scan, and MCP `list_projects`. The line is
+    /// written once for each project and `document.json` state, so a list
+    /// that runs on every request does not repeat it. Answers whether the
+    /// line was written.
+    pub fn report_unlisted(&self, id: &ProjectId, error: &dyn std::fmt::Display) -> bool {
+        let source = self.inner.workspace.project_dir(id).join("document.json");
+        let state: FileState = std::fs::metadata(&source)
+            .map(|metadata| (metadata.modified().ok(), metadata.len()))
+            .unwrap_or((None, 0));
+        let Ok(mut unlisted) = self.inner.unlisted.lock() else {
+            return false;
+        };
+        if unlisted.get(id.as_str()) == Some(&state) {
+            return false;
+        }
+        unlisted.insert(id.as_str().to_owned(), state);
+        // This server has no logging framework; standard error is where
+        // everything else it has to say to the person who started it goes.
+        eprintln!("warning: project {} is not listed: {error}", id.as_str());
+        true
     }
 
     /// The workspace.
@@ -916,4 +957,29 @@ pub fn lock_project(project: &OpenProject) -> Result<std::sync::MutexGuard<'_, S
              (the journal on disk is intact)",
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn an_unlisted_project_is_reported_once_for_each_file_state() {
+        let scratch = tempfile::tempdir().unwrap();
+        let workspace = Workspace::open_or_create(scratch.path().join("data")).unwrap();
+        let id = ProjectId::new("future".to_owned()).unwrap();
+        let directory = workspace.create_project_dir(&id).unwrap();
+        let source = directory.join("document.json");
+        std::fs::write(&source, "{ not json").unwrap();
+        let state = AppState::new(workspace);
+
+        assert!(state.report_unlisted(&id, &"first"));
+        assert!(!state.report_unlisted(&id, &"again"), "the same file state");
+
+        // A new write is a new state, so it is reported again.
+        std::fs::write(&source, "{ still not json, and longer").unwrap();
+        assert!(state.report_unlisted(&id, &"changed"));
+    }
 }

@@ -68,6 +68,25 @@ pub fn clear(workspace_root: &Path) {
     }
 }
 
+/// The warning for a running editor of another version, if the editor that
+/// `workspace_root` records is not this build.
+///
+/// A new binary still uses an older editor that runs: behaviour does not
+/// change. The warning only says so, on standard error, for the launch that
+/// reuses the editor and for the `assemblash mcp` relay.
+pub fn version_warning(workspace_root: &Path) -> Option<String> {
+    let running = read(workspace_root).ok().flatten()?;
+    version_mismatch(&running.version, env!("CARGO_PKG_VERSION"))
+}
+
+/// `warning: the running editor is Assemblash <running>, this program is
+/// <own>` when the two versions differ.
+pub fn version_mismatch(running: &str, own: &str) -> Option<String> {
+    (running != own).then(|| {
+        format!("warning: the running editor is Assemblash {running}, this program is {own}")
+    })
+}
+
 /// Reads the claim, if there is one.
 pub fn read(workspace_root: &Path) -> std::io::Result<Option<Running>> {
     let path = workspace_root.join(INSTANCE_FILE);
@@ -174,6 +193,33 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn another_recorded_version_gives_one_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(version_warning(dir.path()), None, "no editor recorded");
+
+        record(dir.path(), "http://127.0.0.1:8787").unwrap();
+        assert_eq!(version_warning(dir.path()), None, "the same version");
+
+        let mut running = read(dir.path()).unwrap().unwrap();
+        running.version = "1.10.0".to_owned();
+        std::fs::write(
+            dir.path().join(INSTANCE_FILE),
+            serde_json::to_string(&running).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            version_warning(dir.path()).as_deref(),
+            Some(
+                format!(
+                    "warning: the running editor is Assemblash 1.10.0, this program is {}",
+                    env!("CARGO_PKG_VERSION")
+                )
+                .as_str()
+            )
+        );
+    }
 
     #[test]
     fn a_claim_round_trips_and_clears() {

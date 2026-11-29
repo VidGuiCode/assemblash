@@ -291,10 +291,11 @@ pub fn check(
 
 /// Parses an atom feed and answers the release the notification names (U5).
 ///
-/// The feed lists entries newest first. Titles that are not stable `x.y.z`
-/// versions — pre-releases, names — are skipped, so the first hit is the
-/// newest stable of the newest minor that has one, which is the `x.y.1`
-/// whenever it exists. No second query is made.
+/// The feed lists entries newest first. Each entry's version comes from its
+/// tag ([`entry_version`]); entries that name no version, and pre-releases,
+/// are skipped. So the first hit is the newest stable of the newest minor
+/// that has one, which is the `x.y.1` whenever it exists. No second query is
+/// made.
 pub fn latest_stable(atom: &str) -> Result<Release, UpdateError> {
     let mut seen = 0usize;
     for entry in atom.split("<entry>").skip(1) {
@@ -302,12 +303,9 @@ pub fn latest_stable(atom: &str) -> Result<Release, UpdateError> {
             Some((inner, _)) => inner,
             None => entry,
         };
-        let Some(title) = xml_element(entry, "title") else {
-            continue;
-        };
         seen += 1;
         // U5: a pre-release is never named. Only a stable `x.y.z` can be.
-        if let Some((version, false)) = parse_version(&title) {
+        if let Some((version, false)) = entry_version(entry) {
             return Ok(Release {
                 version,
                 url: xml_link(entry),
@@ -318,9 +316,36 @@ pub fn latest_stable(atom: &str) -> Result<Release, UpdateError> {
         reason: if seen == 0 {
             "the feed carries no entries".to_owned()
         } else {
-            "no entry title is a stable x.y.z version".to_owned()
+            "no entry names a stable x.y.z version".to_owned()
         },
     })
+}
+
+/// The version one feed entry names, as [`parse_version`] reads it.
+///
+/// GitHub titles a release with free text ("Assemblash 1.15.0"), so the tag
+/// decides first: the last segment of `<id>`
+/// (`tag:github.com,2008:Repository/…/v1.15.0`), then the last segment of the
+/// `<link href=".../releases/tag/v1.15.0">`. A title is read last, for its
+/// first `x.y.z` or `x.y.z-pre` token. The first source that names a version
+/// decides, so a pre-release tag is never rescued by its title. An entry that
+/// names no version (an `archive/spike/…` tag) is `None`.
+fn entry_version(entry: &str) -> Option<(String, bool)> {
+    let last_segment = |text: &str| -> Option<(String, bool)> {
+        let text = text.trim().trim_end_matches('/');
+        let segment = text.rsplit('/').next()?;
+        parse_version(segment)
+    };
+    if let Some(version) = xml_element(entry, "id").and_then(|id| last_segment(&id)) {
+        return Some(version);
+    }
+    if let Some(version) = xml_link(entry).and_then(|href| last_segment(&href)) {
+        return Some(version);
+    }
+    let title = xml_element(entry, "title")?;
+    title
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '-'))
+        .find_map(|token| parse_version(token.trim_end_matches(['.', '-'])))
 }
 
 /// The text of the first `<tag>…</tag>` element, if it is there.
@@ -876,6 +901,66 @@ mod tests {
         );
         let error = latest_stable("<feed></feed>").unwrap_err();
         assert!(matches!(error, UpdateError::MalformedFeed { .. }));
+    }
+
+    /// The real feed of 2026-11-28 (release notes cut out). Its titles carry
+    /// a product name ("Assemblash 1.15.0"), a subtitle ("v1.11.0 — …") and
+    /// three `archive/spike/…` tags. Builds 1.10.0 to 1.15.0 read the title
+    /// alone and refused this feed (DEF-31).
+    const REAL_FEED: &str = include_str!("../tests/feeds/releases-2026-11-28.atom");
+
+    #[test]
+    fn the_real_feed_names_its_newest_stable() {
+        let release = latest_stable(REAL_FEED).unwrap();
+        assert_eq!(release.version, "1.15.0");
+        assert_eq!(
+            release.url.as_deref(),
+            Some("https://github.com/VidGuiCode/assemblash/releases/tag/v1.15.0")
+        );
+    }
+
+    #[test]
+    fn every_real_entry_reads_its_tag_and_the_spikes_name_nothing() {
+        let versions: Vec<Option<(String, bool)>> = REAL_FEED
+            .split("<entry>")
+            .skip(1)
+            .map(entry_version)
+            .collect();
+        let named: Vec<&str> = versions
+            .iter()
+            .flatten()
+            .map(|(version, _)| version.as_str())
+            .collect();
+        assert_eq!(
+            named,
+            ["1.15.0", "1.14.0", "1.13.1", "1.13.0", "1.12.0", "1.11.0", "1.10.0"]
+        );
+        assert_eq!(versions.iter().filter(|v| v.is_none()).count(), 3);
+    }
+
+    #[test]
+    fn a_free_text_title_with_a_tag_in_the_id_parses() {
+        let feed = "<feed><entry><id>tag:github.com,2008:Repository/1/v2.0.1</id>                    <title>A release with no number</title></entry></feed>";
+        assert_eq!(latest_stable(feed).unwrap().version, "2.0.1");
+    }
+
+    #[test]
+    fn the_link_tag_is_read_when_the_id_names_none() {
+        let feed = "<feed><entry><id>x</id>                    <link rel=\"alternate\" href=\"https://github.com/o/r/releases/tag/v1.16.1\"/>                    <title>Assemblash</title></entry></feed>";
+        assert_eq!(latest_stable(feed).unwrap().version, "1.16.1");
+    }
+
+    #[test]
+    fn the_title_token_is_the_last_fallback() {
+        let feed =
+            "<feed><entry><id>x</id><title>Assemblash 1.16.0: layout aids</title></entry></feed>";
+        assert_eq!(latest_stable(feed).unwrap().version, "1.16.0");
+    }
+
+    #[test]
+    fn a_pre_release_tag_is_skipped_even_when_its_title_looks_stable() {
+        let feed = "<feed>            <entry><id>tag:github.com,2008:Repository/1/v1.16.0-rc.1</id>            <title>Assemblash 1.16.0</title></entry>            <entry><id>tag:github.com,2008:Repository/1/v1.15.1</id>            <title>v1.15.1</title></entry></feed>";
+        assert_eq!(latest_stable(feed).unwrap().version, "1.15.1");
     }
 
     #[test]

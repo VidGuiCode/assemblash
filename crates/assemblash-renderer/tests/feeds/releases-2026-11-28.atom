@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/" xml:lang="en-US">
+  <id>tag:github.com,2008:https://github.com/VidGuiCode/assemblash/releases</id>
+  <link type="text/html" rel="alternate" href="https://github.com/VidGuiCode/assemblash/releases"/>
+  <link type="application/atom+xml" rel="self" href="https://github.com/VidGuiCode/assemblash/releases.atom"/>
+  <title>Release notes from assemblash</title>
+  <updated>2026-11-26T21:44:50Z</updated>
+  <entry>
+    <id>tag:github.com,2008:Repository/1322265294/v1.15.0</id>
+    <updated>2026-11-26T21:57:49Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/VidGuiCode/assemblash/releases/tag/v1.15.0"/>
+    <title>Assemblash 1.15.0</title>
+    <content type="html">&lt;p&gt;Release notes left out of this fixture.&lt;/p&gt;</content>
+    <author>
+      <name>VidGuiCode</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/u/157074234?s=60&amp;v=4"/>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1322265294/v1.14.0</id>
+    <updated>2026-11-20T23:54:41Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/VidGuiCode/assemblash/releases/tag/v1.14.0"/>
+    <title>Assemblash 1.14.0</title>
+    <content type="html">&lt;p&gt;Release notes left out of this fixture.&lt;/p&gt;</content>
+    <author>
+      <name>VidGuiCode</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/u/157074234?s=60&amp;v=4"/>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1322265294/archive/spike/pdf-reproducibility</id>
+    <updated>2026-11-20T22:53:29Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/VidGuiCode/assemblash/releases/tag/archive%2Fspike%2Fpdf-reproducibility"/>
+    <title>archive/spike/pdf-reproducibility</title>
+    <content type="html">&lt;p&gt;Release notes left out of this fixture.&lt;/p&gt;</content>
+    <author>
+      <name>VidGuiCode</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/u/157074234?s=60&amp;v=4"/>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1322265294/archive/spike/jpeg-webp-determinism</id>
+    <updated>2026-11-20T22:53:29Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/VidGuiCode/assemblash/releases/tag/archive%2Fspike%2Fjpeg-webp-determinism"/>
+    <title>archive/spike/jpeg-webp-determinism</title>
+    <content type="html">&lt;p&gt;Release notes left out of this fixture.&lt;/p&gt;</content>
+    <author>
+      <name>VidGuiCode</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/u/157074234?s=60&amp;v=4"/>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1322265294/archive/spike/gradient-bit-identity</id>
+    <updated>2026-11-20T22:54:16Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/VidGuiCode/assemblash/releases/tag/archive%2Fspike%2Fgradient-bit-identity"/>
+    <title>archive/spike/gradient-bit-identity</title>
+    <content type="html">&lt;p&gt;Release notes left out of this fixture.&lt;/p&gt;</content>
+    <author>
+      <name>VidGuiCode</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/u/157074234?s=60&amp;v=4"/>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1322265294/v1.13.1</id>
+    <updated>2026-11-11T15:31:39Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/VidGuiCode/assemblash/releases/tag/v1.13.1"/>
+    <title>Assemblash 1.13.1</title>
+    <content type="html">&lt;p&gt;Release notes left out of this fixture.&lt;/p&gt;</content>
+    <author>
+      <name>VidGuiCode</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/u/157074234?s=60&amp;v=4"/>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1322265294/v1.13.0</id>
+    <updated>2026-10-24T16:59:10Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/VidGuiCode/assemblash/releases/tag/v1.13.0"/>
+    <title>Assemblash 1.13.0</title>
+    <content type="html">&lt;p&gt;Release notes left out of this fixture.&lt;/p&gt;</content>
+    <author>
+      <name>VidGuiCode</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/u/157074234?s=60&amp;v=4"/>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1322265294/v1.12.0</id>
+    <updated>2026-10-23T19:35:12Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/VidGuiCode/assemblash/releases/tag/v1.12.0"/>
+    <title>Assemblash 1.12.0</title>
+    <content type="html">&lt;p&gt;Release notes left out of this fixture.&lt;/p&gt;</content>
+    <author>
+      <name>VidGuiCode</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/u/157074234?s=60&amp;v=4"/>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1322265294/v1.11.0</id>
+    <updated>2026-10-08T04:59:29Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/VidGuiCode/assemblash/releases/tag/v1.11.0"/>
+    <title>v1.11.0 — Gradient paints and Mantine interface</title>
+    <content type="html">&lt;p&gt;Release notes left out of this fixture.&lt;/p&gt;</content>
+    <author>
+      <name>VidGuiCode</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/u/157074234?s=60&amp;v=4"/>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1322265294/v1.10.0</id>
+    <updated>2026-09-25T20:22:45Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/VidGuiCode/assemblash/releases/tag/v1.10.0"/>
+    <title>Assemblash 1.10.0</title>
+    <content type="html">&lt;p&gt;Release notes left out of this fixture.&lt;/p&gt;</content>
+    <author>
+      <name>VidGuiCode</name>
+    </author>
+    <media:thumbnail height="30" width="30" url="https://avatars.githubusercontent.com/u/157074234?s=60&amp;v=4"/>
+  </entry>
+</feed>

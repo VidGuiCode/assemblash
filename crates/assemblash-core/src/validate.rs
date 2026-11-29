@@ -7,7 +7,8 @@
 use std::collections::HashSet;
 
 use crate::document::{
-    Clip, Color, Document, Effect, GradientStop, Layer, LayerKind, ShapeKind, ShapeLayer,
+    Clip, Color, Document, Effect, GradientCenter, GradientStop, Layer, LayerKind, ShapeKind,
+    ShapeLayer, UnknownGradient,
 };
 use crate::error::{ValidationError, ValidationErrors};
 use crate::ids::AssetId;
@@ -649,11 +650,41 @@ pub(crate) fn check_color(color: &Color, context: &str, errors: &mut Vec<Validat
             {
                 errors.push(ValidationError::InvalidGradient {
                     context: context.to_owned(),
-                    reason: format!("kind {:?} has an invalid gradient object", unknown.kind),
+                    reason: malformed_gradient_reason(unknown),
                 });
             }
         }
     }
+}
+
+/// Why a `linear` or `radial` object did not parse as its gradient.
+///
+/// `Color` is untagged, so a gradient that fails its schema falls through to
+/// [`Color::Other`] and serde's error is lost. Each known field is parsed
+/// again alone, and the first that fails is named with serde's message, for
+/// example "radial gradient field `center`: invalid type: sequence, expected
+/// struct GradientCenter". When every field parses alone, the reason names
+/// only the kind.
+fn malformed_gradient_reason(unknown: &UnknownGradient) -> String {
+    fn field<T: serde::de::DeserializeOwned>(
+        unknown: &UnknownGradient,
+        name: &str,
+    ) -> Option<String> {
+        let value = unknown.extra.get(name)?;
+        serde_json::from_value::<T>(value.clone())
+            .err()
+            .map(|error| format!("{} gradient field `{name}`: {error}", unknown.kind))
+    }
+    let first = match unknown.kind.as_str() {
+        "linear" => {
+            field::<f64>(unknown, "angle").or_else(|| field::<Vec<GradientStop>>(unknown, "stops"))
+        }
+        "radial" => field::<GradientCenter>(unknown, "center")
+            .or_else(|| field::<f64>(unknown, "radius"))
+            .or_else(|| field::<Vec<GradientStop>>(unknown, "stops")),
+        _ => None,
+    };
+    first.unwrap_or_else(|| format!("kind {:?} has an invalid gradient object", unknown.kind))
 }
 
 /// Checks a gradient's stop list against the documented limits.
@@ -1124,6 +1155,51 @@ mod tests {
                 "stroke width {bad} should be rejected"
             );
         }
+    }
+
+    /// The reason a malformed `linear` or `radial` fill gives.
+    fn gradient_reason(fill: serde_json::Value) -> String {
+        let mut doc = shape_document(ShapeKind::Ellipse {
+            extra: Extras::new(),
+        });
+        let LayerKind::Shape(shape) = &mut doc.layers[0].kind else {
+            panic!("expected a shape");
+        };
+        shape.fill = Some(serde_json::from_value(fill).unwrap());
+        let found = errors(&doc);
+        match found.as_slice() {
+            [ValidationError::InvalidGradient { reason, .. }] => reason.clone(),
+            other => panic!("expected one gradient error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_malformed_gradient_names_its_bad_field() {
+        let reason = gradient_reason(serde_json::json!({
+            "kind": "radial",
+            "center": [0.5, 0.5],
+            "stops": [{ "offset": 0, "color": "#000000" }, { "offset": 1, "color": "#ffffff" }]
+        }));
+        assert_eq!(
+            reason,
+            "radial gradient field `center`: invalid type: sequence, expected struct GradientCenter"
+        );
+
+        let reason = gradient_reason(serde_json::json!({
+            "kind": "linear",
+            "angle": 90,
+            "stops": [{ "offset": "start", "color": "#000000" }]
+        }));
+        assert!(
+            reason.starts_with("linear gradient field `stops`: invalid type: string"),
+            "{reason}"
+        );
+
+        let reason = gradient_reason(serde_json::json!({ "kind": "radial", "radius": "big" }));
+        assert!(
+            reason.starts_with("radial gradient field `radius`: "),
+            "{reason}"
+        );
     }
 
     #[test]
