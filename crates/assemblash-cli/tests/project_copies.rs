@@ -1,7 +1,8 @@
 //! Project copies (1.16.0), through the shipped binary.
 //!
 //! * `assemblash new <P> --from <SOURCE>`: a new project with fresh ids and an
-//!   empty history that exports the same PNG as its source.
+//!   empty history that exports the same PNG as its source, apart from the
+//!   document id.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -174,9 +175,9 @@ fn new_from_a_project_renders_the_same_with_fresh_ids_and_no_history() {
         .unwrap();
     assert!(!refused.status.success(), "a new copy has nothing to undo");
 
-    // The same picture, byte for byte. Every PNG export records the
+    // The same PNG apart from the document id. Every PNG export records the
     // document id in one text chunk, and the copy has a new document id, so
-    // that chunk is the one difference.
+    // that chunk is the one difference; every other byte is the same.
     let from_source = export_png(&source, &scratch.path().join("source.png"));
     let from_copy = export_png(&copy, &scratch.path().join("copy.png"));
     assert_ne!(from_copy, from_source, "the document id chunk differs");

@@ -52,9 +52,8 @@ Older builds refuse it with `invalidDocument`.
   layers, slots, assets and canvas, fresh document, layer and asset ids, and
   an empty history. Every reference to an old id follows, also in fields
   this build does not know. Each asset file is copied and checked against
-  its hash. The copy renders the same pixels. A PNG export of it is not
-  byte-identical to one of the source, because a PNG export records the
-  document id.
+  its hash. A PNG export of the copy is the same PNG as one of the source,
+  apart from the document id, which each PNG export records.
 - Variants from CSV. `assemblash variants --csv <FILE>`, and `csv` instead
   of `variants` in `POST /api/projects/{id}/variants` and MCP
   `render_variants`. The first row holds the column names: `name` gives the
