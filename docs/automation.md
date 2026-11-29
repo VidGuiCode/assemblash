@@ -261,7 +261,7 @@ curl -o deck.pdf http://127.0.0.1:8787/api/projects/cover/exports/deck.pdf
 
 `GET .../exports/{file}` serves the `.png`, `.svg`, `.pdf`, `.jpg`, and `.webp` files of the `exports/` directory, with the media type of the format. A JPEG export is always `<name>.jpg`.
 
-`POST .../variants` takes `variants` or `csv`, and `scale`, `format`, `quality`, and `name`. A `pdf` batch writes one PDF with one page for each variant. See [Variants](paint-and-rendering.md#variants).
+`POST .../variants` takes `variants` or `csv`, and `scale`, `format`, `quality`, `name`, and `preview`. A `pdf` batch writes one PDF with one page for each variant. See [Variants](paint-and-rendering.md#variants).
 
 An error has one envelope. The common codes are:
 

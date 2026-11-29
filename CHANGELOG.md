@@ -67,6 +67,13 @@ Older builds refuse it with `invalidDocument`.
   a `.csv` file as well as JSON, through the new route
   `POST /api/projects/{id}/variants/csv` (`{csv}` in, `{variants}` out). The
   route uses the same rules and renders nothing.
+- `POST /api/projects/{id}/variants` takes `preview`, the longest side in
+  pixels (16 to 1024) of one small PNG of each variant. The answer then
+  has `previews`: one `data:image/png;base64,` URL for each variant, in the
+  order of `variants`. A preview is never larger than the file. The files
+  in `exports/` and their hashes do not change. A `pdf` batch, or a side
+  outside the range, is refused with `invalidPreview`. The CLI and MCP do
+  not have this field.
 - MCP tool `apply_operations`: `label` and `operations`, and the usual
   `expectedVersion`, `dryRun` and `actor`. It applies 1 to 500 operations of
   the operation schema in order, as one change: one version check, one
@@ -105,10 +112,13 @@ Older builds refuse it with `invalidDocument`.
 
 ### Changed
 
-- The template panel fetches the files of a rendered batch at the same
-  time, not one after the other. On one Windows machine, with a release
-  build and 50 variants of 1080 × 1080 pixels, the gallery shows about
-  1.1 s after the server answers, before about 2.0 s.
+- The template panel gallery shows small previews that come with the
+  variants answer, and fetches no file to show them. "Download" fetches the
+  full-size file. On one Windows machine, with a release build, headless
+  Chrome and 50 variants of 1080 × 1080 pixels, the gallery is complete a
+  median of 65 ms after the server answers (worst run 95 ms). With the
+  full-size files, fetched at the same time, it was 165 ms (worst 189 ms).
+  The previews add about 0.5 s to the server time of this batch.
 - The MCP `tools/list` answer is smaller: 310 746 bytes instead of
   446 024 with the 63 tools of this release. `get_document_state`,
   `get_history` and `list_presets` advertise no output schema; they still

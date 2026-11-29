@@ -5294,8 +5294,10 @@ function duplicateProjectFlow(id: string, currentName: string | null): void {
   requestName("projects.duplicateTitle", "common.name", "projects.duplicate", (name) => {
     void guard("copy project", async () => {
       const copy = await api.duplicateProject(id, name);
-      say(translate("projects.duplicated", { name: currentName ?? id, newName: copy.id }));
+      // Said after the copy opens: opening says "Opened …", and that line
+      // would replace this one at once.
       await loadProjects(copy.id);
+      say(translate("projects.duplicated", { name: currentName ?? id, newName: copy.id }));
     });
   });
 }

@@ -969,6 +969,11 @@ export interface RenderedVariants {
   template: string;
   templateVersion: number;
   variants: RenderedVariant[];
+  /**
+   * One small PNG of each variant as a `data:` URL, in the order of
+   * `variants`. Only when the request asked for `preview` (1.16.0).
+   */
+  previews?: string[];
 }
 
 export async function getSlots(project: string): Promise<SlotList> {
@@ -987,13 +992,14 @@ export async function renderVariants(
   project: string,
   variants: Variant[],
   scale = 1,
+  preview?: number,
 ): Promise<RenderedVariants> {
   return request<RenderedVariants>(
     `/api/projects/${encodeURIComponent(project)}/variants`,
     {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ variants, scale }),
+      body: JSON.stringify(preview === undefined ? { variants, scale } : { variants, scale, preview }),
     },
   );
 }

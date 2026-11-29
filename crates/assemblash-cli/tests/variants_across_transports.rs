@@ -627,3 +627,101 @@ fn a_variants_csv_renders_the_same_files_as_json() {
     assert_eq!(error["error"]["code"], "templateRefused", "{error}");
     assert_eq!(error["error"]["details"]["column"], "subtitle", "{error}");
 }
+
+/// Standard base64 with padding, decoded: enough for a test.
+fn unbase64(text: &str) -> Vec<u8> {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut bits = 0u32;
+    let mut count = 0;
+    let mut out = Vec::new();
+    for byte in text.bytes().take_while(|&byte| byte != b'=') {
+        let value = ALPHABET.iter().position(|&a| a == byte).expect("base64") as u32;
+        bits = (bits << 6) | value;
+        count += 6;
+        if count >= 8 {
+            count -= 8;
+            out.push((bits >> count) as u8);
+        }
+    }
+    out
+}
+
+/// 1.16.0: `preview` sends one small PNG of each variant with the answer,
+/// for the editor's gallery. The files on disk and their hashes are the same
+/// as without it, and a PDF batch or a side outside the range is refused.
+#[test]
+fn a_variants_preview_is_small_and_changes_no_file() {
+    let scratch = tempfile::tempdir().unwrap();
+    let (workspace, _) = template_workspace(scratch.path());
+    let project = workspace.join("projects").join("flyer");
+    let server = Serving::start(&workspace);
+    let post = |body: serde_json::Value| {
+        http::request(
+            "POST",
+            &server.url("/api/projects/flyer/variants"),
+            Some(body.to_string().as_bytes()),
+        )
+    };
+    let variants = serde_json::json!([
+        { "name": "alpha", "values": { "headline": "Alpha" } },
+        { "name": "beta", "values": { "headline": "Beta" } }
+    ]);
+
+    let plain = post(serde_json::json!({ "variants": variants }));
+    assert_eq!(plain.status, 200);
+    let plain: serde_json::Value = serde_json::from_slice(&plain.body).unwrap();
+    assert!(plain.get("previews").is_none(), "{plain}");
+    let alpha_file = std::fs::read(project.join("exports").join("alpha.png")).unwrap();
+
+    let previewed = post(serde_json::json!({ "variants": variants, "preview": 100 }));
+    assert_eq!(
+        previewed.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&previewed.body)
+    );
+    let previewed: serde_json::Value = serde_json::from_slice(&previewed.body).unwrap();
+    assert_eq!(
+        previewed["variants"], plain["variants"],
+        "the files changed"
+    );
+    assert_eq!(
+        std::fs::read(project.join("exports").join("alpha.png")).unwrap(),
+        alpha_file
+    );
+    let previews = previewed["previews"].as_array().unwrap();
+    assert_eq!(previews.len(), 2);
+    for preview in previews {
+        let text = preview.as_str().unwrap();
+        let encoded = text
+            .strip_prefix("data:image/png;base64,")
+            .expect("a PNG data URL");
+        let bytes = unbase64(encoded);
+        let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+        let reader = decoder.read_info().unwrap();
+        // The 400 × 200 canvas, with its longest side at 100 pixels.
+        assert_eq!((reader.info().width, reader.info().height), (100, 50));
+    }
+    assert_ne!(previews[0], previews[1], "two values, two pictures");
+
+    // Never larger than the file itself.
+    let large = post(serde_json::json!({ "variants": variants, "preview": 1000 }));
+    let large: serde_json::Value = serde_json::from_slice(&large.body).unwrap();
+    let encoded = large["previews"][0].as_str().unwrap();
+    let bytes = unbase64(encoded.strip_prefix("data:image/png;base64,").unwrap());
+    let reader = png::Decoder::new(std::io::Cursor::new(bytes))
+        .read_info()
+        .unwrap();
+    assert_eq!((reader.info().width, reader.info().height), (400, 200));
+
+    for refused in [
+        serde_json::json!({ "variants": variants, "preview": 8 }),
+        serde_json::json!({ "variants": variants, "preview": 2000 }),
+        serde_json::json!({ "variants": variants, "preview": 100, "format": "pdf" }),
+    ] {
+        let response = post(refused.clone());
+        assert_eq!(response.status, 422, "{refused}");
+        let error: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+        assert_eq!(error["error"]["code"], "invalidPreview", "{error}");
+    }
+}

@@ -464,7 +464,9 @@ async function startFixtureServer() {
         send(200, { template: demoId, templateVersion: document.version, variants: body.variants.map((variant) => ({
           name: variant.name, path: `${variant.name}.png`, bytes: png.length,
           width: document.canvas.width, height: document.canvas.height, hash: "sha256:fixture",
-        })) });
+        })), ...(body.preview === undefined ? {} : {
+          previews: body.variants.map(() => `data:image/png;base64,${png.toString("base64")}`),
+        }) });
       });
       return;
     }
@@ -4709,9 +4711,10 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     await page.click("#preview-variant");
     await waitFor(() => fixture.variantCalls().length === 1, "template variants request");
     assert.deepEqual(fixture.variantCalls()[0], {
-      variants: [{ name: "preview", values: { headline: "Launch title" } }], scale: 1,
+      variants: [{ name: "preview", values: { headline: "Launch title" } }], scale: 1, preview: 384,
     });
-    await page.waitFor(`document.querySelector('#gallery img[src^="blob:"]') !== null`, "rendered template preview");
+    // The gallery shows the preview from the answer and fetches no file.
+    await page.waitFor(`document.querySelector('#gallery img[src^="data:image/png;base64,"]') !== null`, "rendered template preview");
     await page.click("#templates-close");
     await page.waitFor(`!document.querySelector("#templates").classList.contains("open")`, "template panel to close");
   });

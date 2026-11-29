@@ -1618,6 +1618,64 @@ pub fn render_variants_as(
     settings: ExportSettings,
     name: Option<&str>,
 ) -> Result<RenderedVariants, ApiError> {
+    render_variants_previewed(
+        template,
+        project_dir,
+        fonts,
+        scale,
+        variants,
+        settings,
+        name,
+        None,
+    )
+    .map(|(rendered, _)| rendered)
+}
+
+/// The smallest and largest longest side of a variant preview, in pixels.
+pub const PREVIEW_SIDE: std::ops::RangeInclusive<u32> = 16..=1024;
+
+/// The code for a preview request that cannot be served.
+pub const INVALID_PREVIEW: &str = "invalidPreview";
+
+/// Renders template variants, and with `preview` also one small PNG of each
+/// variant, as a `data:image/png;base64,` URL (1.16.0).
+///
+/// `preview` is the longest side of each preview in pixels. A preview is
+/// never larger than the file itself. Previews are not written to disk:
+/// the files in `exports/` and their hashes are the same with or without
+/// them. A PDF batch has no previews.
+#[allow(clippy::too_many_arguments)]
+pub fn render_variants_previewed(
+    template: &Document,
+    project_dir: &Path,
+    fonts: &LoadedFonts,
+    scale: f32,
+    variants: &[Variant],
+    settings: ExportSettings,
+    name: Option<&str>,
+    preview: Option<u32>,
+) -> Result<(RenderedVariants, Option<Vec<String>>), ApiError> {
+    if let Some(side) = preview {
+        if settings.format() == ExportFormat::Pdf {
+            return Err(ApiError::new(
+                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                INVALID_PREVIEW,
+                "a pdf batch has no previews; leave out `preview` or use another format",
+            ));
+        }
+        if !PREVIEW_SIDE.contains(&side) {
+            return Err(ApiError::new(
+                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                INVALID_PREVIEW,
+                format!(
+                    "a preview side of {side} pixels is outside {}..={}",
+                    PREVIEW_SIDE.start(),
+                    PREVIEW_SIDE.end()
+                ),
+            )
+            .with_details(serde_json::json!({ "preview": side })));
+        }
+    }
     // Checked once, before anything renders: a broken template should be one
     // clear error rather than the same error N times.
     assemblash_core::templates::validate_slots(template).map_err(template_error)?;
@@ -1679,13 +1737,23 @@ pub fn render_variants_as(
                 page: Some(index + 1),
             })
             .collect();
-        return Ok(RenderedVariants {
-            template: template.id.to_string(),
-            template_version: template.version,
-            variants: rendered,
-        });
+        return Ok((
+            RenderedVariants {
+                template: template.id.to_string(),
+                template_version: template.version,
+                variants: rendered,
+            },
+            None,
+        ));
     }
 
+    // The preview scale: the longest canvas side becomes `side` pixels, but
+    // never more than the file's own scale.
+    let preview_scale = preview.map(|side| {
+        let longest = template.canvas.width.max(template.canvas.height).max(1.0);
+        ((f64::from(side) / longest) as f32).min(scale)
+    });
+    let mut previews = preview.map(|_| Vec::with_capacity(variants.len()));
     let mut rendered = Vec::with_capacity(variants.len());
     for variant in variants {
         let stem = safe_stem(&variant.name)?;
@@ -1699,6 +1767,19 @@ pub fn render_variants_as(
             &PngMetadata::for_document(&filled),
         )?;
         let path = write_export(project_dir, &stem, settings.format(), &output.bytes)?;
+        if let (Some(previews), Some(preview_scale)) = (previews.as_mut(), preview_scale) {
+            let small = document_to_png(
+                &filled,
+                fonts,
+                &hrefs,
+                preview_scale,
+                &PngMetadata::for_document(&filled),
+            )?;
+            previews.push(format!(
+                "data:image/png;base64,{}",
+                assemblash_renderer::base64(&small)
+            ));
+        }
 
         rendered.push(RenderedVariant {
             name: variant.name.clone(),
@@ -1711,11 +1792,14 @@ pub fn render_variants_as(
         });
     }
 
-    Ok(RenderedVariants {
-        template: template.id.to_string(),
-        template_version: template.version,
-        variants: rendered,
-    })
+    Ok((
+        RenderedVariants {
+            template: template.id.to_string(),
+            template_version: template.version,
+            variants: rendered,
+        },
+        previews,
+    ))
 }
 
 /// The code for a variants `name` with a format other than PDF.

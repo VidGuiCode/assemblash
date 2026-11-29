@@ -2729,6 +2729,21 @@ struct VariantsRequest {
     /// File stem of the PDF. PDF only; `variants` when omitted.
     #[serde(default)]
     name: Option<String>,
+    /// The longest side, in pixels, of one small PNG preview of each
+    /// variant, sent back in `previews` (1.16.0). Not for PDF.
+    #[serde(default)]
+    preview: Option<u32>,
+}
+
+/// The variants response: the rendered batch, and with `preview` one
+/// `data:image/png;base64,` URL for each variant, in the same order.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VariantsResponse {
+    #[serde(flatten)]
+    rendered: render::RenderedVariants,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    previews: Option<Vec<String>>,
 }
 
 /// `POST /api/projects/{id}/variants/csv`: CSV text to read.
@@ -2767,7 +2782,7 @@ async fn render_variants(
     State(state): State<AppState>,
     Path(id): Path<String>,
     ApiJson(request): ApiJson<VariantsRequest>,
-) -> Result<Json<render::RenderedVariants>, ApiError> {
+) -> Result<Json<VariantsResponse>, ApiError> {
     // Refused before anything is read or written.
     let settings =
         render::ExportSettings::from_request(request.format.as_deref(), request.quality, None)?;
@@ -2784,21 +2799,22 @@ async fn render_variants(
     };
     let fonts = state.fonts_for(&document)?;
     let scale = request.scale;
-    let rendered =
-        tokio::task::spawn_blocking(move || -> Result<render::RenderedVariants, ApiError> {
-            render::render_variants_as(
-                &document,
-                &directory,
-                &fonts,
-                scale,
-                &variants,
-                settings,
-                name.as_deref(),
-            )
-        })
-        .await
-        .map_err(join_error)??;
-    Ok(Json(rendered))
+    let preview = request.preview;
+    let (rendered, previews) = tokio::task::spawn_blocking(move || {
+        render::render_variants_previewed(
+            &document,
+            &directory,
+            &fonts,
+            scale,
+            &variants,
+            settings,
+            name.as_deref(),
+            preview,
+        )
+    })
+    .await
+    .map_err(join_error)??;
+    Ok(Json(VariantsResponse { rendered, previews }))
 }
 
 /// A project's directory, with the lock held only long enough to find it.

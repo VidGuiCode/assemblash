@@ -16,7 +16,7 @@ pub mod text;
 pub mod update;
 pub mod warnings;
 
-pub use assets::data_uris;
+pub use assets::{base64, data_uris};
 pub use error::RenderError;
 pub use fonts::{FontFaceData, FontMetrics, FontSet};
 pub use install::{FontFetcher, HttpFetcher, InstallError, Manifest};

@@ -229,6 +229,8 @@ A batch of variants takes `format` and `quality`, with the same rules.
 
 From 1.16.0, a batch can come from CSV text instead of a list. Use `assemblash variants <PROJECT> --csv <FILE>`, or send `csv` instead of `variants` to `POST /api/projects/{id}/variants` or MCP `render_variants`. In the editor, open the template panel and click "Load JSON or CSV…", then select a `.csv` file.
 
+From 1.16.0, `POST /api/projects/{id}/variants` also takes `preview`. This is the longest side, in pixels, of one small PNG of each variant. The value is 16 to 1024. The answer then has `previews`, with one `data:image/png;base64,` URL for each variant, in the order of `variants`. A preview is never larger than the file. The server does not write the previews to disk, so the files and their hashes are the same as without `preview`. A `pdf` batch with `preview` is refused with `invalidPreview`. The template panel asks for previews of 384 pixels and shows them in its gallery. "Download" fetches the full-size file.
+
 - The first row holds the column names. Column `name` gives the file name of each variant. Each other column is the name of a slot.
 - Each next row is one variant.
 - An empty cell gives no value. The slot then keeps the content of the template, or a required slot is refused.
