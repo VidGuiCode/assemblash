@@ -318,3 +318,241 @@ fn a_locked_project_outside_a_workspace_fails_as_before() {
             .unwrap();
     assert!(layer_ids(&document).is_empty());
 }
+
+/// `GET` with a bearer token, for an editor that requires the workspace token.
+fn get_with_token(url: &str, token: &str) -> Value {
+    let rest = url.strip_prefix("http://").expect("an http url");
+    let (authority, path) = rest.split_at(rest.find('/').expect("a path"));
+    let mut stream = TcpStream::connect(authority).expect("connect");
+    write!(
+        stream,
+        "GET {path} HTTP/1.1\r\nHost: {authority}\r\nAuthorization: Bearer {token}\r\n\
+         Connection: close\r\n\r\n"
+    )
+    .expect("write");
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).expect("read");
+    let split = raw
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("headers end");
+    let head = String::from_utf8_lossy(&raw[..split]);
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    serde_json::from_slice(&raw[split + 4..]).expect("a JSON body")
+}
+
+/// A 4 × 3 RGBA PNG, for `add-image`.
+fn png_file(path: &Path) {
+    let file = std::fs::File::create(path).unwrap();
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), 4, 3);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&[180u8; 4 * 3 * 4]).unwrap();
+}
+
+/// A command with no font option and no `ASSEMBLASH_FONT_STORE`, so a
+/// generated layer goes to the editor and is drawn with its fonts.
+#[track_caller]
+fn succeeds_without_font_store(args: &[&str]) -> (String, String) {
+    let output = Command::new(binary())
+        .args(args)
+        .env_remove("ASSEMBLASH_FONT_STORE")
+        .output()
+        .expect("the binary runs");
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(
+        output.status.success(),
+        "assemblash {args:?} failed: {stderr}"
+    );
+    (stdout, stderr)
+}
+
+/// The other commands that go to the editor: an image import, a chart and a
+/// table from CSV, regenerate, canvas set, presets, and the layout commands.
+#[test]
+fn the_other_forwarded_commands_change_the_project_in_the_editor() {
+    let scratch = tempfile::tempdir().unwrap();
+    let (workspace, project) = workspace(scratch.path());
+    // The editor draws generated labels with the workspace's own fonts.
+    let fonts = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../assemblash-renderer/tests/fonts/NotoSans-Subset.ttf");
+    succeeds(&[
+        "font",
+        "add",
+        fonts.to_str().unwrap(),
+        "--license",
+        "OFL-1.1",
+        "--font-store",
+        workspace.join("fonts").to_str().unwrap(),
+    ]);
+    let editor = Editor::start(&workspace);
+    editor.document("demo");
+    assert!(project.join(".assemblash-lock").is_file());
+    let path = project.to_str().unwrap();
+    let sent = |stderr: &str| {
+        assert!(
+            stderr.contains("the change is sent there"),
+            "not forwarded: {stderr}"
+        );
+    };
+
+    // add-image: the raster goes to the editor's asset store.
+    let image = scratch.path().join("dot.png");
+    png_file(&image);
+    let (stdout, stderr) = succeeds(&[
+        "add-image",
+        path,
+        image.to_str().unwrap(),
+        "--x",
+        "0",
+        "--y",
+        "0",
+        "--width",
+        "40",
+        "--height",
+        "30",
+    ]);
+    sent(&stderr);
+    let document = editor.document("demo");
+    let image_layer = layer(&document, stdout.trim());
+    assert_eq!(image_layer["type"], "image", "{image_layer}");
+    let asset = document["assets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == image_layer["asset"])
+        .expect("the asset is registered");
+    assert_eq!(asset["width"], 4);
+    assert_eq!(asset["height"], 3);
+
+    // A chart and a table from CSV, then regenerate the chart as a line.
+    let csv = scratch.path().join("data.csv");
+    std::fs::write(&csv, "Month,Sales\nJan,3\nFeb,5\nMar,4\n").unwrap();
+    let (stdout, stderr) = succeeds_without_font_store(&[
+        "add-chart",
+        path,
+        "--csv",
+        csv.to_str().unwrap(),
+        "--type",
+        "bar",
+        "--x",
+        "0",
+        "--y",
+        "40",
+        "--width",
+        "200",
+        "--height",
+        "120",
+    ]);
+    sent(&stderr);
+    let (chart, chart_hash) = stdout.trim().split_once('\t').expect("layer and hash");
+    assert!(chart_hash.starts_with("sha256:"), "{stdout}");
+    let (stdout, stderr) = succeeds_without_font_store(&[
+        "add-table",
+        path,
+        "--csv",
+        csv.to_str().unwrap(),
+        "--x",
+        "200",
+        "--y",
+        "40",
+        "--width",
+        "160",
+        "--height",
+        "100",
+    ]);
+    sent(&stderr);
+    let (table, _) = stdout.trim().split_once('\t').expect("layer and hash");
+    let (stdout, stderr) =
+        succeeds_without_font_store(&["regenerate", path, chart, "--type", "line"]);
+    sent(&stderr);
+    let (regenerated, line_hash) = stdout.trim().split_once('\t').expect("layer and hash");
+    assert_eq!(regenerated, chart);
+    assert_ne!(line_hash, chart_hash, "a line chart is another picture");
+    let document = editor.document("demo");
+    assert_eq!(layer(&document, table)["type"], "svg");
+    let ids = layer_ids(&document);
+    assert!(ids.contains(&chart.to_owned()) && ids.contains(&table.to_owned()));
+
+    // canvas set.
+    let (_, stderr) = succeeds(&["canvas", "set", path, "--background", "#ff8800"]);
+    sent(&stderr);
+    assert_eq!(editor.document("demo")["canvas"]["background"], "#ff8800");
+
+    // Presets: define, apply, delete.
+    let (_, stderr) = succeeds(&[
+        "preset",
+        "define",
+        path,
+        "--name",
+        "faded",
+        "--properties",
+        r#"{"opacity":0.5}"#,
+    ]);
+    sent(&stderr);
+    let image_id = image_layer["id"].as_str().unwrap().to_owned();
+    let (_, stderr) = succeeds(&[
+        "preset", "apply", path, "--preset", "faded", "--layer", &image_id,
+    ]);
+    sent(&stderr);
+    assert_eq!(layer(&editor.document("demo"), &image_id)["opacity"], 0.5);
+    let (_, stderr) = succeeds(&["preset", "delete", path, "faded"]);
+    sent(&stderr);
+    assert!(editor.document("demo")["presets"]
+        .as_array()
+        .is_none_or(Vec::is_empty));
+
+    // The layout commands. Three boxes in a row, then move them about.
+    let boxes: Vec<String> = [("10", "200"), ("120", "230"), ("300", "210")]
+        .iter()
+        .map(|(x, y)| {
+            let (stdout, _) = succeeds(&[
+                "add-rect", path, "--x", x, "--y", y, "--width", "40", "--height", "20",
+            ]);
+            stdout.trim().to_owned()
+        })
+        .collect();
+    let all = boxes.join(",");
+    let x = |id: &str| layer(&editor.document("demo"), id)["transform"]["x"].clone();
+    let y = |id: &str| layer(&editor.document("demo"), id)["transform"]["y"].clone();
+
+    let (_, stderr) = succeeds(&["align", path, "--layer", &all, "--edge", "top"]);
+    sent(&stderr);
+    for id in &boxes {
+        assert_eq!(y(id), 200.0, "align top");
+    }
+    let (_, stderr) = succeeds(&["distribute", path, "--layer", &all, "--axis", "horizontal"]);
+    sent(&stderr);
+    // Gaps of 105 between the boxes: 10, 155, 300.
+    assert_eq!(x(&boxes[1]), 155.0, "distribute");
+    let (_, stderr) = succeeds(&["center", path, "--layer", &boxes[0], "--axis", "horizontal"]);
+    sent(&stderr);
+    assert_eq!(x(&boxes[0]), 180.0, "centre on a 400 wide canvas");
+    let (_, stderr) = succeeds(&["snap", path, "--layer", &boxes[2], "--edge", "left"]);
+    sent(&stderr);
+    assert_eq!(x(&boxes[2]), 0.0, "snap to the canvas left edge");
+}
+
+/// An editor that requires the workspace token: the CLI finds it with the
+/// token and sends the change with it.
+#[test]
+fn a_change_goes_to_an_editor_that_requires_the_token() {
+    let scratch = tempfile::tempdir().unwrap();
+    let (workspace, project) = workspace(scratch.path());
+    let token = "forwarding-test-token-with-enough-length";
+    std::fs::write(
+        workspace.join(assemblash_core::workspace::CONFIG_FILE),
+        format!("open-browser = false\ntoken = \"{token}\"\n"),
+    )
+    .unwrap();
+    let editor = Editor::start(&workspace);
+    let url = format!("{}/api/projects/demo/document", editor.url);
+    get_with_token(&url, token);
+    assert!(project.join(".assemblash-lock").is_file());
+
+    let (stdout, stderr) = succeeds(&["add-rect", project.to_str().unwrap()]);
+    assert!(stderr.contains("the change is sent there"), "{stderr}");
+    assert_eq!(layer_ids(&get_with_token(&url, token)), [stdout.trim()]);
+}
