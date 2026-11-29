@@ -118,7 +118,11 @@ pub enum StorageError {
 }
 
 impl StorageError {
-    fn io(operation: &'static str, path: impl Into<PathBuf>, source: std::io::Error) -> Self {
+    pub(crate) fn io(
+        operation: &'static str,
+        path: impl Into<PathBuf>,
+        source: std::io::Error,
+    ) -> Self {
         Self::Io {
             operation,
             path: path.into(),

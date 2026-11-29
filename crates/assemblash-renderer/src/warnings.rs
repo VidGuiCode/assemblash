@@ -75,6 +75,15 @@ pub const WORD_BROKEN_MID_WORD: &str = "wordBrokenMidWord";
 /// A text layer's wrapped text is taller than the layer's own box.
 pub const TEXT_OVERFLOWS_BOX: &str = "textOverflowsBox";
 
+/// A plain text layer has a character that its selected face has no glyph
+/// for (DEF-33, D34).
+///
+/// The renderer then draws the character from another loaded family, or as
+/// the face's empty box. The file still holds the character, so this is a
+/// warning and not a refusal. A layer with styled runs or justified text
+/// refuses the same character with `missingTextGlyph` instead.
+pub const TEXT_MISSING_GLYPH: &str = "textMissingGlyph";
+
 /// A text layer sits under an opaque layer that is drawn over it.
 ///
 /// The picture is exactly what the document says; the text is simply not
@@ -157,6 +166,11 @@ pub fn export_warnings(
                     }
                 }
             };
+            if text.runs.is_empty() && text.align != assemblash_core::TextAlign::Justify {
+                if let Some(warning) = missing_glyph_warning(layer, text, fonts) {
+                    warnings.push(warning);
+                }
+            }
             if broke_mid_word {
                 warnings.push(ExportWarning {
                     code: WORD_BROKEN_MID_WORD,
@@ -197,6 +211,41 @@ pub fn export_warnings(
     });
     warnings.extend(covered_text_warnings(&document.layers));
     warnings
+}
+
+/// The first character of a plain text layer that its selected face has no
+/// glyph for, as a [`TEXT_MISSING_GLYPH`] warning.
+///
+/// Whitespace and control characters are skipped: they draw nothing. A font
+/// set without the face's bytes (name-only or measured-only) checks nothing.
+fn missing_glyph_warning(
+    layer: &assemblash_core::Layer,
+    text: &assemblash_core::TextLayer,
+    fonts: &FontSet,
+) -> Option<ExportWarning> {
+    use skrifa::MetadataProvider as _;
+
+    let face = fonts.face_data(&text.font_family, text.font_weight, text.font_style)?;
+    let font = skrifa::FontRef::from_index(face.bytes(), face.index()).ok()?;
+    let charmap = font.charmap();
+    let character = text.text.chars().find(|character| {
+        !character.is_whitespace()
+            && !character.is_control()
+            && charmap
+                .map(*character)
+                .is_none_or(|glyph| glyph.to_u32() == 0)
+    })?;
+    Some(ExportWarning {
+        code: TEXT_MISSING_GLYPH,
+        message: format!(
+            "layer {}: the font {} has no glyph for {character:?} (U+{:04X}), so it renders from another font or as an empty box",
+            layer.id,
+            text.font_family,
+            u32::from(character)
+        ),
+        layer_id: Some(layer.id.clone()),
+        project: None,
+    })
 }
 
 /// Everything an export at `scale` would want to say, print proofing included.

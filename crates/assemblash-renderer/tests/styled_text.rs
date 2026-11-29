@@ -290,13 +290,7 @@ fn check_justified_exact_fit(spacing: f64) {
                 .collect::<Vec<_>>()
         };
         assert_eq!(positions(&actual), positions(&expected_layout));
-        if spacing < 0.0 {
-            assert!(matches!(
-                doc_to_svg(&doc, fonts.font_set(), &AssetHrefs::new()),
-                Err(RenderError::InvalidDocument(_))
-            ));
-            continue;
-        }
+        // A negative layer spacing renders since 1.16.0 (DEF-37).
         let expected = doc_to_svg(&reference, fonts.font_set(), &AssetHrefs::new()).unwrap();
         let rendered = doc_to_svg(&doc, fonts.font_set(), &AssetHrefs::new()).unwrap();
         compare_pixels(&expected, &rendered, &fonts, "justified exact fit");
@@ -1385,4 +1379,77 @@ fn exact_face_selection_prefers_normal_width_then_actual_italic_and_preserves_fi
             assemblash_renderer::fonts::read_metrics(&first, 0).as_ref()
         );
     }
+}
+
+/// DEF-37: a plain layer takes a negative spacing, as runs do, and refuses one
+/// that leaves a character with no advance.
+#[test]
+fn a_plain_layer_takes_negative_spacing_and_refuses_a_nonpositive_advance() {
+    let fonts = fonts();
+    let mut doc = document("xx");
+    text(&mut doc).letter_spacing = -2.0;
+    assert!(assemblash_core::validate::validate(&doc).is_ok());
+    let svg = doc_to_svg(&doc, fonts.font_set(), &AssetHrefs::new()).unwrap();
+    assert!(svg.contains("letter-spacing=\"-2\""), "{svg}");
+    assert!(svg_to_pixmap(&svg, &fonts, 1.0).is_ok());
+
+    text(&mut doc).letter_spacing = -64.0;
+    assert!(matches!(
+        doc_to_svg(&doc, fonts.font_set(), &AssetHrefs::new()),
+        Err(RenderError::TextLayout {
+            source: TextLayoutError::Unsupported {
+                kind: TextFailureKind::InvalidSpacing,
+                character_index: 0,
+                ..
+            },
+            ..
+        })
+    ));
+    // The last character takes no spacing, so one character is never refused.
+    let mut doc = document("x");
+    text(&mut doc).letter_spacing = -64.0;
+    assert!(doc_to_svg(&doc, fonts.font_set(), &AssetHrefs::new()).is_ok());
+}
+
+/// DEF-33: a plain layer with a character its face lacks says so; the same
+/// text with runs still refuses.
+#[test]
+fn a_plain_layer_warns_about_a_character_its_face_has_no_glyph_for() {
+    let fonts = fonts();
+    let dir = std::path::Path::new(".");
+    let codes = |doc: &Document| {
+        assemblash_renderer::export_warnings(doc, fonts.font_set(), dir)
+            .into_iter()
+            .filter(|warning| warning.code == "textMissingGlyph")
+            .map(|warning| warning.message)
+            .collect::<Vec<_>>()
+    };
+    let doc = document("A B");
+    assert!(codes(&doc).is_empty());
+
+    let mut doc = document("A \u{2192} B \u{2190}");
+    let messages = codes(&doc);
+    assert_eq!(
+        messages.len(),
+        1,
+        "one warning for each layer: {messages:?}"
+    );
+    assert!(messages[0].contains("U+2192"), "{}", messages[0]);
+    assert!(messages[0].contains("layer_text"), "{}", messages[0]);
+
+    styled(&mut doc);
+    refuses(&doc, TextFailureKind::MissingGlyph);
+}
+
+/// The warning text reads as one sentence, with single spaces.
+#[test]
+fn the_missing_glyph_message_has_no_run_of_spaces() {
+    let fonts = fonts();
+    let doc = document("A \u{2192}");
+    let warning =
+        assemblash_renderer::export_warnings(&doc, fonts.font_set(), std::path::Path::new("."))
+            .into_iter()
+            .find(|warning| warning.code == "textMissingGlyph")
+            .unwrap();
+    assert!(!warning.message.contains("  "), "{}", warning.message);
 }

@@ -21,8 +21,8 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::backend::{
-    Backend, DocumentState, FontStoreListing, HistoryReport, LayerList, LayerSummary,
-    OverlapReport, PageSetList, ProjectList, SvgRender, ValidationReport,
+    Backend, FontStoreListing, LayerList, LayerSummary, OverlapReport, PageSetList, ProjectList,
+    SvgRender, ValidationReport,
 };
 
 /// Which project a tool is about.
@@ -168,21 +168,28 @@ impl AssemblashMcp {
         &self,
         project: Option<&str>,
         scale: f32,
-        variants: &[serde_json::Value],
+        source: VariantSource,
         settings: assemblash_server::render::ExportSettings,
         name: Option<&str>,
     ) -> Result<Json<assemblash_server::render::RenderedVariants>, ErrorData> {
-        // Reparsed into the server crate's own type so there is one definition
-        // of what a variant is, rather than a second that could drift.
-        let parsed: Vec<assemblash_server::render::Variant> = variants
-            .iter()
-            .map(|value| serde_json::from_value(value.clone()))
-            .collect::<Result<_, _>>()
-            .map_err(|error| ErrorData::invalid_request(error.to_string(), None))?;
-        self.backend
-            .render_variants_with(project, scale, &parsed, settings, name)
-            .map(Json)
-            .map_err(to_error)
+        let result = match source {
+            VariantSource::List(variants) => {
+                // Reparsed into the server crate's own type so there is one
+                // definition of what a variant is, rather than a second that
+                // could drift.
+                let parsed: Vec<assemblash_server::render::Variant> = variants
+                    .iter()
+                    .map(|value| serde_json::from_value(value.clone()))
+                    .collect::<Result<_, _>>()
+                    .map_err(|error| ErrorData::invalid_request(error.to_string(), None))?;
+                self.backend
+                    .render_variants_with(project, scale, &parsed, settings, name)
+            }
+            VariantSource::Csv(text) => self
+                .backend
+                .render_csv_variants_with(project, scale, &text, settings, name),
+        };
+        result.map(Json).map_err(to_error)
     }
 
     /// Applies an operation through the one choke point.
@@ -193,6 +200,23 @@ impl AssemblashMcp {
     ) -> Result<Json<crate::writes::WriteOutcome>, ErrorData> {
         self.backend
             .apply(&self.resolved(envelope), operation)
+            .map(Json)
+            .map_err(to_error)
+    }
+
+    /// Applies a create, with a clip and effects when the tool got them.
+    pub(crate) fn create_with(
+        &self,
+        envelope: &crate::writes::WriteEnvelope,
+        operation: assemblash_core::Operation,
+        clip: Option<assemblash_core::document::Clip>,
+        effects: Option<Vec<assemblash_core::document::Effect>>,
+    ) -> Result<Json<crate::writes::WriteOutcome>, ErrorData> {
+        if clip.is_none() && effects.is_none() {
+            return self.write(envelope, operation);
+        }
+        self.backend
+            .create_with(&self.resolved(envelope), operation, clip, effects)
             .map(Json)
             .map_err(to_error)
     }
@@ -240,6 +264,21 @@ impl AssemblashMcp {
 
 /// Turns a shared engine error into an MCP tool error carrying the same
 /// machine-readable code the HTTP API reports.
+/// A result with structured content and no advertised output schema.
+///
+/// For the read tools whose output schema was the largest part of
+/// `tools/list` (DEF-38): `get_document_state`, `get_history` and
+/// `list_presets`. The result is the same JSON as before, in
+/// `structuredContent` and as text. `docs/automation.md` ("What the tools
+/// return") describes it, and the document schema is `GET /api/schema/document`.
+pub(crate) fn structured(
+    value: &impl serde::Serialize,
+) -> Result<rmcp::model::CallToolResult, ErrorData> {
+    let value = serde_json::to_value(value)
+        .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
+    Ok(rmcp::model::CallToolResult::structured(value))
+}
+
 pub(crate) fn to_error(error: assemblash_server::ApiError) -> ErrorData {
     ErrorData::invalid_request(
         error.message().to_owned(),
@@ -311,11 +350,12 @@ impl AssemblashMcp {
     async fn get_document_state(
         &self,
         Parameters(args): Parameters<ProjectArgs>,
-    ) -> Result<Json<DocumentState>, ErrorData> {
-        self.backend
+    ) -> Result<rmcp::model::CallToolResult, ErrorData> {
+        let state = self
+            .backend
             .document_state(self.read_project(args.project).as_deref())
-            .map(Json)
-            .map_err(to_error)
+            .map_err(to_error)?;
+        structured(&state)
     }
 
     /// Every layer, flattened.
@@ -369,11 +409,12 @@ impl AssemblashMcp {
     async fn get_history(
         &self,
         Parameters(args): Parameters<ProjectArgs>,
-    ) -> Result<Json<HistoryReport>, ErrorData> {
-        self.backend
+    ) -> Result<rmcp::model::CallToolResult, ErrorData> {
+        let history = self
+            .backend
             .history(self.read_project(args.project).as_deref())
-            .map(Json)
-            .map_err(to_error)
+            .map_err(to_error)?;
+        structured(&history)
     }
 
     /// A rendered PNG.
@@ -530,4 +571,13 @@ mod tests {
         assert_eq!(base64(b"f"), "Zg==");
         assert_eq!(base64(b"foobar"), "Zm9vYmFy");
     }
+}
+
+/// Where `render_variants` takes its variants from.
+#[derive(Debug, Clone)]
+pub(crate) enum VariantSource {
+    /// A list of `{name, values}` objects.
+    List(Vec<serde_json::Value>),
+    /// CSV text with a `name` column and one column for each slot.
+    Csv(String),
 }

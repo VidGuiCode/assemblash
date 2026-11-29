@@ -227,6 +227,24 @@ A batch of variants takes `format` and `quality`, with the same rules.
 - A variants PDF has no print geometry.
 - A `pdf` batch with no variant is refused with `invalidPageSelection`, and no file is written.
 
+From 1.16.0, a batch can come from CSV text instead of a list. Use `assemblash variants <PROJECT> --csv <FILE>`, or send `csv` instead of `variants` to `POST /api/projects/{id}/variants` or MCP `render_variants`. In the editor, open the template panel and click "Load JSON or CSV…", then select a `.csv` file.
+
+From 1.16.0, `POST /api/projects/{id}/variants` also takes `preview`. This is the longest side, in pixels, of one small PNG of each variant. The value is 16 to 1024. The answer then has `previews`, with one `data:image/png;base64,` URL for each variant, in the order of `variants`. A preview is never larger than the file. The server does not write the previews to disk, so the files and their hashes are the same as without `preview`. A `pdf` batch with `preview` is refused with `invalidPreview`. The template panel asks for previews of 384 pixels and shows them in its gallery. "Download" fetches the full-size file.
+
+- The first row holds the column names. Column `name` gives the file name of each variant. Each other column is the name of a slot.
+- Each next row is one variant.
+- An empty cell gives no value. The slot then keeps the content of the template, or a required slot is refused.
+- A column that is not the name of a slot is refused with `templateRefused`. The message and `details.column` give the column. No file is written.
+- A CSV with no `name` column, a column two times, or a row with a different number of fields is refused with `invalidCsv`.
+- The reader is the same as for a chart or table CSV (RFC 4180, at most 1 MiB).
+- The same values as CSV and as JSON give the same files.
+
+```csv
+name,headline,price
+small,Small,£9
+plain,Plain,
+```
+
 ### Refusals
 
 A refused export writes no file. The engine checks the format fields before it reads a project.
@@ -258,6 +276,7 @@ An export reports problems that did not stop it:
 | `wordBrokenMidWord` | One word is too wide for its layer box, so the engine splits it. |
 | `textOverflowsBox` | The text is taller than its layer box. |
 | `textCoveredByLayer` | A later sibling layer covers the text. |
+| `textMissingGlyph` | The font has no glyph for a character of the text. |
 | `cannotMeasureText` | The engine cannot measure a text layer. |
 | `lockReclaimed` | The server cleared a stale project lock before the export. HTTP and MCP only. |
 | `contentOutsideMargins` | Print proofing. Text leaves the safe area, or other content crosses a margin line and stops before the trim edge. |
@@ -303,7 +322,7 @@ The 1.3.0 warning code `svgAssetTextWithoutFont` still exists. This case now giv
 ## Compatibility
 
 - Gradient paints need 1.11.0. Builds 1.0 to 1.10 refuse to open or export a document with gradient paints. They can also refuse a project whose journal holds gradient operations.
-- Builds 1.0 to 1.15.0 do not show a project that they cannot read in their project lists. They do not say why. The project is not deleted. Open it with a newer build. From 1.15.1, each list writes one line on standard error for each project that it leaves out.
+- Builds 1.0 to 1.15.0 do not show a project that they cannot read in their project lists. They do not say why. The project is not deleted. Open it with a newer build. From 1.15.1, each list writes one line on standard error for each project that it leaves out. From 1.16.0, the HTTP and MCP project lists also have an `unreadable` field, and the project picker shows each such project as a row that you cannot select.
 - Release 1.10.0 keeps `backgroundImage` when it loads a document. Its renderer ignores the image. The canvas colour stays visible.
 - Recovery with 1.10.0 can discard image metadata from a newer `updateCanvas` journal entry.
 - Unknown fields survive inside `clip`, `crop`, `stroke`, `shape`, and the effect stack.

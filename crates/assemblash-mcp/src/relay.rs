@@ -54,7 +54,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write as _};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -472,13 +472,9 @@ impl Relay {
     /// The editor recorded for this workspace, when it answers and serves
     /// this workspace.
     fn find_editor(&mut self) -> Option<(String, u32)> {
-        let url =
-            assemblash_server::instance::running_url_with_token(&self.root, self.token.as_deref())?;
-        let pid = assemblash_server::instance::read(&self.root)
-            .ok()
-            .flatten()
-            .map_or(0, |running| running.pid);
-        let candidate = (url, pid);
+        let editor =
+            assemblash_server::instance::recorded_editor(&self.root, self.token.as_deref())?;
+        let candidate = (editor.url, editor.pid);
 
         if let Target::Remote(remote) = &self.target {
             if remote.inner.base == candidate.0 && remote.inner.pid == candidate.1 {
@@ -489,7 +485,11 @@ impl Relay {
         if self.rejected.as_ref() == Some(&candidate) {
             return None;
         }
-        match serves_workspace(&candidate.0, self.token.as_deref(), &self.root) {
+        match assemblash_server::instance::serves_workspace(
+            &candidate.0,
+            self.token.as_deref(),
+            &self.root,
+        ) {
             Ok(()) => {
                 self.rejected = None;
                 // Written once for each editor the relay moves to: the next
@@ -644,49 +644,6 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Short: ending a session or checking a server must not hold anything up.
 const QUICK_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// Whether the server at `base` says that it serves the workspace at `root`.
-fn serves_workspace(base: &str, token: Option<&str>, root: &Path) -> Result<(), String> {
-    let mut request = agent(QUICK_TIMEOUT).get(format!("{base}/api/agent-access"));
-    if let Some(token) = token {
-        request = request.header("Authorization", format!("Bearer {token}"));
-    }
-    let mut response = request
-        .call()
-        .map_err(|error| format!("it did not answer: {error}"))?;
-    let status = response.status().as_u16();
-    if status != 200 {
-        return Err(format!(
-            "it has no MCP endpoint for agents (status {status}); it may be an older version"
-        ));
-    }
-    let access: Value = response
-        .body_mut()
-        .read_to_string()
-        .map_err(|error| error.to_string())
-        .and_then(|text| serde_json::from_str(&text).map_err(|error| error.to_string()))
-        .map_err(|error| format!("its answer was not readable: {error}"))?;
-    let served = access
-        .get("workspace")
-        .and_then(Value::as_str)
-        .ok_or("its answer names no workspace")?;
-    if same_directory(Path::new(served), root) {
-        Ok(())
-    } else {
-        Err(format!(
-            "it serves the workspace {served}, not {}",
-            root.display()
-        ))
-    }
-}
-
-/// Whether two paths name one directory, however they are spelled.
-fn same_directory(a: &Path, b: &Path) -> bool {
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
-    }
-}
 
 /// Why a post did not give a response to read.
 enum PostError {
@@ -1021,16 +978,5 @@ mod tests {
         );
         let printed = format!("{remote:?}");
         assert!(!printed.contains("relay-secret"), "{printed}");
-    }
-
-    #[test]
-    fn two_spellings_of_one_directory_are_the_same_workspace() {
-        let scratch = tempfile::tempdir().unwrap();
-        let dir = scratch.path().to_path_buf();
-        std::fs::create_dir_all(dir.join("sub")).unwrap();
-        let dotted = dir.join(".").join("sub").join("..");
-        assert!(same_directory(&dir, &dotted));
-        assert!(!same_directory(&dir, &dir.join("sub")));
-        assert!(!same_directory(&dir, &dir.join("missing")));
     }
 }

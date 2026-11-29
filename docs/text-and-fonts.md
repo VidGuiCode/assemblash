@@ -90,7 +90,7 @@ A generic family name, such as `sans-serif`, is not sufficient. The font store n
 | `paragraphSpacing` | Extra pixels between explicit paragraphs. The default is `0`. |
 | `fontWeight` | `100` to `900`. The default is `400`. |
 | `fontStyle` | `normal` or `italic`. The default is `normal`. |
-| `letterSpacing` | Extra space between characters, in pixels. The default is `0`. |
+| `letterSpacing` | Extra space between characters, in pixels. The default is `0`. A negative value moves the characters nearer. Release 1.16.0 and later accept a negative value. Older releases do not open a document with a negative value. |
 | `stroke` | The glyph stroke. A `none` fill with a stroke gives outlined text. |
 | `verticalAlign` | `top`, `middle`, or `bottom`. The default is `top`. |
 | `runs` | Raw styled runs. |
@@ -192,6 +192,7 @@ A warning reports a problem that did not stop the export. Each warning has a `co
 | `wordBrokenMidWord` | One word is too wide for its layer box, so the engine splits it. |
 | `textOverflowsBox` | The wrapped text is taller than its layer box. |
 | `textCoveredByLayer` | A later sibling layer is opaque over the text, so the text may not be readable. |
+| `textMissingGlyph` | The font has no glyph for a character of a plain text layer. The message gives the first such character and its `U+` code. The renderer draws that character from another loaded font, or as an empty box. Layers with styled runs or justified text refuse the same character with `missingTextGlyph`. |
 | `cannotMeasureText` | The engine cannot measure the text with the available fonts or interpretation. |
 | `lockReclaimed` | The server cleared a stale project lock before the export. HTTP and MCP only. |
 | `svgAssetTextWithoutFont` | A code from 1.3.0. This case now gives an error. |

@@ -54,7 +54,7 @@ A launch without arguments creates the workspace, starts the server, and opens t
 Builds need Rust 1.92 or newer:
 
 ```sh
-cargo install --git https://github.com/VidGuiCode/assemblash --tag v1.15.1 assemblash-cli
+cargo install --git https://github.com/VidGuiCode/assemblash --tag v1.16.0 assemblash-cli
 ```
 
 The main commands:
@@ -113,6 +113,20 @@ assemblash add-rect ./poster --x 40 --y 200 --width 240 --height 96 --fill '#1d1
 assemblash export ./poster --out poster.png --font-store ./assemblash-fonts
 ```
 
+`assemblash new <PROJECT> --from <SOURCE>` makes a new project as a copy of another project (1.16.0). The copy has the same layers, slots, assets, and canvas. It has fresh document, layer, and asset IDs and an empty history. The engine copies each asset file and checks it against its hash. `--name` sets the document name of the copy. `--from` does not combine with `--width`, `--height`, or `--background`.
+
+```sh
+assemblash new ./poster-2 --from ./poster --name "Poster, second run"
+```
+
+A PNG export of the copy is the same PNG as an export of the source, apart from the document ID. Each PNG export records the document ID in a text chunk, and the copy has a new document ID.
+
+`assemblash project export <PROJECT> --to <FOLDER>` writes a plain copy of a project into a folder outside the workspace, for example a Git folder (1.16.0). The copy keeps the IDs: it is the same project in another place. It holds `document.json` and the asset files that the document lists. The engine checks each asset against its hash. `--exports` also copies `exports/`. `--history` also copies `history/`, so the copy keeps its undo steps. The lock file is never copied. The folder must not exist, or must be empty. The command prints each file that it writes.
+
+```sh
+assemblash project export ./poster --to ../brand-repo/poster
+```
+
 `--format` selects another export format. With `--pages`, the pages come from a page set of the workspace, and the one path is the output file:
 
 ```sh
@@ -134,6 +148,44 @@ assemblash set ./poster --layer <LAYER_ID> --color '#1d1d1f' --size 72 --line-he
 assemblash set ./poster --layer <LAYER_ID> --weight 700 --letter-spacing 3
 ```
 
+### A project that is open in the editor
+
+The editor (`assemblash serve`) locks each project that it has open. From 1.16.0, a CLI command that changes such a project sends the change to the editor. The editor applies the change through the same operation layer. The history of the editor records it, and an undo in the editor reverts it.
+
+The command sends the change only when all of these conditions are true:
+
+- The project folder is `<WORKSPACE>/projects/<ID>`.
+- The workspace records a running editor in `running.json`, on a loopback address.
+- The editor answers and says that it serves this workspace.
+
+The command uses the access token of the workspace, if the workspace has one. It prints the same output as a local run, for example the ID of a new layer. It also writes one line on standard error:
+
+```text
+assemblash: ./data/projects/demo is open in the editor at http://127.0.0.1:8787; the change is sent there
+```
+
+If the editor has a different version, a warning line follows. The command sends `--expect-version` to the editor. A change that the command made from a read of the document is sent against the version that it read. A refusal from the editor has the same message as a refusal of a local run.
+
+These commands send the change to the editor: `add-text`, `add-rect`, `add-ellipse`, `add-line`, `add-path`, `add-image`, `add-svg`, `set`, `style`, `canvas set`, `undo`, `redo`, `align`, `center`, `distribute`, `snap`, `slot define`, `slot update`, `slot remove`, `preset define`, `preset delete`, and `preset apply`.
+
+These commands send the change to the editor only without some options:
+
+| Command | The change stays local when |
+| --- | --- |
+| `add-chart`, `add-table` | A font option is set (`--font`, `--font-dir`, `--font-store`, or `ASSEMBLASH_FONT_STORE`). The editor uses the fonts of its workspace. |
+| `add-chart`, `add-table`, `add-qr` | `--x` or `--y` is set without `--width` and `--height`. The editor puts such a layer at the origin. |
+| `regenerate` | A font option is set. |
+
+In these cases the command fails with `projectLocked` and a hint. Close the project in the editor, then run the command again.
+
+`--no-forward` stops this. The command then fails with `projectLocked`, as before 1.16.0. It is a global flag: it can come before or after the command name.
+
+```sh
+assemblash --no-forward add-rect ./data/projects/demo
+```
+
+A project outside a workspace, or a workspace with no running editor, gives the `projectLocked` error as before.
+
 ## HTTP API
 
 `assemblash serve` listens on `127.0.0.1` by default. It needs no configuration. Every server also serves MCP at `/mcp`. `serve` prints the MCP URL on standard error.
@@ -142,10 +194,11 @@ The main routes:
 
 | Route | Purpose |
 | --- | --- |
-| `GET /api/version`, `GET /api/schema/document`, `GET /api/schema/operation`, `GET /api/capabilities` | Report the version, serve the JSON Schemas, and serve the capability listing. |
-| `GET, POST /api/projects` | List projects and create a project. |
+| `GET /api/version`, `GET /api/schema/document`, `GET /api/schema/operation`, `GET /api/capabilities` | Report the version and the path of the running program (`executable`), serve the JSON Schemas, and serve the capability listing. |
+| `GET, POST /api/projects` | List projects and create a project. The list has `projects` and `unreadable`. `unreadable` holds `{id, reason}` for each project that this build cannot read. |
 | `GET /api/page-sets`, `GET /api/page-sets/{name}` | List the page sets and resolve one set to its ordered pages. Read-only. |
 | `GET, DELETE /api/projects/{id}`, `POST /api/projects/{id}/rename` | Read a project summary, delete a project, and rename a project. |
+| `POST /api/projects/{id}/duplicate` | Make a new project as a copy, with fresh IDs and an empty history. The body is `{ "id": "<NEW_ID>", "name": "<NAME>" }`; `name` is optional. The answer is `201` with the new project summary, or `409 projectExists`. |
 | `GET /api/projects/{id}/document` | Read the document. |
 | `GET /api/projects/{id}/validate` | Validate the document. |
 | `POST /api/projects/{id}/operations` | Apply one operation. |
@@ -159,6 +212,7 @@ The main routes:
 | `GET /api/projects/{id}/exports/{file}` | Read a written export. |
 | `GET /api/projects/{id}/presets`, `.../slots` | List presets and slots. |
 | `POST /api/projects/{id}/variants` | Render variant batches. |
+| `POST /api/projects/{id}/variants/csv` | Read a variants CSV against the template and render nothing. The body is `{ "csv": "<TEXT>" }`. The answer is `{ "variants": [...] }`. The rules are the same as for `csv` in the variants route. |
 | `POST /api/projects/{id}/recover-lock` | Recover a project lock. |
 | `POST /api/projects/{id}/close` | Close one project and release its lock. The next request opens it again. If a running request holds the project for more than 5 seconds, the route answers `409 projectOpen` and the project stays open. |
 | `GET, PUT /api/open-tabs` | Read and write the open project tabs of the reference interface. |
@@ -207,7 +261,7 @@ curl -o deck.pdf http://127.0.0.1:8787/api/projects/cover/exports/deck.pdf
 
 `GET .../exports/{file}` serves the `.png`, `.svg`, `.pdf`, `.jpg`, and `.webp` files of the `exports/` directory, with the media type of the format. A JPEG export is always `<name>.jpg`.
 
-`POST .../variants` takes `variants`, `scale`, `format`, `quality`, and `name`. A `pdf` batch writes one PDF with one page for each variant. See [Variants](paint-and-rendering.md#variants).
+`POST .../variants` takes `variants` or `csv`, and `scale`, `format`, `quality`, `name`, and `preview`. A `pdf` batch writes one PDF with one page for each variant. See [Variants](paint-and-rendering.md#variants).
 
 An error has one envelope. The common codes are:
 
@@ -260,18 +314,21 @@ The server has read tools for documents, layers, validation, history, and render
 
 | Tool family | Examples |
 | --- | --- |
-| Projects | `create_project`, `list_projects`, `rename_project`, `delete_project` |
+| Projects | `create_project`, `list_projects`, `duplicate_project`, `rename_project`, `delete_project` |
 | Page sets | `list_page_sets`, `get_page_set` |
 | Layers | `add_text_layer`, `add_shape_layer`, `add_svg_layer`, `update_layer`, `set_layer_box`, `insert_layer_tree` |
 | Rendering and export | `render_document`, `export_document` |
 | Analysis | `find_overlaps`, `list_capabilities` |
 | Fonts | `list_fonts`, `install_font_pack`, `remove_font_family` |
 
-In the `insert_layer_tree` input schema and the `get_document_state` output schema, the `children` of a group is an untyped object. Each child has the same layer shape as an item of `layers`. A group can hold more groups. This prevents a schema that refers to itself, which some MCP clients refuse.
+In the `insert_layer_tree` input schema, the `children` of a group is an untyped object. Each child has the same layer shape as an item of `layers`. A group can hold more groups. This prevents a schema that refers to itself, which some MCP clients refuse.
 
 `create_project` creates a project. These tools have behaviour that their names do not tell:
 
 - `set_layer_box` sets absolute position, size, and rotation in one undoable change.
+- `apply_operations` applies 1 to 500 operations of the operation schema in order, as one change with one undo step. It takes `label` (1 to 120 characters) and `operations`, and the usual `expectedVersion` and `dryRun`. If one operation is refused, nothing changes. `created` lists the new layer ids in order. The HTTP route with the same limits is `POST /api/projects/{id}/operation-batches`.
+- `add_shape_layer` and `add_image_layer` take optional `clip` and `effects`, with the same values as `update_layer`. The create and the update are one change.
+- `import_asset` imports an image or an SVG from `filename` and `dataBase64` (standard base64, at most 64 MiB after decoding). It returns the asset id for `add_image_layer` or `add_svg_layer`. It uses the same rules as `POST /api/projects/{id}/assets`, and it sanitizes an SVG. It takes no path. The import is not an undo step.
 - `add_svg_layer` draws an imported SVG asset.
 - `render_document` returns the vector render of the document as text.
 - `find_overlaps` returns the same pairs and order as the CLI and the HTTP API.
@@ -280,7 +337,7 @@ In the `insert_layer_tree` input schema and the `get_document_state` output sche
 
 `export_document` returns the same `warnings` array as the other interfaces. It refuses to replace a file of the same name unless the call passes `overwrite`. It takes an optional `colorSpace`. Only `srgb` is accepted.
 
-`export_document` also takes `format`, `quality`, `pages`, and `print`, with the same rules as HTTP. A page-set export writes to the exports of `project`. That project does not have to be a page of the set. `render_variants` takes `format`, `quality`, and `name`.
+`export_document` also takes `format`, `quality`, `pages`, and `print`, with the same rules as HTTP. A page-set export writes to the exports of `project`. That project does not have to be a page of the set. `render_variants` takes `format`, `quality`, and `name`, and `variants` or `csv`.
 
 ```json
 { "project": "cover", "format": "pdf", "pages": "deck:1,3", "name": "deck" }
@@ -292,11 +349,13 @@ In the `insert_layer_tree` input schema and the `get_document_state` output sche
 
 A change to a text layer reports the same warnings immediately, in the `warnings` field of the result. An agent cannot see its own render. Thus the agent learns three things at once: the text does not fit its layer box, a word was split, or another layer covers the text.
 
-While an agent is connected, the editor shows "1 AI agent connected" in its status bar. The MCP server provides 60 tools.
+While an agent is connected, the editor shows "1 AI agent connected" in its status bar. The MCP server provides 63 tools.
 
 For agents that work in a checkout of this repository, the skill is `skills/assemblash/SKILL.md`. It explains the document-first workflow and the guarantees that an integration must keep.
 
 ### What the tools return
+
+From 1.16.0, `get_document_state`, `get_history`, and `list_presets` advertise no output schema. These schemas were the largest part of the `tools/list` answer. The tools still return structured content, as below. The document schema is `GET /api/schema/document`.
 
 `get_document_state` returns `project`, `version`, and `document`. The layers are in `document.layers`, not at the top level. A group keeps its child layers in `children`.
 
@@ -377,7 +436,7 @@ A process that stops unexpectedly can leave the lock file of a project behind. A
 - On a synchronized project folder, a process ID from another computer proves nothing.
 - The server reports every automatic clear in the server log, in the editor, and as a `lockReclaimed` export warning.
 
-Never delete a `.assemblash-lock` file while a process uses the project. A `projectLocked` refusal means that another process has the project open. Connect the agent to that editor.
+Never delete a `.assemblash-lock` file while a process uses the project. A `projectLocked` refusal means that another process has the project open. Connect the agent to that editor. A CLI command sends its change to that editor. See [A project that is open in the editor](#a-project-that-is-open-in-the-editor).
 
 ## Self-hosting and tokens
 

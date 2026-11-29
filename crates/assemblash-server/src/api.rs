@@ -124,6 +124,7 @@ pub fn router_with_limits(
             get(project_summary).delete(delete_project),
         )
         .route("/api/projects/{id}/rename", post(rename_project))
+        .route("/api/projects/{id}/duplicate", post(duplicate_project))
         .route("/api/projects/{id}/document", get(get_document))
         .route(
             "/api/projects/{id}/recover-lock",
@@ -163,6 +164,7 @@ pub fn router_with_limits(
         .route("/api/projects/{id}/presets", get(get_presets))
         .route("/api/projects/{id}/slots", get(get_slots))
         .route("/api/projects/{id}/variants", post(render_variants))
+        .route("/api/projects/{id}/variants/csv", post(read_variants_csv))
         // Layers last: `layer` applies to the routes added before it, so
         // anything added afterwards would silently not see these.
         // Authentication wraps everything, including the interface's own
@@ -215,6 +217,9 @@ struct Version {
     /// Reported rather than discovered, so the page offers the button only
     /// when it would work. Nobody should be shown a control that does nothing.
     can_shutdown: bool,
+    /// Path of the running program, or `null` when the system cannot say
+    /// (1.16.0). With two copies on one machine, this says which one runs.
+    executable: Option<String>,
 }
 
 /// Refuses a request that does not present the token, when one is required.
@@ -325,6 +330,9 @@ async fn version(axum::Extension(policy): axum::Extension<crate::Shutdown>) -> J
         version: env!("CARGO_PKG_VERSION"),
         schema_version: assemblash_core::SCHEMA_VERSION,
         can_shutdown: policy == crate::Shutdown::Allowed,
+        executable: std::env::current_exe()
+            .ok()
+            .map(|path| path.display().to_string()),
     })
 }
 
@@ -427,7 +435,7 @@ const FONT_BODY_LIMIT: usize = 64 * 1024 * 1024;
 /// side effect. Until 1.6.0 this route ran under axum's 2 MB default, which
 /// meant a photograph from a phone was refused — with a plain-text 413, not
 /// the envelope every other failure uses (DEF-20).
-const ASSET_BODY_LIMIT: usize = 64 * 1024 * 1024;
+pub const ASSET_BODY_LIMIT: usize = 64 * 1024 * 1024;
 
 /// The ceiling each upload route enforces.
 ///
@@ -976,6 +984,9 @@ fn summarise(id: &ProjectId, document: &Document) -> ProjectSummary {
 #[serde(rename_all = "camelCase")]
 struct ProjectList {
     projects: Vec<ProjectSummary>,
+    /// Projects this build cannot read. Always present; empty when every
+    /// project loads (1.16.0).
+    unreadable: Vec<crate::state::UnreadableProject>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1014,10 +1025,11 @@ async fn recent_projects(
     Query(query): Query<ProjectQuery>,
 ) -> Result<Json<ProjectList>, ApiError> {
     let limit = query.limit.unwrap_or(12).min(DEFAULT_LIMIT);
-    state.refresh_index();
+    let unreadable = state.refresh_index();
     if let Some(projects) = state.with_index(|index| index.recents(limit)) {
         return Ok(Json(ProjectList {
             projects: projects.iter().map(summarise_indexed).collect(),
+            unreadable,
         }));
     }
     list_projects(
@@ -1073,7 +1085,9 @@ async fn list_projects(
     // a project whose document.json has not changed costs one `stat` and one
     // indexed lookup, so this stays cheap, and the alternative would put that
     // cost on every edit instead of on the one request that needs it.
-    state.refresh_index();
+    let mut unreadable = state.refresh_index();
+    let needle = wanted.to_lowercase();
+    unreadable.retain(|project| project.id.to_lowercase().contains(&needle));
 
     // The cache answers a search without opening a single document, which is
     // the difference between a workspace of two hundred projects being usable
@@ -1088,12 +1102,15 @@ async fn list_projects(
         if !projects.is_empty() || !wanted.is_empty() {
             return Ok(Json(ProjectList {
                 projects: projects.iter().map(summarise_indexed).collect(),
+                unreadable,
             }));
         }
         // An empty cache and no query: fall through and scan, so a workspace
         // whose cache has not been refreshed yet still lists.
     }
 
+    // The scan reads every project, so it finds the unreadable ones itself.
+    let mut unreadable = Vec::new();
     let mut projects = Vec::new();
     for id in state.workspace().projects()? {
         // Read from disk rather than opening a session: listing must not take
@@ -1107,12 +1124,14 @@ async fn list_projects(
             // standard error says that it was left out.
             Err(error) => {
                 state.report_unlisted(&id, &error);
+                if id.as_str().to_lowercase().contains(&needle) {
+                    unreadable.push(crate::state::UnreadableProject::new(&id, &error));
+                }
                 continue;
             }
         }
     }
     if !wanted.is_empty() {
-        let needle = wanted.to_lowercase();
         projects.retain(|project| {
             project.id.as_str().to_lowercase().contains(&needle)
                 || project
@@ -1122,7 +1141,10 @@ async fn list_projects(
         });
     }
     projects.truncate(limit);
-    Ok(Json(ProjectList { projects }))
+    Ok(Json(ProjectList {
+        projects,
+        unreadable,
+    }))
 }
 
 /// Width a thumbnail is rendered at.
@@ -1292,6 +1314,38 @@ async fn rename_project(
     Ok(Json(ProjectRenamed {
         project: to.as_str().to_owned(),
     }))
+}
+
+/// `POST /api/projects/{id}/duplicate`: the new project's id, and an
+/// optional document name.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DuplicateProjectRequest {
+    /// The id of the new project.
+    id: String,
+    /// The document name of the copy. The source's name when omitted.
+    #[serde(default)]
+    name: Option<String>,
+}
+
+/// Makes a new project as a copy of this one (1.16.0): fresh ids, an empty
+/// history, the assets copied and checked. `201` with the new project's
+/// summary; `409 projectExists` when the id is taken.
+async fn duplicate_project(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    ApiJson(request): ApiJson<DuplicateProjectRequest>,
+) -> Result<(StatusCode, Json<ProjectSummary>), ApiError> {
+    let id = ProjectId::new(id)?;
+    let to = ProjectId::new(request.id)?;
+    let name = request.name;
+    let summary = tokio::task::spawn_blocking(move || -> Result<ProjectSummary, ApiError> {
+        let document = state.duplicate_project(&id, &to, name)?;
+        Ok(summarise(&to, &document))
+    })
+    .await
+    .map_err(join_error)??;
+    Ok((StatusCode::CREATED, Json(summary)))
 }
 
 async fn get_document(
@@ -2121,7 +2175,7 @@ async fn upload_asset(
 /// Not "the last dot in the string": a name like `../../evil.png` has a
 /// perfectly good extension and must still be refused, because accepting the
 /// name at all is the mistake.
-fn extension_of(filename: &str) -> Result<String, ApiError> {
+pub fn extension_of(filename: &str) -> Result<String, ApiError> {
     if filename.contains('/')
         || filename.contains('\\')
         || filename.contains("..")
@@ -2654,8 +2708,13 @@ async fn get_slots(
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct VariantsRequest {
-    /// One entry per variant to render.
-    variants: Vec<render::Variant>,
+    /// One entry per variant to render. Give this or `csv`, not both.
+    #[serde(default)]
+    variants: Option<Vec<render::Variant>>,
+    /// The variants as CSV text: a header row with a `name` column and one
+    /// column for each slot, then one row for each variant (1.16.0).
+    #[serde(default)]
+    csv: Option<String>,
     /// Multiplier on the canvas size.
     #[serde(default = "one")]
     scale: f32,
@@ -2670,6 +2729,49 @@ struct VariantsRequest {
     /// File stem of the PDF. PDF only; `variants` when omitted.
     #[serde(default)]
     name: Option<String>,
+    /// The longest side, in pixels, of one small PNG preview of each
+    /// variant, sent back in `previews` (1.16.0). Not for PDF.
+    #[serde(default)]
+    preview: Option<u32>,
+}
+
+/// The variants response: the rendered batch, and with `preview` one
+/// `data:image/png;base64,` URL for each variant, in the same order.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VariantsResponse {
+    #[serde(flatten)]
+    rendered: render::RenderedVariants,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    previews: Option<Vec<String>>,
+}
+
+/// `POST /api/projects/{id}/variants/csv`: CSV text to read.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct VariantsCsvRequest {
+    csv: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VariantsCsvResponse {
+    variants: Vec<render::Variant>,
+}
+
+/// Reads a variants CSV against this template and renders nothing (1.16.0).
+///
+/// The editor's template panel shows a loaded batch before it renders it, so
+/// it needs the variants, not the files. The rules are the ones of the
+/// `csv` field of the variants route: one function serves both.
+async fn read_variants_csv(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    ApiJson(request): ApiJson<VariantsCsvRequest>,
+) -> Result<Json<VariantsCsvResponse>, ApiError> {
+    let (document, _) = read_for_render(&state, id)?;
+    let variants = render::variants_from_csv(&request.csv, &document)?;
+    Ok(Json(VariantsCsvResponse { variants }))
 }
 
 /// Renders a template once per set of slot values (PRD use case C).
@@ -2680,30 +2782,39 @@ async fn render_variants(
     State(state): State<AppState>,
     Path(id): Path<String>,
     ApiJson(request): ApiJson<VariantsRequest>,
-) -> Result<Json<render::RenderedVariants>, ApiError> {
+) -> Result<Json<VariantsResponse>, ApiError> {
     // Refused before anything is read or written.
     let settings =
         render::ExportSettings::from_request(request.format.as_deref(), request.quality, None)?;
     let name = render::variants_pdf_name(settings, request.name)?;
     let (document, directory) = read_for_render(&state, id)?;
+    let variants = match (request.variants, request.csv) {
+        (Some(variants), None) => variants,
+        (None, Some(csv)) => render::variants_from_csv(&csv, &document)?,
+        _ => {
+            return Err(ApiError::bad_request(
+                "give the variants as `variants` or as `csv`, not both and not neither",
+            ))
+        }
+    };
     let fonts = state.fonts_for(&document)?;
     let scale = request.scale;
-    let variants = request.variants;
-    let rendered =
-        tokio::task::spawn_blocking(move || -> Result<render::RenderedVariants, ApiError> {
-            render::render_variants_as(
-                &document,
-                &directory,
-                &fonts,
-                scale,
-                &variants,
-                settings,
-                name.as_deref(),
-            )
-        })
-        .await
-        .map_err(join_error)??;
-    Ok(Json(rendered))
+    let preview = request.preview;
+    let (rendered, previews) = tokio::task::spawn_blocking(move || {
+        render::render_variants_previewed(
+            &document,
+            &directory,
+            &fonts,
+            scale,
+            &variants,
+            settings,
+            name.as_deref(),
+            preview,
+        )
+    })
+    .await
+    .map_err(join_error)??;
+    Ok(Json(VariantsResponse { rendered, previews }))
 }
 
 /// A project's directory, with the lock held only long enough to find it.

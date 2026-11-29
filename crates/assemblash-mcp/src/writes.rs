@@ -108,21 +108,46 @@ pub struct ExportResult {
 /// crate does not change the renderer. Nothing constructs this type: it exists
 /// so an agent is told what the field holds, and
 /// `the_warning_shape_matches_the_warning_that_is_sent` keeps the two honest.
+///
+/// Inlined, with short descriptions (1.16.0, DEF-38): it is in the output
+/// schema of every write tool, and a shared `$defs` entry was copied into
+/// each one. The full list of codes is in `docs/text-and-fonts.md`.
 #[derive(Debug, Clone, JsonSchema)]
-#[schemars(rename_all = "camelCase")]
+#[schemars(rename_all = "camelCase", inline)]
 pub struct ExportWarningShape {
-    /// Machine-readable code: `wordBrokenMidWord`, `textOverflowsBox`, or
-    /// `lockReclaimed`. Switch on this; the message is for a person. (Since
-    /// 1.5.0 an SVG asset whose text has no loaded font is refused outright,
-    /// so `svgAssetTextWithoutFont` is no longer produced.)
+    /// Code to switch on, for example `textOverflowsBox`.
     pub code: String,
-    /// What happened, in the voice the operation layer refuses in.
+    /// For a person.
     pub message: String,
-    /// The layer responsible, when one layer is.
+    /// The layer, when one layer applies.
     pub layer_id: Option<String>,
-    /// The project of the page the warning is about. Only a page-set export
-    /// sets it.
+    /// The page's project, in a page-set export only.
     pub project: Option<String>,
+}
+
+/// What `import_asset` reports.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportedAsset {
+    /// The new asset's id. Give it to `add_image_layer` or `add_svg_layer`.
+    pub asset: String,
+    /// The stored file, under the project's `assets/` folder. The name is
+    /// the content hash, not the given file name.
+    pub path: String,
+    /// `sha256:` and the hash of the stored bytes. For an SVG, the hash of
+    /// the sanitised file.
+    pub hash: String,
+    /// The media type, from the file name's extension.
+    pub media_type: String,
+    /// Pixel width of a raster image. Absent for an SVG, or when this build
+    /// cannot read the size.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    /// Pixel height, as `width`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// The document version after the import.
+    pub version: u64,
 }
 
 /// Which project later calls should assume.
@@ -146,7 +171,228 @@ pub struct OpenedProject {
     pub note: Option<String>,
 }
 
+/// Operations compiled against a copy of the document, before any is saved.
+///
+/// Each operation is applied to `candidate` in turn, so a later one sees what
+/// an earlier one did, and the ids it generated are recorded. The batch is
+/// then applied to the session with those ids replayed: the saved layers get
+/// the same ids the copy did.
+#[derive(Debug)]
+pub struct Compiler {
+    candidate: assemblash_core::Document,
+    compiled: Vec<Operation>,
+    ids: assemblash_server::batch::RecordingIds,
+    created: Vec<LayerId>,
+    changed: Vec<LayerId>,
+    removed: Vec<LayerId>,
+}
+
+impl Compiler {
+    /// Applies one operation to the copy and records it.
+    pub fn apply(
+        &mut self,
+        operation: Operation,
+    ) -> Result<assemblash_core::ops::OpOutcome, ApiError> {
+        let outcome = assemblash_server::batch::apply_compiled(
+            &mut self.candidate,
+            operation,
+            &mut self.compiled,
+            &mut self.ids,
+        )?;
+        self.created.extend(outcome.created.iter().cloned());
+        self.changed.extend(outcome.changed.iter().cloned());
+        self.removed.extend(outcome.removed.iter().cloned());
+        Ok(outcome)
+    }
+}
+
+/// The most operations one `apply_operations` call takes, as the HTTP batch
+/// route.
+pub const MAX_BATCH_OPERATIONS: usize = 500;
+
 impl Backend {
+    /// Applies operations that [`Compiler`] builds, as one transaction.
+    ///
+    /// One version check, one journal entry, one undo step. A dry run
+    /// compiles every operation against a copy and saves nothing, so it also
+    /// checks an operation that depends on an earlier one in the batch.
+    pub fn apply_compiled(
+        &self,
+        envelope: &WriteEnvelope,
+        label: &str,
+        build: impl FnOnce(&mut Compiler) -> Result<(), ApiError>,
+    ) -> Result<WriteOutcome, ApiError> {
+        let opened = self.open(envelope.project.as_deref())?;
+        let mut session = lock_project(&opened)?;
+        if let Some(expected) = envelope.expected_version {
+            if expected != session.version() {
+                return Err(assemblash_core::SessionError::VersionConflict {
+                    expected,
+                    actual: session.version(),
+                }
+                .into());
+            }
+        }
+        let mut compiler = Compiler {
+            candidate: session.document().clone(),
+            compiled: Vec::new(),
+            ids: assemblash_server::batch::RecordingIds::default(),
+            created: Vec::new(),
+            changed: Vec::new(),
+            removed: Vec::new(),
+        };
+        build(&mut compiler)?;
+
+        if envelope.dry_run {
+            // A layer made in this batch and then changed is reported once,
+            // as created.
+            let created = compiler.created;
+            let changed: Vec<LayerId> = compiler
+                .changed
+                .into_iter()
+                .filter(|id| !created.contains(id))
+                .collect();
+            return Ok(WriteOutcome {
+                version: session.version(),
+                dry_run: true,
+                transaction: None,
+                created: ids(&created),
+                changed: ids(&changed),
+                removed: ids(&compiler.removed),
+                warnings: Vec::new(),
+            });
+        }
+
+        let mut replay = assemblash_server::batch::ReplayThenUlid::new(compiler.ids.raws);
+        let (outcome, transaction) = session.apply_batch(
+            label,
+            &compiler.compiled,
+            &actor_of(envelope),
+            now_millis(),
+            envelope.expected_version,
+            &mut replay,
+        )?;
+        let touched = [outcome.created.clone(), outcome.changed.clone()].concat();
+        let document = session.document().clone();
+        let directory = session.project_dir().to_path_buf();
+        drop(session);
+        Ok(WriteOutcome {
+            version: version_of_document(&document),
+            dry_run: false,
+            transaction: Some(transaction.to_string()),
+            created: ids(&outcome.created),
+            changed: ids(&outcome.changed),
+            removed: ids(&outcome.removed),
+            warnings: self.warnings_for(&document, &directory, &touched),
+        })
+    }
+
+    /// `apply_operations`: operations in order, as one transaction.
+    ///
+    /// The same limits as `POST /api/projects/{id}/operation-batches`: 1 to
+    /// 500 operations, and a label of 1 to 120 characters.
+    pub fn apply_operations(
+        &self,
+        envelope: &WriteEnvelope,
+        label: &str,
+        operations: Vec<Operation>,
+    ) -> Result<WriteOutcome, ApiError> {
+        if operations.is_empty() {
+            return Err(ApiError::bad_request(
+                "apply_operations needs at least one operation",
+            ));
+        }
+        if operations.len() > MAX_BATCH_OPERATIONS {
+            return Err(ApiError::bad_request(format!(
+                "apply_operations takes at most {MAX_BATCH_OPERATIONS} operations"
+            )));
+        }
+        let label = label.trim();
+        if label.is_empty() || label.chars().count() > 120 {
+            return Err(ApiError::bad_request(
+                "the label of apply_operations must contain 1 to 120 characters",
+            ));
+        }
+        self.apply_compiled(envelope, label, |compiler| {
+            for operation in operations {
+                compiler.apply(operation)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// A create, then the clip and effects of the new layer, as one change.
+    ///
+    /// `CreateLayer` has no clip and no effects, and the operation API is
+    /// stable, so the tool sends a create and an update in one transaction:
+    /// one undo removes the layer.
+    pub fn create_with(
+        &self,
+        envelope: &WriteEnvelope,
+        create: Operation,
+        clip: Option<assemblash_core::document::Clip>,
+        effects: Option<Vec<assemblash_core::document::Effect>>,
+    ) -> Result<WriteOutcome, ApiError> {
+        self.apply_compiled(envelope, "Add layer", |compiler| {
+            let outcome = compiler.apply(create)?;
+            let id = outcome
+                .created
+                .first()
+                .cloned()
+                .ok_or_else(|| ApiError::bad_request("the create made no layer"))?;
+            compiler.apply(Operation::Update(assemblash_core::ops::UpdateLayer {
+                clip: clip.map(Some),
+                effects,
+                ..assemblash_core::ops::UpdateLayer::new(id)
+            }))?;
+            Ok(())
+        })
+    }
+
+    /// Imports an asset from bytes: the MCP form of the HTTP upload.
+    ///
+    /// The same file-name rule, the same size cap, and the same importer as
+    /// `POST /api/projects/{id}/assets`, so an SVG is sanitised and the file
+    /// is named by its hash. There is no path argument: in hosted mode a path
+    /// would name a file on the server, not on the agent's machine.
+    pub fn import_asset(
+        &self,
+        project: Option<&str>,
+        filename: &str,
+        bytes: Vec<u8>,
+    ) -> Result<ImportedAsset, ApiError> {
+        let extension = assemblash_server::api::extension_of(filename)?;
+        if bytes.len() > assemblash_server::api::ASSET_BODY_LIMIT {
+            return Err(ApiError::new(
+                assemblash_server::StatusCode::PAYLOAD_TOO_LARGE,
+                "payloadTooLarge",
+                format!(
+                    "the asset is {} bytes; the limit is {} bytes",
+                    bytes.len(),
+                    assemblash_server::api::ASSET_BODY_LIMIT
+                ),
+            ));
+        }
+        let opened = self.open(project)?;
+        let mut session = lock_project(&opened)?;
+        let (asset, _) = assemblash_core::storage::import_asset_bytes(
+            session.project_dir(),
+            bytes,
+            &extension,
+            &mut UlidIdSource,
+        )?;
+        session.register_asset(asset.clone())?;
+        Ok(ImportedAsset {
+            asset: asset.id.to_string(),
+            path: asset.path,
+            hash: asset.hash,
+            media_type: asset.media_type,
+            width: asset.width,
+            height: asset.height,
+            version: session.version(),
+        })
+    }
+
     /// Applies one operation, with every safeguard a mutating tool owes.
     ///
     /// The single choke point. A tool that wanted to reach past it would have

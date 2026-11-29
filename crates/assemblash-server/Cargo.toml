@@ -34,6 +34,10 @@ tokio = { version = "1.49.0", default-features = false, features = [
     "net",
     "rt-multi-thread",
 ] }
+# The check that a recorded editor serves a workspace
+# (`instance::serves_workspace`), shared by the MCP relay and the CLI. Already
+# in the graph through the renderer's font installer.
+ureq = "3.3.0"
 
 [lints]
 workspace = true

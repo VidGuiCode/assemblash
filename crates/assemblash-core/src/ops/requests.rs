@@ -195,7 +195,8 @@ pub enum NewLayerKind {
         /// Upright or italic.
         #[serde(default)]
         font_style: FontStyle,
-        /// Extra space between characters, in pixels.
+        /// Extra space between characters, in pixels. Any finite number; a
+        /// negative value tightens the text.
         #[serde(default, alias = "letter_spacing")]
         letter_spacing: f64,
         /// Glyph stroke, painted centred with `paint-order="stroke"`.
@@ -488,7 +489,8 @@ pub struct UpdateLayer {
     /// Text layers: new font style.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_style: Option<FontStyle>,
-    /// Text layers: new letter spacing, in pixels.
+    /// Text layers: new letter spacing, in pixels. Any finite number; a
+    /// negative value tightens the text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub letter_spacing: Option<f64>,
     /// Text layers: new vertical alignment.

@@ -86,6 +86,29 @@ impl Backend {
         )
     }
 
+    /// [`Backend::render_variants_with`], with the variants read from CSV
+    /// text and checked against the template's slots first.
+    pub fn render_csv_variants_with(
+        &self,
+        project: Option<&str>,
+        scale: f32,
+        csv: &str,
+        settings: assemblash_server::render::ExportSettings,
+        name: Option<&str>,
+    ) -> Result<assemblash_server::render::RenderedVariants, ApiError> {
+        let opened = self.open(project)?;
+        let session = assemblash_server::state::lock_project(&opened)?;
+        let document = session.document().clone();
+        let directory = session.project_dir().to_path_buf();
+        drop(session);
+
+        let variants = assemblash_server::render::variants_from_csv(csv, &document)?;
+        let fonts = assemblash_server::render::fonts_for(&document, &self.font_store()?)?;
+        assemblash_server::render::render_variants_as(
+            &document, &directory, &fonts, scale, &variants, settings, name,
+        )
+    }
+
     /// Renders a template once per set of values in any export format. A
     /// PDF holds one page for each variant and is named `name`, or
     /// `variants` when no name is given.

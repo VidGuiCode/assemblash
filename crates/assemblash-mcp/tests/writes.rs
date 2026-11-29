@@ -617,6 +617,21 @@ async fn protected_and_locked_layers_refuse_every_mutating_tool() {
             "set_layer_meta",
             json!({ "layerId": PROTECTED, "key": "assemblash.chart", "value": {} }),
         ),
+        // 1.16.0: a batch that touches a protected layer is refused whole,
+        // also when its first operation is allowed.
+        (
+            "apply_operations",
+            json!({ "label": "x", "operations": [
+                { "op": "move", "id": PROTECTED, "dx": 1.0, "dy": 0.0 }
+            ] }),
+        ),
+        (
+            "apply_operations",
+            json!({ "label": "x", "operations": [
+                { "op": "move", "id": PLAIN, "dx": 1.0, "dy": 0.0 },
+                { "op": "delete", "id": PROTECTED }
+            ] }),
+        ),
     ];
 
     for (tool, arguments) in &attempts {

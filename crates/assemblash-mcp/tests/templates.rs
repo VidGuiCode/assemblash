@@ -399,3 +399,63 @@ async fn a_misspelt_slot_name_is_refused() {
 
     client.cancel().await.unwrap();
 }
+
+/// 1.16.0: the same value sets as CSV give the same hashes as JSON; an empty
+/// cell keeps the template's content, and a column that names no slot is
+/// refused with the column named.
+#[tokio::test]
+async fn a_variants_csv_gives_the_same_files_as_json() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("workspace");
+    workspace_with(&root, false);
+
+    let mut command = tokio::process::Command::new(binary());
+    command.arg("mcp").arg("--workspace").arg(&root);
+    let client = ().serve(TokioChildProcess::new(command).unwrap()).await.unwrap();
+    client
+        .call_tool(call("open_project", args(json!({ "project": "cards" }))))
+        .await
+        .unwrap();
+
+    let hashes = |result: &Value| -> Vec<(String, String)> {
+        result["variants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|variant| {
+                (
+                    variant["name"].as_str().unwrap().to_owned(),
+                    variant["hash"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    };
+    let from_json = hashes(&structured(
+        &client
+            .call_tool(call("render_variants", args(variants_request())))
+            .await
+            .unwrap(),
+    ));
+    let csv =
+        "name,headline,price\nsmall,Small,£9\nmedium,Medium,£19\nlarge,Large,£29\nplain,Plain,\n";
+    let from_csv = hashes(&structured(
+        &client
+            .call_tool(call("render_variants", args(json!({ "csv": csv }))))
+            .await
+            .unwrap(),
+    ));
+    assert_eq!(from_csv, from_json);
+
+    let refused = client
+        .call_tool(call(
+            "render_variants",
+            args(json!({ "csv": "name,headline,colour\nx,X,red\n" })),
+        ))
+        .await
+        .expect_err("a column that names no slot must be refused");
+    let text = format!("{refused:?}");
+    assert!(text.contains("colour"), "{text}");
+    assert!(text.contains("templateRefused"), "{text}");
+
+    client.cancel().await.unwrap();
+}

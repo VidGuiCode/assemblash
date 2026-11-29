@@ -106,6 +106,16 @@ kits, customer assets, or downstream workflow data.
   usually means that the person has the project open in the editor. Connect
   to the running editor instead. If the lock is really stale, a person decides:
   in the editor's recovery dialog, or with `assemblash unlock`.
+- From 1.16.0, a CLI command that changes a project sends the change to the
+  running editor when the editor has that project open. The project must be
+  `<workspace>/projects/<id>`, and the editor must serve that workspace. The
+  output is the same as a local run. Standard error gets one line:
+  `assemblash: <project> is open in the editor at <url>; the change is sent
+  there`. `--expect-version` goes to the editor. `add-chart`, `add-table`,
+  `add-qr` and `regenerate` stay local with a font option, or with `--x` or
+  `--y` and no `--width` and `--height`; they then fail with `projectLocked`
+  and a hint. `--no-forward` (a global flag) keeps the old `projectLocked`
+  refusal.
 - An `expectedVersion` conflict is normal when a person edits the same
   project. Read the document again, then retry the change.
 - Read the `warnings` in a write result. You cannot see the picture: these
@@ -115,8 +125,12 @@ kits, customer assets, or downstream workflow data.
   one journalled change. `update_layer` does not change the box.
 - `export_document` refuses to replace a file of the same name. Pass
   `overwrite` only when you mean to replace it.
-- `assemblash variants` for deterministic template variants. Its `--values` is
-  already a file path.
+- `assemblash new <P> --from <SOURCE>` (1.16.0) for a copy with fresh ids,
+  and `assemblash project export <P> --to <FOLDER>` for a plain copy with the
+  same ids, for example into a Git folder. The plain copy never holds the
+  lock file; `--exports` and `--history` add those folders.
+- `assemblash variants` for deterministic template variants. Its `--values`
+  (JSON) and `--csv` (1.16.0) take a file path.
 
 For exact arguments, payloads, and supported properties, use
 `assemblash --help` and the committed schemas. Do not guess.
@@ -313,7 +327,9 @@ dashed, and a line can end in markers.
 ## Clipping, cropping, and flips (1.8.0 and newer)
 
 Check the running binary first. Three update-only properties arrived in 1.8.0.
-None of them can be set when a layer is created; set them afterwards.
+The operation that creates a layer cannot set them; set them afterwards. From
+1.16.0, the MCP tools `add_shape_layer` and `add_image_layer` take `clip` and
+`effects`, and send the create and the update as one change.
 
 - **`clip`** masks a layer to its own box. It is an object tagged by `shape`:
   `{"shape":"rect","cornerRadius":12}` or `{"shape":"ellipse"}`. The geometry
@@ -439,6 +455,11 @@ prints the whole array as JSON on stdout instead and leaves stderr quiet.
   `format`, `quality`, and `name`. `pdf` writes one PDF, `exports/<name>.pdf`
   (`variants.pdf` without a name), one page for each variant in order. `name`
   with another format is refused with `variantsNameNeedsPdf`.
+- From 1.16.0 a batch can be CSV: `--csv <FILE>`, or `csv` instead of
+  `variants` in HTTP and MCP. Row 1 holds the column names: `name` for the
+  file name, and one column for each slot. An empty cell gives no value. A
+  column that is not a slot name is refused with `templateRefused`, and
+  `details.column` names it.
 - Other refusals: `exportFormatNotSupported`, `exportQualityOutOfRange`,
   `exportQualityNotApplicable`, `printNeedsPdf`, `invalidPageSelection`,
   `timestampNeedsPng` (CLI), and `exportEncodingFailed`. HTTP answers `422`.
@@ -474,10 +495,33 @@ prints the whole array as JSON on stdout instead and leaves stderr quiet.
 
 ## MCP tools beyond the read/mutate set
 
+- `duplicate_project` (1.16.0) — `project` and `newProject`, and optional
+  `name`. It makes a new project as a copy, with fresh document, layer and
+  asset ids and an empty history. Use it to start from a template without a
+  change to the template. The copy does not become the current project. The
+  CLI form is `assemblash new <P> --from <SOURCE>`; the HTTP form is
+  `POST /api/projects/{id}/duplicate`.
 - `create_project` — `project`, `width`, `height`, and optional `background`
   (`#rrggbb` or `#rrggbbaa`) and `name`. It also becomes the current project,
   so later calls need not repeat it. A server started with `--project` refuses
   it.
+- `apply_operations` (1.16.0) — `label` (1 to 120 characters) and
+  `operations` (1 to 500 objects of the operation schema, tagged by `op`),
+  and optional `project`, `expectedVersion`, `dryRun`, `actor`. The
+  operations apply in order as one change: one version check, one history
+  entry, one undo step. If one operation is refused, nothing changes.
+  `created` lists the new layer ids in order. Example:
+  `{"label":"Nudge","operations":[{"op":"move","id":"<LAYER_ID>","dx":10,"dy":0}]}`.
+- `add_shape_layer` and `add_image_layer` (1.16.0) take optional `clip` and
+  `effects`, with the same values as `update_layer`. The create and the
+  update are one change, so one undo removes the layer.
+- `import_asset` (1.16.0) — `filename` and `dataBase64`, and optional
+  `project`. It imports an image (`png`, `jpeg`, `webp`, `gif`) or an SVG
+  from its bytes in standard base64, at most 64 MiB after decoding. It returns
+  `asset` (the id), `path`, `hash`, `mediaType`, `width`, `height` and
+  `version`. An SVG is sanitized on the way in. The tool takes no path: in
+  hosted mode a path names a file on the server. Use the id with
+  `add_image_layer` or `add_svg_layer`. The import is not an undo step.
 - `add_svg_layer` — `asset`, `x`, `y`, `width`, `height`, and optional
   `rotation`, `fit`, `parent`, `index`, `name`. An asset id only: a layer can
   draw only an asset that was already imported and sanitized, and no tool takes
@@ -503,14 +547,17 @@ prints the whole array as JSON on stdout instead and leaves stderr quiet.
   default pack (a network action only on this call), `remove_font_family`
   removes one family, and `delete_project` / `rename_project` manage
   projects — a project another process holds is refused `projectLocked`,
-  never deleted or renamed past. The tool surface holds 60 tools. 1.15.0
-  adds `add_chart_layer`, `add_table_layer`, `add_qr_layer`,
+  never deleted or renamed past. The tool surface holds 63 tools. 1.16.0
+  adds `import_asset`, `apply_operations`, and `duplicate_project`. 1.15.0
+  added `add_chart_layer`, `add_table_layer`, `add_qr_layer`,
   `regenerate_layer`, and `set_layer_meta`. 1.14.0 added the read-only
   `list_page_sets` and `get_page_set`. Before 1.14.0, the surface held 53
   tools.
-- In the `insert_layer_tree` input schema and the `get_document_state` output
-  schema, the `children` of a group is an untyped object. Each child has the
-  same layer shape as an item of `layers`.
+- In the `insert_layer_tree` input schema, the `children` of a group is an
+  untyped object. Each child has the same layer shape as an item of `layers`.
+- From 1.16.0, `get_document_state`, `get_history` and `list_presets`
+  advertise no output schema. They still return structured content; the
+  shapes are under "What the tools return" in `docs/automation.md`.
 
 ## What the MCP tools return
 

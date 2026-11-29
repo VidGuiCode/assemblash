@@ -1,0 +1,331 @@
+//! Project copies (1.16.0), through the shipped binary.
+//!
+//! * `assemblash new <P> --from <SOURCE>`: a new project with fresh ids and an
+//!   empty history that exports the same PNG as its source, apart from the
+//!   document id.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde_json::Value;
+
+fn binary() -> &'static str {
+    env!("CARGO_BIN_EXE_assemblash")
+}
+
+#[track_caller]
+fn run(args: &[&str]) -> String {
+    let output = Command::new(binary())
+        .args(args)
+        .output()
+        .expect("the binary runs");
+    assert!(
+        output.status.success(),
+        "assemblash {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).expect("stdout is UTF-8")
+}
+
+fn document(project: &Path) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(project.join("document.json")).unwrap()).unwrap()
+}
+
+/// Every layer id in the document, depth first.
+fn layer_ids(document: &Value) -> Vec<String> {
+    fn walk(layers: &Value, out: &mut Vec<String>) {
+        for layer in layers.as_array().into_iter().flatten() {
+            out.push(layer["id"].as_str().unwrap().to_owned());
+            walk(&layer["children"], out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(&document["layers"], &mut out);
+    out
+}
+
+/// A project with a rectangle and an SVG asset layer, changed twice so its
+/// history is not empty.
+fn source_project(scratch: &Path) -> PathBuf {
+    let project = scratch.join("p1");
+    let project_arg = project.to_str().unwrap();
+    run(&[
+        "new",
+        project_arg,
+        "--width",
+        "120",
+        "--height",
+        "80",
+        "--background",
+        "#f0e0d0",
+        "--name",
+        "Source",
+    ]);
+    run(&[
+        "add-rect",
+        project_arg,
+        "--x",
+        "10",
+        "--y",
+        "10",
+        "--width",
+        "50",
+        "--height",
+        "30",
+    ]);
+    let svg = scratch.join("mark.svg");
+    std::fs::write(
+        &svg,
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"20\">\
+         <circle cx=\"10\" cy=\"10\" r=\"9\" fill=\"#1060c0\"/></svg>",
+    )
+    .unwrap();
+    run(&[
+        "add-svg",
+        project_arg,
+        svg.to_str().unwrap(),
+        "--x",
+        "70",
+        "--y",
+        "20",
+        "--width",
+        "40",
+        "--height",
+        "40",
+    ]);
+    project
+}
+
+/// The chunks of a PNG, without the `assemblash:documentId` text chunk.
+fn chunks_without_document_id(png: &[u8]) -> Vec<&[u8]> {
+    let mut chunks = Vec::new();
+    let mut rest = &png[8..];
+    while rest.len() >= 12 {
+        let length = u32::from_be_bytes(rest[..4].try_into().unwrap()) as usize;
+        let chunk = &rest[..12 + length];
+        let is_document_id =
+            &chunk[4..8] == b"tEXt" && chunk[8..].starts_with(b"assemblash:documentId\0");
+        if !is_document_id {
+            chunks.push(chunk);
+        }
+        rest = &rest[12 + length..];
+    }
+    chunks
+}
+
+fn export_png(project: &Path, out: &Path) -> Vec<u8> {
+    run(&["export", project.to_str().unwrap(), out.to_str().unwrap()]);
+    std::fs::read(out).unwrap()
+}
+
+#[test]
+fn new_from_a_project_renders_the_same_with_fresh_ids_and_no_history() {
+    let scratch = tempfile::tempdir().unwrap();
+    let source = source_project(scratch.path());
+    let copy = scratch.path().join("p2");
+
+    let printed = run(&[
+        "new",
+        copy.to_str().unwrap(),
+        "--from",
+        source.to_str().unwrap(),
+    ]);
+    let source_document = document(&source);
+    let copy_document = document(&copy);
+    assert_eq!(printed.trim(), copy_document["id"].as_str().unwrap());
+    assert_ne!(copy_document["id"], source_document["id"]);
+    assert_eq!(copy_document["name"], "Source");
+    assert_eq!(copy_document["version"], 0);
+
+    // Fresh layer and asset ids, none shared with the source.
+    let source_layers = layer_ids(&source_document);
+    let copy_layers = layer_ids(&copy_document);
+    assert_eq!(copy_layers.len(), source_layers.len());
+    for id in &copy_layers {
+        assert!(!source_layers.contains(id), "{id} is in both projects");
+    }
+    let source_asset = &source_document["assets"][0];
+    let copy_asset = &copy_document["assets"][0];
+    assert_ne!(copy_asset["id"], source_asset["id"]);
+    assert_eq!(copy_asset["hash"], source_asset["hash"]);
+    assert!(copy
+        .join("assets")
+        .join(copy_asset["path"].as_str().unwrap())
+        .is_file());
+    // The SVG layer draws the copy's own asset.
+    let svg_layer = copy_document["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|layer| layer["type"] == "svg")
+        .unwrap();
+    assert_eq!(svg_layer["asset"], copy_asset["id"]);
+
+    // An empty history: nothing to undo, and the source's steps are not there.
+    assert!(!run(&["history", source.to_str().unwrap()]).starts_with("position 0 of 0"));
+    assert_eq!(
+        run(&["history", copy.to_str().unwrap()]).trim(),
+        "position 0 of 0"
+    );
+    let refused = Command::new(binary())
+        .args(["undo", copy.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!refused.status.success(), "a new copy has nothing to undo");
+
+    // The same PNG apart from the document id. Every PNG export records the
+    // document id in one text chunk, and the copy has a new document id, so
+    // that chunk is the one difference; every other byte is the same.
+    let from_source = export_png(&source, &scratch.path().join("source.png"));
+    let from_copy = export_png(&copy, &scratch.path().join("copy.png"));
+    assert_ne!(from_copy, from_source, "the document id chunk differs");
+    assert_eq!(
+        chunks_without_document_id(&from_copy),
+        chunks_without_document_id(&from_source),
+        "the copy renders differently"
+    );
+
+    // A taken target is refused, and the source is unchanged.
+    let before = std::fs::read(source.join("document.json")).unwrap();
+    let taken = Command::new(binary())
+        .args(["new", copy.to_str().unwrap(), "--from"])
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(!taken.status.success());
+    assert_eq!(std::fs::read(source.join("document.json")).unwrap(), before);
+
+    // --from does not combine with a canvas size.
+    let mixed = Command::new(binary())
+        .args(["new"])
+        .arg(scratch.path().join("p3"))
+        .args(["--width", "10", "--from"])
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(!mixed.status.success());
+    assert!(!scratch.path().join("p3").exists());
+}
+
+#[test]
+fn project_export_writes_a_plain_copy_without_the_lock() {
+    let scratch = tempfile::tempdir().unwrap();
+    let source = source_project(scratch.path());
+    // As if an editor had the project open.
+    std::fs::write(source.join(".assemblash-lock"), "{}").unwrap();
+    std::fs::create_dir_all(source.join("exports")).unwrap();
+    std::fs::write(source.join("exports").join("old.png"), b"png").unwrap();
+
+    let target = scratch.path().join("git").join("poster");
+    let printed = run(&[
+        "project",
+        "export",
+        source.to_str().unwrap(),
+        "--to",
+        target.to_str().unwrap(),
+    ]);
+    let source_document = document(&source);
+    let asset = source_document["assets"][0]["path"].as_str().unwrap();
+    assert_eq!(
+        printed.lines().collect::<Vec<_>>(),
+        ["assets/".to_owned() + asset, "document.json".to_owned()]
+    );
+    // The same project: the same bytes and the same ids.
+    assert_eq!(
+        std::fs::read(target.join("document.json")).unwrap(),
+        std::fs::read(source.join("document.json")).unwrap()
+    );
+    assert!(!target.join(".assemblash-lock").exists());
+    assert!(!target.join("exports").exists());
+    assert!(!target.join("history").exists());
+    // It opens and exports.
+    let from_copy = export_png(&target, &scratch.path().join("copy.png"));
+    let from_source = export_png(&source, &scratch.path().join("source.png"));
+    assert_eq!(from_copy, from_source);
+
+    // A folder that is not empty is refused.
+    let refused = Command::new(binary())
+        .args(["project", "export"])
+        .arg(&source)
+        .arg("--to")
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("not empty"));
+
+    // --exports and --history add those folders.
+    let full = scratch.path().join("full");
+    let printed = run(&[
+        "project",
+        "export",
+        source.to_str().unwrap(),
+        "--to",
+        full.to_str().unwrap(),
+        "--exports",
+        "--history",
+    ]);
+    assert!(
+        printed.lines().any(|line| line == "exports/old.png"),
+        "{printed}"
+    );
+    assert!(
+        printed.lines().any(|line| line.starts_with("history/")),
+        "{printed}"
+    );
+    assert!(!full.join(".assemblash-lock").exists());
+    assert!(run(&["history", full.to_str().unwrap()]).trim() != "position 0 of 0");
+}
+
+#[test]
+fn project_export_refuses_a_folder_inside_the_project_and_cleans_up_a_failure() {
+    let scratch = tempfile::tempdir().unwrap();
+    let source = source_project(scratch.path());
+    std::fs::create_dir_all(source.join("exports")).unwrap();
+    std::fs::write(source.join("exports").join("old.png"), b"png").unwrap();
+
+    // A folder inside the project would copy itself with --exports.
+    let inside = source.join("exports").join("snap");
+    let refused = Command::new(binary())
+        .args(["project", "export"])
+        .arg(&source)
+        .arg("--to")
+        .arg(&inside)
+        .arg("--exports")
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("inside the project"));
+    assert!(!inside.exists(), "the refused copy left a folder");
+
+    // An asset that changed on disk fails the copy, and the target is gone,
+    // so the next run is not refused as "not empty".
+    let document = document(&source);
+    let asset = source
+        .join("assets")
+        .join(document["assets"][0]["path"].as_str().unwrap());
+    let original = std::fs::read(&asset).unwrap();
+    std::fs::write(&asset, b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>").unwrap();
+    let target = scratch.path().join("out");
+    let failed = Command::new(binary())
+        .args(["project", "export"])
+        .arg(&source)
+        .arg("--to")
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert!(!failed.status.success());
+    assert!(!target.exists(), "a failed copy left a partial folder");
+
+    std::fs::write(&asset, original).unwrap();
+    run(&[
+        "project",
+        "export",
+        source.to_str().unwrap(),
+        "--to",
+        target.to_str().unwrap(),
+    ]);
+    assert!(target.join("document.json").is_file());
+}

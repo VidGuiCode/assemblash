@@ -119,6 +119,19 @@ fn get(url: &str) -> Value {
     serde_json::from_slice(&body).expect("a JSON body")
 }
 
+/// The `unreadable` field names `future` and gives the load error (1.16.0).
+#[track_caller]
+fn assert_unreadable_is_future(list: &Value) {
+    let unreadable = list["unreadable"].as_array().expect("an unreadable list");
+    assert_eq!(unreadable.len(), 1, "{list}");
+    assert_eq!(unreadable[0]["id"], "future", "{list}");
+    let reason = unreadable[0]["reason"].as_str().expect("a reason");
+    assert!(
+        reason.ends_with("it may have been written by a newer Assemblash"),
+        "{reason}"
+    );
+}
+
 fn ids(list: &Value) -> Vec<String> {
     list["projects"]
         .as_array()
@@ -152,11 +165,25 @@ fn the_http_list_leaves_it_out_and_says_so_once() {
 
     let first = get(&format!("{url}/api/projects"));
     let second = get(&format!("{url}/api/projects"));
+    let recent = get(&format!("{url}/api/projects/recent"));
+    let searched = get(&format!("{url}/api/projects?query=kep"));
+    let version = get(&format!("{url}/api/version"));
     let _ = child.kill();
     let _ = child.wait();
 
     assert_eq!(ids(&first), ["kept"]);
     assert_eq!(ids(&second), ["kept"]);
+    assert_unreadable_is_future(&first);
+    assert_unreadable_is_future(&second);
+    assert_unreadable_is_future(&recent);
+    // A search that does not match the id leaves it out of `unreadable` too.
+    assert_eq!(searched["unreadable"], json!([]));
+    // DEF-36: the server says which program runs.
+    let executable = version["executable"].as_str().expect("an executable path");
+    assert_eq!(
+        std::fs::canonicalize(executable).unwrap(),
+        std::fs::canonicalize(binary()).unwrap()
+    );
     assert_one_warning_for_future(&std::fs::read_to_string(&log).unwrap());
 }
 
@@ -216,6 +243,7 @@ fn the_mcp_list_leaves_it_out_and_says_so_once_on_stderr() {
 
     for list in &lists {
         assert_eq!(ids(list), ["kept"]);
+        assert_unreadable_is_future(list);
     }
     assert_one_warning_for_future(&String::from_utf8_lossy(&finished.stderr));
 }

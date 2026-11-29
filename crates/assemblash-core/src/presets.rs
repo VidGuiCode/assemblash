@@ -85,7 +85,8 @@ pub struct PresetProperties {
     /// Text layers: upright or italic.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_style: Option<FontStyle>,
-    /// Text layers: letter spacing, in pixels.
+    /// Text layers: letter spacing, in pixels. Any finite number; a negative
+    /// value tightens the text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub letter_spacing: Option<f64>,
     /// Text layers: vertical alignment in the box.

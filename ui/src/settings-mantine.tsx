@@ -99,6 +99,7 @@ function SettingsModal({ controller }: { controller: { current: SettingsControll
               <Accordion.Panel>
                 <Stack gap="sm">
                   <Button id="rename-project" type="button" variant="default" disabled leftSection={<i className="ph ph-pencil-simple" aria-hidden="true" />}>{t("projects.renameButton")}</Button>
+                  <Button id="duplicate-project" type="button" variant="default" disabled leftSection={<i className="ph ph-copy" aria-hidden="true" />}>{t("projects.duplicateButton")}</Button>
                   <Button id="reload" type="button" variant="default" disabled leftSection={<i className="ph ph-arrows-clockwise" aria-hidden="true" />}>{t("projects.reloadButton")}</Button>
                   <Button id="delete-project" type="button" color="red" variant="light" disabled leftSection={<i className="ph ph-trash" aria-hidden="true" />}>{t("projects.deleteButton")}</Button>
                 </Stack>
@@ -146,6 +147,10 @@ function SettingsModal({ controller }: { controller: { current: SettingsControll
                   <Checkbox id="setting-update-check" label={t("updates.dailyCheckSetting")} />
                   <Text size="sm" c="dimmed">{t("updates.dailyCheckBeforeCommand")} <code>assemblash upgrade</code>{t("updates.dailyCheckAfterCommand")}</Text>
                   <Text id="update-note" component="p" size="sm" c="dimmed" hidden aria-live="polite" />
+                  <Stack id="setting-program" gap={2}>
+                    <Text size="sm"><span data-i18n="settings.version">{t("settings.version")}</span> <code id="setting-version" /></Text>
+                    <Text size="sm"><span data-i18n="settings.executable">{t("settings.executable")}</span> <code id="setting-executable" style={{ wordBreak: "break-all" }} /></Text>
+                  </Stack>
                   <Button id="shutdown" type="button" color="red" variant="light" hidden leftSection={<i className="ph ph-power" aria-hidden="true" />}>{t("app.stop")}</Button>
                 </Stack>
               </Accordion.Panel>

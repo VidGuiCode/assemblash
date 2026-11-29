@@ -477,6 +477,7 @@ const contextMenuController = mountContextMenu(el<HTMLElement>("context-menu-roo
 const dom = {
   newProject: el<HTMLButtonElement>("new-project"),
   renameProject: el<HTMLButtonElement>("rename-project"),
+  duplicateProject: el<HTMLButtonElement>("duplicate-project"),
   deleteProject: el<HTMLButtonElement>("delete-project"),
   reload: el<HTMLButtonElement>("reload"),
   get search(): HTMLInputElement { return el<HTMLInputElement>("project-search"); },
@@ -4384,6 +4385,7 @@ async function restoreOpenTabs(available: ReadonlySet<string>): Promise<void> {
 
 function syncProjectButtons(): void {
   dom.renameProject.disabled = !state.project;
+  dom.duplicateProject.disabled = !state.project;
   dom.deleteProject.disabled = !state.project;
   dom.reload.disabled = !state.project;
 }
@@ -5283,6 +5285,24 @@ function renameProjectFlow(id: string, currentName: string | null): void {
 }
 
 /**
+ * Offers a copy of one project under a new name, then opens the copy.
+ *
+ * The engine copies the project with fresh ids and an empty history, so the
+ * copy starts its own undo and the source is not changed.
+ */
+function duplicateProjectFlow(id: string, currentName: string | null): void {
+  requestName("projects.duplicateTitle", "common.name", "projects.duplicate", (name) => {
+    void guard("copy project", async () => {
+      const copy = await api.duplicateProject(id, name);
+      // Said after the copy opens: opening says "Opened …", and that line
+      // would replace this one at once.
+      await loadProjects(copy.id);
+      say(translate("projects.duplicated", { name: currentName ?? id, newName: copy.id }));
+    });
+  });
+}
+
+/**
  * Offers delete for one project.
  *
  * The confirmation names the project and says the files are gone. The server
@@ -5308,6 +5328,12 @@ dom.renameProject.addEventListener("click", () => {
   if (settings.isOpen()) settings.close();
   renameProjectFlow(current, state.document?.name ?? null);
 });
+dom.duplicateProject.addEventListener("click", () => {
+  const current = state.project;
+  if (!current) return;
+  if (settings.isOpen()) settings.close();
+  duplicateProjectFlow(current, state.document?.name ?? null);
+});
 dom.deleteProject.addEventListener("click", () => {
   const current = state.project;
   if (!current) return;
@@ -5320,8 +5346,8 @@ async function loadProjects(select?: string): Promise<readonly api.ProjectSummar
   const query = dom.search.value.trim();
   // Filtered by the engine against its cache: a workspace of two hundred
   // projects should not be sent here in full for this page to look through it.
-  const projects = await api.listProjects(query);
-  fillProjectOptions(projects, query);
+  const { projects, unreadable } = await api.listProjectsWithUnreadable(query);
+  fillProjectOptions(projects, query, unreadable);
   // The page sets are few, so the picker filters them itself. A list that
   // does not read costs only the page-set rows.
   try {
@@ -5335,10 +5361,14 @@ async function loadProjects(select?: string): Promise<readonly api.ProjectSummar
 }
 
 /** Updates the visible project list from the latest API response. */
-function fillProjectOptions(projects: readonly api.ProjectSummary[], query: string): void {
+function fillProjectOptions(
+  projects: readonly api.ProjectSummary[],
+  query: string,
+  unreadable: readonly api.UnreadableProject[] = [],
+): void {
   listedProjects = projectListKey(projects);
   for (const project of projects) if (project.name) listedNames.set(project.id, project.name);
-  projectPicker.setProjects(projects, query, state.project);
+  projectPicker.setProjects(projects, query, state.project, unreadable);
 }
 // --- following other clients ----------------------------------------------------
 //
@@ -5444,7 +5474,7 @@ async function followOtherClients(): Promise<void> {
   following = true;
   try {
     const query = dom.search.value.trim();
-    const projects = await api.listProjects(query);
+    const { projects, unreadable } = await api.listProjectsWithUnreadable(query);
     // The person may have started something while the list was on its way.
     if (!followIsQuiet()) return;
     void drawAgentsConnected();
@@ -5452,7 +5482,7 @@ async function followOtherClients(): Promise<void> {
     // Not while the person has the project list open: replacing its options
     // closes it under their pointer.
     if (projectListKey(projects) !== listedProjects && document.activeElement !== document.getElementById("project-search")) {
-      fillProjectOptions(projects, query);
+      fillProjectOptions(projects, query, unreadable);
       if (!state.project) void drawRecents().catch(() => undefined);
     }
 
@@ -5577,6 +5607,10 @@ void guard("start", async () => {
   // manager or in a container owns its own lifetime.
   const info = await api.serverInfo();
   dom.shutdown.hidden = !info.canShutdown;
+  // Which program serves this page: with two copies on one machine, the
+  // person can see which one runs (DEF-36).
+  el<HTMLElement>("setting-version").textContent = info.version;
+  el<HTMLElement>("setting-executable").textContent = info.executable ?? "—";
   try {
     await fontsPanel.reload();
   } catch {

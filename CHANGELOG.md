@@ -10,7 +10,132 @@ schema change is always noted explicitly.
 
 ## [Unreleased]
 
-## [1.15.1] — YYYY-MM-DD
+## [1.16.0] — 2026-11-29
+
+**Bulk data, project copies, and the agent workflow.** Variants come from a
+CSV file. A project can be copied with fresh ids, or exported as a plain
+copy. An agent can import an image over MCP, apply several operations as one
+change, and give a clip and effects when it creates a layer. CLI changes go
+to a running editor. The MCP tool count goes from 60 to 63, and `tools/list`
+is about 30 % smaller.
+
+`schemaVersion` stays 1. The operation API stays compatible with 1.0.
+
+**Oldest build that opens a 1.16.0 document: 1.0**, with one exception. A
+text layer with a negative `letterSpacing` opens only in 1.16.0 and later.
+Older builds refuse it with `invalidDocument`.
+
+### Added
+
+- Warning `textMissingGlyph`. A plain text layer has a character that its
+  font face has no glyph for. The warning gives the layer, the first such
+  character and its `U+` code. Before, the renderer drew that character from
+  another loaded font, or as an empty box, and the export reported no
+  warning. Exports and the write responses of HTTP and MCP report it.
+  Layers with styled runs or justified text still refuse the character with
+  `missingTextGlyph`.
+- Project lists have a new field `unreadable`: one `{id, reason}` for each
+  project that this build cannot read. `GET /api/projects`,
+  `GET /api/projects/recent` and MCP `list_projects` send it. It is always
+  present, and empty when every project loads. The project picker in the
+  editor shows each such project as a row that you cannot select. The row
+  shows the reason when you hold the pointer on it.
+- `assemblash project export <P> --to <FOLDER>`: a plain copy of a project
+  with the same ids, for a folder outside the workspace, for example a Git
+  folder. It writes `document.json` and the asset files the document lists,
+  each checked against its hash. `--exports` and `--history` add those
+  folders. It never copies the lock file. The folder must not exist, or must
+  be empty.
+- Project copies with fresh ids. `assemblash new <P> --from <SOURCE>`,
+  `POST /api/projects/{id}/duplicate` (`{id, name?}`, `201`, or
+  `409 projectExists`), and MCP `duplicate_project`. The copy has the same
+  layers, slots, assets and canvas, fresh document, layer and asset ids, and
+  an empty history. Every reference to an old id follows, also in fields
+  this build does not know. Each asset file is copied and checked against
+  its hash. A PNG export of the copy is the same PNG as one of the source,
+  apart from the document id, which each PNG export records. In the editor,
+  Settings, part "Project actions", has a "Copy project" button. It asks
+  for the new name, makes the copy and opens it.
+- Variants from CSV. `assemblash variants --csv <FILE>`, and `csv` instead
+  of `variants` in `POST /api/projects/{id}/variants` and MCP
+  `render_variants`. The first row holds the column names: `name` gives the
+  file name of each variant, and each other column is a slot name. An empty
+  cell gives no value. A column that is not a slot name is refused with
+  `templateRefused` before anything renders, and `details.column` names it.
+  A CSV with no `name` column is refused with `invalidCsv`. The same values
+  as CSV and as JSON give the same files. The editor's template panel loads
+  a `.csv` file as well as JSON, through the new route
+  `POST /api/projects/{id}/variants/csv` (`{csv}` in, `{variants}` out). The
+  route uses the same rules and renders nothing.
+- `POST /api/projects/{id}/variants` takes `preview`, the longest side in
+  pixels (16 to 1024) of one small PNG of each variant. The answer then
+  has `previews`: one `data:image/png;base64,` URL for each variant, in the
+  order of `variants`. A preview is never larger than the file. The files
+  in `exports/` and their hashes do not change. A `pdf` batch, or a side
+  outside the range, is refused with `invalidPreview`. The CLI and MCP do
+  not have this field.
+- MCP tool `apply_operations`: `label` and `operations`, and the usual
+  `expectedVersion`, `dryRun` and `actor`. It applies 1 to 500 operations of
+  the operation schema in order, as one change: one version check, one
+  history entry, one undo step. If one operation is refused, nothing
+  changes. `created` lists the new layer ids in order. The limits are the
+  same as for `POST /api/projects/{id}/operation-batches`.
+- MCP `add_shape_layer` and `add_image_layer` take optional `clip` and
+  `effects`, with the same values as `update_layer`. The tool sends the
+  create and the update as one change, so one undo removes the layer. The
+  `create` operation does not change.
+- MCP tool `import_asset`: `filename` and `dataBase64`, and optional
+  `project`. It imports an image or an SVG from its bytes in standard base64,
+  with the same file-name rule, size limit (64 MiB) and SVG sanitizer as
+  `POST /api/projects/{id}/assets`. It returns the asset id for
+  `add_image_layer` and `add_svg_layer`. It takes no path. Before, an agent
+  could use only an asset that was already in the project.
+- `GET /api/version` has a new field `executable`: the path of the running
+  program, or `null` when the system cannot give it. Settings, part
+  "Application", shows the version and this path.
+- A CLI command that changes a project sends the change to the running
+  editor when the editor has the project open. Before, the
+  command failed with `projectLocked`. The project must be
+  `<workspace>/projects/<id>`, and a loopback editor must serve that
+  workspace. The output is the same as a local run. Standard error gets one
+  line: `assemblash: <project> is open in the editor at <url>; the change is
+  sent there`. `--expect-version` goes to the editor. These commands send
+  the change: `add-text`, `add-rect`, `add-ellipse`, `add-line`, `add-path`,
+  `add-image`, `add-svg`, `set`, `style`, `canvas set`, `undo`, `redo`,
+  `align`, `center`, `distribute`, `snap`, `slot define|update|remove` and
+  `preset define|delete|apply`. `add-chart`, `add-table`, `add-qr` and
+  `regenerate` send it too, with two exceptions: a font option, and `--x`
+  or `--y` with no `--width` and `--height`. Then they fail with
+  `projectLocked` and a hint. The global flag `--no-forward` keeps the old refusal. The
+  `assemblash mcp` relay and the CLI use one shared check for the editor
+  (`instance::verified_editor`).
+
+### Changed
+
+- The template panel gallery shows small previews that come with the
+  variants answer, and fetches no file to show them. "Download" fetches the
+  full-size file. On one Windows machine, with a release build, headless
+  Chrome and 50 variants of 1080 × 1080 pixels, the gallery is complete a
+  median of 65 ms after the server answers (worst run 95 ms). With the
+  full-size files, fetched at the same time, it was 165 ms (worst 189 ms).
+  The previews add about 0.5 s to the server time of this batch.
+- The MCP `tools/list` answer is smaller: 310 746 bytes instead of
+  446 024 with the 63 tools of this release. `get_document_state`,
+  `get_history` and `list_presets` advertise no output schema; they still
+  return structured content. The warning shape in the output schemas of the
+  write tools is inline, with short descriptions. The `Effect` and
+  `BlendMode` schema descriptions are shorter. The JSON that the tools send
+  does not change.
+- A text layer accepts a negative `letterSpacing`, as a run already does. A
+  negative value moves the characters nearer. A value that gives a character
+  an advance of zero or less is refused with `invalidTextSpacing` when the
+  layer renders. The CLI flags `add-text --letter-spacing` and
+  `set --letter-spacing` accept a negative number.
+  **Releases 1.15.1 and older do not open a document with a negative layer
+  `letterSpacing`.** They refuse it with `invalidDocument`, and a project
+  list leaves the project out.
+
+## [1.15.1] — 2026-11-29
 
 **Defect fixes on 1.15.0.** The update check works again. Lists say which
 projects they leave out. A gradient error names the bad field. No new

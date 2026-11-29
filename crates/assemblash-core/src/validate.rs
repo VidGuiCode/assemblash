@@ -329,11 +329,14 @@ fn check_layer(layer: &Layer, known_assets: &HashSet<&AssetId>, errors: &mut Vec
                     value: f64::from(text.font_weight),
                 });
             }
-            if !text.letter_spacing.is_finite() || text.letter_spacing < 0.0 {
+            // Any finite value, as for runs: a negative value tightens the
+            // text (1.16.0). The renderer refuses a value that leaves a
+            // character with no advance, because that needs the font.
+            if !text.letter_spacing.is_finite() {
                 errors.push(ValidationError::InvalidShape {
                     layer: layer.id.clone(),
                     field: "letterSpacing",
-                    expected: "a finite number of 0 or more",
+                    expected: "a finite number",
                     value: text.letter_spacing,
                 });
             }

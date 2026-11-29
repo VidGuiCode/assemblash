@@ -1428,7 +1428,7 @@ mod tests {
 }
 
 /// One variant to render: a name and the values that make it.
-#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Variant {
     /// File stem for this variant's export. Letters, digits, hyphens, and
@@ -1437,6 +1437,88 @@ pub struct Variant {
     /// Slot name to value.
     #[serde(default)]
     pub values: assemblash_core::SlotValues,
+}
+
+/// The column of a variants CSV that holds each variant's file stem.
+pub const CSV_NAME_COLUMN: &str = "name";
+
+/// Variants from CSV text, checked against the template's slots.
+///
+/// The first row holds the column names. Column `name` gives each variant's
+/// file stem; every other column is a slot name. An empty cell gives no value,
+/// so the slot keeps the template's own content, or a required slot is refused
+/// as it is for JSON. A column that names no slot is refused before anything
+/// renders, with the column named, rather than ignored (the DEF-1 lesson).
+/// The same reader and the same 1 MiB limit as a chart or table CSV.
+pub fn variants_from_csv(text: &str, template: &Document) -> Result<Vec<Variant>, ApiError> {
+    let refused = |reason: String| {
+        ApiError::new(
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+            "invalidCsv",
+            format!("variants CSV: {reason}"),
+        )
+    };
+    let rows =
+        assemblash_export::generate::parse_csv(text).map_err(crate::generated::generate_error)?;
+    let mut rows = rows.into_iter();
+    let header = rows
+        .next()
+        .ok_or_else(|| refused("there is no header row with the column names".to_owned()))?;
+    let mut seen = std::collections::BTreeSet::new();
+    for column in &header {
+        if !seen.insert(column.as_str()) {
+            return Err(refused(format!("column {column:?} is there twice")));
+        }
+    }
+    let name_index = header
+        .iter()
+        .position(|column| column == CSV_NAME_COLUMN)
+        .ok_or_else(|| {
+            refused(format!(
+                "there is no {CSV_NAME_COLUMN:?} column; it gives each variant's file name"
+            ))
+        })?;
+    let slots = assemblash_core::templates::slot_names(template);
+    for column in &header {
+        if column != CSV_NAME_COLUMN && !slots.contains(column) {
+            return Err(ApiError::new(
+                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                "templateRefused",
+                assemblash_core::TemplateError::NoSuchSlot {
+                    name: column.clone(),
+                    available: slots.join(", "),
+                }
+                .to_string(),
+            )
+            .with_details(serde_json::json!({ "column": column })));
+        }
+    }
+    let mut variants = Vec::new();
+    for (index, row) in rows.enumerate() {
+        // The header is row 1, so the first variant is row 2.
+        let row_number = index + 2;
+        if row.len() != header.len() {
+            return Err(refused(format!(
+                "row {row_number} has {} fields and the header has {}",
+                row.len(),
+                header.len()
+            )));
+        }
+        let mut name = String::new();
+        let mut values = assemblash_core::SlotValues::new();
+        for (column, (heading, cell)) in header.iter().zip(row).enumerate() {
+            if column == name_index {
+                name = cell;
+            } else if !cell.is_empty() {
+                values.insert(heading.clone(), cell);
+            }
+        }
+        if name.is_empty() {
+            return Err(refused(format!("row {row_number} has no name")));
+        }
+        variants.push(Variant { name, values });
+    }
+    Ok(variants)
 }
 
 /// What one rendered variant is, and what made it.
@@ -1536,6 +1618,64 @@ pub fn render_variants_as(
     settings: ExportSettings,
     name: Option<&str>,
 ) -> Result<RenderedVariants, ApiError> {
+    render_variants_previewed(
+        template,
+        project_dir,
+        fonts,
+        scale,
+        variants,
+        settings,
+        name,
+        None,
+    )
+    .map(|(rendered, _)| rendered)
+}
+
+/// The smallest and largest longest side of a variant preview, in pixels.
+pub const PREVIEW_SIDE: std::ops::RangeInclusive<u32> = 16..=1024;
+
+/// The code for a preview request that cannot be served.
+pub const INVALID_PREVIEW: &str = "invalidPreview";
+
+/// Renders template variants, and with `preview` also one small PNG of each
+/// variant, as a `data:image/png;base64,` URL (1.16.0).
+///
+/// `preview` is the longest side of each preview in pixels. A preview is
+/// never larger than the file itself. Previews are not written to disk:
+/// the files in `exports/` and their hashes are the same with or without
+/// them. A PDF batch has no previews.
+#[allow(clippy::too_many_arguments)]
+pub fn render_variants_previewed(
+    template: &Document,
+    project_dir: &Path,
+    fonts: &LoadedFonts,
+    scale: f32,
+    variants: &[Variant],
+    settings: ExportSettings,
+    name: Option<&str>,
+    preview: Option<u32>,
+) -> Result<(RenderedVariants, Option<Vec<String>>), ApiError> {
+    if let Some(side) = preview {
+        if settings.format() == ExportFormat::Pdf {
+            return Err(ApiError::new(
+                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                INVALID_PREVIEW,
+                "a pdf batch has no previews; leave out `preview` or use another format",
+            ));
+        }
+        if !PREVIEW_SIDE.contains(&side) {
+            return Err(ApiError::new(
+                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                INVALID_PREVIEW,
+                format!(
+                    "a preview side of {side} pixels is outside {}..={}",
+                    PREVIEW_SIDE.start(),
+                    PREVIEW_SIDE.end()
+                ),
+            )
+            .with_details(serde_json::json!({ "preview": side })));
+        }
+    }
     // Checked once, before anything renders: a broken template should be one
     // clear error rather than the same error N times.
     assemblash_core::templates::validate_slots(template).map_err(template_error)?;
@@ -1597,13 +1737,23 @@ pub fn render_variants_as(
                 page: Some(index + 1),
             })
             .collect();
-        return Ok(RenderedVariants {
-            template: template.id.to_string(),
-            template_version: template.version,
-            variants: rendered,
-        });
+        return Ok((
+            RenderedVariants {
+                template: template.id.to_string(),
+                template_version: template.version,
+                variants: rendered,
+            },
+            None,
+        ));
     }
 
+    // The preview scale: the longest canvas side becomes `side` pixels, but
+    // never more than the file's own scale.
+    let preview_scale = preview.map(|side| {
+        let longest = template.canvas.width.max(template.canvas.height).max(1.0);
+        ((f64::from(side) / longest) as f32).min(scale)
+    });
+    let mut previews = preview.map(|_| Vec::with_capacity(variants.len()));
     let mut rendered = Vec::with_capacity(variants.len());
     for variant in variants {
         let stem = safe_stem(&variant.name)?;
@@ -1617,6 +1767,19 @@ pub fn render_variants_as(
             &PngMetadata::for_document(&filled),
         )?;
         let path = write_export(project_dir, &stem, settings.format(), &output.bytes)?;
+        if let (Some(previews), Some(preview_scale)) = (previews.as_mut(), preview_scale) {
+            let small = document_to_png(
+                &filled,
+                fonts,
+                &hrefs,
+                preview_scale,
+                &PngMetadata::for_document(&filled),
+            )?;
+            previews.push(format!(
+                "data:image/png;base64,{}",
+                assemblash_renderer::base64(&small)
+            ));
+        }
 
         rendered.push(RenderedVariant {
             name: variant.name.clone(),
@@ -1629,11 +1792,14 @@ pub fn render_variants_as(
         });
     }
 
-    Ok(RenderedVariants {
-        template: template.id.to_string(),
-        template_version: template.version,
-        variants: rendered,
-    })
+    Ok((
+        RenderedVariants {
+            template: template.id.to_string(),
+            template_version: template.version,
+            variants: rendered,
+        },
+        previews,
+    ))
 }
 
 /// The code for a variants `name` with a format other than PDF.

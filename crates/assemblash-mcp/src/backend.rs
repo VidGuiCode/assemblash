@@ -334,6 +334,9 @@ pub struct HistoryReport {
 pub struct ProjectList {
     /// The projects, sorted by name.
     pub projects: Vec<ProjectSummary>,
+    /// Projects this build cannot read, with the reason. Empty when every
+    /// project loads (1.16.0).
+    pub unreadable: Vec<assemblash_server::state::UnreadableProject>,
 }
 
 /// The page sets of a workspace.
@@ -738,6 +741,7 @@ impl Backend {
         match &self.root {
             Root::Workspace(state) => {
                 let mut projects = Vec::new();
+                let mut unreadable = Vec::new();
                 for id in state.workspace().projects()? {
                     // Read from disk rather than opening a session: listing
                     // must not take a lock on every project in the workspace.
@@ -748,15 +752,22 @@ impl Backend {
                         // in stdio mode, standard output is the protocol.
                         Err(error) => {
                             state.report_unlisted(&id, &error);
+                            unreadable.push(assemblash_server::state::UnreadableProject::new(
+                                &id, &error,
+                            ));
                         }
                     }
                 }
-                Ok(ProjectList { projects })
+                Ok(ProjectList {
+                    projects,
+                    unreadable,
+                })
             }
             Root::SingleProject { directory, name } => {
                 let document = assemblash_core::storage::load(directory)?;
                 Ok(ProjectList {
                     projects: vec![summarise(name, &document)],
+                    unreadable: Vec::new(),
                 })
             }
         }
@@ -1066,6 +1077,20 @@ impl Backend {
         Ok(ProjectDeleted {
             project: id.as_str().to_owned(),
         })
+    }
+
+    /// Copies a project with fresh ids. See `AppState::duplicate_project`.
+    pub fn duplicate_project(
+        &self,
+        project: &str,
+        to: &str,
+        name: Option<String>,
+    ) -> Result<ProjectSummary, ApiError> {
+        let state = self.workspace_state("duplicate_project")?;
+        let id = ProjectId::new(project)?;
+        let new = ProjectId::new(to)?;
+        let document = state.duplicate_project(&id, &new, name)?;
+        Ok(summarise(new.as_str(), &document))
     }
 
     /// Renames a project. See `AppState::rename_project`.

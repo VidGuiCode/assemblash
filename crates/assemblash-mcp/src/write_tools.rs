@@ -30,7 +30,7 @@ use crate::backend::{
     FontInstallReport, FontRemovalReport, ProjectDeleted, ProjectRenamed, ProjectSummary,
 };
 use crate::server::{to_error, AssemblashMcp};
-use crate::writes::{ExportResult, OpenedProject, WriteEnvelope, WriteOutcome};
+use crate::writes::{ExportResult, ImportedAsset, OpenedProject, WriteEnvelope, WriteOutcome};
 
 /// A box: where a layer sits and how big it is.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -231,6 +231,16 @@ pub struct AddShapeArgs {
     /// Human-facing layer name.
     #[serde(default)]
     pub name: Option<String>,
+    /// A mask at create, as `update_layer` takes it:
+    /// `{"shape":"rect","cornerRadius":12}` or `{"shape":"ellipse"}`. Sent
+    /// with the create as one change, so one undo removes the layer.
+    #[serde(default)]
+    pub clip: Option<Clip>,
+    /// An effect stack at create, as `update_layer` takes it:
+    /// `[{"type":"dropShadow","dx":0,"dy":4,"blur":8,"color":"#00000066"}]`.
+    /// Sent with the create as one change.
+    #[serde(default)]
+    pub effects: Option<Vec<Effect>>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -242,8 +252,8 @@ pub struct AddImageArgs {
     pub placement: PlacementArgs,
     #[serde(flatten)]
     pub box_: BoxArgs,
-    /// Id of an asset already in the document, as `get_document_state`
-    /// reports it. There is no tool that imports a file from a path.
+    /// Id of an asset already in the document, as `get_document_state` or
+    /// `import_asset` reports it. No tool imports a file from a path.
     pub asset: String,
     /// How the image fills its box: `fill`, `contain`, or `cover`.
     #[serde(default)]
@@ -251,6 +261,16 @@ pub struct AddImageArgs {
     /// Human-facing layer name.
     #[serde(default)]
     pub name: Option<String>,
+    /// A mask at create, as `update_layer` takes it:
+    /// `{"shape":"rect","cornerRadius":12}` or `{"shape":"ellipse"}`. Sent
+    /// with the create as one change, so one undo removes the layer.
+    #[serde(default)]
+    pub clip: Option<Clip>,
+    /// An effect stack at create, as `update_layer` takes it:
+    /// `[{"type":"dropShadow","dx":0,"dy":4,"blur":8,"color":"#00000066"}]`.
+    /// Sent with the create as one change.
+    #[serde(default)]
+    pub effects: Option<Vec<Effect>>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -263,8 +283,8 @@ pub struct AddSvgArgs {
     #[serde(flatten)]
     pub box_: BoxArgs,
     /// Id of an SVG asset already in the document, as `get_document_state`
-    /// reports it. There is no tool that imports a file from a path, and none
-    /// that takes markup: an asset is sanitised when it is imported, so
+    /// or `import_asset` reports it. No tool imports a file from a path, and
+    /// none takes markup for a layer: an asset is sanitised when it is imported, so
     /// everything drawn from one is safe by construction.
     pub asset: String,
     /// How the graphic fills its box: `fill`, `contain`, or `cover`.
@@ -913,9 +933,54 @@ pub struct RemoveFontFamilyArgs {
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+pub struct ApplyOperationsArgs {
+    #[serde(flatten)]
+    pub write: WriteEnvelope,
+    /// The name of the change in the history: 1 to 120 characters.
+    pub label: String,
+    /// The operations, in order: 1 to 500. Each is an object of the
+    /// operation schema (`GET /api/schema/operation`, or the `operations`
+    /// part of `list_capabilities`), tagged by `op`. Example:
+    /// `{"op":"move","id":"<LAYER_ID>","dx":10,"dy":0}`. An unknown property
+    /// is refused.
+    #[schemars(with = "Vec<serde_json::Map<String, serde_json::Value>>")]
+    pub operations: Vec<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ImportAssetArgs {
+    /// Project to import into. Omit to use the one `open_project` selected,
+    /// or the single project this server holds.
+    #[serde(default)]
+    pub project: Option<String>,
+    /// A plain file name with an extension, such as `logo.svg` or
+    /// `photo.png`. The extension gives the type. A name with a path in it
+    /// is refused.
+    pub filename: String,
+    /// The file's bytes in standard base64 (RFC 4648, with or without `=`
+    /// padding). Whitespace is ignored. At most 64 MiB after decoding.
+    pub data_base64: String,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct DeleteProjectArgs {
     /// Project to delete, as `list_projects` reports it.
     pub project: String,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DuplicateProjectArgs {
+    /// Project to copy, as `list_projects` reports it.
+    pub project: String,
+    /// The id of the new project. Letters, digits, hyphens, and
+    /// underscores; one already taken is refused.
+    pub new_project: String,
+    /// The document name of the copy. The source's name when omitted.
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -1051,13 +1116,19 @@ impl AssemblashMcp {
                 stroke,
             },
         });
-        self.write(&args.write, operation)
+        self.create_with(
+            &args.write,
+            operation,
+            args.clip.clone(),
+            args.effects.clone(),
+        )
     }
 
     /// Adds an image layer for an asset already in the document.
     #[tool(
-        description = "Add an image layer for an asset already imported into the project. \
-                       There is no tool that imports a file from a path."
+        description = "Add an image layer for an asset already in the project. Import one \
+                       first with import_asset (its bytes in base64). No tool imports a file \
+                       from a path."
     )]
     async fn add_image_layer(
         &self,
@@ -1072,15 +1143,20 @@ impl AssemblashMcp {
                 fit: args.fit.unwrap_or_default(),
             },
         });
-        self.write(&args.write, operation)
+        self.create_with(
+            &args.write,
+            operation,
+            args.clip.clone(),
+            args.effects.clone(),
+        )
     }
 
     /// Adds an SVG layer for an asset already in the document.
     #[tool(
         description = "Add a vector graphic layer for an SVG asset already imported into the \
-                       project. There is no tool that imports a file from a path, and none \
-                       that takes markup: an SVG is sanitised on the way in, so a layer can \
-                       only ever draw one that already was."
+                       project. Import one first with import_asset. No tool imports a file \
+                       from a path, and none takes markup for a layer: an SVG is sanitised on \
+                       the way in, so a layer can only ever draw one that already was."
     )]
     async fn add_svg_layer(
         &self,
@@ -1866,6 +1942,59 @@ impl AssemblashMcp {
             .map_err(to_error)
     }
 
+    /// Applies several operations as one change.
+    #[tool(
+        description = "Apply several operations of the operation schema, in order, as one \
+                       change: one expectedVersion check, one history entry, one undo step. \
+                       If one operation is refused, nothing changes. `created` lists the new \
+                       layer ids in order. Supports dryRun. At most 500 operations."
+    )]
+    async fn apply_operations(
+        &self,
+        Parameters(args): Parameters<ApplyOperationsArgs>,
+    ) -> Result<Json<WriteOutcome>, ErrorData> {
+        let mut operations = Vec::with_capacity(args.operations.len());
+        for (index, value) in args.operations.iter().enumerate() {
+            assemblash_core::ops::check_properties(value).map_err(|error| {
+                ErrorData::invalid_request(format!("operation {index}: {error}"), None)
+            })?;
+            let operation: Operation = serde_json::from_value(value.clone()).map_err(|error| {
+                ErrorData::invalid_request(format!("operation {index}: {error}"), None)
+            })?;
+            operations.push(operation);
+        }
+        self.backend()
+            .apply_operations(&self.resolved(&args.write), &args.label, operations)
+            .map(Json)
+            .map_err(to_error)
+    }
+
+    /// Imports an image or SVG file into a project, from base64 bytes.
+    #[tool(
+        description = "Import an image (png, jpeg, webp, gif) or SVG file into a project, from \
+                       its bytes in base64. Returns the asset id for add_image_layer or \
+                       add_svg_layer. An SVG is sanitised on the way in, as an upload in the \
+                       editor is. There is no path argument. The import is not an undo step."
+    )]
+    async fn import_asset(
+        &self,
+        Parameters(args): Parameters<ImportAssetArgs>,
+    ) -> Result<Json<ImportedAsset>, ErrorData> {
+        let bytes = decode_base64(&args.data_base64).ok_or_else(|| {
+            ErrorData::invalid_request(
+                "dataBase64 is not standard base64: use the characters A-Z, a-z, 0-9, + and /, \
+                 with optional = padding"
+                    .to_owned(),
+                None,
+            )
+        })?;
+        let project = self.resolve_project(args.project);
+        self.backend()
+            .import_asset(project.as_deref(), &args.filename, bytes)
+            .map(Json)
+            .map_err(to_error)
+    }
+
     /// Deletes a project.
     #[tool(
         description = "Delete a project from the workspace: directory, document, history, and \
@@ -1882,6 +2011,24 @@ impl AssemblashMcp {
             .map_err(to_error)?;
         self.forget_current_project(&args.project);
         Ok(Json(deleted))
+    }
+
+    /// Copies a project into a new one.
+    #[tool(
+        description = "Make a new project as a copy of another: the same layers, slots, assets \
+                       and canvas, with fresh document, layer and asset ids and an empty \
+                       history, so it renders the same and starts its own undo. Use it to start \
+                       from a template without changing it. The new id must not be taken. The \
+                       copy does not become the current project."
+    )]
+    async fn duplicate_project(
+        &self,
+        Parameters(args): Parameters<DuplicateProjectArgs>,
+    ) -> Result<Json<crate::backend::ProjectSummary>, ErrorData> {
+        self.backend()
+            .duplicate_project(&args.project, &args.new_project, args.name)
+            .map(Json)
+            .map_err(to_error)
     }
 
     /// Renames a project.
@@ -1923,8 +2070,14 @@ pub struct RenderVariantsArgs {
     /// Project holding the template. Omit to use the one in use.
     #[serde(default)]
     pub project: Option<String>,
-    /// One entry per variant.
-    pub variants: Vec<VariantArgs>,
+    /// One entry per variant. Give this or `csv`, not both.
+    #[serde(default)]
+    pub variants: Option<Vec<VariantArgs>>,
+    /// The variants as CSV text: a header row with a `name` column and one
+    /// column for each slot, then one row for each variant. An empty cell
+    /// gives no value. A column that names no slot is refused.
+    #[serde(default)]
+    pub csv: Option<String>,
     /// Multiplier on the canvas size.
     #[serde(default)]
     pub scale: Option<f32>,
@@ -1971,19 +2124,34 @@ impl AssemblashMcp {
     #[tool(
         description = "Render a template once for each set of slot values and write the files \
                        into the project's exports directory: PNGs by default, or one PDF with \
-                       a page for each variant when format is pdf. The template is not modified, \
-                       and the same values always produce the same bytes."
+                       a page for each variant when format is pdf. Give the values as \
+                       `variants`, or as `csv` text with a `name` column and one column for each \
+                       slot. The template is not modified, and the same values always produce \
+                       the same bytes."
     )]
     async fn render_variants(
         &self,
         Parameters(args): Parameters<RenderVariantsArgs>,
     ) -> Result<Json<assemblash_server::render::RenderedVariants>, ErrorData> {
         let project = self.resolve_project(args.project.clone());
-        let variants: Vec<serde_json::Value> = args
-            .variants
-            .iter()
-            .map(|variant| serde_json::json!({ "name": variant.name, "values": variant.values }))
-            .collect();
+        let source = match (&args.variants, &args.csv) {
+            (Some(variants), None) => crate::server::VariantSource::List(
+                variants
+                    .iter()
+                    .map(|variant| {
+                        serde_json::json!({ "name": variant.name, "values": variant.values })
+                    })
+                    .collect(),
+            ),
+            (None, Some(csv)) => crate::server::VariantSource::Csv(csv.clone()),
+            _ => {
+                return Err(ErrorData::invalid_request(
+                    "give the variants as `variants` or as `csv`, not both and not neither"
+                        .to_owned(),
+                    None,
+                ))
+            }
+        };
         let settings = assemblash_server::render::ExportSettings::from_request(
             args.format.as_deref(),
             args.quality,
@@ -1995,7 +2163,7 @@ impl AssemblashMcp {
         self.variants(
             project.as_deref(),
             args.scale.unwrap_or(1.0),
-            &variants,
+            source,
             settings,
             name.as_deref(),
         )
@@ -2023,11 +2191,12 @@ impl AssemblashMcp {
     async fn list_presets(
         &self,
         Parameters(args): Parameters<crate::server::ProjectArgs>,
-    ) -> Result<Json<crate::backend::PresetList>, ErrorData> {
-        self.backend()
+    ) -> Result<rmcp::model::CallToolResult, ErrorData> {
+        let presets = self
+            .backend()
             .presets(self.resolve_project(args.project).as_deref())
-            .map(Json)
-            .map_err(to_error)
+            .map_err(to_error)?;
+        crate::server::structured(&presets)
     }
 
     /// Stores a named style bundle.
@@ -2240,4 +2409,73 @@ pub struct ApplyPresetArgs {
     /// Apply to a locked layer.
     #[serde(default)]
     pub allow_locked: Option<bool>,
+}
+
+/// Decodes standard base64 (RFC 4648 section 4), with or without `=` padding.
+///
+/// ASCII whitespace is skipped, so a wrapped value decodes. Anything else that
+/// is not in the alphabet, a misplaced `=`, or a length that cannot be base64
+/// answers `None`. The URL-safe alphabet is refused, not guessed at.
+fn decode_base64(text: &str) -> Option<Vec<u8>> {
+    let mut values = Vec::with_capacity(text.len());
+    let mut padding = 0usize;
+    for byte in text.bytes() {
+        if byte.is_ascii_whitespace() {
+            continue;
+        }
+        if byte == b'=' {
+            padding += 1;
+            continue;
+        }
+        if padding > 0 {
+            return None;
+        }
+        values.push(match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        });
+    }
+    let remainder = values.len() % 4;
+    if padding > 2 || remainder == 1 || (padding > 0 && !(values.len() + padding).is_multiple_of(4))
+    {
+        return None;
+    }
+    let mut out = Vec::with_capacity(values.len() / 4 * 3 + 2);
+    for chunk in values.chunks(4) {
+        let mut word = 0u32;
+        for (index, value) in chunk.iter().enumerate() {
+            word |= u32::from(*value) << (18 - 6 * index);
+        }
+        let bytes = word.to_be_bytes();
+        out.extend_from_slice(&bytes[1..chunk.len()]);
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod base64_tests {
+    use super::decode_base64;
+
+    #[test]
+    fn standard_base64_decodes_with_and_without_padding() {
+        assert_eq!(decode_base64("TWFu").unwrap(), b"Man");
+        assert_eq!(decode_base64("TWE=").unwrap(), b"Ma");
+        assert_eq!(decode_base64("TWE").unwrap(), b"Ma");
+        assert_eq!(decode_base64("TQ==").unwrap(), b"M");
+        assert_eq!(decode_base64("TQ").unwrap(), b"M");
+        assert_eq!(decode_base64("TW\nFu").unwrap(), b"Man");
+        assert_eq!(decode_base64("").unwrap(), b"");
+    }
+
+    #[test]
+    fn anything_else_is_refused() {
+        for bad in ["T", "TW=u", "TQ===", "TW-_", "TWFu!", "T==="] {
+            assert!(decode_base64(bad).is_none(), "{bad:?}");
+        }
+    }
 }

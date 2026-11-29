@@ -27,6 +27,13 @@ function kindOf(slot: Slot): "text" | "image" | "color" {
   return slot.kind ?? "text";
 }
 
+/**
+ * The longest side, in pixels, of a gallery preview. A gallery card is about
+ * 12rem wide, so this is sharp on a screen with two device pixels for each
+ * CSS pixel.
+ */
+const GALLERY_PREVIEW_SIDE = 384;
+
 function TemplatesPanel({ host, projectController }: {
   host: Host;
   projectController: { current: TemplatesController | null };
@@ -67,20 +74,43 @@ function TemplatesPanel({ host, projectController }: {
   async function drawGallery(project: string, rendered: api.RenderedVariants): Promise<void> {
     releaseGallery();
     setGallery([]);
-    const next: Array<{ variant: api.RenderedVariants["variants"][number]; url: string }> = [];
-    for (const variant of rendered.variants) {
+    // The gallery shows the small previews that came with the answer, so a
+    // batch of 50 needs no further request (1.16.0 exit test 6). The full
+    // file is fetched only when it is downloaded.
+    const previews = rendered.previews;
+    if (previews && previews.length === rendered.variants.length) {
+      setGallery(rendered.variants.map((variant, index) => ({ variant, url: previews[index] ?? "" })));
+      return;
+    }
+    // An answer without previews: fetch the files themselves, all at once.
+    const next = await Promise.all(rendered.variants.map(async (variant) => {
       const url = await api.imageObjectUrl(api.exportUrl(project, variant.name));
       held.current.push(url);
-      next.push({ variant, url });
-    }
+      return { variant, url };
+    }));
     setGallery(next);
+  }
+
+  /** Saves the full-size file of one variant, not its preview. */
+  async function download(name: string): Promise<void> {
+    await host.guard(t("templates.downloadButton"), async () => {
+      const project = host.project();
+      if (!project) return;
+      const url = URL.createObjectURL(await api.fetchBlob(api.exportUrl(project, name)));
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `${name}.png`;
+      anchor.click();
+      // Kept a moment: a browser can start the download after the click.
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
   }
 
   async function render(what: string, variants: api.Variant[]): Promise<void> {
     await host.guard(what, async () => {
       const project = host.project();
       if (!project) return;
-      const rendered = await api.renderVariants(project, variants);
+      const rendered = await api.renderVariants(project, variants, 1, GALLERY_PREVIEW_SIDE);
       await drawGallery(project, rendered);
       host.say(formatCount("templates.renderedCount", rendered.variants.length, {
         what,
@@ -146,6 +176,16 @@ function TemplatesPanel({ host, projectController }: {
     event.currentTarget.value = "";
     if (!file) return;
     await host.guard(t("templates.loadValues"), async () => {
+      // A CSV file is read by the engine, so the panel uses the same rules
+      // as the CLI, HTTP and MCP; a column that is not a slot is refused.
+      if (file.name.toLowerCase().endsWith(".csv")) {
+        const project = host.project();
+        if (!project) return;
+        const loaded = await api.readVariantsCsv(project, await file.text());
+        setBatch(loaded);
+        host.say(formatCount("templates.loadedVariants", loaded.length, { file: file.name }));
+        return;
+      }
       const parsed: unknown = JSON.parse(await file.text());
       if (!Array.isArray(parsed)) throw new Error(t("templates.expectedArray"));
       const loaded: api.Variant[] = [];
@@ -225,7 +265,7 @@ function TemplatesPanel({ host, projectController }: {
               </Group>
             </Paper>)}
           </Stack>
-          <input ref={valuesFile} id="values-file" type="file" accept="application/json,.json" hidden onChange={(event) => void loadValues(event)} />
+          <input ref={valuesFile} id="values-file" type="file" accept="application/json,.json,text/csv,.csv" hidden onChange={(event) => void loadValues(event)} />
           <Group wrap="wrap">
             <Button id="load-values" type="button" variant="default" onClick={() => valuesFile.current?.click()}>{t("templates.loadJson")}</Button>
             <Button id="render-batch" type="button" disabled={!batch.length} onClick={() => void render(t("templates.renderBatch"), batch)}>{batch.length ? formatCount("templates.renderVariants", batch.length) : t("templates.renderBatch")}</Button>
@@ -237,12 +277,12 @@ function TemplatesPanel({ host, projectController }: {
           <Text component="h3" fw={600}>{t("templates.renderedVariants")}</Text>
           <div id="gallery" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(12rem, 1fr))", gap: "var(--mantine-spacing-sm)" }}>
             {gallery.map(({ variant, url }) => <Paper component="figure" key={`${variant.name}-${variant.hash}`} withBorder p="sm" m={0}>
-              <img src={url} alt={t("templates.variantAlt", { name: variant.name })} style={{ display: "block", width: "100%", height: "auto" }} />
+              <img src={url} alt={t("templates.variantAlt", { name: variant.name })} decoding="async" style={{ display: "block", width: "100%", height: "auto" }} />
               <Stack component="figcaption" gap={4} mt="sm">
                 <Text component="strong">{variant.name}</Text>
                 <Text size="xs">{t("templates.bytesSize", { width: formatNumber(variant.width), height: formatNumber(variant.height), bytes: formatNumber(variant.bytes) })}</Text>
                 <Text component="code" size="xs" title={variant.hash}>{variant.hash.replace(/^sha256:/, "").slice(0, 12)}</Text>
-                <Button component="a" href={url} download={`${variant.name}.png`} variant="default" size="xs">{t("templates.downloadButton")}</Button>
+                <Button type="button" variant="default" size="xs" onClick={() => void download(variant.name)}>{t("templates.downloadButton")}</Button>
               </Stack>
             </Paper>)}
           </div>

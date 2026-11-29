@@ -136,12 +136,30 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
  * the page to look through it.
  */
 export async function listProjects(query = "", limit = 200): Promise<ProjectSummary[]> {
+  return (await listProjectsWithUnreadable(query, limit)).projects;
+}
+
+/** A project this build cannot read, with the reason. */
+export interface UnreadableProject {
+  id: string;
+  reason: string;
+}
+
+/**
+ * The workspace's projects, and the projects this build cannot read.
+ *
+ * An older server sends no `unreadable` field; the list is then empty.
+ */
+export async function listProjectsWithUnreadable(
+  query = "",
+  limit = 200,
+): Promise<{ projects: ProjectSummary[]; unreadable: UnreadableProject[] }> {
   const parameters = new URLSearchParams({ limit: String(limit) });
   if (query) parameters.set("query", query);
-  const body = await request<{ projects: ProjectSummary[] }>(
+  const body = await request<{ projects: ProjectSummary[]; unreadable?: UnreadableProject[] }>(
     `/api/projects?${parameters.toString()}`,
   );
-  return body.projects;
+  return { projects: body.projects, unreadable: body.unreadable ?? [] };
 }
 
 /** The most recently modified projects, newest first. */
@@ -190,6 +208,22 @@ export async function renameProject(project: string, name: string): Promise<{ pr
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ name }),
+    },
+  );
+}
+
+/**
+ * Makes a new project `id` as a copy of `project`: the same layers, slots,
+ * assets and canvas, with fresh ids and an empty history. Answers the new
+ * project's summary. A taken id is refused with `projectExists`.
+ */
+export async function duplicateProject(project: string, id: string): Promise<ProjectSummary> {
+  return request<ProjectSummary>(
+    `/api/projects/${encodeURIComponent(project)}/duplicate`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id }),
     },
   );
 }
@@ -568,6 +602,11 @@ export interface ServerInfo {
   schemaVersion: number;
   /** Whether this server may be stopped from here. */
   canShutdown: boolean;
+  /**
+   * Path of the running program. Sent from 1.16.0; absent from an older
+   * server, and `null` when the server cannot tell.
+   */
+  executable?: string | null;
 }
 
 export async function serverInfo(): Promise<ServerInfo> {
@@ -897,6 +936,23 @@ export interface Variant {
   values: Record<string, string>;
 }
 
+/**
+ * Reads a variants CSV against the project's template, with the engine's
+ * rules: a `name` column, one column for each slot, and a refusal that names
+ * a column that is not a slot. Renders nothing.
+ */
+export async function readVariantsCsv(project: string, csv: string): Promise<Variant[]> {
+  const body = await request<{ variants: Variant[] }>(
+    `/api/projects/${encodeURIComponent(project)}/variants/csv`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ csv }),
+    },
+  );
+  return body.variants;
+}
+
 /** One variant produced. */
 export interface RenderedVariant {
   name: string;
@@ -913,6 +969,11 @@ export interface RenderedVariants {
   template: string;
   templateVersion: number;
   variants: RenderedVariant[];
+  /**
+   * One small PNG of each variant as a `data:` URL, in the order of
+   * `variants`. Only when the request asked for `preview` (1.16.0).
+   */
+  previews?: string[];
 }
 
 export async function getSlots(project: string): Promise<SlotList> {
@@ -931,13 +992,14 @@ export async function renderVariants(
   project: string,
   variants: Variant[],
   scale = 1,
+  preview?: number,
 ): Promise<RenderedVariants> {
   return request<RenderedVariants>(
     `/api/projects/${encodeURIComponent(project)}/variants`,
     {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ variants, scale }),
+      body: JSON.stringify(preview === undefined ? { variants, scale } : { variants, scale, preview }),
     },
   );
 }

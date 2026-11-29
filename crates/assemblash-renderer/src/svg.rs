@@ -1523,6 +1523,7 @@ pub(crate) fn layout_plain_text(
             width,
         });
     }
+    check_negative_spacing(layer, text, fonts)?;
     let mut lines = Vec::new();
     let mut starts = Vec::new();
     let mut broke_mid_word = false;
@@ -1621,6 +1622,56 @@ pub(crate) fn layout_plain_text(
         paragraph_starts: starts,
         cursor_baselines,
     })
+}
+
+/// Refuses a negative letter spacing that leaves a character with an advance
+/// of zero or less, as the styled path does.
+///
+/// Spacing is added after every character except the last of a paragraph.
+/// A character at a wrap point is checked too: an advance of zero or less is
+/// wrong wherever it falls. Spacing of zero or more is never checked, so
+/// documents from before 1.16.0 are not affected.
+fn check_negative_spacing(
+    layer: &Layer,
+    text: &assemblash_core::TextLayer,
+    fonts: &FontSet,
+) -> Result<(), RenderError> {
+    if text.letter_spacing >= 0.0 {
+        return Ok(());
+    }
+    let mut buffer = [0u8; 4];
+    let mut characters = text.text.char_indices().enumerate().peekable();
+    while let Some((character_index, (byte_index, character))) = characters.next() {
+        let followed = characters
+            .peek()
+            .is_some_and(|(_, (_, next))| *next != '\n');
+        if character == '\n' || !followed {
+            continue;
+        }
+        // A name-only font set measures nothing, so it checks nothing.
+        let Some(ratio) =
+            fonts.text_advance_ratio(&text.font_family, character.encode_utf8(&mut buffer))
+        else {
+            return Ok(());
+        };
+        let advance = ratio * text.font_size + text.letter_spacing;
+        if advance <= 0.0 {
+            return Err(RenderError::TextLayout {
+                layer: layer.id.clone(),
+                source: crate::TextLayoutError::Unsupported {
+                    kind: crate::TextFailureKind::InvalidSpacing,
+                    run_index: 0,
+                    character_index,
+                    byte_index,
+                    reason: format!(
+                        "letter spacing {} makes the advance of {character:?} zero or less",
+                        number(text.letter_spacing)
+                    ),
+                },
+            });
+        }
+    }
+    Ok(())
 }
 
 fn text_height(
