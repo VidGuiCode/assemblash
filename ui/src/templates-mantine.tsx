@@ -67,12 +67,13 @@ function TemplatesPanel({ host, projectController }: {
   async function drawGallery(project: string, rendered: api.RenderedVariants): Promise<void> {
     releaseGallery();
     setGallery([]);
-    const next: Array<{ variant: api.RenderedVariants["variants"][number]; url: string }> = [];
-    for (const variant of rendered.variants) {
+    // All files at once, not one after the other: a batch of 50 waited for
+    // 50 round trips in a row before the gallery showed (1.16.0 exit test 6).
+    const next = await Promise.all(rendered.variants.map(async (variant) => {
       const url = await api.imageObjectUrl(api.exportUrl(project, variant.name));
       held.current.push(url);
-      next.push({ variant, url });
-    }
+      return { variant, url };
+    }));
     setGallery(next);
   }
 

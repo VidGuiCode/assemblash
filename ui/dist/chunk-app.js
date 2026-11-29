@@ -12241,11 +12241,10 @@ function fx({ host: e, projectController: t }) {
   }
   async function P(L, E) {
     N(), h([]);
-    const D = [];
-    for (const I of E.variants) {
+    const D = await Promise.all(E.variants.map(async (I) => {
       const B = await Wn(Zf(L, I.name));
-      k.current.push(B), D.push({ variant: I, url: B });
-    }
+      return k.current.push(B), { variant: I, url: B };
+    }));
     h(D);
   }
   async function O(L, E) {
