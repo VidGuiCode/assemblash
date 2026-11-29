@@ -547,8 +547,9 @@ prints the whole array as JSON on stdout instead and leaves stderr quiet.
   default pack (a network action only on this call), `remove_font_family`
   removes one family, and `delete_project` / `rename_project` manage
   projects — a project another process holds is refused `projectLocked`,
-  never deleted or renamed past. The tool surface holds 60 tools. 1.15.0
-  adds `add_chart_layer`, `add_table_layer`, `add_qr_layer`,
+  never deleted or renamed past. The tool surface holds 63 tools. 1.16.0
+  adds `import_asset`, `apply_operations`, and `duplicate_project`. 1.15.0
+  added `add_chart_layer`, `add_table_layer`, `add_qr_layer`,
   `regenerate_layer`, and `set_layer_meta`. 1.14.0 added the read-only
   `list_page_sets` and `get_page_set`. Before 1.14.0, the surface held 53
   tools.

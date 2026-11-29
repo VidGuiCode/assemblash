@@ -10,6 +10,21 @@ schema change is always noted explicitly.
 
 ## [Unreleased]
 
+## [1.16.0] — YYYY-MM-DD
+
+**Bulk data, project copies, and the agent workflow.** Variants come from a
+CSV file. A project can be copied with fresh ids, or exported as a plain
+copy. An agent can import an image over MCP, apply several operations as one
+change, and give a clip and effects when it creates a layer. CLI changes go
+to a running editor. The MCP tool count goes from 60 to 63, and `tools/list`
+is about 30 % smaller.
+
+`schemaVersion` stays 1. The operation API stays compatible with 1.0.
+
+**Oldest build that opens a 1.16.0 document: 1.0**, with one exception. A
+text layer with a negative `letterSpacing` opens only in 1.16.0 and later.
+Older builds refuse it with `invalidDocument`.
+
 ### Added
 
 - Warning `textMissingGlyph`. A plain text layer has a character that its
