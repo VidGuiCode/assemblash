@@ -1428,7 +1428,7 @@ mod tests {
 }
 
 /// One variant to render: a name and the values that make it.
-#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Variant {
     /// File stem for this variant's export. Letters, digits, hyphens, and

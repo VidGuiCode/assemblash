@@ -920,6 +920,23 @@ export interface Variant {
   values: Record<string, string>;
 }
 
+/**
+ * Reads a variants CSV against the project's template, with the engine's
+ * rules: a `name` column, one column for each slot, and a refusal that names
+ * a column that is not a slot. Renders nothing.
+ */
+export async function readVariantsCsv(project: string, csv: string): Promise<Variant[]> {
+  const body = await request<{ variants: Variant[] }>(
+    `/api/projects/${encodeURIComponent(project)}/variants/csv`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ csv }),
+    },
+  );
+  return body.variants;
+}
+
 /** One variant produced. */
 export interface RenderedVariant {
   name: string;

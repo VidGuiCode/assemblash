@@ -596,4 +596,34 @@ fn a_variants_csv_renders_the_same_files_as_json() {
 
     let both = post(serde_json::json!({ "csv": csv, "variants": [] }));
     assert_eq!(both.status, 400);
+
+    // The editor's template panel reads a CSV through this route: the same
+    // variants the batch above rendered, and the same refusal.
+    let read = |csv: &str| {
+        http::request(
+            "POST",
+            &server.url("/api/projects/flyer/variants/csv"),
+            Some(serde_json::json!({ "csv": csv }).to_string().as_bytes()),
+        )
+    };
+    let response = read(csv);
+    assert_eq!(
+        response.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&response.body)
+    );
+    let read_back: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+    assert_eq!(
+        read_back["variants"],
+        serde_json::json!([
+            { "name": "alpha", "values": { "headline": "Alpha, first" } },
+            { "name": "beta", "values": { "headline": "Beta \"two\"" } }
+        ])
+    );
+    let refused = read("name,subtitle\nalpha,B\n");
+    assert_eq!(refused.status, 422);
+    let error: serde_json::Value = serde_json::from_slice(&refused.body).unwrap();
+    assert_eq!(error["error"]["code"], "templateRefused", "{error}");
+    assert_eq!(error["error"]["details"]["column"], "subtitle", "{error}");
 }

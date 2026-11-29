@@ -182,7 +182,7 @@ export const en = {
   "templates.variantName": "Variant name",
   "templates.addToBatch": "Add to batch",
   "templates.batch": "Batch",
-  "templates.loadJson": "Load JSON…",
+  "templates.loadJson": "Load JSON or CSV…",
   "templates.renderBatch": "Render batch",
   "templates.clear": "Clear",
   "templates.renderedVariants": "Rendered variants",

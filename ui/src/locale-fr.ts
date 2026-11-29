@@ -184,7 +184,7 @@ export const fr: Record<keyof typeof en, string> = {
   "templates.variantName": "Nom de la variante",
   "templates.addToBatch": "Ajouter au lot",
   "templates.batch": "Lot",
-  "templates.loadJson": "Charger JSON…",
+  "templates.loadJson": "Charger JSON ou CSV…",
   "templates.renderBatch": "Rendre le lot",
   "templates.clear": "Effacer",
   "templates.renderedVariants": "Variantes rendues",

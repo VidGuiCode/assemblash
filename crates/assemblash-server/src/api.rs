@@ -164,6 +164,7 @@ pub fn router_with_limits(
         .route("/api/projects/{id}/presets", get(get_presets))
         .route("/api/projects/{id}/slots", get(get_slots))
         .route("/api/projects/{id}/variants", post(render_variants))
+        .route("/api/projects/{id}/variants/csv", post(read_variants_csv))
         // Layers last: `layer` applies to the routes added before it, so
         // anything added afterwards would silently not see these.
         // Authentication wraps everything, including the interface's own
@@ -2728,6 +2729,34 @@ struct VariantsRequest {
     /// File stem of the PDF. PDF only; `variants` when omitted.
     #[serde(default)]
     name: Option<String>,
+}
+
+/// `POST /api/projects/{id}/variants/csv`: CSV text to read.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct VariantsCsvRequest {
+    csv: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VariantsCsvResponse {
+    variants: Vec<render::Variant>,
+}
+
+/// Reads a variants CSV against this template and renders nothing (1.16.0).
+///
+/// The editor's template panel shows a loaded batch before it renders it, so
+/// it needs the variants, not the files. The rules are the ones of the
+/// `csv` field of the variants route: one function serves both.
+async fn read_variants_csv(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    ApiJson(request): ApiJson<VariantsCsvRequest>,
+) -> Result<Json<VariantsCsvResponse>, ApiError> {
+    let (document, _) = read_for_render(&state, id)?;
+    let variants = render::variants_from_csv(&request.csv, &document)?;
+    Ok(Json(VariantsCsvResponse { variants }))
 }
 
 /// Renders a template once per set of slot values (PRD use case C).

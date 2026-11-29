@@ -184,7 +184,7 @@ export const de: Record<keyof typeof en, string> = {
   "templates.variantName": "Variantenname",
   "templates.addToBatch": "Zum Stapel hinzufügen",
   "templates.batch": "Stapel",
-  "templates.loadJson": "JSON laden …",
+  "templates.loadJson": "JSON oder CSV laden …",
   "templates.renderBatch": "Stapel rendern",
   "templates.clear": "Leeren",
   "templates.renderedVariants": "Gerenderte Varianten",

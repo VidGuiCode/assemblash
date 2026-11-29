@@ -146,6 +146,16 @@ function TemplatesPanel({ host, projectController }: {
     event.currentTarget.value = "";
     if (!file) return;
     await host.guard(t("templates.loadValues"), async () => {
+      // A CSV file is read by the engine, so the panel uses the same rules
+      // as the CLI, HTTP and MCP; a column that is not a slot is refused.
+      if (file.name.toLowerCase().endsWith(".csv")) {
+        const project = host.project();
+        if (!project) return;
+        const loaded = await api.readVariantsCsv(project, await file.text());
+        setBatch(loaded);
+        host.say(formatCount("templates.loadedVariants", loaded.length, { file: file.name }));
+        return;
+      }
       const parsed: unknown = JSON.parse(await file.text());
       if (!Array.isArray(parsed)) throw new Error(t("templates.expectedArray"));
       const loaded: api.Variant[] = [];
@@ -225,7 +235,7 @@ function TemplatesPanel({ host, projectController }: {
               </Group>
             </Paper>)}
           </Stack>
-          <input ref={valuesFile} id="values-file" type="file" accept="application/json,.json" hidden onChange={(event) => void loadValues(event)} />
+          <input ref={valuesFile} id="values-file" type="file" accept="application/json,.json,text/csv,.csv" hidden onChange={(event) => void loadValues(event)} />
           <Group wrap="wrap">
             <Button id="load-values" type="button" variant="default" onClick={() => valuesFile.current?.click()}>{t("templates.loadJson")}</Button>
             <Button id="render-batch" type="button" disabled={!batch.length} onClick={() => void render(t("templates.renderBatch"), batch)}>{batch.length ? formatCount("templates.renderVariants", batch.length) : t("templates.renderBatch")}</Button>
