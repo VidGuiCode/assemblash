@@ -213,6 +213,22 @@ export async function renameProject(project: string, name: string): Promise<{ pr
 }
 
 /**
+ * Makes a new project `id` as a copy of `project`: the same layers, slots,
+ * assets and canvas, with fresh ids and an empty history. Answers the new
+ * project's summary. A taken id is refused with `projectExists`.
+ */
+export async function duplicateProject(project: string, id: string): Promise<ProjectSummary> {
+  return request<ProjectSummary>(
+    `/api/projects/${encodeURIComponent(project)}/duplicate`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id }),
+    },
+  );
+}
+
+/**
  * Deletes a project, with its directory, document, history, and assets.
  *
  * The server closes a project this process holds open on the way in, and

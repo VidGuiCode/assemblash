@@ -477,6 +477,7 @@ const contextMenuController = mountContextMenu(el<HTMLElement>("context-menu-roo
 const dom = {
   newProject: el<HTMLButtonElement>("new-project"),
   renameProject: el<HTMLButtonElement>("rename-project"),
+  duplicateProject: el<HTMLButtonElement>("duplicate-project"),
   deleteProject: el<HTMLButtonElement>("delete-project"),
   reload: el<HTMLButtonElement>("reload"),
   get search(): HTMLInputElement { return el<HTMLInputElement>("project-search"); },
@@ -4384,6 +4385,7 @@ async function restoreOpenTabs(available: ReadonlySet<string>): Promise<void> {
 
 function syncProjectButtons(): void {
   dom.renameProject.disabled = !state.project;
+  dom.duplicateProject.disabled = !state.project;
   dom.deleteProject.disabled = !state.project;
   dom.reload.disabled = !state.project;
 }
@@ -5283,6 +5285,22 @@ function renameProjectFlow(id: string, currentName: string | null): void {
 }
 
 /**
+ * Offers a copy of one project under a new name, then opens the copy.
+ *
+ * The engine copies the project with fresh ids and an empty history, so the
+ * copy starts its own undo and the source is not changed.
+ */
+function duplicateProjectFlow(id: string, currentName: string | null): void {
+  requestName("projects.duplicateTitle", "common.name", "projects.duplicate", (name) => {
+    void guard("copy project", async () => {
+      const copy = await api.duplicateProject(id, name);
+      say(translate("projects.duplicated", { name: currentName ?? id, newName: copy.id }));
+      await loadProjects(copy.id);
+    });
+  });
+}
+
+/**
  * Offers delete for one project.
  *
  * The confirmation names the project and says the files are gone. The server
@@ -5307,6 +5325,12 @@ dom.renameProject.addEventListener("click", () => {
   if (!current) return;
   if (settings.isOpen()) settings.close();
   renameProjectFlow(current, state.document?.name ?? null);
+});
+dom.duplicateProject.addEventListener("click", () => {
+  const current = state.project;
+  if (!current) return;
+  if (settings.isOpen()) settings.close();
+  duplicateProjectFlow(current, state.document?.name ?? null);
 });
 dom.deleteProject.addEventListener("click", () => {
   const current = state.project;

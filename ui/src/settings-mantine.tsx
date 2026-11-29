@@ -99,6 +99,7 @@ function SettingsModal({ controller }: { controller: { current: SettingsControll
               <Accordion.Panel>
                 <Stack gap="sm">
                   <Button id="rename-project" type="button" variant="default" disabled leftSection={<i className="ph ph-pencil-simple" aria-hidden="true" />}>{t("projects.renameButton")}</Button>
+                  <Button id="duplicate-project" type="button" variant="default" disabled leftSection={<i className="ph ph-copy" aria-hidden="true" />}>{t("projects.duplicateButton")}</Button>
                   <Button id="reload" type="button" variant="default" disabled leftSection={<i className="ph ph-arrows-clockwise" aria-hidden="true" />}>{t("projects.reloadButton")}</Button>
                   <Button id="delete-project" type="button" color="red" variant="light" disabled leftSection={<i className="ph ph-trash" aria-hidden="true" />}>{t("projects.deleteButton")}</Button>
                 </Stack>

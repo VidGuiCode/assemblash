@@ -157,6 +157,10 @@ const i = {
   "settings.project": "Project",
   "settings.projectActions": "Project actions",
   "projects.renameButton": "Rename project",
+  "projects.duplicateButton": "Copy project",
+  "projects.duplicateTitle": "Copy project",
+  "projects.duplicate": "Copy",
+  "projects.duplicated": "Copied {name} to {newName}.",
   "projects.reloadButton": "Reload project",
   "projects.deleteButton": "Delete project",
   "settings.workspace": "Workspace",
@@ -830,6 +834,10 @@ const i = {
   "settings.project": "Projet",
   "settings.projectActions": "Actions du projet",
   "projects.renameButton": "Renommer le projet",
+  "projects.duplicateButton": "Copier le projet",
+  "projects.duplicateTitle": "Copier le projet",
+  "projects.duplicate": "Copier",
+  "projects.duplicated": "{name} copié vers {newName}.",
   "projects.reloadButton": "Recharger le projet",
   "projects.deleteButton": "Supprimer le projet",
   "settings.workspace": "Espace de travail",
@@ -1503,6 +1511,10 @@ const i = {
   "settings.project": "Projekt",
   "settings.projectActions": "Projektaktionen",
   "projects.renameButton": "Projekt umbenennen",
+  "projects.duplicateButton": "Projekt kopieren",
+  "projects.duplicateTitle": "Projekt kopieren",
+  "projects.duplicate": "Kopieren",
+  "projects.duplicated": "{name} nach {newName} kopiert.",
   "projects.reloadButton": "Projekt neu laden",
   "projects.deleteButton": "Projekt löschen",
   "settings.workspace": "Arbeitsbereich",
@@ -2051,36 +2063,36 @@ function y(e) {
   )}⟧`;
 }
 function p(e, t = {}) {
-  const a = (n === "pseudo" ? i[e] : k[n][e]) ?? i[e] ?? `[${e}]`;
-  return (n === "pseudo" ? y(a) : a).replace(
+  const o = (n === "pseudo" ? i[e] : k[n][e]) ?? i[e] ?? `[${e}]`;
+  return (n === "pseudo" ? y(o) : o).replace(
     /\{([a-zA-Z][a-zA-Z0-9]*)\}/g,
-    (o, s) => Object.hasOwn(t, s) ? String(t[s]) : o
+    (a, s) => Object.hasOwn(t, s) ? String(t[s]) : a
   );
 }
 function x(e) {
   return new Intl.NumberFormat(n === "pseudo" ? "en" : n).format(e);
 }
-function w(e, t, r = {}) {
-  const a = new Intl.PluralRules(n === "pseudo" ? "en" : n).select(t), o = `${e}.${a}`, s = `${e}.other`, l = Object.hasOwn(i, o) ? o : s;
+function j(e, t, r = {}) {
+  const o = new Intl.PluralRules(n === "pseudo" ? "en" : n).select(t), a = `${e}.${o}`, s = `${e}.other`, l = Object.hasOwn(i, a) ? a : s;
   return p(l, { ...r, count: x(t) });
 }
-const j = /* @__PURE__ */ new Set(["title", "placeholder", "aria-label", "aria-description", "alt"]);
+const w = /* @__PURE__ */ new Set(["title", "placeholder", "aria-label", "aria-description", "alt"]);
 function u(e = document) {
   document.documentElement.lang = n === "pseudo" ? "en" : n;
   const t = [];
   e instanceof Element && t.push(e), t.push(...e.querySelectorAll("[data-i18n], [data-i18n-attr], [data-i18n-count]"));
   for (const r of t) {
-    const a = r.getAttribute("data-i18n");
-    a && Object.hasOwn(i, a) && (r.textContent = p(a));
-    const o = r.getAttribute("data-i18n-count"), s = Number(r.getAttribute("data-count"));
-    o && Number.isFinite(s) && Object.hasOwn(i, `${o}.other`) && (r.textContent = w(o, s));
+    const o = r.getAttribute("data-i18n");
+    o && Object.hasOwn(i, o) && (r.textContent = p(o));
+    const a = r.getAttribute("data-i18n-count"), s = Number(r.getAttribute("data-count"));
+    a && Number.isFinite(s) && Object.hasOwn(i, `${a}.other`) && (r.textContent = j(a, s));
     const l = r.getAttribute("data-i18n-attr");
     if (l)
       for (const c of l.split(";")) {
         const d = c.indexOf(":");
         if (d < 0) continue;
         const m = c.slice(0, d).trim(), g = c.slice(d + 1).trim();
-        j.has(m) && Object.hasOwn(i, g) && r.setAttribute(m, p(g));
+        w.has(m) && Object.hasOwn(i, g) && r.setAttribute(m, p(g));
       }
   }
 }
@@ -2089,15 +2101,15 @@ if (typeof document < "u") {
   const e = () => {
     u(), new MutationObserver((t) => {
       for (const r of t)
-        for (const a of r.addedNodes)
-          a instanceof Element && u(a);
+        for (const o of r.addedNodes)
+          o instanceof Element && u(o);
     }).observe(document.body, { childList: !0, subtree: !0 });
   };
   document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", e, { once: !0 }) : e();
 }
 export {
   u as bindTranslations,
-  w as formatCount,
+  j as formatCount,
   x as formatNumber,
   C as getLocale,
   A as setLocale,
