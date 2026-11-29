@@ -227,7 +227,7 @@ A batch of variants takes `format` and `quality`, with the same rules.
 - A variants PDF has no print geometry.
 - A `pdf` batch with no variant is refused with `invalidPageSelection`, and no file is written.
 
-From 1.16.0, a batch can come from CSV text instead of a list. Use `assemblash variants <PROJECT> --csv <FILE>`, or send `csv` instead of `variants` to `POST /api/projects/{id}/variants` or MCP `render_variants`.
+From 1.16.0, a batch can come from CSV text instead of a list. Use `assemblash variants <PROJECT> --csv <FILE>`, or send `csv` instead of `variants` to `POST /api/projects/{id}/variants` or MCP `render_variants`. In the editor, open the template panel and click "Load JSON or CSV…", then select a `.csv` file.
 
 - The first row holds the column names. Column `name` gives the file name of each variant. Each other column is the name of a slot.
 - Each next row is one variant.

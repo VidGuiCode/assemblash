@@ -212,6 +212,7 @@ The main routes:
 | `GET /api/projects/{id}/exports/{file}` | Read a written export. |
 | `GET /api/projects/{id}/presets`, `.../slots` | List presets and slots. |
 | `POST /api/projects/{id}/variants` | Render variant batches. |
+| `POST /api/projects/{id}/variants/csv` | Read a variants CSV against the template and render nothing. The body is `{ "csv": "<TEXT>" }`. The answer is `{ "variants": [...] }`. The rules are the same as for `csv` in the variants route. |
 | `POST /api/projects/{id}/recover-lock` | Recover a project lock. |
 | `POST /api/projects/{id}/close` | Close one project and release its lock. The next request opens it again. If a running request holds the project for more than 5 seconds, the route answers `409 projectOpen` and the project stays open. |
 | `GET, PUT /api/open-tabs` | Read and write the open project tabs of the reference interface. |

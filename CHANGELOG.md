@@ -53,7 +53,9 @@ Older builds refuse it with `invalidDocument`.
   an empty history. Every reference to an old id follows, also in fields
   this build does not know. Each asset file is copied and checked against
   its hash. A PNG export of the copy is the same PNG as one of the source,
-  apart from the document id, which each PNG export records.
+  apart from the document id, which each PNG export records. In the editor,
+  Settings, part "Project actions", has a "Copy project" button. It asks
+  for the new name, makes the copy and opens it.
 - Variants from CSV. `assemblash variants --csv <FILE>`, and `csv` instead
   of `variants` in `POST /api/projects/{id}/variants` and MCP
   `render_variants`. The first row holds the column names: `name` gives the
@@ -61,7 +63,10 @@ Older builds refuse it with `invalidDocument`.
   cell gives no value. A column that is not a slot name is refused with
   `templateRefused` before anything renders, and `details.column` names it.
   A CSV with no `name` column is refused with `invalidCsv`. The same values
-  as CSV and as JSON give the same files.
+  as CSV and as JSON give the same files. The editor's template panel loads
+  a `.csv` file as well as JSON, through the new route
+  `POST /api/projects/{id}/variants/csv` (`{csv}` in, `{variants}` out). The
+  route uses the same rules and renders nothing.
 - MCP tool `apply_operations`: `label` and `operations`, and the usual
   `expectedVersion`, `dryRun` and `actor`. It applies 1 to 500 operations of
   the operation schema in order, as one change: one version check, one
@@ -100,6 +105,10 @@ Older builds refuse it with `invalidDocument`.
 
 ### Changed
 
+- The template panel fetches the files of a rendered batch at the same
+  time, not one after the other. On one Windows machine, with a release
+  build and 50 variants of 1080 × 1080 pixels, the gallery shows about
+  1.1 s after the server answers, before about 2.0 s.
 - The MCP `tools/list` answer is smaller: 310 746 bytes instead of
   446 024 with the 63 tools of this release. `get_document_state`,
   `get_history` and `list_presets` advertise no output schema; they still
