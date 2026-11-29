@@ -278,3 +278,54 @@ fn project_export_writes_a_plain_copy_without_the_lock() {
     assert!(!full.join(".assemblash-lock").exists());
     assert!(run(&["history", full.to_str().unwrap()]).trim() != "position 0 of 0");
 }
+
+#[test]
+fn project_export_refuses_a_folder_inside_the_project_and_cleans_up_a_failure() {
+    let scratch = tempfile::tempdir().unwrap();
+    let source = source_project(scratch.path());
+    std::fs::create_dir_all(source.join("exports")).unwrap();
+    std::fs::write(source.join("exports").join("old.png"), b"png").unwrap();
+
+    // A folder inside the project would copy itself with --exports.
+    let inside = source.join("exports").join("snap");
+    let refused = Command::new(binary())
+        .args(["project", "export"])
+        .arg(&source)
+        .arg("--to")
+        .arg(&inside)
+        .arg("--exports")
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("inside the project"));
+    assert!(!inside.exists(), "the refused copy left a folder");
+
+    // An asset that changed on disk fails the copy, and the target is gone,
+    // so the next run is not refused as "not empty".
+    let document = document(&source);
+    let asset = source
+        .join("assets")
+        .join(document["assets"][0]["path"].as_str().unwrap());
+    let original = std::fs::read(&asset).unwrap();
+    std::fs::write(&asset, b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>").unwrap();
+    let target = scratch.path().join("out");
+    let failed = Command::new(binary())
+        .args(["project", "export"])
+        .arg(&source)
+        .arg("--to")
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert!(!failed.status.success());
+    assert!(!target.exists(), "a failed copy left a partial folder");
+
+    std::fs::write(&asset, original).unwrap();
+    run(&[
+        "project",
+        "export",
+        source.to_str().unwrap(),
+        "--to",
+        target.to_str().unwrap(),
+    ]);
+    assert!(target.join("document.json").is_file());
+}

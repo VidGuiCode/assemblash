@@ -63,8 +63,11 @@ pub fn duplicate_document(
 /// [`duplicate_document`], then [`copy_assets`], then a new history with the
 /// copy as its base. `name` replaces the document name when given. The
 /// source is only read, so a project open in another process can still be
-/// copied. The target must have no `document.json`; on a failure after the
-/// target folder is made, the folder is removed again.
+/// copied. The target must have no `document.json`: the copy claims it with
+/// `create_new` before it writes anything else, so of two copies to one
+/// target at the same time one wins and the other is refused, and neither
+/// removes the other's project. On a later failure, what this copy wrote is
+/// removed again.
 pub fn duplicate(
     source_dir: &Path,
     target_dir: &Path,
@@ -78,12 +81,39 @@ pub fn duplicate(
         copy.name = Some(name);
     }
     let existed = target_dir.exists();
+    std::fs::create_dir_all(target_dir)
+        .map_err(|error| StorageError::io("creating", target_dir, error))?;
+    let claim = target_dir.join(DOCUMENT_FILE);
+    let text = serde_json::to_string_pretty(&copy).map_err(|error| malformed(&error))?;
+    {
+        use std::io::Write as _;
+        // An early return here removes nothing: the folder or the file is
+        // someone else's.
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&claim)
+            .map_err(|error| StorageError::io("creating", &claim, error))?;
+        file.write_all(text.as_bytes())
+            .map_err(|error| StorageError::io("writing", &claim, error))?;
+    }
+    let assets = copy.assets.clone();
     let result = copy_assets(&copy, source_dir, target_dir)
         .map_err(crate::SessionError::from)
         .and_then(|()| crate::Session::create(target_dir, copy, now))
         .map(|session| session.document().clone());
-    if result.is_err() && !existed {
-        let _ = std::fs::remove_dir_all(target_dir);
+    if result.is_err() {
+        if existed {
+            // The folder was there and had no project: remove only this
+            // copy's files.
+            let _ = std::fs::remove_file(&claim);
+            let _ = std::fs::remove_dir_all(target_dir.join(HISTORY_DIR));
+            for asset in &assets {
+                let _ = std::fs::remove_file(storage::asset_path(target_dir, asset));
+            }
+        } else {
+            let _ = std::fs::remove_dir_all(target_dir);
+        }
     }
     result
 }
@@ -156,6 +186,11 @@ pub fn copy_assets(
             });
         }
         let to = storage::asset_path(target_dir, asset);
+        // An asset path may name a subfolder of `assets/`.
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| StorageError::io("creating", parent, error))?;
+        }
         std::fs::write(&to, &bytes).map_err(|error| StorageError::io("writing", &to, error))?;
     }
     Ok(())
@@ -176,8 +211,10 @@ pub struct ExportCopyOptions {
 /// duplicate. `document.json` and every asset the document lists are copied
 /// and the assets are checked against their hashes; `exports/` and
 /// `history/` only when `options` asks. The lock file is never copied. The
-/// target must not exist, or must be an empty directory. Answers the files
-/// written, relative to `target_dir`, `/`-separated and sorted.
+/// target must not exist, or must be an empty directory, and must not be
+/// inside the project. On a failure, the target is left as it was: removed,
+/// or empty. Answers the files written, relative to `target_dir`,
+/// `/`-separated and sorted.
 pub fn export_copy(
     source_dir: &Path,
     target_dir: &Path,
@@ -198,8 +235,44 @@ pub fn export_copy(
             ));
         }
     }
+    let existed = target_dir.exists();
     std::fs::create_dir_all(target_dir)
         .map_err(|error| StorageError::io("creating", target_dir, error))?;
+    let result = export_into(source_dir, target_dir, &document, options);
+    if result.is_err() {
+        // The target was absent or empty before, so nothing in it is
+        // someone else's.
+        let _ = std::fs::remove_dir_all(target_dir);
+        if existed {
+            let _ = std::fs::create_dir_all(target_dir);
+        }
+    }
+    result
+}
+
+/// [`export_copy`] after the checks: the target exists and is empty.
+fn export_into(
+    source_dir: &Path,
+    target_dir: &Path,
+    document: &Document,
+    options: ExportCopyOptions,
+) -> Result<Vec<String>, StorageError> {
+    // A copy inside the project would copy itself with `--exports` or
+    // `--history`, one level deeper each time.
+    let source = std::fs::canonicalize(source_dir)
+        .map_err(|error| StorageError::io("reading", source_dir, error))?;
+    let target = std::fs::canonicalize(target_dir)
+        .map_err(|error| StorageError::io("reading", target_dir, error))?;
+    if target.starts_with(&source) {
+        return Err(StorageError::io(
+            "copying into",
+            target_dir,
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "the folder is inside the project; give a folder outside it",
+            ),
+        ));
+    }
 
     let mut written = Vec::new();
     copy_file(
@@ -207,7 +280,7 @@ pub fn export_copy(
         &target_dir.join(DOCUMENT_FILE),
     )?;
     written.push(DOCUMENT_FILE.to_owned());
-    copy_assets(&document, source_dir, target_dir)?;
+    copy_assets(document, source_dir, target_dir)?;
     for asset in &document.assets {
         written.push(format!("{ASSETS_DIR}/{}", asset.path));
     }
@@ -322,5 +395,28 @@ mod tests {
         assert_eq!(group.extra["assemblash.note"]["points"], new_child.as_str());
         let text = serde_json::to_string(&copy).unwrap();
         assert!(!text.contains(child_id.as_str()), "{text}");
+    }
+
+    /// A copy never writes over a project that is already at the target,
+    /// also when the caller did not check first.
+    #[test]
+    fn a_copy_refuses_a_target_that_holds_a_project_and_leaves_it_alone() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mut ids = SequentialIdSource::new();
+        let source_dir = scratch.path().join("source");
+        let target_dir = scratch.path().join("target");
+        crate::Session::create(&source_dir, Document::new(&mut ids, 10.0, 10.0), None).unwrap();
+        crate::Session::create(&target_dir, Document::new(&mut ids, 20.0, 20.0), None).unwrap();
+        let before = std::fs::read(target_dir.join(DOCUMENT_FILE)).unwrap();
+
+        assert!(duplicate(&source_dir, &target_dir, None, None, &mut ids).is_err());
+        assert_eq!(
+            std::fs::read(target_dir.join(DOCUMENT_FILE)).unwrap(),
+            before
+        );
+        assert!(
+            target_dir.join(HISTORY_DIR).is_dir(),
+            "the history was removed"
+        );
     }
 }

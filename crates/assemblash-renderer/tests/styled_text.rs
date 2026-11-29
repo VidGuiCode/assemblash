@@ -1440,3 +1440,16 @@ fn a_plain_layer_warns_about_a_character_its_face_has_no_glyph_for() {
     styled(&mut doc);
     refuses(&doc, TextFailureKind::MissingGlyph);
 }
+
+/// The warning text reads as one sentence, with single spaces.
+#[test]
+fn the_missing_glyph_message_has_no_run_of_spaces() {
+    let fonts = fonts();
+    let doc = document("A \u{2192}");
+    let warning =
+        assemblash_renderer::export_warnings(&doc, fonts.font_set(), std::path::Path::new("."))
+            .into_iter()
+            .find(|warning| warning.code == "textMissingGlyph")
+            .unwrap();
+    assert!(!warning.message.contains("  "), "{}", warning.message);
+}

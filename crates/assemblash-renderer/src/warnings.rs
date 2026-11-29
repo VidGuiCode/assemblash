@@ -238,7 +238,7 @@ fn missing_glyph_warning(
     Some(ExportWarning {
         code: TEXT_MISSING_GLYPH,
         message: format!(
-            "layer {}: the font {} has no glyph for {character:?} (U+{:04X}),              so it renders from another font or as an empty box",
+            "layer {}: the font {} has no glyph for {character:?} (U+{:04X}), so it renders from another font or as an empty box",
             layer.id,
             text.font_family,
             u32::from(character)
