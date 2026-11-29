@@ -10,7 +10,7 @@ schema change is always noted explicitly.
 
 ## [Unreleased]
 
-## [1.16.0] — YYYY-MM-DD
+## [1.16.0] — 2026-11-29
 
 **Bulk data, project copies, and the agent workflow.** Variants come from a
 CSV file. A project can be copied with fresh ids, or exported as a plain
