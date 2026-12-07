@@ -61,7 +61,7 @@ test("the base preview is never softer than the screen below the two ceilings", 
 test("a long canvas keeps its base preview under the pixel ceiling", () => {
   const long = { width: 10000, height: 3000 };
   const scale = basePreviewScale(long, 1);
-  assert.equal(scale, 0.3536);
+  assert.equal(scale, 0.1768);
   assert.ok(long.width * scale <= BASE_MAX_SIDE);
   assert.ok(needsSharpRegion(scale, 1), "a region supplies what the capped base cannot");
   // Longer than the smallest ladder step allows: the exact ceiling.

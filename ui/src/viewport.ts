@@ -22,8 +22,16 @@ export const MAX_ZOOM = 8;
  */
 export const BASE_SCALE_STEPS: readonly number[] = [0.125, 0.1768, 0.25, 0.3536, 0.5, 0.7071, 1];
 
-/** The longest side, in pixels, the whole-canvas preview may have. */
-export const BASE_MAX_SIDE = 4096;
+/**
+ * The longest side, in pixels, the whole-canvas preview may have.
+ *
+ * A larger image costs more to render, to send and to decode than the
+ * person can see: the screen shows only a part of a large canvas at a time,
+ * and the sharp region covers that part. Measured on a 3000 by 3000 document
+ * with twelve photographs, the whole canvas at scale 1 held the picture back
+ * for more than a second; the region alone arrived in a tenth of that.
+ */
+export const BASE_MAX_SIDE = 2048;
 /** The engine's limits for a region request. */
 export const REGION_MAX_SIDE = 4096;
 export const REGION_MAX_SCALE = 32;

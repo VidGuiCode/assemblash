@@ -10714,7 +10714,7 @@ class jp {
     });
   }
 }
-const gx = 0.1, vx = 8, yx = [0.125, 0.1768, 0.25, 0.3536, 0.5, 0.7071, 1], bx = 4096, wx = 4096, xx = 32;
+const gx = 0.1, vx = 8, yx = [0.125, 0.1768, 0.25, 0.3536, 0.5, 0.7071, 1], bx = 2048, wx = 4096, xx = 32;
 function ni(e) {
   return Number.isFinite(e) ? Math.min(vx, Math.max(gx, e)) : 1;
 }
