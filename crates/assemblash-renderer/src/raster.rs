@@ -167,6 +167,188 @@ impl PngMetadata {
 /// Keyword prefix of the PNG text chunks this renderer writes.
 pub const METADATA_PREFIX: &str = "assemblash";
 
+/// A parsed SVG, kept so that one parse serves many rasterizations.
+///
+/// Parsing is the part of a render that does not depend on the scale or on
+/// the region: it reads the SVG text and decodes every embedded image out of
+/// its data URI. A caller that renders one document many times (the editor,
+/// when a person zooms and pans) parses once with [`svg_to_tree`] or
+/// [`document_to_tree`] and rasterizes with [`tree_to_pixmap`] or
+/// [`tree_region_to_pixmap`]. The pixels are the ones [`svg_to_pixmap`]
+/// gives, because [`svg_to_pixmap`] is exactly these two steps.
+#[derive(Debug, Clone)]
+pub struct RenderTree {
+    tree: usvg::Tree,
+    source_bytes: usize,
+}
+
+// A tree is shared between the threads that render from it. This fails to
+// compile if a dependency update makes the parsed tree thread-bound.
+const _: () = {
+    const fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<RenderTree>();
+};
+
+impl RenderTree {
+    /// The width of the canvas, in document units.
+    pub fn width(&self) -> f32 {
+        self.tree.size().width()
+    }
+
+    /// The height of the canvas, in document units.
+    pub fn height(&self) -> f32 {
+        self.tree.size().height()
+    }
+
+    /// The length in bytes of the SVG text this tree was parsed from.
+    ///
+    /// An estimate of the memory the tree holds: the embedded images are the
+    /// bulk of both. A cache uses it to bound what it keeps.
+    pub fn source_bytes(&self) -> usize {
+        self.source_bytes
+    }
+
+    /// The pixel size of the whole canvas at a scale.
+    fn pixel_size(&self, scale: f32) -> (u32, u32) {
+        let size = self.tree.size();
+        let width = (f64::from(size.width()) * f64::from(scale)).round() as u32;
+        let height = (f64::from(size.height()) * f64::from(scale)).round() as u32;
+        (width, height)
+    }
+}
+
+/// A rectangle of the canvas, in document units.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Region {
+    /// The left edge.
+    pub x: f64,
+    /// The top edge.
+    pub y: f64,
+    /// The width. Positive.
+    pub width: f64,
+    /// The height. Positive.
+    pub height: f64,
+}
+
+impl Region {
+    /// The pixel size of this region at a scale: `round(width × scale)` by
+    /// `round(height × scale)`.
+    pub fn pixel_size(&self, scale: f32) -> (u32, u32) {
+        let width = (self.width * f64::from(scale)).round() as u32;
+        let height = (self.height * f64::from(scale)).round() as u32;
+        (width, height)
+    }
+
+    fn is_valid(&self) -> bool {
+        self.x.is_finite()
+            && self.y.is_finite()
+            && self.width.is_finite()
+            && self.height.is_finite()
+            && self.width > 0.0
+            && self.height > 0.0
+    }
+}
+
+fn check_scale(scale: f32) -> Result<(), RenderError> {
+    if !scale.is_finite() || scale <= 0.0 {
+        return Err(RenderError::InvalidScale(scale));
+    }
+    Ok(())
+}
+
+/// Parses an SVG string for rasterization.
+pub fn svg_to_tree(svg: &str, fonts: &LoadedFonts) -> Result<RenderTree, RenderError> {
+    let options = usvg::Options {
+        fontdb: Arc::clone(&fonts.database),
+        ..usvg::Options::default()
+    };
+
+    let tree = usvg::Tree::from_str(svg, &options)
+        .map_err(|source| RenderError::MalformedSvg(source.to_string()))?;
+
+    Ok(RenderTree {
+        tree,
+        source_bytes: svg.len(),
+    })
+}
+
+/// Renders a document to SVG and parses it for rasterization.
+///
+/// The first half of [`document_to_png`]: the same SVG, parsed the same way.
+pub fn document_to_tree(
+    document: &assemblash_core::Document,
+    fonts: &LoadedFonts,
+    assets: &crate::svg::AssetHrefs,
+) -> Result<RenderTree, RenderError> {
+    let svg = crate::svg::doc_to_svg(document, fonts.font_set(), assets)?;
+    svg_to_tree(&svg, fonts)
+}
+
+/// Rasterizes the whole canvas of a parsed SVG.
+///
+/// `scale` multiplies the SVG's own size — 2.0 renders a 1000×500 document at
+/// 2000×1000.
+pub fn tree_to_pixmap(tree: &RenderTree, scale: f32) -> Result<tiny_skia::Pixmap, RenderError> {
+    check_scale(scale)?;
+
+    let (width, height) = tree.pixel_size(scale);
+
+    let mut pixmap = tiny_skia::Pixmap::new(width.max(1), height.max(1))
+        .ok_or(RenderError::CanvasTooLarge { width, height })?;
+
+    resvg::render(
+        &tree.tree,
+        tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+
+    Ok(pixmap)
+}
+
+/// Rasterizes one region of a parsed SVG.
+///
+/// The image is [`Region::pixel_size`] pixels. It shows what the same
+/// rectangle of [`tree_to_pixmap`] at this scale shows: the canvas is scaled,
+/// then moved so the corner of the region is the corner of the image. Only
+/// the region is allocated, so a small region at a high scale stays cheap.
+///
+/// When `x × scale` and `y × scale` are whole numbers the move is a whole
+/// number of pixels, and the region lines up with the pixel grid of the full
+/// render.
+pub fn tree_region_to_pixmap(
+    tree: &RenderTree,
+    region: Region,
+    scale: f32,
+) -> Result<tiny_skia::Pixmap, RenderError> {
+    check_scale(scale)?;
+    if !region.is_valid() {
+        return Err(RenderError::InvalidRegion {
+            x: region.x,
+            y: region.y,
+            width: region.width,
+            height: region.height,
+        });
+    }
+
+    let (width, height) = region.pixel_size(scale);
+
+    let mut pixmap = tiny_skia::Pixmap::new(width.max(1), height.max(1))
+        .ok_or(RenderError::CanvasTooLarge { width, height })?;
+
+    // `0.0 - …` and not a negation: a region at the origin then moves by
+    // positive zero, which is the transform of the full render bit for bit.
+    let move_x = (0.0 - region.x * f64::from(scale)) as f32;
+    let move_y = (0.0 - region.y * f64::from(scale)) as f32;
+
+    resvg::render(
+        &tree.tree,
+        tiny_skia::Transform::from_row(scale, 0.0, 0.0, scale, move_x, move_y),
+        &mut pixmap.as_mut(),
+    );
+
+    Ok(pixmap)
+}
+
 /// Rasterizes an SVG string.
 ///
 /// `scale` multiplies the SVG's own size — 2.0 renders a 1000×500 document at
@@ -176,32 +358,11 @@ pub fn svg_to_pixmap(
     fonts: &LoadedFonts,
     scale: f32,
 ) -> Result<tiny_skia::Pixmap, RenderError> {
-    if !scale.is_finite() || scale <= 0.0 {
-        return Err(RenderError::InvalidScale(scale));
-    }
-
-    let options = usvg::Options {
-        fontdb: Arc::clone(&fonts.database),
-        ..usvg::Options::default()
-    };
-
-    let tree = usvg::Tree::from_str(svg, &options)
-        .map_err(|source| RenderError::MalformedSvg(source.to_string()))?;
-
-    let size = tree.size();
-    let width = (f64::from(size.width()) * f64::from(scale)).round() as u32;
-    let height = (f64::from(size.height()) * f64::from(scale)).round() as u32;
-
-    let mut pixmap = tiny_skia::Pixmap::new(width.max(1), height.max(1))
-        .ok_or(RenderError::CanvasTooLarge { width, height })?;
-
-    resvg::render(
-        &tree,
-        tiny_skia::Transform::from_scale(scale, scale),
-        &mut pixmap.as_mut(),
-    );
-
-    Ok(pixmap)
+    // Checked before the parse, as it always was: a bad scale is reported
+    // even when the SVG is also malformed.
+    check_scale(scale)?;
+    let tree = svg_to_tree(svg, fonts)?;
+    tree_to_pixmap(&tree, scale)
 }
 
 /// Gives the straight-alpha RGBA pixels of a rasterized canvas.
@@ -229,6 +390,30 @@ pub fn pixmap_to_png(
     pixmap: &tiny_skia::Pixmap,
     metadata: &PngMetadata,
 ) -> Result<Vec<u8>, RenderError> {
+    encode_png(pixmap, metadata, None)
+}
+
+/// Encodes a rasterized canvas as a PNG, fast.
+///
+/// The pixels and the provenance text chunks are the ones [`pixmap_to_png`]
+/// writes. Only the compression differs: a fast DEFLATE and one cheap row
+/// filter, so the file is larger and the encode takes a fraction of the time.
+/// For an image a person looks at once on a screen. An export uses
+/// [`pixmap_to_png`], never this.
+pub fn pixmap_to_png_fast(
+    pixmap: &tiny_skia::Pixmap,
+    metadata: &PngMetadata,
+) -> Result<Vec<u8>, RenderError> {
+    encode_png(pixmap, metadata, Some(png::Compression::Fastest))
+}
+
+/// The one PNG writer. `None` leaves the encoder at its default compression,
+/// which is what every export is written with.
+fn encode_png(
+    pixmap: &tiny_skia::Pixmap,
+    metadata: &PngMetadata,
+    compression: Option<png::Compression>,
+) -> Result<Vec<u8>, RenderError> {
     let rgba = pixmap_to_rgba(pixmap);
 
     let mut out = Vec::new();
@@ -236,6 +421,9 @@ pub fn pixmap_to_png(
         let mut encoder = png::Encoder::new(&mut out, pixmap.width(), pixmap.height());
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
+        if let Some(compression) = compression {
+            encoder.set_compression(compression);
+        }
 
         let mut text = vec![
             (

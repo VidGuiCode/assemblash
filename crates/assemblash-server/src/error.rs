@@ -371,6 +371,17 @@ impl From<RenderError> for ApiError {
                 Self::new(StatusCode::UNPROCESSABLE_ENTITY, "invalidDocument", message)
             }
             RenderError::InvalidScale(_) => Self::bad_request(message),
+            RenderError::InvalidRegion {
+                x,
+                y,
+                width,
+                height,
+            } => Self::new(
+                StatusCode::BAD_REQUEST,
+                crate::preview::INVALID_PREVIEW_REGION,
+                message,
+            )
+            .with_details(json!({ "x": x, "y": y, "w": width, "h": height })),
             _ => Self::new(StatusCode::UNPROCESSABLE_ENTITY, "renderFailed", message),
         }
     }

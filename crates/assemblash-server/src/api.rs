@@ -2219,6 +2219,26 @@ struct PreviewQuery {
     /// dragged layer can move immediately without leaving a ghost behind.
     #[serde(default)]
     exclude: Option<String>,
+    /// The left edge of a region of the canvas, in document units. `x`, `y`,
+    /// `w` and `h` come together: the answer is then that region only.
+    ///
+    /// Read as text and parsed in [`crate::preview::parse_region`], so a
+    /// value that is not a number is refused in the API's own error shape.
+    #[serde(default)]
+    x: Option<String>,
+    /// The top edge of the region.
+    #[serde(default)]
+    y: Option<String>,
+    /// The width of the region.
+    #[serde(default)]
+    w: Option<String>,
+    /// The height of the region.
+    #[serde(default)]
+    h: Option<String>,
+    /// `fast` asks for fast PNG compression: the same pixels in a larger
+    /// file. Absent, the bytes are the ones the PNG export writes.
+    #[serde(default)]
+    encode: Option<String>,
 }
 
 fn one() -> f32 {
@@ -2231,24 +2251,52 @@ fn one() -> f32 {
 /// names are loaded, so installing something unrelated cannot change what an
 /// existing document renders as. A family the store does not have is a
 /// structured error, never a substitution.
+///
+/// With `x`, `y`, `w` and `h` the answer is one region of the canvas, which
+/// is how the editor stays sharp above 100 % without a render of the whole
+/// canvas at that scale. With `encode=fast` the PNG is compressed fast.
+/// Without those the bytes are the PNG export's bytes (PRD §16.3).
+///
+/// The parsed document and the encoded bytes are kept between requests (see
+/// [`crate::preview`]). The font and asset checks below still run for each
+/// request: a font that was removed is refused, never served from a cache.
 async fn preview(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(query): Query<PreviewQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let (document, directory) = read_for_render(&state, id)?;
-    let document = filtered_preview(document, query.only.as_deref(), query.exclude.as_deref())?;
-    let fonts = state.fonts_for(&document)?;
-    let hrefs = state.asset_hrefs(&document, &directory)?;
+    let encoding = crate::preview::parse_encoding(query.encode.as_deref())?;
+    let region = crate::preview::parse_region(
+        query.x.as_deref(),
+        query.y.as_deref(),
+        query.w.as_deref(),
+        query.h.as_deref(),
+    )?;
     let scale = query.scale;
+    let (document, directory) = read_for_render(&state, id.clone())?;
+    let document = filtered_preview(document, query.only.as_deref(), query.exclude.as_deref())?;
+    if let Some(region) = &region {
+        crate::preview::check_region(region, scale, &document)?;
+    }
+    let (fonts, fonts_generation) = state.fonts_for_keyed(&document)?;
+    let (hrefs, assets_generation) = state.asset_hrefs_keyed(&document, &directory)?;
+    let job = crate::preview::PreviewJob {
+        project: id,
+        document,
+        fonts,
+        fonts_generation,
+        hrefs,
+        assets_generation,
+        scale,
+        region,
+        encoding,
+    };
     // The editor asks for three renders per committed edit (the canvas and
     // the two drag-compositor halves). Rasterizing them on the blocking pool
     // keeps them from stalling each other or the writes behind them.
-    let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, ApiError> {
-        Ok(render::png_for_loaded(&document, &fonts, &hrefs, scale)?.bytes)
-    })
-    .await
-    .map_err(join_error)??;
+    let bytes = tokio::task::spawn_blocking(move || state.previews().render(job))
+        .await
+        .map_err(join_error)??;
     Ok((
         [
             (header::CONTENT_TYPE, "image/png"),

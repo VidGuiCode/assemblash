@@ -206,7 +206,7 @@ The main routes:
 | `POST /api/projects/{id}/undo`, `.../redo` | Undo or redo. |
 | `GET /api/projects/{id}/history` | Read the journal. `?tail=N` reads the newest `N` entries, up to 1000. |
 | `POST /api/projects/{id}/assets` | Import an asset. |
-| `GET /api/projects/{id}/preview.png`, `.../preview.svg`, `.../thumbnail.png` | Render a preview or thumbnail. |
+| `GET /api/projects/{id}/preview.png`, `.../preview.svg`, `.../thumbnail.png` | Render a preview or thumbnail. See [Preview parameters](#preview-parameters). |
 | `GET /api/projects/{id}/text-layout`, `.../overlaps` | Measure one text layer and list overlapping layer pairs. |
 | `POST /api/projects/{id}/export` | Write an export. |
 | `GET /api/projects/{id}/exports/{file}` | Read a written export. |
@@ -262,6 +262,50 @@ curl -o deck.pdf http://127.0.0.1:8787/api/projects/cover/exports/deck.pdf
 `GET .../exports/{file}` serves the `.png`, `.svg`, `.pdf`, `.jpg`, and `.webp` files of the `exports/` directory, with the media type of the format. A JPEG export is always `<name>.jpg`.
 
 `POST .../variants` takes `variants` or `csv`, and `scale`, `format`, `quality`, `name`, and `preview`. A `pdf` batch writes one PDF with one page for each variant. See [Variants](paint-and-rendering.md#variants).
+
+### Preview parameters
+
+`GET /api/projects/{id}/preview.png` renders the document to a PNG. Every parameter is optional.
+
+| Parameter | Meaning |
+| --- | --- |
+| `scale` | The number of pixels for each document unit. The default is `1`. |
+| `only` | A comma-separated list of 1 to 100 layer IDs. The image shows only these layers, on a transparent canvas. |
+| `exclude` | A comma-separated list of 1 to 100 layer IDs. The image shows the canvas without these layers. Do not use `exclude` with `only`. |
+| `x`, `y`, `w`, `h` | A region of the canvas, in document units. From 1.16.1. |
+| `encode` | `fast` selects fast PNG compression. From 1.16.1. |
+
+The server ignores a parameter that it does not know. The reference editor sends `v` with the document version, so that a browser does not show an old image.
+
+Without `x`, `y`, `w`, `h`, and `encode`, the PNG has the same bytes as the PNG export at that scale.
+
+From 1.16.1, the region parameters and `encode` are a stable part of the HTTP API.
+
+**Region.** Send `x`, `y`, `w`, and `h` together. The answer is the PNG of that region only. Its size is `round(w × scale)` by `round(h × scale)` pixels. Use a region to show a part of a large canvas at a high scale.
+
+- Each value is a finite number. `w` and `h` are greater than 0. `x` and `y` are not negative.
+- The region is inside the canvas: `x + w` is not more than the canvas width, and `y + h` is not more than the canvas height.
+- `scale` is not more than 32.
+- The image is not larger than 4096 by 4096 pixels, and not smaller than 1 by 1 pixel.
+
+A region shows the same picture as the same rectangle of the full preview at that scale. Make `x × scale` and `y × scale` whole numbers. The region then starts on a pixel of the full preview. Flat areas, images, gradients, shadows, and blurs agree to one colour level of 255. A small number of pixels on the edge of a curved shape or a glyph can differ by more. The renderer clips each shape to the image that it draws, and a clipped curve gets other edge pixels.
+
+**Encoding.** `encode=fast` gives the same pixels and the same metadata in a larger file. The server makes the file in less time. Use it for an image that a person looks at on a screen. Do not use it when you compare the bytes with an export.
+
+```sh
+curl -o part.png   'http://127.0.0.1:8787/api/projects/cover/preview.png?scale=4&x=200&y=100&w=350&h=225&encode=fast'
+```
+
+A refusal has status `400`:
+
+| Code | Cause |
+| --- | --- |
+| `invalidPreviewRegion` | A region value is absent, is not a finite number, or is out of range. Or the region is not inside the canvas, or it is smaller than one pixel. |
+| `invalidPreviewEncoding` | `encode` has a value that is not `fast`. |
+| `previewTooLarge` | With a region, `scale` is more than 32, or the image is larger than 4096 by 4096 pixels. |
+| `invalidPreviewFilter` | `only` and `exclude` are used together, or a list has 0 or more than 100 layer IDs. |
+
+The server keeps the parsed document and the last previews in memory. It keeps at most 4 parsed documents and 64 MiB of previews. A request that the server answered before gets the same bytes again in less time. A change to the document, to a font, or to an asset file gives a new render. The server removes these items when the project closes.
 
 An error has one envelope. The common codes are:
 
