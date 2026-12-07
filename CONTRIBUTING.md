@@ -109,6 +109,9 @@ The README's claims follow the same rule.
 ## Versioning
 
 Releases follow [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR.PATCH`).
+A breaking schema or API change is a MAJOR release. A large new feature is a
+MINOR release. Incremental implementations, issue updates, improvements, and
+defect fixes increment PATCH (`1.16.1`, `1.16.2`, `1.16.3`, and so on).
 The document `schemaVersion` is an independent integer: a schema change always
 increments it and must ship with a migration path. This rule applies
 regardless of the release version. If your change touches the document schema,
@@ -126,9 +129,20 @@ request. The tag comes after the merge.
 3. **Review.** Run the format check, the lint check, the dependency check, and
    the test suite. Read the full diff.
 4. **Version and documentation.** Bump every version string and update the
-   release documentation in the same commit. The file
-   [skills/version-pipeline/SKILL.md](skills/version-pipeline/SKILL.md) lists
-   the files.
+   release documentation in the same commit:
+   - the version in `Cargo.toml` (the workspace and its five dependency pins),
+     `Cargo.lock`, `ui/package.json`, `ui/package-lock.json`, and
+     `packaging/homebrew/assemblash.rb`;
+   - the version asserts in `.github/workflows/ci.yml` and in
+     `scripts/resize_browser.mjs`;
+   - the `[Unreleased]` items of `CHANGELOG.md`, moved into a new version
+     section;
+   - every current-release claim in `README.md`, `AGENTS.md`,
+     `CONTRIBUTING.md`, `PRD.md`, `SECURITY.md`, `skills/assemblash/SKILL.md`,
+     and `.github/ISSUE_TEMPLATE/bug_report.yml`.
+
+   Then search the tree for the previous version string and change every
+   current claim. Do not change historical entries.
 5. **Pull request.** Open one pull request to `main`. The pull request holds the
    whole version: code, tests, documentation, and the version bump.
 6. **CI.** The full six-target matrix must pass. One re-run of a failed job is
@@ -157,9 +171,11 @@ Use one form for work that ships:
 release/X.Y.Z-<description>
 ```
 
-- Put the version that will ship the work in the name. A new capability ships
-  in a MINOR version: `release/1.14.0-page-sets`. A defect fix ships in a PATCH
-  version: `release/1.13.1-arm-lock-race`.
+- Put the version that will ship the work in the name. A large new feature
+  ships in a MINOR version: `release/1.14.0-page-sets`. Incremental
+  implementations, issue updates, improvements, and defect fixes ship in PATCH
+  versions (`1.16.1`, `1.16.2`, `1.16.3`, and so on):
+  `release/1.16.1-zoom-performance`.
 - Use lowercase letters, digits, and hyphens.
 - Open one `release/` branch for each version at a time. That branch is the one
   that gets the tag.
