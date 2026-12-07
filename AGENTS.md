@@ -66,9 +66,10 @@ subfolders, plus `handoffs/`, `goals/`, `decisions/`, `roadmap/`, `skills/`,
   `THIRD_PARTY_LICENSES.md`), and leave `CHANGELOG.md` history as-is.
 - **Do not run `git init`, create remotes, commit, or push unless asked.**
 - **Follow the version pipeline for release work.** Use one branch for each
-  version, one pull request to `main`, and one tag after a green merge. Read
-  [skills/version-pipeline/SKILL.md](skills/version-pipeline/SKILL.md) before
-  you start a version or prepare its release documentation. Never push a
+  version, one pull request to `main`, and one tag after a green merge. The steps
+  are in [CONTRIBUTING.md](CONTRIBUTING.md), section "How a version is
+  released". Read them before you start a version or prepare its release
+  documentation. Never push a
   commit directly to `main`. Never tag a commit that is not green. Name a
   version branch `release/X.Y.Z-<description>`. Never use a tool or agent
   name as a branch prefix. Use `chore/<description>`
