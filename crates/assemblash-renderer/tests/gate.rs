@@ -2628,3 +2628,158 @@ fn svg_generation_is_stable_within_a_run() {
         assert_eq!(first, second);
     }
 }
+
+/// How one region render differs from the same rectangle of the full render.
+struct RegionDifference {
+    /// Pixels in the region.
+    pixels: usize,
+    /// Pixels where a channel differs by more than one level of 255.
+    over_one_level: usize,
+    /// The sum of the absolute channel differences.
+    total: u64,
+}
+
+fn region_difference(
+    full: &tiny_skia::Pixmap,
+    part: &tiny_skia::Pixmap,
+    left: usize,
+    top: usize,
+) -> RegionDifference {
+    let (width, height) = (part.width() as usize, part.height() as usize);
+    let full_width = full.width() as usize;
+    let mut difference = RegionDifference {
+        pixels: width * height,
+        over_one_level: 0,
+        total: 0,
+    };
+    for y in 0..height {
+        let ours = &part.data()[y * width * 4..][..width * 4];
+        let theirs = &full.data()[((y + top) * full_width + left) * 4..][..width * 4];
+        for (ours, theirs) in ours.chunks_exact(4).zip(theirs.chunks_exact(4)) {
+            let mut worst = 0;
+            for (a, b) in ours.iter().zip(theirs) {
+                let apart = a.abs_diff(*b);
+                worst = worst.max(apart);
+                difference.total += u64::from(apart);
+            }
+            if worst > 1 {
+                difference.over_one_level += 1;
+            }
+        }
+    }
+    difference
+}
+
+/// A region render shows what the same rectangle of the full render shows.
+///
+/// Not the same bytes, and this test says how close. The rasterizer clips
+/// each shape to the image it draws into, and a curve that is clipped is
+/// split at other points than a curve that is not. So a glyph or an ellipse
+/// that reaches past the region gets, on a few of its edge pixels, another
+/// anti-aliasing step than in the full render. Flat areas, images, gradients,
+/// blurs, shadows, clips, and blends agree to one level of 255.
+///
+/// Measured over every reference document at scales 0.5, 1, 2, 3 and 8
+/// (`REGION_PROBE=1` runs that and prints it): at most 0.25 % of the pixels
+/// of a region differ by more than one level, and the mean difference is at
+/// most 0.11 level. The bounds below leave room above that. A region that is
+/// one pixel out of place fails them, which the last part of the test shows.
+#[test]
+fn a_region_render_matches_the_same_rectangle_of_the_full_render() {
+    use assemblash_renderer::{svg_to_tree, tree_region_to_pixmap, tree_to_pixmap, Region};
+
+    const MOST_PIXELS_OVER_ONE_LEVEL: f64 = 0.01;
+    const LARGEST_MEAN_DIFFERENCE: f64 = 0.25;
+
+    let fonts = fonts();
+    let probe = std::env::var_os("REGION_PROBE").is_some();
+    let (mut worst_share, mut worst_mean) = (0.0_f64, 0.0_f64);
+    for (name, document, hrefs) in reference_documents() {
+        let svg = doc_to_svg(&document, fonts.font_set(), &hrefs).unwrap();
+        let tree = svg_to_tree(&svg, &fonts).unwrap();
+        let (canvas_width, canvas_height) = (document.canvas.width, document.canvas.height);
+        // Even numbers, so the corner is a whole pixel at every scale here.
+        let even = |value: f64| (value / 2.0).floor() * 2.0;
+        let regions = [
+            // The middle of the canvas: every side cuts through content.
+            Region {
+                x: even(canvas_width / 4.0),
+                y: even(canvas_height / 4.0),
+                width: even(canvas_width / 2.0),
+                height: even(canvas_height / 2.0),
+            },
+            // The bottom right corner: two sides are the canvas edge.
+            Region {
+                x: canvas_width - 62.0,
+                y: canvas_height - 46.0,
+                width: 62.0,
+                height: 46.0,
+            },
+        ];
+        let scales: &[f32] = if probe {
+            &[0.5, 1.0, 2.0, 3.0, 8.0]
+        } else {
+            &[0.5, 2.0]
+        };
+        for &scale in scales {
+            let full = tree_to_pixmap(&tree, scale).unwrap();
+            for region in regions {
+                let part = tree_region_to_pixmap(&tree, region, scale).unwrap();
+                assert_eq!(
+                    (part.width(), part.height()),
+                    region.pixel_size(scale),
+                    "{name} at scale {scale}: {region:?}"
+                );
+                let left = (region.x * f64::from(scale)) as usize;
+                let top = (region.y * f64::from(scale)) as usize;
+                let difference = region_difference(&full, &part, left, top);
+                let share = difference.over_one_level as f64 / difference.pixels as f64;
+                let mean = difference.total as f64 / (difference.pixels * 4) as f64;
+                worst_share = worst_share.max(share);
+                worst_mean = worst_mean.max(mean);
+                if probe {
+                    continue;
+                }
+                assert!(
+                    share <= MOST_PIXELS_OVER_ONE_LEVEL,
+                    "{name} at scale {scale}, {region:?}: {} of {} pixels differ by more than                      one level",
+                    difference.over_one_level,
+                    difference.pixels
+                );
+                assert!(
+                    mean <= LARGEST_MEAN_DIFFERENCE,
+                    "{name} at scale {scale}, {region:?}: the mean difference is {mean} levels"
+                );
+            }
+        }
+    }
+    if probe {
+        println!("worst share over one level {worst_share}, worst mean {worst_mean}");
+    }
+
+    // The control: the same comparison, one pixel out of place, is far
+    // outside the bounds. So the bounds do tell a correct region from a
+    // wrong one.
+    let (document, hrefs) = latin_document();
+    let svg = doc_to_svg(&document, fonts.font_set(), &hrefs).unwrap();
+    let tree = svg_to_tree(&svg, &fonts).unwrap();
+    let region = Region {
+        x: 20.0,
+        y: 20.0,
+        width: 200.0,
+        height: 100.0,
+    };
+    let full = tree_to_pixmap(&tree, 2.0).unwrap();
+    let part = tree_region_to_pixmap(&tree, region, 2.0).unwrap();
+    let in_place = region_difference(&full, &part, 40, 40);
+    let out_of_place = region_difference(&full, &part, 41, 40);
+    assert!(in_place.over_one_level as f64 <= in_place.pixels as f64 * MOST_PIXELS_OVER_ONE_LEVEL);
+    assert!(
+        out_of_place.over_one_level as f64
+            > out_of_place.pixels as f64 * MOST_PIXELS_OVER_ONE_LEVEL,
+        "a region one pixel out of place must not pass: {} of {}",
+        out_of_place.over_one_level,
+        out_of_place.pixels
+    );
+    assert!(out_of_place.total as f64 / (out_of_place.pixels * 4) as f64 > LARGEST_MEAN_DIFFERENCE);
+}

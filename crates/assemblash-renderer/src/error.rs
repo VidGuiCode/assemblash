@@ -330,6 +330,22 @@ pub enum RenderError {
     #[error("render scale must be a positive finite number, got {0}")]
     InvalidScale(f32),
 
+    /// A render region that is not a finite rectangle with a positive size.
+    #[error(
+        "render region must be finite with a positive size, got x {x}, y {y}, \
+         width {width}, height {height}"
+    )]
+    InvalidRegion {
+        /// Requested left edge.
+        x: f64,
+        /// Requested top edge.
+        y: f64,
+        /// Requested width.
+        width: f64,
+        /// Requested height.
+        height: f64,
+    },
+
     /// The requested pixel size cannot be allocated.
     #[error("cannot rasterize {width}x{height} pixels")]
     CanvasTooLarge {

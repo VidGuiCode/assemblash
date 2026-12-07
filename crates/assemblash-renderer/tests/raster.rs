@@ -16,7 +16,10 @@ use assemblash_core::ids::{AssetId, LayerId, SequentialIdSource};
 use assemblash_core::{Asset, Color, Document, Layer, LayerKind};
 use assemblash_renderer::raster::{font_files_in, read_png_metadata, LoadedFonts, PngMetadata};
 use assemblash_renderer::RenderError;
-use assemblash_renderer::{doc_to_svg, document_to_png, svg_to_pixmap, AssetHrefs};
+use assemblash_renderer::{
+    doc_to_svg, document_to_png, document_to_tree, pixmap_to_png, pixmap_to_png_fast,
+    svg_to_pixmap, svg_to_tree, tree_region_to_pixmap, tree_to_pixmap, AssetHrefs, Region,
+};
 
 fn font_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fonts")
@@ -524,4 +527,248 @@ fn a_stroked_path_paints_its_outline() {
     assert_eq!(at(100, 21), [0, 0, 0], "top edge");
     // The centre has no fill.
     assert_eq!(at(100, 60), [255, 255, 255], "the centre is not painted");
+}
+
+// --- 1.16.1: one parse, many renders; regions; the fast PNG ------------------
+
+// The export path is `svg_to_pixmap` and `document_to_png`. Both are now the
+// parse and the render in sequence, so a tree that is parsed once and rendered
+// many times must give what they give, byte for byte.
+#[test]
+fn a_parsed_tree_renders_what_the_svg_renders_at_every_scale() {
+    let fonts = fonts();
+    let doc = document_with_text("Noto Sans", "One parse,\nmany renders", TextAlign::Left);
+    let hrefs = AssetHrefs::new();
+    let svg = doc_to_svg(&doc, fonts.font_set(), &hrefs).unwrap();
+    let metadata = PngMetadata::for_document(&doc);
+
+    let tree = svg_to_tree(&svg, &fonts).unwrap();
+    assert_eq!((tree.width(), tree.height()), (400.0, 160.0));
+    assert_eq!(tree.source_bytes(), svg.len());
+    for scale in [0.25_f32, 0.5, 1.0, 1.5, 2.0, 3.0] {
+        let direct = svg_to_pixmap(&svg, &fonts, scale).unwrap();
+        let from_tree = tree_to_pixmap(&tree, scale).unwrap();
+        assert_eq!(
+            (direct.width(), direct.height()),
+            (from_tree.width(), from_tree.height())
+        );
+        assert!(
+            direct.data() == from_tree.data(),
+            "scale {scale}: the tree gives other pixels"
+        );
+    }
+
+    let from_document = document_to_tree(&doc, &fonts, &hrefs).unwrap();
+    for scale in [1.0_f32, 2.0] {
+        let export = document_to_png(&doc, &fonts, &hrefs, scale, &metadata).unwrap();
+        let pixmap = tree_to_pixmap(&from_document, scale).unwrap();
+        assert_eq!(
+            pixmap_to_png(&pixmap, &metadata).unwrap(),
+            export,
+            "scale {scale}: the tree path and the export path give other bytes"
+        );
+    }
+}
+
+#[test]
+fn the_fast_png_has_the_same_pixels_and_the_same_metadata() {
+    let fonts = fonts();
+    let doc = document_with_text("Noto Sans", "Fast encode", TextAlign::Center);
+    let svg = doc_to_svg(&doc, fonts.font_set(), &AssetHrefs::new()).unwrap();
+    let pixmap = svg_to_pixmap(&svg, &fonts, 2.0).unwrap();
+    let metadata = PngMetadata::for_document(&doc).created_at("2026-12-07T00:00:00Z");
+
+    let export = pixmap_to_png(&pixmap, &metadata).unwrap();
+    let fast = pixmap_to_png_fast(&pixmap, &metadata).unwrap();
+    assert_ne!(export, fast, "the compression is the thing that differs");
+    assert_eq!(
+        decode(&export),
+        decode(&fast),
+        "the size and every pixel are the same"
+    );
+    assert_eq!(
+        read_png_metadata(&export).unwrap(),
+        read_png_metadata(&fast).unwrap(),
+        "the provenance chunks are the same"
+    );
+    assert_eq!(read_png_metadata(&fast).unwrap().len(), 4);
+    assert_eq!(
+        fast,
+        pixmap_to_png_fast(&pixmap, &metadata).unwrap(),
+        "the fast encoding is deterministic too"
+    );
+}
+
+/// Rectangles on whole coordinates and one image: nothing here has an
+/// anti-aliased curve, so the region is the cut of the full render exactly.
+fn pixel_aligned_svg() -> String {
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="90" viewBox="0 0 120 90">
+  <rect x="0" y="0" width="120" height="90" fill="#f6f4ef"/>
+  <rect x="10" y="10" width="40" height="30" fill="#c8102e"/>
+  <rect x="30" y="25" width="60" height="50" fill="#1e2228" fill-opacity="0.5"/>
+  <rect x="85" y="5" width="30" height="80" fill="#50d0bf"/>
+  <image x="60" y="40" width="20" height="20" href="data:image/png;base64,{}"/>
+</svg>"##,
+        base64(&solid_png(&Color::new("#336699")))
+    )
+}
+
+fn cut(full: &tiny_skia::Pixmap, left: u32, top: u32, width: u32, height: u32) -> Vec<u8> {
+    let mut out = Vec::with_capacity((width * height * 4) as usize);
+    for y in top..top + height {
+        let start = ((y * full.width() + left) * 4) as usize;
+        out.extend_from_slice(&full.data()[start..start + (width * 4) as usize]);
+    }
+    out
+}
+
+#[test]
+fn a_region_of_pixel_aligned_shapes_is_the_cut_of_the_full_render() {
+    let fonts = LoadedFonts::from_bytes([]);
+    let tree = svg_to_tree(&pixel_aligned_svg(), &fonts).unwrap();
+    let regions = [
+        (0.0, 0.0, 120.0, 90.0),
+        (20.0, 15.0, 50.0, 40.0),
+        (55.0, 35.0, 65.0, 55.0),
+        (84.0, 4.0, 3.0, 2.0),
+        (0.5, 0.25, 30.0, 30.0),
+    ];
+    for scale in [1.0_f32, 2.0, 4.0, 8.0] {
+        let full = tree_to_pixmap(&tree, scale).unwrap();
+        for (x, y, width, height) in regions {
+            let region = Region {
+                x,
+                y,
+                width,
+                height,
+            };
+            let left = x * f64::from(scale);
+            let top = y * f64::from(scale);
+            if left.fract() != 0.0 || top.fract() != 0.0 {
+                // Not on the pixel grid of the full render at this scale.
+                continue;
+            }
+            let part = tree_region_to_pixmap(&tree, region, scale).unwrap();
+            let (part_width, part_height) = region.pixel_size(scale);
+            assert_eq!((part.width(), part.height()), (part_width, part_height));
+            assert!(
+                part.data() == cut(&full, left as u32, top as u32, part_width, part_height),
+                "scale {scale}, region {region:?}"
+            );
+        }
+    }
+}
+
+// The whole canvas as a region is the same transform and the same image size
+// as the full render, so here text and curves are the same bytes too.
+#[test]
+fn a_region_that_is_the_whole_canvas_is_the_full_render() {
+    let fonts = fonts();
+    let doc = document_with_text("Noto Sans", "Whole canvas", TextAlign::Right);
+    let tree = document_to_tree(&doc, &fonts, &AssetHrefs::new()).unwrap();
+    let whole = Region {
+        x: 0.0,
+        y: 0.0,
+        width: 400.0,
+        height: 160.0,
+    };
+    for scale in [0.5_f32, 1.0, 2.0] {
+        let full = tree_to_pixmap(&tree, scale).unwrap();
+        let region = tree_region_to_pixmap(&tree, whole, scale).unwrap();
+        assert!(full.data() == region.data(), "scale {scale}");
+    }
+}
+
+#[test]
+fn a_region_has_the_rounded_size_and_shows_the_place_it_names() {
+    let fonts = fonts();
+    let doc = document_with_text("Noto Sans", "Region", TextAlign::Left);
+    let tree = document_to_tree(&doc, &fonts, &AssetHrefs::new()).unwrap();
+
+    let region = Region {
+        x: 10.0,
+        y: 10.0,
+        width: 100.3,
+        height: 50.6,
+    };
+    assert_eq!(region.pixel_size(1.0), (100, 51));
+    assert_eq!(region.pixel_size(2.0), (201, 101));
+    let pixmap = tree_region_to_pixmap(&tree, region, 2.0).unwrap();
+    assert_eq!((pixmap.width(), pixmap.height()), (201, 101));
+
+    // A region far above 100 % is as large as the region, not as the canvas.
+    let close = Region {
+        x: 30.0,
+        y: 30.0,
+        width: 12.5,
+        height: 6.25,
+    };
+    let pixmap = tree_region_to_pixmap(&tree, close, 32.0).unwrap();
+    assert_eq!((pixmap.width(), pixmap.height()), (400, 200));
+    // The text starts at x 20, y 20 and is 40 units tall: this region is on
+    // the ink of the first letter, so it is not a blank white image.
+    let rgba = assemblash_renderer::pixmap_to_rgba(&pixmap);
+    assert!(dark_pixel_count(&rgba) > 0, "the region shows no text");
+
+    // The top left corner of the canvas has no text: only the background.
+    let corner = Region {
+        x: 0.0,
+        y: 0.0,
+        width: 10.0,
+        height: 10.0,
+    };
+    let pixmap = tree_region_to_pixmap(&tree, corner, 4.0).unwrap();
+    let rgba = assemblash_renderer::pixmap_to_rgba(&pixmap);
+    assert!(rgba.chunks(4).all(|pixel| pixel == [255, 255, 255, 255]));
+}
+
+#[test]
+fn a_region_that_is_not_a_rectangle_is_refused() {
+    let fonts = fonts();
+    let doc = document_with_text("Noto Sans", "Refused", TextAlign::Left);
+    let tree = document_to_tree(&doc, &fonts, &AssetHrefs::new()).unwrap();
+    let good = Region {
+        x: 0.0,
+        y: 0.0,
+        width: 10.0,
+        height: 10.0,
+    };
+    for bad in [
+        Region { width: 0.0, ..good },
+        Region {
+            height: -1.0,
+            ..good
+        },
+        Region {
+            x: f64::NAN,
+            ..good
+        },
+        Region {
+            y: f64::INFINITY,
+            ..good
+        },
+        Region {
+            width: f64::INFINITY,
+            ..good
+        },
+    ] {
+        assert!(
+            matches!(
+                tree_region_to_pixmap(&tree, bad, 1.0),
+                Err(RenderError::InvalidRegion { .. })
+            ),
+            "{bad:?}"
+        );
+    }
+    for scale in [0.0_f32, -1.0, f32::NAN, f32::INFINITY] {
+        assert!(matches!(
+            tree_region_to_pixmap(&tree, good, scale),
+            Err(RenderError::InvalidScale(_))
+        ));
+        assert!(matches!(
+            tree_to_pixmap(&tree, scale),
+            Err(RenderError::InvalidScale(_))
+        ));
+    }
 }
