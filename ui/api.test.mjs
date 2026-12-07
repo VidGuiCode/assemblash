@@ -42,6 +42,59 @@ test("drag preview URLs keep layer filtering out of the operation API", () => {
   );
 });
 
+test("an interactive preview URL asks for fast encoding and keeps the old order", () => {
+  assert.equal(
+    pngUrl("demo", 3, 0.7071, { encode: "fast" }),
+    "/api/projects/demo/preview.png?scale=0.7071&v=3&encode=fast",
+  );
+  assert.equal(
+    pngUrl("demo", 3, 1, { exclude: ["layer_one"], encode: "fast" }),
+    "/api/projects/demo/preview.png?scale=1&v=3&exclude=layer_one&encode=fast",
+  );
+  // A request without options is the request the export promise is made on.
+  assert.equal(pngUrl("demo", 3), "/api/projects/demo/preview.png?scale=1&v=3");
+});
+
+test("a region preview URL carries all four region parameters in document units", () => {
+  const url = pngUrl("my project", 12, 4, { region: { x: 202, y: 0.25, w: 696, h: 398.5 }, encode: "fast" });
+  assert.equal(
+    url,
+    "/api/projects/my%20project/preview.png?scale=4&v=12&x=202&y=0.25&w=696&h=398.5&encode=fast",
+  );
+  // The numbers survive the URL exactly: the engine sees what the page computed.
+  const exact = { x: 1 / 3, y: 123.4 / 1.735, w: 1000 / 7, h: 0.1 + 0.2 };
+  const query = new URL(pngUrl("demo", 1, 1.735, { region: exact }), "http://localhost").searchParams;
+  for (const [name, value] of Object.entries(exact)) assert.equal(Number(query.get(name)), value);
+  assert.equal(query.has("encode"), false);
+  // A region with layer filters keeps both.
+  const filtered = new URL(pngUrl("demo", 1, 2, { only: ["a", "b"], region: { x: 0, y: 0, w: 10, h: 10 } }), "http://localhost").searchParams;
+  assert.equal(filtered.get("only"), "a,b");
+  assert.equal(filtered.get("w"), "10");
+});
+
+test("a cancelled image request reaches the caller as an abort, not as a refusal", async () => {
+  const { imageObjectUrl, isAbort } = await import("./.test-dist/api.js");
+  const original = globalThis.fetch;
+  const seen = [];
+  globalThis.fetch = (path, init) => new Promise((_resolve, reject) => {
+    seen.push({ path, signal: init?.signal });
+    init?.signal?.addEventListener("abort", () => reject(init.signal.reason));
+  });
+  try {
+    const controller = new AbortController();
+    const pending = imageObjectUrl("/api/projects/demo/preview.png?scale=1&v=1", controller.signal);
+    controller.abort();
+    const error = await pending.then(() => null, (reason) => reason);
+    assert.ok(error, "the request is rejected");
+    assert.equal(isAbort(error), true);
+    assert.equal(seen[0].signal, controller.signal, "the signal reaches fetch");
+    assert.equal(isAbort(new Error("refused")), false);
+    assert.equal(isAbort(null), false);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
 // The write routes carry `includeDocument`, and the history read bounds its
 // read. Both are transport contracts the interface relies on: the first removes
 // the read-after-write round trip from every edit, the second stops a history

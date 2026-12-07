@@ -29,6 +29,19 @@ import {
   selectionBounds,
 } from "./geometry.js";
 import { resizePreviewLayers, resizePreviewMatrix } from "./resize-preview.js";
+import { LatestRequest } from "./latest-request.js";
+import {
+  basePreviewScale,
+  canvasLayout,
+  clampCanvasPosition,
+  clampZoom,
+  needsSharpRegion,
+  previewRegion,
+  regionCovers,
+  visibleCanvasRect,
+  type PreviewRegion,
+  type ScreenRect,
+} from "./viewport.js";
 import { appendInstalledFontSpecimen, facesOf, releaseFontSpecimens } from "./fonts.js";
 import type { FontSelector } from "./fonts.js";
 import { mountFontSelectorMantine as mountFontSelector } from "./font-selector-mantine.js";
@@ -125,7 +138,12 @@ interface State {
     adoptedDelta?: { x: number; y: number };
   } | null;
   zoom: number | null;
-  pan: { x: number; y: number };
+  /**
+   * Where the top-left corner of the canvas is, in CSS pixels from the
+   * top-left corner of the stage viewport. `null` centres the canvas: a
+   * project that was never moved, and Fit.
+   */
+  pan: { x: number; y: number } | null;
   editingText: { id: string; original: string } | null;
 }
 
@@ -138,7 +156,7 @@ function blankState(project: string | null): State {
     selection: [],
     drag: null,
     zoom: null,
-    pan: { x: 0, y: 0 },
+    pan: null,
     editingText: null,
   };
 }
@@ -157,8 +175,6 @@ let state: State = blankState(null);
 /** Everything one project tab keeps while another tab is visible. */
 interface TabRecord {
   state: State;
-  /** The stage scroll position, in CSS pixels. */
-  scroll: { left: number; top: number };
   layerQuery: string;
   historySnapshot: StructureSnapshot["history"];
   activeDock: DockView;
@@ -178,7 +194,6 @@ interface TabRecord {
 function newTabRecord(project: string): TabRecord {
   return {
     state: blankState(project),
-    scroll: { left: 0, top: 0 },
     layerQuery: "",
     historySnapshot: null,
     activeDock: "layers",
@@ -1006,7 +1021,17 @@ function applyDocument(doc: Document): void {
     unmountDragPreview();
   }
 
+  // The canvas takes its size from the document, not from the image: the
+  // handles are in the right place before the first pixels arrive.
+  const layoutKey = `${state.project ?? ""}\n${doc.canvas.width}\n${doc.canvas.height}`;
+  const firstLayout = layoutKey !== laidOutKey;
+  laidOutKey = layoutKey;
+  applyZoom();
   requestPreview();
+  // An edit refreshes the sharp region with the base image. A canvas that
+  // was just laid out waits for the viewport to stop changing first.
+  if (firstLayout) touchView();
+  else refreshRegion();
   drawLayers();
   drawOverlay();
   drawInspector();
@@ -1023,67 +1048,151 @@ async function loadPresets(): Promise<void> {
   if (sequence === presetsSequence) state.presets = presets;
 }
 
-/**
- * Asks for the authoritative pixels, coalesced: while one preview streams,
- * any number of newer wants collapse into the latest, and only that one is
- * fetched next. The interaction that caused the want is already finished —
- * this is display, not commitment, and it must never hold the queue.
- */
-let previewStreaming: Promise<void> | null = null;
-let previewWanted: number | null = null;
-let lastRequestedPreviewScale: number | null = null;
+// --- the pixels on the canvas -------------------------------------------------
+//
+// Two images show the document. The base image is the whole canvas, at the
+// first scale on a short ladder that the screen can use, and never above the
+// export size. Above that — a zoom past 100 %, a dense screen, a very large
+// canvas — a second image covers only what the viewport shows, at the exact
+// pixel scale of the screen, and lies over the base. The base stays under
+// it, so a pan or a zoom never shows an empty canvas: it shows the base until
+// the sharp region for the new view arrives.
+//
+// Both are display, not commitment. A request a newer one replaces is
+// cancelled, and neither ever holds the action queue.
 
+/** How long the view must be still before a gesture settles, in milliseconds. */
+const VIEW_IDLE_MS = 110;
+/** How much of the canvas always stays in the viewport, in CSS pixels. */
+const PASTEBOARD_KEEP = 96;
+/** How far the sharp region reaches past the viewport, in CSS pixels. */
+const REGION_MARGIN = 96;
+
+/** A zoom or a pan in progress, shown as one transform on the canvas. */
+interface CameraGesture {
+  /** Where layout has the canvas on the screen, without the transform. */
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  /** The content area of the stage viewport on the screen. */
+  view: ScreenRect;
+  /** The zoom of the layout the gesture started on. */
+  from: number;
+  /** The zoom the gesture has reached. */
+  zoom: number;
+  /** The translation the gesture has reached, in CSS pixels. */
+  x: number;
+  y: number;
+  /** The translation the page shows now. */
+  painted: { x: number; y: number };
+  /** Whether the gesture changed the zoom, or only moved the canvas. */
+  zoomed: boolean;
+  /** The stage scrolled under the gesture: measure the layout again. */
+  stale: boolean;
+}
+
+let cameraGesture: CameraGesture | null = null;
+let cameraFrame = 0;
+let viewIdleTimer = 0;
+/** CSS pixels for each document unit in the settled layout. */
+let layoutScale = 1;
+/** Where layout puts the canvas inside the stage: inset plus pasteboard. */
+let stageOrigin = { x: 0, y: 0 };
+/** The scroll position this code last set, to tell a person's scroll apart. */
+let scrollSet: { left: number; top: number } | null = null;
+/** The project and canvas size the page is laid out for. */
+let laidOutKey: string | null = null;
+
+/** Lets the page say when the view is still and every pixel has arrived. */
+function drawViewState(): void {
+  dom.canvas.dataset["view"] = cameraGesture !== null || viewIdleTimer !== 0
+    ? "moving"
+    : basePreviews.pendingKey !== null || regionPreviews.pendingKey !== null
+      ? "loading"
+      : "settled";
+}
+
+const basePreviews = new LatestRequest({ onIdle: drawViewState });
+const regionPreviews = new LatestRequest({ onIdle: drawViewState });
+let previewSequence = 0;
+let lastRequestedPreviewScale: number | null = null;
+/** The document state the base image on the page depicts. */
+let baseShown: { project: string; version: number; scale: number } | null = null;
+/** The sharp region on the page, and the document state it depicts. */
+let regionShown: {
+  project: string;
+  version: number;
+  region: PreviewRegion;
+  url: string;
+  image: HTMLImageElement;
+} | null = null;
+
+/** Resolves when no preview of the visible project is on its way. */
+async function previewsIdle(): Promise<void> {
+  await Promise.all([basePreviews.idle(), regionPreviews.idle()]);
+}
+
+/**
+ * Asks for the authoritative pixels of the whole canvas.
+ *
+ * The newest want wins: a request still on its way for an older state is
+ * cancelled, so the wanted render never waits behind one nobody will see.
+ * The interaction that caused the want is already finished — this is
+ * display, and it must never hold the queue.
+ */
 function requestPreview(): void {
   if (!state.project || !state.document) return;
-  lastRequestedPreviewScale = interactivePreviewScale();
-  previewWanted = api.versionOf(state.document);
-  if (previewStreaming) return;
   const project = state.project;
-  previewStreaming = (async () => {
+  const version = api.versionOf(state.document);
+  const scale = interactivePreviewScale();
+  lastRequestedPreviewScale = scale;
+  previewSequence += 1;
+  basePreviews.request(`${project}\n${version}\n${scale}\n${previewSequence}`, async (signal) => {
+    let url: string;
     try {
-      while (previewWanted !== null) {
-        const version = previewWanted;
-        previewWanted = null;
-        // A render the engine produced, shown as an image. Nothing from the
-        // document is ever interpreted as markup by this page. Fetched rather
-        // than pointed at, because an <img src> cannot carry the access token
-        // and the token must never go in a URL.
-        const url = await api.imageObjectUrl(api.pngUrl(project, version, interactivePreviewScale()));
-        const current = state.document;
-        if (state.project !== project || !current || api.versionOf(current) !== version) {
-          // A newer state owns the canvas; its want is pending. The image
-          // nobody will show is released, or every skipped preview would
-          // keep a PNG in memory for the life of the page.
-          URL.revokeObjectURL(url);
-          continue;
-        }
-        const previous = dom.canvasImage.src;
-        dom.canvasImage.src = url;
-        if (previous.startsWith("blob:")) URL.revokeObjectURL(previous);
-        // This image is the truth for `version`. A painted preview — the
-        // pixels a drag left behind — hands the canvas back here, and the
-        // swap is invisible because both show the same state. An image older
-        // than the painted prediction arriving while a commit is still in
-        // flight stays behind it: the truth for that version has not landed
-        // yet, and showing it would move the layer back.
-        if (!state.drag && (paintedPreviewVersion === null || version >= paintedPreviewVersion)) {
-          unmountDragPreview();
-        }
-        dom.canvasImage.dataset["previewName"] = current.name ?? project;
-        dom.canvasImage.alt = translate("canvas.previewAlt", { name: current.name ?? project });
-        dom.canvas.style.aspectRatio = `${current.canvas.width} / ${current.canvas.height}`;
-        applyZoom();
-        markPreviewSettled();
-      }
+      // A render the engine produced, shown as an image. Nothing from the
+      // document is ever interpreted as markup by this page. Fetched rather
+      // than pointed at, because an <img src> cannot carry the access token
+      // and the token must never go in a URL.
+      url = await api.imageObjectUrl(api.pngUrl(project, version, scale, { encode: "fast" }), signal);
     } catch (error) {
-      // Outside the queue, so nothing else would say it: a render the engine
-      // refused (a missing font, say) must reach the person, not the console.
-      report("preview", error);
-    } finally {
-      previewStreaming = null;
-      if (previewWanted !== null) requestPreview();
+      // A cancelled request is not a failure. Anything else is outside the
+      // queue, so nothing else would say it: a render the engine refused (a
+      // missing font, say) must reach the person, not the console.
+      if (!signal.aborted && !api.isAbort(error)) report("preview", error);
+      return;
     }
-  })();
+    const current = state.document;
+    if (signal.aborted || state.project !== project || !current || api.versionOf(current) !== version) {
+      // A newer state owns the canvas; its own request is on its way. The
+      // image nobody will show is released, or every skipped preview would
+      // keep a PNG in memory for the life of the page.
+      URL.revokeObjectURL(url);
+      return;
+    }
+    const previous = dom.canvasImage.src;
+    dom.canvasImage.src = url;
+    if (previous.startsWith("blob:")) URL.revokeObjectURL(previous);
+    baseShown = { project, version, scale };
+    // This image is the truth for `version`. A painted preview — the
+    // pixels a drag left behind — hands the canvas back here, and the
+    // swap is invisible because both show the same state. An image older
+    // than the painted prediction arriving while a commit is still in
+    // flight stays behind it: the truth for that version has not landed
+    // yet, and showing it would move the layer back.
+    if (!state.drag && (paintedPreviewVersion === null || version >= paintedPreviewVersion)) {
+      unmountDragPreview();
+    }
+    dom.canvasImage.dataset["previewName"] = current.name ?? project;
+    dom.canvasImage.alt = translate("canvas.previewAlt", { name: current.name ?? project });
+    // A base that is now sharp enough needs no region over it, and a region
+    // that depicts an older state must not cover the newer base.
+    if (regionShown && !sharpRegionWanted()) dropRegion();
+    syncRegionVisibility();
+    markPreviewSettled();
+  });
+  drawViewState();
 }
 
 function requestPreviewIfScaleChanged(): void {
@@ -1091,30 +1200,26 @@ function requestPreviewIfScaleChanged(): void {
   requestPreview();
 }
 
-/**
- * Ask the deterministic renderer for the pixels the editor can actually show.
- * Export remains full resolution; rendering hidden pixels on every edit only
- * delays feedback and does not improve the fitted canvas.
- */
 /** The stage padding is the canvas inset and comes from the active layout. */
-function stageInsets(): { horizontal: number; vertical: number } {
+function stageInsets(): { left: number; right: number; top: number; bottom: number } {
   const style = window.getComputedStyle(dom.stage);
   const pixels = (value: string): number => {
     const parsed = Number.parseFloat(value);
     return Number.isFinite(parsed) ? Math.max(0, parsed) : 0;
   };
   return {
-    horizontal: pixels(style.paddingLeft) + pixels(style.paddingRight),
-    vertical: pixels(style.paddingTop) + pixels(style.paddingBottom),
+    left: pixels(style.paddingLeft),
+    right: pixels(style.paddingRight),
+    top: pixels(style.paddingTop),
+    bottom: pixels(style.paddingBottom),
   };
 }
 
 /** The zoom that fits the canvas in the current stage content box. */
-function fitZoomScale(): number {
+function fitZoomScale(insets = stageInsets()): number {
   if (!state.document) return 1;
-  const insets = stageInsets();
-  const availableWidth = Math.max(1, dom.stageViewport.clientWidth - insets.horizontal);
-  const availableHeight = Math.max(1, dom.stageViewport.clientHeight - insets.vertical);
+  const availableWidth = Math.max(1, dom.stageViewport.clientWidth - insets.left - insets.right);
+  const availableHeight = Math.max(1, dom.stageViewport.clientHeight - insets.top - insets.bottom);
   return Math.min(
     availableWidth / state.document.canvas.width,
     availableHeight / state.document.canvas.height,
@@ -1126,10 +1231,148 @@ function currentZoomScale(): number {
   return state.zoom ?? fitZoomScale();
 }
 
+/**
+ * Ask the deterministic renderer for the pixels the editor can actually show.
+ * Export remains full resolution; rendering hidden pixels on every edit only
+ * delays feedback and does not improve the fitted canvas. The scale is a
+ * ladder step, so the small zoom changes of one gesture ask for one render.
+ */
 function interactivePreviewScale(): number {
   if (!state.document) return 1;
   const density = Math.max(1, window.devicePixelRatio || 1);
-  return Math.min(1, Math.max(0.1, currentZoomScale() * density));
+  return basePreviewScale(state.document.canvas, currentZoomScale() * density);
+}
+
+/** Device pixels for each document unit on the settled canvas. */
+function screenScale(): number {
+  return layoutScale * (window.devicePixelRatio || 1);
+}
+
+/** Whether the base image is softer than the screen at the settled zoom. */
+function sharpRegionWanted(): boolean {
+  if (!state.document || dom.canvas.hidden) return false;
+  // The base that is on its way counts: a region is not asked for pixels
+  // the next base image brings anyway.
+  return needsSharpRegion(interactivePreviewScale(), screenScale());
+}
+
+function dropRegion(): void {
+  const shown = regionShown;
+  regionShown = null;
+  if (!shown) return;
+  shown.image.remove();
+  URL.revokeObjectURL(shown.url);
+}
+
+/**
+ * Shows the sharp region only while it tells the truth.
+ *
+ * A region of the current version is the truth where it lies. A region of an
+ * older version may stay while the base under it is of that same version —
+ * the whole picture is then one consistent, older state. Once the base moves
+ * on, the older region hides until its replacement arrives.
+ */
+function syncRegionVisibility(): void {
+  const shown = regionShown;
+  if (!shown) return;
+  const current = state.document !== null && shown.project === state.project &&
+    shown.version === api.versionOf(state.document);
+  const consistent = baseShown !== null && baseShown.project === shown.project &&
+    baseShown.version === shown.version;
+  shown.image.hidden = !(current || consistent);
+}
+
+/**
+ * Asks for the sharp pixels of what the viewport shows, when the base image
+ * cannot supply them. Reads the settled layout: call it when no gesture runs.
+ */
+function refreshRegion(): void {
+  if (!state.project || !state.document || dom.canvas.hidden || !sharpRegionWanted()) {
+    regionPreviews.cancel();
+    // A base still on its way is softer than the region for now.
+    const target = state.document ? interactivePreviewScale() : 0;
+    if (!state.document || dom.canvas.hidden || (baseShown !== null && baseShown.scale >= target)) dropRegion();
+    drawViewState();
+    return;
+  }
+  const project = state.project;
+  const canvas = { width: state.document.canvas.width, height: state.document.canvas.height };
+  const version = api.versionOf(state.document);
+  const density = window.devicePixelRatio || 1;
+  const scale = screenScale();
+  const visible = visibleCanvasRect(canvas, screenRect(dom.canvas), viewportBox());
+  const region = visible && previewRegion(canvas, visible, scale, Math.round(REGION_MARGIN * density));
+  if (!visible || !region) {
+    regionPreviews.cancel();
+    drawViewState();
+    return;
+  }
+  const shown = regionShown;
+  if (
+    shown && shown.project === project && shown.version === version &&
+    Math.abs(shown.region.scale - region.scale) <= region.scale * 1e-9 &&
+    regionCovers(shown.region, visible, canvas, 0.5 / region.scale)
+  ) {
+    // A pan inside the margin: the region on the page still covers the view.
+    regionPreviews.cancel();
+    drawViewState();
+    return;
+  }
+  const key = [project, version, region.scale, region.x, region.y, region.w, region.h].join("\n");
+  regionPreviews.request(key, async (signal) => {
+    let url: string;
+    try {
+      url = await api.imageObjectUrl(
+        api.pngUrl(project, version, region.scale, { region, encode: "fast" }),
+        signal,
+      );
+    } catch (error) {
+      if (!signal.aborted && !api.isAbort(error)) report("preview", error);
+      return;
+    }
+    const image = document.createElement("img");
+    image.id = "canvas-region";
+    image.alt = "";
+    image.draggable = false;
+    image.src = url;
+    // Decoded before it is shown: the swap from the old region is one frame.
+    const decoded = await image.decode().then(() => true, () => false);
+    const current = state.document;
+    const stale = signal.aborted || state.project !== project || !current || api.versionOf(current) !== version;
+    // An answer of another size is not this region: an engine that does not
+    // know the region parameters returns the whole canvas. It is not shown.
+    const fits = decoded &&
+      Math.abs(image.naturalWidth - region.pixels.width) <= 1 &&
+      Math.abs(image.naturalHeight - region.pixels.height) <= 1;
+    if (stale || !fits) {
+      URL.revokeObjectURL(url);
+      return;
+    }
+    // Placed in percentages of the canvas, like the handles: the region
+    // stays on its rectangle of the document through every zoom and pan.
+    image.style.left = `${(region.x / canvas.width) * 100}%`;
+    image.style.top = `${(region.y / canvas.height) * 100}%`;
+    image.style.width = `${(region.w / canvas.width) * 100}%`;
+    image.style.height = `${(region.h / canvas.height) * 100}%`;
+    image.dataset["version"] = String(version);
+    image.dataset["scale"] = String(region.scale);
+    image.dataset["region"] = [region.x, region.y, region.w, region.h].join(",");
+    const previous = regionShown;
+    regionShown = { project, version, region, url, image };
+    syncRegionVisibility();
+    dom.canvasImage.after(image);
+    if (previous) {
+      previous.image.remove();
+      URL.revokeObjectURL(previous.url);
+    }
+  });
+  drawViewState();
+}
+
+/** Base image and sharp region, for the view as it is now. */
+function refreshPreviews(): void {
+  requestPreviewIfScaleChanged();
+  refreshRegion();
 }
 
 function drawLayers(): void {
@@ -3146,8 +3389,8 @@ async function prepareDragPreview(ids: readonly string[]): Promise<void> {
   };
   dragPreviewCache = cache;
   cache.pending = Promise.all([
-    api.imageObjectUrl(api.pngUrl(project, version, scale, { exclude: ids })),
-    api.imageObjectUrl(api.pngUrl(project, version, scale, { only: ids })),
+    api.imageObjectUrl(api.pngUrl(project, version, scale, { exclude: ids, encode: "fast" })),
+    api.imageObjectUrl(api.pngUrl(project, version, scale, { only: ids, encode: "fast" })),
   ]).then(([baseUrl, selectionUrl]) => {
     if (dragPreviewCache !== cache) {
       URL.revokeObjectURL(baseUrl);
@@ -3309,7 +3552,7 @@ function refreshResizePreview(drag: NonNullable<State["drag"]>): void {
       const items: Array<{ id: string; url: string }> = [];
       try {
         // Serial requests bound renderer concurrency and keep document paint order.
-        for (const layer of layers) items.push({ id: layer.id, url: await api.imageObjectUrl(api.pngUrl(drag.project, drag.version, interactivePreviewScale(), { only: [layer.id] })) });
+        for (const layer of layers) items.push({ id: layer.id, url: await api.imageObjectUrl(api.pngUrl(drag.project, drag.version, interactivePreviewScale(), { only: [layer.id], encode: "fast" })) });
         if (dragPreviewCache !== cache) { for (const item of items) URL.revokeObjectURL(item.url); return; }
         cache.items = items;
         if (state.drag === drag) refreshResizePreview(drag);
@@ -3677,46 +3920,357 @@ function visualCollectiveBounds(geometry = selectionGeometry()): {
   })));
 }
 
-function applyZoom(): void {
-  if (!state.document) return;
-  const fit = fitZoomScale();
-  const scale = state.zoom ?? fit;
-  dom.canvas.style.width = `${Math.max(1, Math.round(state.document.canvas.width * scale))}px`;
-  dom.canvas.style.height = `${Math.max(1, Math.round(state.document.canvas.height * scale))}px`;
-  dom.zoomValue.textContent = state.zoom === null
-    ? translate("canvas.zoomFit")
-    : `${formatNumber(Math.round(scale * 100))}%`;
-  dom.zoomValue.title = state.zoom === null
-    ? translate("canvas.zoomFitPercent", { percent: formatNumber(Math.round(fit * 100)) })
-    : translate("canvas.zoomResetFit");
+// --- the camera ---------------------------------------------------------------
+//
+// At rest the canvas is ordinary layout: it has the size of the document
+// times the zoom, it lies on a pasteboard larger than the viewport, and the
+// scroll position of the stage viewport is where the person looks. Every
+// handle, hit box and measurement of the editor reads that layout.
+//
+// A wheel zoom or a pan does not touch the layout. While the gesture runs it
+// only writes one CSS transform on the canvas, once for each frame, which the
+// browser composites without laying anything out. When the view has been
+// still for a moment, the transform becomes layout again in one step — size,
+// pasteboard, scroll position — and the previews for the new view are asked
+// for. `getBoundingClientRect` includes the transform, so the editor measures
+// correctly in both states.
+
+function screenRect(element: Element): ScreenRect {
+  const rect = element.getBoundingClientRect();
+  return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
 }
 
-function viewportCentre(): { x: number; y: number } {
+/** The part of the stage viewport that shows content: inside border and scroll bars. */
+function viewportBox(): ScreenRect {
   const rect = dom.stageViewport.getBoundingClientRect();
   return {
-    x: rect.left + dom.stageViewport.clientLeft + dom.stageViewport.clientWidth / 2,
-    y: rect.top + dom.stageViewport.clientTop + dom.stageViewport.clientHeight / 2,
+    left: rect.left + dom.stageViewport.clientLeft,
+    top: rect.top + dom.stageViewport.clientTop,
+    width: dom.stageViewport.clientWidth,
+    height: dom.stageViewport.clientHeight,
   };
 }
 
-/** Change zoom while keeping the document point under the anchor in place. */
-function setZoom(next: number | null, anchor = viewportCentre()): void {
-  const before = dom.canvas.getBoundingClientRect();
-  const fractionX = before.width > 0 ? (anchor.x - before.left) / before.width : 0.5;
-  const fractionY = before.height > 0 ? (anchor.y - before.top) / before.height : 0.5;
-  state.zoom = next === null ? null : Math.min(4, Math.max(0.1, next));
+function viewportCentre(): { x: number; y: number } {
+  const view = viewportBox();
+  return { x: view.left + view.width / 2, y: view.top + view.height / 2 };
+}
+
+/** How much of the canvas stays in the viewport on each axis, in CSS pixels. */
+function pasteboardKeep(viewWidth: number, viewHeight: number): { x: number; y: number } {
+  return { x: Math.min(PASTEBOARD_KEEP, viewWidth / 2), y: Math.min(PASTEBOARD_KEEP, viewHeight / 2) };
+}
+
+/**
+ * Lays the canvas out at the settled zoom, on its pasteboard.
+ *
+ * The pasteboard is a margin around the canvas, sized from the viewport: the
+ * canvas can go to any side until only `PASTEBOARD_KEEP` pixels of it remain
+ * in view. The stage gets its exact size, so the canvas is at one known
+ * place in it and the scroll position alone says where the canvas is.
+ */
+function layoutCanvas(): void {
+  if (!state.document) return;
+  // Both scroll bars are always there on the pasteboard. Asked for before
+  // the viewport is measured, so the measure does not change afterwards.
+  dom.stageViewport.classList.add("has-canvas");
+  dom.stage.classList.add("has-canvas");
+  const insets = stageInsets();
+  const size = canvasLayout(state.document.canvas, state.zoom ?? fitZoomScale(insets));
+  const viewWidth = dom.stageViewport.clientWidth;
+  const viewHeight = dom.stageViewport.clientHeight;
+  const keep = pasteboardKeep(viewWidth, viewHeight);
+  // Whole multiples of four CSS pixels are whole device pixels at the usual
+  // pixel ratios, which keeps the sharp region on the pixel grid.
+  const room = (view: number, kept: number, inset: number): number =>
+    Math.max(0, Math.floor((view - kept - inset) / 4) * 4);
+  const margin = {
+    left: room(viewWidth, keep.x, insets.left),
+    right: room(viewWidth, keep.x, insets.right),
+    top: room(viewHeight, keep.y, insets.top),
+    bottom: room(viewHeight, keep.y, insets.bottom),
+  };
+  layoutScale = size.scale;
+  stageOrigin = { x: insets.left + margin.left, y: insets.top + margin.top };
+  dom.canvas.style.width = `${size.width}px`;
+  dom.canvas.style.height = `${size.height}px`;
+  dom.canvas.style.margin = `${margin.top}px ${margin.right}px ${margin.bottom}px ${margin.left}px`;
+  dom.canvas.style.setProperty("--canvas-scale", String(size.scale));
+  dom.stage.style.width = `${insets.left + margin.left + size.width + margin.right + insets.right}px`;
+  dom.stage.style.height = `${insets.top + margin.top + size.height + margin.bottom + insets.bottom}px`;
+}
+
+/** Gives the stage back to the page that shows no canvas. */
+function clearCanvasLayout(): void {
+  dom.stageViewport.classList.remove("has-canvas");
+  dom.stage.classList.remove("has-canvas");
+  dom.stage.style.width = "";
+  dom.stage.style.height = "";
+  dom.canvas.style.margin = "";
+}
+
+/** Where a canvas of the settled size is when it is centred in the viewport. */
+function centredPan(): { x: number; y: number } {
+  if (!state.document) return { x: 0, y: 0 };
+  const insets = stageInsets();
+  const size = canvasLayout(state.document.canvas, state.zoom ?? fitZoomScale(insets));
+  return {
+    x: insets.left + (dom.stageViewport.clientWidth - insets.left - insets.right - size.width) / 2,
+    y: insets.top + (dom.stageViewport.clientHeight - insets.top - insets.bottom - size.height) / 2,
+  };
+}
+
+/** Scrolls the stage so the canvas is at `pan`, on a whole device pixel. */
+function positionCanvas(pan: { x: number; y: number }): void {
+  const density = window.devicePixelRatio || 1;
+  const snap = (value: number): number => Math.round(value * density) / density;
+  dom.stageViewport.scrollLeft = snap(stageOrigin.x - pan.x);
+  dom.stageViewport.scrollTop = snap(stageOrigin.y - pan.y);
+  scrollSet = { left: dom.stageViewport.scrollLeft, top: dom.stageViewport.scrollTop };
+}
+
+/**
+ * Adopts a scroll this code did not make: the scroll bars, the wheel, a
+ * keyboard scroll. Returns whether there was one.
+ */
+function notePan(): boolean {
+  if (!state.document || !scrollSet) return false;
+  const left = dom.stageViewport.scrollLeft;
+  const top = dom.stageViewport.scrollTop;
+  if (Math.abs(left - scrollSet.left) < 0.75 && Math.abs(top - scrollSet.top) < 0.75) return false;
+  scrollSet = { left, top };
+  state.pan = { x: stageOrigin.x - left, y: stageOrigin.y - top };
+  return true;
+}
+
+function drawZoomLabel(zoom: number | null): void {
+  const text = zoom === null
+    ? translate("canvas.zoomFit")
+    : `${formatNumber(Math.round(zoom * 100))}%`;
+  if (dom.zoomValue.textContent !== text) dom.zoomValue.textContent = text;
+}
+
+/** Puts the settled zoom and position on the page. */
+function applyZoom(): void {
+  if (!state.document) return;
+  settleCamera();
+  notePan();
+  layoutCanvas();
+  positionCanvas(state.pan ?? centredPan());
+  drawZoomLabel(state.zoom);
+  dom.zoomValue.title = state.zoom === null
+    ? translate("canvas.zoomFitPercent", { percent: formatNumber(Math.round(fitZoomScale() * 100)) })
+    : translate("canvas.zoomResetFit");
+}
+
+/** The stage viewport changed size: the pasteboard follows, and Fit fits again. */
+function viewportResized(): void {
+  if (!state.document || dom.canvas.hidden) return;
+  if (state.zoom === null) state.pan = null;
   applyZoom();
-  requestPreviewIfScaleChanged();
-  if (state.zoom === null) {
-    dom.stageViewport.scrollLeft = 0;
-    dom.stageViewport.scrollTop = 0;
+  touchView();
+}
+
+/** The page no longer shows this canvas: nothing measured for it holds. */
+function forgetCanvasLayout(): void {
+  if (cameraFrame !== 0) window.cancelAnimationFrame(cameraFrame);
+  cameraFrame = 0;
+  cameraGesture = null;
+  dom.canvas.style.transform = "";
+  dom.canvas.classList.remove("camera-moving");
+  window.clearTimeout(viewIdleTimer);
+  viewIdleTimer = 0;
+  basePreviews.clearWaiting();
+  regionPreviews.clearWaiting();
+  laidOutKey = null;
+  scrollSet = null;
+  drawViewState();
+}
+
+/**
+ * Restarts the wait for a still view. When it ends, the gesture becomes
+ * layout and the previews for the new view are asked for — once, however
+ * many wheel ticks or pointer moves the gesture had.
+ */
+function touchView(): void {
+  window.clearTimeout(viewIdleTimer);
+  viewIdleTimer = window.setTimeout(() => {
+    viewIdleTimer = 0;
+    settleCamera();
+    refreshPreviews();
+    drawViewState();
+  }, VIEW_IDLE_MS);
+  drawViewState();
+}
+
+/** Starts a gesture on the settled layout, or continues the one that runs. */
+function beginCameraGesture(): CameraGesture | null {
+  if (!state.document || dom.canvas.hidden) return null;
+  const gesture = cameraGesture;
+  if (gesture) {
+    if (gesture.stale) {
+      // The stage scrolled under the gesture. The transform on the page is
+      // the last painted one, so the layout position is the rest.
+      const rect = dom.canvas.getBoundingClientRect();
+      gesture.left = rect.left - gesture.painted.x;
+      gesture.top = rect.top - gesture.painted.y;
+      gesture.view = viewportBox();
+      gesture.stale = false;
+    }
+    return gesture;
+  }
+  const rect = screenRect(dom.canvas);
+  if (rect.width <= 0 || rect.height <= 0) return null;
+  const zoom = currentZoomScale();
+  cameraGesture = {
+    left: rect.left,
+    top: rect.top,
+    width: rect.width,
+    height: rect.height,
+    view: viewportBox(),
+    from: zoom,
+    zoom,
+    x: 0,
+    y: 0,
+    painted: { x: 0, y: 0 },
+    zoomed: false,
+    stale: false,
+  };
+  dom.canvas.classList.add("camera-moving");
+  return cameraGesture;
+}
+
+/** Keeps part of the canvas in view, as the pasteboard does at rest. */
+function clampGesture(gesture: CameraGesture): void {
+  const factor = gesture.zoom / gesture.from;
+  const keep = pasteboardKeep(gesture.view.width, gesture.view.height);
+  const position = clampCanvasPosition(
+    { left: gesture.left + gesture.x, top: gesture.top + gesture.y },
+    { width: gesture.width * factor, height: gesture.height * factor },
+    gesture.view,
+    Math.min(keep.x, keep.y),
+  );
+  gesture.x = position.left - gesture.left;
+  gesture.y = position.top - gesture.top;
+}
+
+/** One transform write for each frame, whatever the number of events. */
+function requestCameraFrame(): void {
+  if (cameraFrame !== 0) return;
+  cameraFrame = window.requestAnimationFrame(() => {
+    cameraFrame = 0;
+    paintCamera();
+  });
+}
+
+function paintCamera(): void {
+  const gesture = cameraGesture;
+  if (!gesture) return;
+  dom.canvas.style.transform =
+    `translate3d(${gesture.x}px, ${gesture.y}px, 0) scale(${gesture.zoom / gesture.from})`;
+  gesture.painted = { x: gesture.x, y: gesture.y };
+  if (gesture.zoomed) drawZoomLabel(gesture.zoom);
+}
+
+/** Zooms by `factor`, keeping the document point under the anchor in place. */
+function zoomGesture(factor: number, anchorX: number, anchorY: number): void {
+  const gesture = beginCameraGesture();
+  if (!gesture) return;
+  zoomGestureTo(gesture, gesture.zoom * factor, anchorX, anchorY);
+  requestCameraFrame();
+  touchView();
+}
+
+function zoomGestureTo(gesture: CameraGesture, zoom: number, anchorX: number, anchorY: number): void {
+  const next = clampZoom(zoom);
+  const ratio = next / gesture.zoom;
+  if (ratio !== 1) {
+    // The canvas point under the anchor is at `anchor - left - x` in the
+    // gesture's own frame. It scales by `ratio`; the translation takes up
+    // the difference, so the point does not move on the screen.
+    gesture.x = anchorX - gesture.left - (anchorX - gesture.left - gesture.x) * ratio;
+    gesture.y = anchorY - gesture.top - (anchorY - gesture.top - gesture.y) * ratio;
+    gesture.zoom = next;
+    gesture.zoomed = true;
+  }
+  clampGesture(gesture);
+}
+
+/** Moves the canvas with the pointer. */
+function panBy(dx: number, dy: number): void {
+  const gesture = beginCameraGesture();
+  if (!gesture) {
+    // No canvas on the page: the stage itself scrolls, as it always did.
+    dom.stageViewport.scrollLeft -= dx;
+    dom.stageViewport.scrollTop -= dy;
     return;
   }
-  if (before.width <= 0 || before.height <= 0) return;
+  gesture.x += dx;
+  gesture.y += dy;
+  clampGesture(gesture);
+  requestCameraFrame();
+  touchView();
+}
 
-  const after = dom.canvas.getBoundingClientRect();
-  dom.stageViewport.scrollLeft += after.left + fractionX * after.width - anchor.x;
-  dom.stageViewport.scrollTop += after.top + fractionY * after.height - anchor.y;
+/**
+ * Turns the gesture into layout: one size change, one scroll change.
+ *
+ * After this the canvas is where the transform showed it, to the nearest
+ * device pixel, and nothing on the page is transformed.
+ */
+function settleCamera(): void {
+  const gesture = cameraGesture;
+  if (!gesture) return;
+  if (gesture.stale) beginCameraGesture();
+  cameraGesture = null;
+  if (cameraFrame !== 0) window.cancelAnimationFrame(cameraFrame);
+  cameraFrame = 0;
+  dom.canvas.style.transform = "";
+  dom.canvas.classList.remove("camera-moving");
+  if (!state.document) return;
+  if (gesture.zoomed) state.zoom = gesture.zoom;
+  state.pan = {
+    x: gesture.left + gesture.x - gesture.view.left,
+    y: gesture.top + gesture.y - gesture.view.top,
+  };
+  layoutCanvas();
+  positionCanvas(state.pan);
+  drawZoomLabel(state.zoom);
+  dom.zoomValue.title = state.zoom === null
+    ? translate("canvas.zoomFitPercent", { percent: formatNumber(Math.round(fitZoomScale() * 100)) })
+    : translate("canvas.zoomResetFit");
+  drawViewState();
+}
+
+/**
+ * Sets the zoom at once: the buttons, and Fit with `null`.
+ *
+ * The document point under the anchor stays in place. There is no gesture
+ * to wait for, so the layout changes now; the previews wait, like after a
+ * gesture, so a quick row of clicks asks once.
+ */
+function setZoom(next: number | null, anchor = viewportCentre()): void {
+  if (!state.document) return;
+  settleCamera();
+  if (next === null) {
+    state.zoom = null;
+    state.pan = null;
+    applyZoom();
+    touchView();
+    return;
+  }
+  const gesture = beginCameraGesture();
+  if (gesture) {
+    zoomGestureTo(gesture, next, anchor.x, anchor.y);
+    // A click on a zoom button always leaves Fit, even at the fit size.
+    gesture.zoomed = true;
+    gesture.zoom = clampZoom(gesture.zoom);
+    settleCamera();
+  } else {
+    state.zoom = clampZoom(next);
+    applyZoom();
+  }
+  touchView();
 }
 
 function beginInlineTextEdit(layer: Extract<Layer, { type: "text" }>): void {
@@ -3738,7 +4292,9 @@ function beginInlineTextEdit(layer: Extract<Layer, { type: "text" }>): void {
   textarea.style.transformOrigin = "center";
   textarea.style.transform = `rotate(${layer.transform.rotation ?? 0}deg)`;
   textarea.style.fontFamily = layer.fontFamily;
-  textarea.style.fontSize = `${Math.max(12, layer.fontSize * (dom.canvas.getBoundingClientRect().width / state.document.canvas.width))}px`;
+  // The canvas scale is a custom property, so the text follows a zoom made
+  // while the editor is open.
+  textarea.style.fontSize = `max(12px, calc(${layer.fontSize}px * var(--canvas-scale, 1)))`;
   textarea.style.lineHeight = String(layer.lineHeight ?? 1.2);
   textarea.style.textAlign = layer.align ?? "left";
   textarea.style.color = solidColour(layer.color) ?? "#000000";
@@ -4185,7 +4741,11 @@ function stashVisibleTab(): void {
   if (!entry) return;
   const record = entry.record;
   cancelResizeGesture();
-  record.scroll = { left: dom.stageViewport.scrollLeft, top: dom.stageViewport.scrollTop };
+  // The tab keeps where its canvas is. Its pixels and its pending view
+  // refresh go; previews already on their way finish and are dropped.
+  settleCamera();
+  notePan();
+  forgetCanvasLayout();
   record.layerQuery = layerQuery;
   record.historySnapshot = historySnapshot;
   record.activeDock = activeDock;
@@ -4211,6 +4771,8 @@ function releaseCanvasImage(): void {
   delete dom.canvasImage.dataset["previewName"];
   if (previous.startsWith("blob:")) URL.revokeObjectURL(previous);
   lastRequestedPreviewScale = null;
+  baseShown = null;
+  dropRegion();
 }
 
 /** Points the page at one tab's record, or at no project when `entry` is null. */
@@ -4292,9 +4854,6 @@ async function showTab(entry: TabEntry<TabRecord>): Promise<void> {
     applyDocument(state.document);
     throw error;
   }
-  applyZoom();
-  dom.stageViewport.scrollLeft = record.scroll.left;
-  dom.stageViewport.scrollTop = record.scroll.top;
   await templates.projectChanged(record.templateDraft);
   syncProjectButtons();
   drawTabs();
@@ -4317,7 +4876,7 @@ async function closeTab(id: string): Promise<void> {
   saveOpenTabs();
   // A preview of this project still on its way would open the project
   // again on the server, and take the lock back. It finishes first.
-  if (visible) await previewStreaming?.catch(() => undefined);
+  if (visible) await previewsIdle();
   await api.closeProject(id);
   if (visible) {
     if (next) await showTab(next);
@@ -4961,14 +5520,24 @@ dom.zoom100.addEventListener("click", () => setZoom(1));
 dom.stageViewport.addEventListener("wheel", (event) => {
   if (!(event.ctrlKey || event.metaKey)) return;
   event.preventDefault();
+  // A layer drag and a marquee measure from where they began.
+  if (state.drag || dom.overlay.querySelector(".selection-marquee")) return;
   const delta = event.deltaMode === WheelEvent.DOM_DELTA_LINE
     ? event.deltaY * 16
     : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
       ? event.deltaY * dom.stageViewport.clientHeight
       : event.deltaY;
   const factor = Math.exp((-delta * Math.log(1.1)) / 100);
-  setZoom(currentZoomScale() * factor, { x: event.clientX, y: event.clientY });
+  zoomGesture(factor, event.clientX, event.clientY);
 }, { passive: false });
+// A scroll this code did not make — the scroll bars, the wheel — moves the
+// canvas too: the tab remembers it, and the sharp region follows.
+dom.stageViewport.addEventListener("scroll", () => {
+  if (!state.document || dom.canvas.hidden || !notePan()) return;
+  // A gesture that runs measured the layout before this scroll.
+  if (cameraGesture) cameraGesture.stale = true;
+  touchView();
+}, { passive: true });
 function syncResponsivePanels(): void {
   const compact = window.matchMedia("(max-width: 1024px)").matches;
   if (compact) {
@@ -4983,14 +5552,10 @@ function syncResponsivePanels(): void {
 }
 
 window.addEventListener("resize", () => {
-  if (state.zoom === null) applyZoom();
-  requestPreviewIfScaleChanged();
+  viewportResized();
   syncResponsivePanels();
 });
-const stageResizeObserver = new ResizeObserver(() => {
-  if (state.zoom === null) applyZoom();
-  requestPreviewIfScaleChanged();
-});
+const stageResizeObserver = new ResizeObserver(viewportResized);
 stageResizeObserver.observe(dom.stageViewport);
 syncResponsivePanels();
 
@@ -5009,17 +5574,20 @@ window.addEventListener("blur", () => {
   finishActivePan?.();
 });
 dom.stageViewport.addEventListener("pointerdown", (event) => {
-  if (event.button !== 1 && !(spacePressed && event.button === 0)) return;
+  if (event.button !== 1 && !(spacePressed && event.button === 0)) {
+    // Every other pointer action starts on the settled layout.
+    settleCamera();
+    return;
+  }
   event.preventDefault();
   event.stopPropagation();
   finishActivePan?.();
-  const start = { x: event.clientX, y: event.clientY };
-  const scroll = { x: dom.stageViewport.scrollLeft, y: dom.stageViewport.scrollTop };
+  let last = { x: event.clientX, y: event.clientY };
   dom.stageViewport.classList.add("panning");
   const move = (next: PointerEvent): void => {
     if (next.pointerId !== event.pointerId) return;
-    dom.stageViewport.scrollLeft = scroll.x - (next.clientX - start.x);
-    dom.stageViewport.scrollTop = scroll.y - (next.clientY - start.y);
+    panBy(next.clientX - last.x, next.clientY - last.y);
+    last = { x: next.clientX, y: next.clientY };
   };
   const finish = (): void => {
     window.removeEventListener("pointermove", move);
@@ -5028,6 +5596,12 @@ dom.stageViewport.addEventListener("pointerdown", (event) => {
     window.removeEventListener("blur", finish);
     dom.stageViewport.classList.remove("panning");
     if (finishActivePan === finish) finishActivePan = null;
+    // The pan becomes the scroll position at once; the sharp region follows
+    // when the view has been still for a moment.
+    if (cameraGesture) {
+      settleCamera();
+      touchView();
+    }
   };
   const finishPointer = (next: PointerEvent): void => {
     if (next.pointerId === event.pointerId) finish();
@@ -5088,6 +5662,20 @@ dom.overlay.addEventListener("pointerdown", (event) => {
   window.addEventListener("pointerup", finish);
 });
 
+/**
+ * Whether Space is the pan key now.
+ *
+ * It is when the canvas area has the keyboard — the canvas itself, or nothing
+ * at all — and no text is being edited. On a button, a list row or a menu,
+ * Space keeps its ordinary job: it activates what has the focus.
+ */
+function canvasOwnsSpace(target: EventTarget | null): boolean {
+  if (state.editingText || settings.isOpen() || contextMenuController.isOpen()) return false;
+  const element = target instanceof Element ? target : null;
+  if (!element || element === document.body || element === document.documentElement) return true;
+  return dom.stageViewport.contains(element) && !typingInAField(element);
+}
+
 /** Whether the keyboard belongs to a field rather than to the canvas. */
 function typingInAField(target: EventTarget | null): boolean {
   const element = target as HTMLElement | null;
@@ -5117,6 +5705,8 @@ window.addEventListener("keydown", (event) => {
 
   const control = event.ctrlKey || event.metaKey;
   if (event.code === "Space") {
+    // Space belongs to the focused control unless the canvas has the keyboard.
+    if (!canvasOwnsSpace(event.target)) return;
     spacePressed = true;
     dom.stageViewport.classList.add("pan-ready");
     event.preventDefault();
@@ -5241,6 +5831,8 @@ function showNoProject(): void {
   dom.canvas.hidden = true;
   dom.canvasControlsRoot.hidden = true;
   dom.canvasHints.hidden = true;
+  forgetCanvasLayout();
+  clearCanvasLayout();
   releaseCanvasImage();
   dom.canvasEmpty.hidden = false;
   syncProjectButtons();

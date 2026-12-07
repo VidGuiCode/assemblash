@@ -368,12 +368,26 @@ body.stopped .topbar-actions { opacity: 0.45; pointer-events: none; }
   align-items: safe center; justify-content: safe center; gap: var(--space-5);
   padding: var(--stage-inset-y) var(--stage-inset-x); overflow: visible;
 }
+/* A document is open: the stage is a pasteboard larger than the viewport.
+   Both scroll bars stay, so the viewport size does not change with the zoom.
+   The controller sets the stage size and the canvas margin. The stage clips,
+   so the transform of a zoom gesture cannot change the scroll range. */
+.stage-viewport.has-canvas { overflow: scroll; }
+.stage.has-canvas { overflow: clip; }
+/* The outline is a shadow, not a border: the canvas box is exactly the
+   document size times the zoom, so one rendered pixel is one screen pixel. */
 #canvas {
   position: relative; flex: 0 0 auto; max-width: none; max-height: none;
-  border: 1px solid var(--color-line-strong); background: var(--color-surface);
-  box-shadow: 0 0 0 1px rgb(24 24 22 / 5%), 0 1.25rem 2.5rem rgb(24 24 22 / 13%);
+  background: var(--color-surface); transform-origin: 0 0;
+  box-shadow: 0 0 0 1px var(--color-line-strong), 0 0 0 2px rgb(24 24 22 / 5%), 0 1.25rem 2.5rem rgb(24 24 22 / 13%);
 }
+/* Only while a zoom or a pan gesture runs. */
+#canvas.camera-moving { will-change: transform; }
 #canvas-image { display: block; width: 100%; height: 100%; object-fit: contain; user-select: none; }
+/* The sharp render of the visible part of the canvas, over the base image. */
+#canvas-region { position: absolute; z-index: 0; display: block; max-width: none; pointer-events: none; user-select: none; }
+#canvas-region[hidden] { display: none; }
+#canvas-image.drag-preview-hidden ~ #canvas-region { visibility: hidden; }
 #overlay { position: absolute; inset: 0; touch-action: none; }
 .drag-preview-hidden { visibility: hidden; }
 .drag-preview-image { position: absolute; z-index: 0; inset: 0; display: block; width: 100%; height: 100%; pointer-events: none; user-select: none; }
