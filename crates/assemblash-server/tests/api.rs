@@ -77,10 +77,21 @@ impl Harness {
     /// over-limit body answers in JSON does not need 64 MiB to travel down a
     /// socket to do it.
     fn start_limited(limits: assemblash_server::api::BodyLimits) -> Self {
+        Self::start_with_state(limits).0
+    }
+
+    /// A server, and the state behind it.
+    ///
+    /// For the tests of the preview caches. A response does not say whether
+    /// it came from a cache, so those tests read the counters of the state.
+    fn start_with_state(
+        limits: assemblash_server::api::BodyLimits,
+    ) -> (Self, assemblash_server::AppState) {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().join("workspace");
         let workspace = Workspace::open_or_create(&root).unwrap();
         let state = assemblash_server::AppState::new(workspace);
+        let shared = state.clone();
 
         let (send, receive) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -108,11 +119,14 @@ impl Harness {
         });
 
         let base = receive.recv().expect("the server started");
-        Self {
-            base,
-            _workspace: directory,
-            root,
-        }
+        (
+            Self {
+                base,
+                _workspace: directory,
+                root,
+            },
+            shared,
+        )
     }
 
     fn url(&self, path: &str) -> String {
@@ -3321,4 +3335,590 @@ fn variants_as_a_pdf_are_one_page_each_in_the_order_asked_for() {
         assert_eq!(error_code(&refused), code);
     }
     assert_eq!(export_files(&harness, "flyer"), before);
+}
+
+// ---------------------------------------------------------------------------
+// 1.16.1: preview regions, the fast encoding, and the preview caches.
+// ---------------------------------------------------------------------------
+
+/// A rectangle on whole coordinates: a shape with no anti-aliased edge, so a
+/// region of it is the cut of the full preview exactly.
+fn add_rect(harness: &Harness, project: &str, frame: [f64; 4], fill: &str) -> String {
+    let [x, y, width, height] = frame;
+    add_shape(
+        harness,
+        project,
+        json!({
+            "transform": { "x": x, "y": y, "width": width, "height": height },
+            "shape": { "kind": "rect" },
+            "fill": fill
+        }),
+    )
+}
+
+/// A 400 x 200 project with three rectangles, and the ids of the rectangles.
+fn project_of_rectangles(harness: &Harness, project: &str) -> Vec<String> {
+    create_project(harness, project);
+    vec![
+        add_rect(harness, project, [20.0, 20.0, 100.0, 60.0], "#c8102e"),
+        add_rect(harness, project, [150.0, 40.0, 200.0, 120.0], "#1e2228"),
+        add_rect(harness, project, [60.0, 100.0, 80.0, 80.0], "#50d0bf"),
+    ]
+}
+
+fn preview(harness: &Harness, project: &str, query: &str) -> http::Response {
+    http::get(&harness.url(&format!("/api/projects/{project}/preview.png?{query}")))
+}
+
+fn png(harness: &Harness, project: &str, query: &str) -> (u32, u32, Vec<u8>) {
+    let response = preview(harness, project, query);
+    assert_eq!(
+        response.status,
+        200,
+        "{query}: {}",
+        String::from_utf8_lossy(&response.body)
+    );
+    assert_eq!(
+        response.header("content-type").as_deref(),
+        Some("image/png")
+    );
+    assert_eq!(
+        response.header("cache-control").as_deref(),
+        Some("no-store")
+    );
+    decode_png(&response.body)
+}
+
+/// The RGBA rows of one rectangle of a decoded image.
+fn cut_of(image: &(u32, u32, Vec<u8>), left: u32, top: u32, width: u32, height: u32) -> Vec<u8> {
+    let (image_width, image_height, pixels) = image;
+    assert!(left + width <= *image_width && top + height <= *image_height);
+    let mut out = Vec::with_capacity((width * height * 4) as usize);
+    for y in top..top + height {
+        let start = ((y * image_width + left) * 4) as usize;
+        out.extend_from_slice(&pixels[start..start + (width * 4) as usize]);
+    }
+    out
+}
+
+#[test]
+fn a_preview_region_is_the_same_rectangle_of_the_full_preview() {
+    let harness = Harness::start();
+    project_of_rectangles(&harness, "poster");
+
+    for (scale, x, y, w, h) in [
+        (1.0_f64, 0.0_f64, 0.0_f64, 400.0_f64, 200.0_f64),
+        (1.0, 10.0, 10.0, 200.0, 100.0),
+        (2.0, 100.0, 50.0, 150.0, 75.0),
+        (0.5, 20.0, 20.0, 300.0, 160.0),
+        (4.0, 140.0, 30.0, 60.0, 40.0),
+        (8.0, 16.5, 20.25, 40.0, 20.0),
+        (2.0, 399.0, 199.0, 1.0, 1.0),
+    ] {
+        let full = png(&harness, "poster", &format!("scale={scale}"));
+        let width = (w * scale).round() as u32;
+        let height = (h * scale).round() as u32;
+        let expected = cut_of(&full, (x * scale) as u32, (y * scale) as u32, width, height);
+        for encode in ["", "&encode=fast"] {
+            let query = format!("scale={scale}&x={x}&y={y}&w={w}&h={h}{encode}");
+            let region = png(&harness, "poster", &query);
+            assert_eq!((region.0, region.1), (width, height), "{query}");
+            assert!(
+                region.2 == expected,
+                "{query}: not the cut of the full preview"
+            );
+        }
+    }
+
+    // A region that is the whole canvas, with the default encoding, is the
+    // full preview byte for byte: the same image, written the same way.
+    assert_eq!(
+        preview(&harness, "poster", "scale=2&x=0&y=0&w=400&h=200").body,
+        preview(&harness, "poster", "scale=2").body
+    );
+}
+
+#[test]
+fn a_preview_region_works_with_only_and_exclude() {
+    let harness = Harness::start();
+    let layers = project_of_rectangles(&harness, "poster");
+    let dark = &layers[1];
+
+    for filter in [format!("only={dark}"), format!("exclude={dark}")] {
+        let full = png(&harness, "poster", &format!("scale=2&{filter}"));
+        let region = png(
+            &harness,
+            "poster",
+            &format!("scale=2&{filter}&x=120&y=30&w=160&h=110"),
+        );
+        assert_eq!((region.0, region.1), (320, 220));
+        assert!(
+            region.2 == cut_of(&full, 240, 60, 320, 220),
+            "{filter}: not the cut of the filtered preview"
+        );
+    }
+
+    // The two filters show different things in the same region.
+    let only = png(
+        &harness,
+        "poster",
+        &format!("only={dark}&x=120&y=30&w=160&h=110"),
+    );
+    let exclude = png(
+        &harness,
+        "poster",
+        &format!("exclude={dark}&x=120&y=30&w=160&h=110"),
+    );
+    assert_ne!(only.2, exclude.2);
+    // `only` has no canvas background: outside the layer it is transparent.
+    assert_eq!(&only.2[..4], &[0, 0, 0, 0]);
+    assert_eq!(&exclude.2[..4], &[255, 255, 255, 255]);
+}
+
+#[test]
+fn the_fast_encoding_has_the_same_pixels_in_other_bytes() {
+    let harness = Harness::start();
+    install_test_font(&harness);
+    create_project(&harness, "poster");
+    add_text(&harness, "poster", "Noto Sans");
+
+    for query in ["scale=1", "scale=2", "scale=3&x=8&y=8&w=120&h=60"] {
+        let export = preview(&harness, "poster", query);
+        let fast = preview(&harness, "poster", &format!("{query}&encode=fast"));
+        assert_eq!(export.status, 200);
+        assert_eq!(fast.status, 200);
+        assert_ne!(export.body, fast.body, "{query}: the compression differs");
+        assert_eq!(
+            decode_png(&export.body),
+            decode_png(&fast.body),
+            "{query}: the pixels do not differ"
+        );
+        assert_eq!(
+            assemblash_renderer::raster::read_png_metadata(&export.body).unwrap(),
+            assemblash_renderer::raster::read_png_metadata(&fast.body).unwrap(),
+            "{query}: the provenance chunks do not differ"
+        );
+        // Each encoding is the same bytes when it is asked for again.
+        assert_eq!(preview(&harness, "poster", query).body, export.body);
+        assert_eq!(
+            preview(&harness, "poster", &format!("{query}&encode=fast")).body,
+            fast.body
+        );
+    }
+}
+
+#[test]
+fn every_preview_refusal_is_typed() {
+    let harness = Harness::start();
+    project_of_rectangles(&harness, "poster");
+
+    for (query, code) in [
+        // A region is four numbers or none.
+        ("x=10", "invalidPreviewRegion"),
+        ("x=10&y=10&w=50", "invalidPreviewRegion"),
+        ("y=10&w=50&h=50", "invalidPreviewRegion"),
+        // Each one is a finite number.
+        ("x=left&y=10&w=50&h=50", "invalidPreviewRegion"),
+        ("x=10&y=10&w=NaN&h=50", "invalidPreviewRegion"),
+        ("x=10&y=inf&w=50&h=50", "invalidPreviewRegion"),
+        ("x=&y=10&w=50&h=50", "invalidPreviewRegion"),
+        // The size is positive and the corner is not negative.
+        ("x=10&y=10&w=0&h=50", "invalidPreviewRegion"),
+        ("x=10&y=10&w=50&h=-5", "invalidPreviewRegion"),
+        ("x=-1&y=10&w=50&h=50", "invalidPreviewRegion"),
+        ("x=10&y=-0.5&w=50&h=50", "invalidPreviewRegion"),
+        // The region is inside the 400 x 200 canvas.
+        ("x=380&y=10&w=21&h=50", "invalidPreviewRegion"),
+        ("x=10&y=190&w=50&h=10.5", "invalidPreviewRegion"),
+        ("x=400&y=0&w=1&h=1", "invalidPreviewRegion"),
+        // The region is at least one pixel.
+        ("scale=0.5&x=10&y=10&w=0.5&h=50", "invalidPreviewRegion"),
+        // The limits of a region request.
+        ("scale=32.5&x=10&y=10&w=10&h=10", "previewTooLarge"),
+        ("scale=32&x=0&y=0&w=129&h=10", "previewTooLarge"),
+        ("scale=32&x=0&y=0&w=10&h=128.5", "previewTooLarge"),
+        // The scale of a region is still a scale.
+        ("scale=0&x=10&y=10&w=50&h=50", "badRequest"),
+        ("scale=-2&x=10&y=10&w=50&h=50", "badRequest"),
+        // `encode` is `fast` or absent, with a region or without one.
+        ("encode=slow", "invalidPreviewEncoding"),
+        ("encode=", "invalidPreviewEncoding"),
+        ("encode=FAST&x=10&y=10&w=50&h=50", "invalidPreviewEncoding"),
+    ] {
+        let refused = preview(&harness, "poster", query);
+        assert_eq!(
+            refused.status,
+            400,
+            "{query}: {}",
+            String::from_utf8_lossy(&refused.body)
+        );
+        assert_eq!(error_code(&refused), code, "{query}");
+        assert!(
+            refused.json()["error"]["message"].is_string(),
+            "{query}: the usual envelope"
+        );
+    }
+
+    // The largest region request that is allowed: 4096 pixels at scale 32.
+    let largest = png(&harness, "poster", "scale=32&x=0&y=0&w=128&h=2&encode=fast");
+    assert_eq!((largest.0, largest.1), (4096, 64));
+    // An edge that floating-point arithmetic put a hair outside is accepted.
+    let edge = png(&harness, "poster", "x=300&y=100&w=100.0000001&h=100");
+    assert_eq!((edge.0, edge.1), (100, 100));
+    // Without a region nothing changed: no scale ceiling, and the same
+    // refusal for a scale that is not one.
+    assert_eq!(preview(&harness, "poster", "scale=33").status, 200);
+    let bad_scale = preview(&harness, "poster", "scale=0");
+    assert_eq!(bad_scale.status, 400);
+    assert_eq!(error_code(&bad_scale), "badRequest");
+}
+
+fn stats(state: &assemblash_server::AppState) -> assemblash_server::preview::PreviewCacheStats {
+    state.preview_cache_stats()
+}
+
+// A response does not say where it came from, so this reads the counters: a
+// request that was answered before costs no parse and no render, and a new
+// scale or region of the same document costs a render and no parse.
+#[test]
+fn a_warm_preview_is_the_same_bytes_with_no_new_render() {
+    let (harness, state) = Harness::start_with_state(Default::default());
+    install_test_font(&harness);
+    create_project(&harness, "poster");
+    add_text(&harness, "poster", "Noto Sans");
+    assert_eq!(stats(&state).tree_builds, 0);
+
+    let queries = [
+        "scale=1",
+        "scale=0.5",
+        "scale=2&x=10&y=10&w=120&h=60",
+        "scale=2&x=10&y=10&w=120&h=60&encode=fast",
+        "scale=1&encode=fast",
+    ];
+    let mut cold = Vec::new();
+    for (index, query) in queries.iter().enumerate() {
+        let response = preview(&harness, "poster", query);
+        assert_eq!(response.status, 200, "{query}");
+        cold.push(response.body);
+        let now = stats(&state);
+        assert_eq!(now.tree_builds, 1, "{query}: one document, one parse");
+        assert_eq!(now.renders, index as u64 + 1, "{query}: a new render");
+        assert_eq!(now.images, index + 1);
+    }
+    let after_cold = stats(&state);
+    assert_eq!(after_cold.trees, 1);
+    assert_eq!(
+        after_cold.image_bytes,
+        cold.iter().map(Vec::len).sum::<usize>()
+    );
+
+    for _ in 0..2 {
+        for (query, cold) in queries.iter().zip(&cold) {
+            let warm = preview(&harness, "poster", query);
+            assert_eq!(warm.status, 200);
+            assert!(
+                &warm.body == cold,
+                "{query}: a warm answer is the cold bytes"
+            );
+        }
+    }
+    assert_eq!(stats(&state), after_cold, "the warm requests did no work");
+
+    // The cache-busting `v` the editor sends is not part of the key.
+    assert_eq!(preview(&harness, "poster", "scale=1&v=7").body, cold[0]);
+    assert_eq!(stats(&state), after_cold);
+}
+
+// Several requests for one thing at the same moment build it once. Whether
+// they overlap or follow each other, the count is one.
+#[test]
+fn requests_for_the_same_preview_at_once_share_one_render() {
+    let (harness, state) = Harness::start_with_state(Default::default());
+    project_of_rectangles(&harness, "poster");
+    let url = harness.url("/api/projects/poster/preview.png?scale=6");
+
+    let requests: Vec<_> = (0..4)
+        .map(|_| {
+            let url = url.clone();
+            std::thread::spawn(move || http::get(&url))
+        })
+        .collect();
+    let bodies: Vec<Vec<u8>> = requests
+        .into_iter()
+        .map(|request| {
+            let response = request.join().unwrap();
+            assert_eq!(response.status, 200);
+            response.body
+        })
+        .collect();
+    assert!(bodies.iter().all(|body| body == &bodies[0]));
+    let now = stats(&state);
+    assert_eq!((now.tree_builds, now.renders), (1, 1));
+}
+
+fn set_background(harness: &Harness, project: &str, colour: &str) -> u64 {
+    let response = http::post_json(
+        &harness.url(&format!("/api/projects/{project}/operations")),
+        &json!({ "operation": { "op": "updateCanvas", "background": colour } }),
+    );
+    assert_eq!(response.status, 200, "{}", response.json());
+    response.json()["version"].as_u64().expect("a version")
+}
+
+// The caches are keyed by what the document is, not by its version number.
+// An undo goes back to a version number, and the next edit uses that number
+// again for another document: a key made of the number would then serve the
+// old picture.
+#[test]
+fn a_new_version_never_gets_an_old_preview() {
+    let (harness, state) = Harness::start_with_state(Default::default());
+    project_of_rectangles(&harness, "poster");
+    let query = "scale=1&x=0&y=0&w=10&h=10";
+    let corner = |harness: &Harness| png(harness, "poster", query).2[..4].to_vec();
+
+    let before = preview(&harness, "poster", query).body;
+    assert_eq!(corner(&harness), [255, 255, 255, 255]);
+
+    let red_version = set_background(&harness, "poster", "#ff0000");
+    assert_eq!(corner(&harness), [255, 0, 0, 255], "the edit is shown");
+    let red = preview(&harness, "poster", query).body;
+    let full_red = preview(&harness, "poster", "scale=1").body;
+
+    // Undo: the document is the one from before, so the answer is too. It is
+    // the kept answer: nothing is parsed or rendered for it.
+    let work = stats(&state);
+    let undone = http::post_json(&harness.url("/api/projects/poster/undo"), &json!({}));
+    assert_eq!(undone.status, 200, "{}", undone.json());
+    assert_eq!(preview(&harness, "poster", query).body, before);
+    assert_eq!(stats(&state).renders, work.renders);
+    assert_eq!(stats(&state).tree_builds, work.tree_builds);
+
+    // Another edit from there has the version number the red one had.
+    let blue_version = set_background(&harness, "poster", "#0000ff");
+    assert_eq!(
+        blue_version, red_version,
+        "the version number is used again"
+    );
+    assert_eq!(corner(&harness), [0, 0, 255, 255], "not the red preview");
+    assert_ne!(preview(&harness, "poster", query).body, red);
+    assert_ne!(preview(&harness, "poster", "scale=1").body, full_red);
+}
+
+fn png_of(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer
+            .write_image_data(&rgba.repeat((width * height) as usize))
+            .unwrap();
+    }
+    out
+}
+
+// An asset import changes the document with no new version, and an asset
+// file can change on disk with no change to the document at all. Neither
+// may leave an old picture in the caches.
+#[test]
+fn an_asset_change_never_gets_an_old_preview() {
+    let (harness, state) = Harness::start_with_state(Default::default());
+    create_project(&harness, "poster");
+    let query = "scale=1&encode=fast";
+    let first_pixel = |harness: &Harness| png(harness, "poster", query).2[..4].to_vec();
+    assert_eq!(first_pixel(&harness), [255, 255, 255, 255]);
+
+    let version = |harness: &Harness| {
+        http::get(&harness.url("/api/projects/poster/document")).json()["version"]
+            .as_u64()
+            .expect("a version")
+    };
+    let before_upload = version(&harness);
+    let upload = http::post_bytes(
+        &harness.url("/api/projects/poster/assets?filename=background.png"),
+        "image/png",
+        &png_of(1, 1, [10, 20, 30, 255]),
+    );
+    assert_eq!(upload.status, 201, "{}", upload.json());
+    assert_eq!(
+        version(&harness),
+        before_upload,
+        "an import is no new version"
+    );
+    // The imported asset is on no layer yet, so the picture is the same. It
+    // is a render of the document as it is now, not the kept answer.
+    let builds = stats(&state).tree_builds;
+    assert_eq!(first_pixel(&harness), [255, 255, 255, 255]);
+    assert_eq!(stats(&state).tree_builds, builds + 1);
+
+    let asset = upload.json()["asset"].clone();
+    let placed = http::post_json(
+        &harness.url("/api/projects/poster/operations"),
+        &json!({"operation": {
+            "op": "updateCanvas",
+            "backgroundImage": { "asset": asset["id"] }
+        }}),
+    );
+    assert_eq!(placed.status, 200, "{}", placed.json());
+    assert_eq!(first_pixel(&harness), [10, 20, 30, 255]);
+
+    // The file changes under the same document: other bytes, another length.
+    let mut file = harness
+        .root()
+        .join(PROJECTS_DIR)
+        .join("poster")
+        .join("assets");
+    for segment in asset["path"].as_str().expect("an asset path").split('/') {
+        file.push(segment);
+    }
+    assert!(file.is_file(), "{}", file.display());
+    std::fs::write(&file, png_of(2, 2, [200, 40, 90, 255])).unwrap();
+    assert_eq!(
+        first_pixel(&harness),
+        [200, 40, 90, 255],
+        "the preview shows the file as it is now"
+    );
+    let region = png(&harness, "poster", "x=0&y=0&w=4&h=4");
+    assert_eq!(&region.2[..4], &[200, 40, 90, 255]);
+}
+
+// A removed font is refused on every request, also on one that was answered
+// a moment before. A font that comes back is loaded again, and the document
+// is parsed again with it.
+#[test]
+fn a_font_change_never_gets_an_old_preview() {
+    let (harness, state) = Harness::start_with_state(Default::default());
+    install_test_font(&harness);
+    create_project(&harness, "poster");
+    add_text(&harness, "poster", "Noto Sans");
+
+    let query = "scale=1";
+    let with_font = preview(&harness, "poster", query);
+    assert_eq!(with_font.status, 200);
+    assert_eq!(preview(&harness, "poster", query).body, with_font.body);
+    assert_eq!(stats(&state).tree_builds, 1);
+
+    let removed = http::delete(&harness.url("/api/fonts/Noto%20Sans"));
+    assert_eq!(removed.status, 200, "{}", removed.json());
+    let without_font = preview(&harness, "poster", query);
+    assert_eq!(
+        without_font.status, 422,
+        "a kept answer must not hide a missing font"
+    );
+    assert_eq!(error_code(&without_font), "missingFont");
+
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../assemblash-renderer/tests/fonts/NotoSans-Subset.ttf");
+    let imported = http::post_bytes(
+        &harness.url("/api/fonts?filename=NotoSans-Subset.ttf"),
+        "font/ttf",
+        &std::fs::read(fixture).unwrap(),
+    );
+    assert_eq!(imported.status, 201, "{}", imported.json());
+
+    // Asked at another scale, so the answer cannot be the kept bytes: it
+    // needs a tree, and the tree of the old font load is not the one.
+    let again = preview(&harness, "poster", "scale=2");
+    assert_eq!(again.status, 200);
+    assert_eq!(
+        stats(&state).tree_builds,
+        2,
+        "a new font load is a new tree"
+    );
+    // The same font file gives the same picture.
+    assert_eq!(preview(&harness, "poster", query).body, with_font.body);
+}
+
+#[test]
+fn the_preview_caches_stay_inside_their_bounds() {
+    use assemblash_server::preview::{PREVIEW_BYTES_CACHE_ENTRIES, PREVIEW_TREE_CACHE_ENTRIES};
+
+    let (harness, state) = Harness::start_with_state(Default::default());
+    create_project(&harness, "poster");
+    let layers: Vec<String> = (0..PREVIEW_TREE_CACHE_ENTRIES + 2)
+        .map(|index| {
+            add_rect(
+                &harness,
+                "poster",
+                [10.0 + 20.0 * index as f64, 10.0, 15.0, 15.0],
+                "#c8102e",
+            )
+        })
+        .collect();
+
+    // One document for each layer: more documents than trees are kept.
+    for (index, layer) in layers.iter().enumerate() {
+        assert_eq!(
+            preview(&harness, "poster", &format!("only={layer}")).status,
+            200
+        );
+        let now = stats(&state);
+        assert_eq!(now.tree_builds, index as u64 + 1);
+        assert!(
+            now.trees <= PREVIEW_TREE_CACHE_ENTRIES,
+            "{} trees",
+            now.trees
+        );
+    }
+    assert_eq!(stats(&state).trees, PREVIEW_TREE_CACHE_ENTRIES);
+
+    // The newest tree is kept: another scale of it needs no parse.
+    let builds = stats(&state).tree_builds;
+    let newest = layers.last().unwrap();
+    preview(&harness, "poster", &format!("only={newest}&scale=2"));
+    assert_eq!(stats(&state).tree_builds, builds);
+    // The oldest tree went: another scale of it is parsed again.
+    let oldest = &layers[0];
+    preview(&harness, "poster", &format!("only={oldest}&scale=2"));
+    assert_eq!(stats(&state).tree_builds, builds + 1);
+    assert_eq!(stats(&state).trees, PREVIEW_TREE_CACHE_ENTRIES);
+
+    // More different previews than the cache keeps.
+    let renders = stats(&state).renders;
+    let asked = PREVIEW_BYTES_CACHE_ENTRIES + 20;
+    for index in 0..asked {
+        let x = index % 380;
+        let y = index / 380;
+        let response = preview(
+            &harness,
+            "poster",
+            &format!("x={x}&y={y}&w=8&h=8&encode=fast"),
+        );
+        assert_eq!(response.status, 200);
+        let now = stats(&state);
+        assert!(now.images <= PREVIEW_BYTES_CACHE_ENTRIES, "{}", now.images);
+        assert!(now.image_bytes <= assemblash_server::preview::PREVIEW_BYTES_CACHE_BYTES);
+    }
+    let now = stats(&state);
+    assert_eq!(now.renders, renders + asked as u64);
+    assert_eq!(now.images, PREVIEW_BYTES_CACHE_ENTRIES);
+}
+
+#[test]
+fn closing_a_project_drops_its_previews() {
+    let (harness, state) = Harness::start_with_state(Default::default());
+    project_of_rectangles(&harness, "poster");
+    project_of_rectangles(&harness, "other");
+
+    let first = preview(&harness, "poster", "scale=1");
+    preview(&harness, "poster", "scale=2&x=0&y=0&w=50&h=50");
+    preview(&harness, "other", "scale=1");
+    let open = stats(&state);
+    assert_eq!((open.trees, open.images), (2, 3));
+
+    let closed = http::post_json(&harness.url("/api/projects/poster/close"), &json!({}));
+    assert_eq!(closed.status, 200, "{}", closed.json());
+    assert_eq!(closed.json()["closed"], true);
+    let after = stats(&state);
+    assert_eq!(
+        (after.trees, after.images),
+        (1, 1),
+        "only the other project keeps its previews"
+    );
+
+    // The next request opens the project again and renders again.
+    let again = preview(&harness, "poster", "scale=1");
+    assert_eq!(again.body, first.body);
+    assert_eq!(stats(&state).tree_builds, open.tree_builds + 1);
 }

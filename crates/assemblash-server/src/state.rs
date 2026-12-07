@@ -106,7 +106,13 @@ struct Inner {
     /// large Unicode font. The store is immutable from the server API, so
     /// repeating that work for every preview only adds latency; reopening the
     /// index to form the key still notices fonts installed by another process.
-    fonts: Mutex<BTreeMap<Vec<String>, LoadedFonts>>,
+    ///
+    /// Each loaded set has a number, new for each load and never used twice.
+    /// The preview caches put it in their keys: a render made with one set of
+    /// font bytes is never served for another.
+    fonts: Mutex<BTreeMap<Vec<String>, (u64, LoadedFonts)>>,
+    /// The number of font sets loaded so far.
+    font_loads: std::sync::atomic::AtomicU64,
     /// Held for the whole of any font-store mutation.
     ///
     /// A [`FontStore`] is opened, changed, and written back, so two requests
@@ -121,6 +127,9 @@ struct Inner {
     /// cache holds pure strings, so recovery is safe and the next call misses
     /// or hits exactly as before.
     hrefs: crate::render::HrefCache,
+    /// The parsed trees and the encoded previews of the open projects (see
+    /// [`crate::preview`]). Bounded, and a hit is what a miss would build.
+    previews: crate::preview::PreviewCache,
     /// What the install route downloads with.
     font_fetcher: SharedFontFetcher,
     /// Which manifest the install route reads, when it is not the compiled-in
@@ -263,8 +272,10 @@ impl AppState {
                 index,
                 open: Mutex::new(Registry::default()),
                 fonts: Mutex::new(BTreeMap::new()),
+                font_loads: std::sync::atomic::AtomicU64::new(0),
                 font_writes: Mutex::new(()),
                 hrefs: crate::render::HrefCache::default(),
+                previews: crate::preview::PreviewCache::default(),
                 font_fetcher,
                 font_manifest,
                 reclaim_stale_locks,
@@ -446,9 +457,21 @@ impl AppState {
     /// Loads the exact fonts a document names, reusing their parsed database
     /// and measured advances across previews, exports, and text layout calls.
     pub fn fonts_for(&self, document: &Document) -> Result<LoadedFonts, ApiError> {
+        Ok(self.fonts_for_keyed(document)?.0)
+    }
+
+    /// [`AppState::fonts_for`], with the number of the loaded font set.
+    ///
+    /// The number is 0 for a document that names no family. For any other
+    /// document it names one load of one exact list of font records. A
+    /// changed font store gives another list, and so another number.
+    pub(crate) fn fonts_for_keyed(
+        &self,
+        document: &Document,
+    ) -> Result<(LoadedFonts, u64), ApiError> {
         let families = assemblash_renderer::text_font_families(document)?;
         if families.is_empty() {
-            return Ok(LoadedFonts::from_bytes([]));
+            return Ok((LoadedFonts::from_bytes([]), 0));
         }
 
         let store = self.font_store()?;
@@ -479,15 +502,20 @@ impl AppState {
                 "the server's font cache is in an unknown state; restart it",
             )
         })?;
-        if let Some(fonts) = cache.get(&key) {
+        if let Some((generation, fonts)) = cache.get(&key) {
             assemblash_renderer::check_text_fonts(document, fonts.font_set())?;
-            return Ok(fonts.clone());
+            return Ok((fonts.clone(), *generation));
         }
 
         let fonts = store.load_available_families(&families)?;
         assemblash_renderer::check_text_fonts(document, fonts.font_set())?;
-        cache.insert(key, fonts.clone());
-        Ok(fonts)
+        let generation = self
+            .inner
+            .font_loads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1;
+        cache.insert(key, (generation, fonts.clone()));
+        Ok((fonts, generation))
     }
 
     /// The asset data-URI strings a render of this document needs, served from
@@ -506,6 +534,33 @@ impl AppState {
             .hrefs
             .get(document, project_dir)
             .map_err(ApiError::from)
+    }
+
+    /// [`AppState::asset_hrefs`], with the number of the build the strings
+    /// came from (see [`crate::render::HrefCache::get_keyed`]).
+    pub(crate) fn asset_hrefs_keyed(
+        &self,
+        document: &Document,
+        project_dir: &std::path::Path,
+    ) -> Result<(std::sync::Arc<assemblash_renderer::AssetHrefs>, u64), ApiError> {
+        self.inner
+            .hrefs
+            .get_keyed(document, project_dir)
+            .map_err(ApiError::from)
+    }
+
+    /// The preview caches.
+    pub(crate) fn previews(&self) -> &crate::preview::PreviewCache {
+        &self.inner.previews
+    }
+
+    /// What the preview caches hold and how much work they did.
+    ///
+    /// For tests: a test cannot see from a response whether it came from a
+    /// cache, and that is the point of the caches.
+    #[doc(hidden)]
+    pub fn preview_cache_stats(&self) -> crate::preview::PreviewCacheStats {
+        self.inner.previews.stats()
     }
 
     /// The open session for a project, opening it the first time it is asked
@@ -672,6 +727,7 @@ impl AppState {
         if let Ok(mut open) = self.inner.open.lock() {
             open.open.clear();
         }
+        self.inner.previews.clear();
     }
 
     /// [`AppState::close_all`], then waits until every closed session has
@@ -706,6 +762,7 @@ impl AppState {
             }
             Err(_) => return false,
         };
+        self.inner.previews.clear();
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
         if !wait_until_dropped(&closed, remaining) {
             return false;
@@ -745,12 +802,30 @@ impl AppState {
         }
     }
 
+    /// Closes a project (see [`AppState::close_registered`]), and drops what
+    /// the preview caches keep for it.
+    ///
+    /// A closed project gives its parsed trees and its encoded previews back:
+    /// they hold the bytes of every image of the document. A project that
+    /// stays open because a request holds it keeps them.
+    fn close_and_wait(
+        &self,
+        id: &ProjectId,
+        timeout: std::time::Duration,
+    ) -> Result<CloseOutcome, ApiError> {
+        let outcome = self.close_registered(id, timeout)?;
+        if outcome != CloseOutcome::InUse {
+            self.inner.previews.forget_project(id.as_str());
+        }
+        Ok(outcome)
+    }
+
     /// Marks a project as closing, waits until its session is gone, and
     /// takes the mark away again.
     ///
     /// When the wait runs out, the session goes back into the registry as an
     /// open project. A second close of the same project waits for the first.
-    fn close_and_wait(
+    fn close_registered(
         &self,
         id: &ProjectId,
         timeout: std::time::Duration,
