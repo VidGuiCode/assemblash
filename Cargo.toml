@@ -52,3 +52,27 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# The rasterizer and the PNG codec do the pixel work of every preview and
+# export. Size-optimized code runs them several times slower. These packages
+# are compiled for speed. The output bytes do not change.
+[profile.release.package.tiny-skia]
+opt-level = 3
+[profile.release.package.tiny-skia-path]
+opt-level = 3
+[profile.release.package.resvg]
+opt-level = 3
+[profile.release.package.usvg]
+opt-level = 3
+[profile.release.package.png]
+opt-level = 3
+[profile.release.package.fdeflate]
+opt-level = 3
+[profile.release.package.miniz_oxide]
+opt-level = 3
+[profile.release.package.flate2]
+opt-level = 3
+[profile.release.package.zune-jpeg]
+opt-level = 3
+[profile.release.package.assemblash-renderer]
+opt-level = 3
