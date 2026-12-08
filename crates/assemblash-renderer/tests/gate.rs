@@ -2679,6 +2679,9 @@ fn region_difference(
 /// anti-aliasing step than in the full render. Flat areas, images, gradients,
 /// blurs, shadows, clips, and blends agree to one level of 255.
 ///
+/// The regions of this test are large. A small region next to a shadow is the
+/// subject of the next test.
+///
 /// Measured over every reference document at scales 0.5, 1, 2, 3 and 8
 /// (`REGION_PROBE=1` runs that and prints it): at most 0.25 % of the pixels
 /// of a region differ by more than one level, and the mean difference is at
@@ -2782,4 +2785,73 @@ fn a_region_render_matches_the_same_rectangle_of_the_full_render() {
         out_of_place.pixels
     );
     assert!(out_of_place.total as f64 / (out_of_place.pixels * 4) as f64 > LARGEST_MEAN_DIFFERENCE);
+}
+
+/// A small region next to a shadow shows what the full render shows.
+///
+/// The rasterizer cuts the image of a layer that has a filter to 5 times the
+/// image of the render. At scale 8 the shadows of the shadow document reach
+/// 100 to 360 pixels, which is more than two sizes of each region here. The
+/// region render draws into a larger image so that the cut removes nothing the
+/// shadow reads. The bounds are the bounds of the test above.
+///
+/// Measured with no larger image: in three of these five regions, 56 % to
+/// 100 % of the pixels differ by more than one level.
+#[test]
+fn a_small_region_next_to_a_shadow_matches_the_full_render() {
+    use assemblash_renderer::{
+        region_render_size, svg_to_tree, tree_region_to_pixmap, tree_to_pixmap, Region,
+    };
+
+    const MOST_PIXELS_OVER_ONE_LEVEL: f64 = 0.01;
+    const LARGEST_MEAN_DIFFERENCE: f64 = 0.25;
+
+    let fonts = fonts();
+    let (document, hrefs) = shadow_document();
+    let svg = doc_to_svg(&document, fonts.font_set(), &hrefs).unwrap();
+    let tree = svg_to_tree(&svg, &fonts).unwrap();
+    let scale = 8.0;
+    let full = tree_to_pixmap(&tree, scale).unwrap();
+
+    for (x, y, side) in [
+        // The corner of the square with the large shadow, and its shadow.
+        (352.0, 104.0, 16.0),
+        (368.0, 112.0, 8.0),
+        // The corner of the square with the small shadow.
+        (160.0, 110.0, 4.0),
+        // The glow around the ellipse.
+        (560.0, 64.0, 8.0),
+        // The shadow of the blurred rectangle.
+        (236.0, 268.0, 8.0),
+    ] {
+        let region = Region {
+            x,
+            y,
+            width: side,
+            height: side,
+        };
+        let part = tree_region_to_pixmap(&tree, region, scale).unwrap();
+        let size = region.pixel_size(scale);
+        assert_eq!((part.width(), part.height()), size, "{region:?}");
+        let drawn = region_render_size(&tree, region, scale).unwrap();
+        assert!(
+            drawn.0 > size.0 || drawn.1 > size.1,
+            "{region:?}: the shadow reaches past two region sizes, so the render is padded"
+        );
+        let left = (x * f64::from(scale)) as usize;
+        let top = (y * f64::from(scale)) as usize;
+        let difference = region_difference(&full, &part, left, top);
+        let share = difference.over_one_level as f64 / difference.pixels as f64;
+        let mean = difference.total as f64 / (difference.pixels * 4) as f64;
+        assert!(
+            share <= MOST_PIXELS_OVER_ONE_LEVEL,
+            "{region:?}: {} of {} pixels differ by more than one level",
+            difference.over_one_level,
+            difference.pixels
+        );
+        assert!(
+            mean <= LARGEST_MEAN_DIFFERENCE,
+            "{region:?}: the mean difference is {mean} levels"
+        );
+    }
 }
