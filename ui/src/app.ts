@@ -33,12 +33,17 @@ import { LatestRequest } from "./latest-request.js";
 import {
   basePreviewScale,
   canvasLayout,
-  clampCanvasPosition,
+  canvasLimits,
   clampZoom,
+  engineRendersRegions,
+  isRegionAnswer,
   needsSharpRegion,
+  pasteboardMargins,
+  pngSize,
   previewRegion,
   regionCovers,
   visibleCanvasRect,
+  type Insets,
   type PreviewRegion,
   type ScreenRect,
 } from "./viewport.js";
@@ -997,6 +1002,12 @@ async function refresh(): Promise<void> {
 function applyDocument(doc: Document): void {
   const resize = state.drag?.mode === "resize" ? state.drag : pendingResize;
   if (resize && (doc.id !== state.document?.id || api.versionOf(doc) !== resize.version)) cancelResizeGesture();
+  // Every document the page shows gets a number of its own; see
+  // `documentRevision`. This is the one place a document reaches the page.
+  if (doc !== revisedDocument) {
+    revisedDocument = doc;
+    documentRevision += 1;
+  }
   state.document = doc;
   state.selection = state.selection.filter((id) =>
     api.flatten(api.layersOf(doc)).some(({ layer }) => layer.id === id),
@@ -1099,6 +1110,8 @@ let viewIdleTimer = 0;
 let layoutScale = 1;
 /** Where layout puts the canvas inside the stage: inset plus pasteboard. */
 let stageOrigin = { x: 0, y: 0 };
+/** The stage padding and the pasteboard margins of the settled layout. */
+let stageFrame: { insets: Insets; margins: Insets } | null = null;
 /** The scroll position this code last set, to tell a person's scroll apart. */
 let scrollSet: { left: number; top: number } | null = null;
 /** The project and canvas size the page is laid out for. */
@@ -1117,12 +1130,29 @@ const basePreviews = new LatestRequest({ onIdle: drawViewState });
 const regionPreviews = new LatestRequest({ onIdle: drawViewState });
 let previewSequence = 0;
 let lastRequestedPreviewScale: number | null = null;
+/**
+ * Counts the documents the page has shown, and so names the one it shows now.
+ *
+ * A version number does not name a document. An undo gives a number back, and
+ * the next edit uses that number again for other content. An image is the
+ * truth only for the document it was rendered from, so the previews remember
+ * this number, not the version.
+ */
+let documentRevision = 0;
+/** The document object `documentRevision` was last increased for. */
+let revisedDocument: Document | null = null;
+/**
+ * Whether the engine renders one region of the canvas. It does from 1.16.1.
+ * False until the engine says its version, and false for the rest of the
+ * session after one answer that is not the region that was asked for.
+ */
+let regionRendering = false;
 /** The document state the base image on the page depicts. */
-let baseShown: { project: string; version: number; scale: number } | null = null;
+let baseShown: { project: string; revision: number; scale: number } | null = null;
 /** The sharp region on the page, and the document state it depicts. */
 let regionShown: {
   project: string;
-  version: number;
+  revision: number;
   region: PreviewRegion;
   url: string;
   image: HTMLImageElement;
@@ -1145,6 +1175,7 @@ function requestPreview(): void {
   if (!state.project || !state.document) return;
   const project = state.project;
   const version = api.versionOf(state.document);
+  const revision = documentRevision;
   const scale = interactivePreviewScale();
   lastRequestedPreviewScale = scale;
   previewSequence += 1;
@@ -1164,7 +1195,7 @@ function requestPreview(): void {
       return;
     }
     const current = state.document;
-    if (signal.aborted || state.project !== project || !current || api.versionOf(current) !== version) {
+    if (signal.aborted || state.project !== project || !current || documentRevision !== revision) {
       // A newer state owns the canvas; its own request is on its way. The
       // image nobody will show is released, or every skipped preview would
       // keep a PNG in memory for the life of the page.
@@ -1174,7 +1205,7 @@ function requestPreview(): void {
     const previous = dom.canvasImage.src;
     dom.canvasImage.src = url;
     if (previous.startsWith("blob:")) URL.revokeObjectURL(previous);
-    baseShown = { project, version, scale };
+    baseShown = { project, revision, scale };
     // This image is the truth for `version`. A painted preview — the
     // pixels a drag left behind — hands the canvas back here, and the
     // swap is invisible because both show the same state. An image older
@@ -1201,7 +1232,7 @@ function requestPreviewIfScaleChanged(): void {
 }
 
 /** The stage padding is the canvas inset and comes from the active layout. */
-function stageInsets(): { left: number; right: number; top: number; bottom: number } {
+function stageInsets(): Insets {
   const style = window.getComputedStyle(dom.stage);
   const pixels = (value: string): number => {
     const parsed = Number.parseFloat(value);
@@ -1250,7 +1281,7 @@ function screenScale(): number {
 
 /** Whether the base image is softer than the screen at the settled zoom. */
 function sharpRegionWanted(): boolean {
-  if (!state.document || dom.canvas.hidden) return false;
+  if (!regionRendering || !state.document || dom.canvas.hidden) return false;
   // The base that is on its way counts: a region is not asked for pixels
   // the next base image brings anyway.
   return needsSharpRegion(interactivePreviewScale(), screenScale());
@@ -1267,8 +1298,8 @@ function dropRegion(): void {
 /**
  * Shows the sharp region only while it tells the truth.
  *
- * A region of the current version is the truth where it lies. A region of an
- * older version may stay while the base under it is of that same version —
+ * A region of the current document is the truth where it lies. A region of an
+ * older document may stay while the base under it is of that same document —
  * the whole picture is then one consistent, older state. Once the base moves
  * on, the older region hides until its replacement arrives.
  */
@@ -1276,10 +1307,23 @@ function syncRegionVisibility(): void {
   const shown = regionShown;
   if (!shown) return;
   const current = state.document !== null && shown.project === state.project &&
-    shown.version === api.versionOf(state.document);
+    shown.revision === documentRevision;
   const consistent = baseShown !== null && baseShown.project === shown.project &&
-    baseShown.version === shown.version;
+    baseShown.revision === shown.revision;
   shown.image.hidden = !(current || consistent);
+}
+
+/**
+ * The engine answered a region request with an image of another size: it
+ * does not render regions. A request to it renders the whole canvas at the
+ * scale of the region, so no other one is sent in this session. The base
+ * image stays, and the person sees no error.
+ */
+function stopRegionRendering(): void {
+  if (!regionRendering) return;
+  regionRendering = false;
+  console.warn("the engine does not render preview regions; the editor shows the whole-canvas preview only");
+  dropRegion();
 }
 
 /**
@@ -1291,13 +1335,14 @@ function refreshRegion(): void {
     regionPreviews.cancel();
     // A base still on its way is softer than the region for now.
     const target = state.document ? interactivePreviewScale() : 0;
-    if (!state.document || dom.canvas.hidden || (baseShown !== null && baseShown.scale >= target)) dropRegion();
+    if (!regionRendering || !state.document || dom.canvas.hidden || (baseShown !== null && baseShown.scale >= target)) dropRegion();
     drawViewState();
     return;
   }
   const project = state.project;
   const canvas = { width: state.document.canvas.width, height: state.document.canvas.height };
   const version = api.versionOf(state.document);
+  const revision = documentRevision;
   const density = window.devicePixelRatio || 1;
   const scale = screenScale();
   const visible = visibleCanvasRect(canvas, screenRect(dom.canvas), viewportBox());
@@ -1309,7 +1354,7 @@ function refreshRegion(): void {
   }
   const shown = regionShown;
   if (
-    shown && shown.project === project && shown.version === version &&
+    shown && shown.project === project && shown.revision === revision &&
     Math.abs(shown.region.scale - region.scale) <= region.scale * 1e-9 &&
     regionCovers(shown.region, visible, canvas, 0.5 / region.scale)
   ) {
@@ -1318,14 +1363,23 @@ function refreshRegion(): void {
     drawViewState();
     return;
   }
-  const key = [project, version, region.scale, region.x, region.y, region.w, region.h].join("\n");
+  const key = [project, revision, region.scale, region.x, region.y, region.w, region.h].join("\n");
   regionPreviews.request(key, async (signal) => {
     let url: string;
     try {
-      url = await api.imageObjectUrl(
+      const blob = await api.fetchBlob(
         api.pngUrl(project, version, region.scale, { region, encode: "fast" }),
         signal,
       );
+      // An engine that does not know the region parameters returns the whole
+      // canvas at this scale. The header says so before the image is decoded:
+      // a canvas at 800 % is too large to decode only to drop it.
+      const answered = pngSize(new Uint8Array(await blob.slice(0, 24).arrayBuffer()));
+      if (answered && !isRegionAnswer(answered, region.pixels)) {
+        stopRegionRendering();
+        return;
+      }
+      url = URL.createObjectURL(blob);
     } catch (error) {
       if (!signal.aborted && !api.isAbort(error)) report("preview", error);
       return;
@@ -1337,13 +1391,10 @@ function refreshRegion(): void {
     image.src = url;
     // Decoded before it is shown: the swap from the old region is one frame.
     const decoded = await image.decode().then(() => true, () => false);
-    const current = state.document;
-    const stale = signal.aborted || state.project !== project || !current || api.versionOf(current) !== version;
-    // An answer of another size is not this region: an engine that does not
-    // know the region parameters returns the whole canvas. It is not shown.
-    const fits = decoded &&
-      Math.abs(image.naturalWidth - region.pixels.width) <= 1 &&
-      Math.abs(image.naturalHeight - region.pixels.height) <= 1;
+    const stale = signal.aborted || state.project !== project || !state.document || documentRevision !== revision;
+    // An answer of another size is not this region. It is not shown.
+    const fits = decoded && isRegionAnswer({ width: image.naturalWidth, height: image.naturalHeight }, region.pixels);
+    if (decoded && !fits) stopRegionRendering();
     if (stale || !fits) {
       URL.revokeObjectURL(url);
       return;
@@ -1358,7 +1409,7 @@ function refreshRegion(): void {
     image.dataset["scale"] = String(region.scale);
     image.dataset["region"] = [region.x, region.y, region.w, region.h].join(",");
     const previous = regionShown;
-    regionShown = { project, version, region, url, image };
+    regionShown = { project, revision, region, url, image };
     syncRegionVisibility();
     dom.canvasImage.after(image);
     if (previous) {
@@ -3353,7 +3404,8 @@ function adoptPaintedPreview(drag: NonNullable<State["drag"]>): boolean {
 
 function dragPreviewKey(ids: readonly string[]): string | null {
   if (!state.project || !state.document) return null;
-  return `${state.project}:${api.versionOf(state.document)}:${[...ids].sort().join(",")}`;
+  // The revision, not the version: a version number comes back after an undo.
+  return `${state.project}:${documentRevision}:${[...ids].sort().join(",")}`;
 }
 
 /**
@@ -3956,11 +4008,6 @@ function viewportCentre(): { x: number; y: number } {
   return { x: view.left + view.width / 2, y: view.top + view.height / 2 };
 }
 
-/** How much of the canvas stays in the viewport on each axis, in CSS pixels. */
-function pasteboardKeep(viewWidth: number, viewHeight: number): { x: number; y: number } {
-  return { x: Math.min(PASTEBOARD_KEEP, viewWidth / 2), y: Math.min(PASTEBOARD_KEEP, viewHeight / 2) };
-}
-
 /**
  * Lays the canvas out at the settled zoom, on its pasteboard.
  *
@@ -3971,25 +4018,21 @@ function pasteboardKeep(viewWidth: number, viewHeight: number): { x: number; y: 
  */
 function layoutCanvas(): void {
   if (!state.document) return;
-  // Both scroll bars are always there on the pasteboard. Asked for before
-  // the viewport is measured, so the measure does not change afterwards.
+  // At a zoom the person chose, both scroll bars are always there on the
+  // pasteboard. At Fit there is nothing to scroll to, so they do not show
+  // and Fit has the whole viewport. Asked for before the viewport is
+  // measured, so the measure does not change afterwards.
   dom.stageViewport.classList.add("has-canvas");
+  dom.stageViewport.classList.toggle("at-fit", state.zoom === null);
   dom.stage.classList.add("has-canvas");
   const insets = stageInsets();
   const size = canvasLayout(state.document.canvas, state.zoom ?? fitZoomScale(insets));
-  const viewWidth = dom.stageViewport.clientWidth;
-  const viewHeight = dom.stageViewport.clientHeight;
-  const keep = pasteboardKeep(viewWidth, viewHeight);
-  // Whole multiples of four CSS pixels are whole device pixels at the usual
-  // pixel ratios, which keeps the sharp region on the pixel grid.
-  const room = (view: number, kept: number, inset: number): number =>
-    Math.max(0, Math.floor((view - kept - inset) / 4) * 4);
-  const margin = {
-    left: room(viewWidth, keep.x, insets.left),
-    right: room(viewWidth, keep.x, insets.right),
-    top: room(viewHeight, keep.y, insets.top),
-    bottom: room(viewHeight, keep.y, insets.bottom),
-  };
+  // The margins put the canvas origin on a whole device pixel of the screen,
+  // at every pixel ratio, which keeps the sharp region on the pixel grid.
+  // The gesture clamp reads the same margins, so a gesture that ends at the
+  // edge of the pasteboard settles without a move.
+  const margin = pasteboardMargins(viewportBox(), insets, PASTEBOARD_KEEP, window.devicePixelRatio || 1);
+  stageFrame = { insets, margins: margin };
   layoutScale = size.scale;
   stageOrigin = { x: insets.left + margin.left, y: insets.top + margin.top };
   dom.canvas.style.width = `${size.width}px`;
@@ -4002,11 +4045,25 @@ function layoutCanvas(): void {
 
 /** Gives the stage back to the page that shows no canvas. */
 function clearCanvasLayout(): void {
-  dom.stageViewport.classList.remove("has-canvas");
+  dom.stageViewport.classList.remove("has-canvas", "at-fit");
   dom.stage.classList.remove("has-canvas");
   dom.stage.style.width = "";
   dom.stage.style.height = "";
   dom.canvas.style.margin = "";
+}
+
+/** The space the two scroll bars of the stage take when they show, in CSS pixels. */
+let stageScrollBars: { density: number; x: number; y: number } | null = null;
+function scrollBarSpace(): { x: number; y: number } {
+  const density = window.devicePixelRatio || 1;
+  if (stageScrollBars?.density !== density) {
+    const probe = document.createElement("div");
+    probe.style.cssText = "position:absolute;top:0;left:0;width:100px;height:100px;overflow:scroll;visibility:hidden;contain:strict";
+    document.body.append(probe);
+    stageScrollBars = { density, x: probe.offsetWidth - probe.clientWidth, y: probe.offsetHeight - probe.clientHeight };
+    probe.remove();
+  }
+  return stageScrollBars;
 }
 
 /** Where a canvas of the settled size is when it is centred in the viewport. */
@@ -4020,7 +4077,11 @@ function centredPan(): { x: number; y: number } {
   };
 }
 
-/** Scrolls the stage so the canvas is at `pan`, on a whole device pixel. */
+/**
+ * Scrolls the stage so the canvas is at `pan`, on a whole device pixel. The
+ * layout has the canvas origin on the device-pixel grid, so a scroll by a
+ * whole number of device pixels keeps the canvas on it.
+ */
 function positionCanvas(pan: { x: number; y: number }): void {
   const density = window.devicePixelRatio || 1;
   const snap = (value: number): number => Math.round(value * density) / density;
@@ -4084,6 +4145,7 @@ function forgetCanvasLayout(): void {
   regionPreviews.clearWaiting();
   laidOutKey = null;
   scrollSet = null;
+  stageFrame = null;
   drawViewState();
 }
 
@@ -4140,18 +4202,33 @@ function beginCameraGesture(): CameraGesture | null {
   return cameraGesture;
 }
 
-/** Keeps part of the canvas in view, as the pasteboard does at rest. */
+/**
+ * Keeps part of the canvas in view, as the pasteboard does at rest.
+ *
+ * The limits are the two ends of the scroll range the settled layout has for
+ * the zoom the gesture has reached: the same margins, and the same canvas
+ * size. So the canvas is where the gesture left it when the gesture settles.
+ */
 function clampGesture(gesture: CameraGesture): void {
-  const factor = gesture.zoom / gesture.from;
-  const keep = pasteboardKeep(gesture.view.width, gesture.view.height);
-  const position = clampCanvasPosition(
-    { left: gesture.left + gesture.x, top: gesture.top + gesture.y },
-    { width: gesture.width * factor, height: gesture.height * factor },
-    gesture.view,
-    Math.min(keep.x, keep.y),
-  );
-  gesture.x = position.left - gesture.left;
-  gesture.y = position.top - gesture.top;
+  const frame = stageFrame;
+  if (!frame || !state.document) return;
+  const size = gesture.zoomed
+    ? canvasLayout(state.document.canvas, gesture.zoom)
+    : { width: gesture.width, height: gesture.height };
+  let view = gesture.view;
+  let margins = frame.margins;
+  if (gesture.zoomed && state.zoom === null) {
+    // The gesture leaves Fit: the scroll bars show when it settles, and the
+    // viewport is smaller by them. The limits are those of that viewport.
+    const bars = scrollBarSpace();
+    view = { ...view, width: Math.max(1, view.width - bars.x), height: Math.max(1, view.height - bars.y) };
+    margins = pasteboardMargins(view, frame.insets, PASTEBOARD_KEEP, window.devicePixelRatio || 1);
+  }
+  const limits = canvasLimits(view, size, frame.insets, margins);
+  const within = (value: number, limit: { min: number; max: number }): number =>
+    Math.min(limit.max, Math.max(limit.min, value));
+  gesture.x = within(gesture.left + gesture.x, limits.left) - gesture.left;
+  gesture.y = within(gesture.top + gesture.y, limits.top) - gesture.top;
 }
 
 /** One transform write for each frame, whatever the number of events. */
@@ -5561,9 +5638,56 @@ syncResponsivePanels();
 
 let spacePressed = false;
 let finishActivePan: (() => void) | null = null;
+/** Whether the last input was a key. A pointer press ends it. */
+let keyboardInput = false;
+/** Whether the element that has the focus got it while keys were in use. */
+let focusFromKeyboard = false;
+/** Where the mouse pointer is, while it is over the stage viewport. */
+let stagePointer: { x: number; y: number } | null = null;
+// Registered in the capture phase, so they run before every other handler:
+// the focus an action moves is judged by the input that came before it.
+window.addEventListener("keydown", (event) => {
+  if (!["Shift", "Control", "Alt", "Meta"].includes(event.key)) keyboardInput = true;
+}, { capture: true });
+window.addEventListener("pointerdown", () => { keyboardInput = false; }, { capture: true });
+window.addEventListener("focusin", () => { focusFromKeyboard = keyboardInput; }, { capture: true });
+dom.stageViewport.addEventListener("pointermove", (event) => {
+  if (event.pointerType !== "touch") stagePointer = { x: event.clientX, y: event.clientY };
+}, { passive: true });
+dom.stageViewport.addEventListener("pointerleave", () => { stagePointer = null; });
+// The canvas shows no focus ring for a focus a pointer gave it.
+dom.canvas.addEventListener("blur", () => { delete dom.canvas.dataset["pointerFocus"]; });
+
+/** Whether the mouse pointer is over the stage, with nothing in front of it. */
+function pointerOverStage(): boolean {
+  if (!stagePointer) return false;
+  const under = document.elementFromPoint(stagePointer.x, stagePointer.y);
+  return under !== null && dom.stageViewport.contains(under);
+}
+
+/**
+ * A pointer went down on the stage: the canvas gets the keyboard.
+ *
+ * The handlers on the canvas cancel `pointerdown`, so the browser moves no
+ * focus for a press there. Without this the focus stays on the last clicked
+ * button, and Space, Delete and the arrow keys go to that button. Called in
+ * the capture phase, before those handlers: a field that loses the focus
+ * commits its value while the selection is still the one it belongs to.
+ */
+function focusCanvasFromPointer(event: PointerEvent): void {
+  if (event.pointerType !== "touch") stagePointer = { x: event.clientX, y: event.clientY };
+  if (!state.document || dom.canvas.hidden) return;
+  // A press inside the text editor on the canvas, or another field, is typing.
+  if (typingInAField(event.target)) return;
+  dom.canvas.dataset["pointerFocus"] = "";
+  if (document.activeElement !== dom.canvas) dom.canvas.focus({ preventScroll: true });
+}
+
 window.addEventListener("keyup", (event) => {
   if (resizeModifierEvent(event)) return;
   if (event.code === "Space") {
+    // The key was the pan key: it must not also activate a button on release.
+    if (spacePressed) event.preventDefault();
     spacePressed = false;
     dom.stageViewport.classList.remove("pan-ready");
   }
@@ -5574,6 +5698,7 @@ window.addEventListener("blur", () => {
   finishActivePan?.();
 });
 dom.stageViewport.addEventListener("pointerdown", (event) => {
+  focusCanvasFromPointer(event);
   if (event.button !== 1 && !(spacePressed && event.button === 0)) {
     // Every other pointer action starts on the settled layout.
     settleCamera();
@@ -5662,18 +5787,40 @@ dom.overlay.addEventListener("pointerdown", (event) => {
   window.addEventListener("pointerup", finish);
 });
 
+/** The controls that Space activates when they have the focus. */
+const SPACE_CONTROLS = 'button, a[href], summary, [role="button"], [role="link"], [role="menuitem"], [role="option"], [role="tab"], [role="treeitem"]';
+/**
+ * A dialog, a popover, a menu or a list that has the keyboard while it is
+ * open. An open one holds the focus, so the focused element says it is open.
+ */
+const KEYBOARD_OWNERS = 'dialog, [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
+
 /**
  * Whether Space is the pan key now.
  *
- * It is when the canvas area has the keyboard — the canvas itself, or nothing
- * at all — and no text is being edited. On a button, a list row or a menu,
- * Space keeps its ordinary job: it activates what has the focus.
+ * It is while a person works on the canvas and does not type. A document is
+ * open, and no dialog, menu or text editor has the keyboard. Then one of
+ * these is true:
+ *
+ * - nothing has the focus, or the canvas has it;
+ * - the focus came from a pointer, not from the keyboard, and the mouse
+ *   pointer is over the stage. A button that was clicked keeps the focus,
+ *   but the person has moved on to the canvas.
+ *
+ * A control the keyboard moved the focus to keeps Space: it activates the
+ * control, wherever the mouse pointer rests. A field is never asked — the
+ * caller returns before this for an input, a select or editable text.
  */
 function canvasOwnsSpace(target: EventTarget | null): boolean {
+  // With no canvas there is nothing to pan: Space belongs to the page.
+  if (!state.document || dom.canvas.hidden) return false;
   if (state.editingText || settings.isOpen() || contextMenuController.isOpen()) return false;
   const element = target instanceof Element ? target : null;
   if (!element || element === document.body || element === document.documentElement) return true;
-  return dom.stageViewport.contains(element) && !typingInAField(element);
+  if (typingInAField(element) || element.closest(KEYBOARD_OWNERS)) return false;
+  if (element === dom.canvas) return true;
+  if (!focusFromKeyboard && pointerOverStage()) return true;
+  return dom.stageViewport.contains(element) && !element.closest(SPACE_CONTROLS);
 }
 
 /** Whether the keyboard belongs to a field rather than to the canvas. */
@@ -6199,6 +6346,9 @@ void guard("start", async () => {
   // manager or in a container owns its own lifetime.
   const info = await api.serverInfo();
   dom.shutdown.hidden = !info.canShutdown;
+  // An older engine ignores the region parameters and renders the whole
+  // canvas at the region scale, so only a known engine is asked for a region.
+  regionRendering = engineRendersRegions(info.version);
   // Which program serves this page: with two copies on one machine, the
   // person can see which one runs (DEF-36).
   el<HTMLElement>("setting-version").textContent = info.version;

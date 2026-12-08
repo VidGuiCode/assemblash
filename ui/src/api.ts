@@ -1193,7 +1193,9 @@ export function isAbort(error: unknown): boolean {
  * anchor.
  */
 export async function fetchBlob(url: string, signal?: AbortSignal): Promise<Blob> {
-  const response = signal ? await fetch(url, { signal }) : await fetch(url);
+  // Never from the HTTP cache: one URL can name two renders. The version in
+  // a preview URL comes back after an undo, with other content behind it.
+  const response = await fetch(url, signal ? { signal, cache: "no-store" } : { cache: "no-store" });
   if (response.status === 401) {
     goToLogin();
     throw new ApiError("unauthorized", "this server needs an access token", null);

@@ -10,9 +10,14 @@ import {
   REGION_MAX_SIDE,
   basePreviewScale,
   canvasLayout,
+  canvasLimits,
   clampCanvasPosition,
   clampZoom,
+  engineRendersRegions,
+  isRegionAnswer,
   needsSharpRegion,
+  pasteboardMargins,
+  pngSize,
   previewRegion,
   regionCovers,
   visibleCanvasRect,
@@ -100,11 +105,36 @@ test("a region at a fractional scale still starts and ends on whole pixels", () 
   const visible = { x: 123.4, y: 55.5, width: 400.2, height: 300.7 };
   const region = previewRegion(canvas, visible, scale, 24);
   assert.ok(region);
-  assert.ok(whole(region.x * scale) && whole(region.y * scale), "x × scale and y × scale are whole");
-  assert.equal(Math.round(region.w * scale), region.pixels.width);
-  assert.equal(Math.round(region.h * scale), region.pixels.height);
-  assert.ok(whole(region.w * scale) && whole(region.h * scale));
+  // The request carries the scale of the answer: the number the engine reads.
+  assert.equal(region.scale, Math.fround(scale));
+  assert.ok(whole(region.x * region.scale) && whole(region.y * region.scale), "x × scale and y × scale are whole");
+  assert.equal(Math.round(region.w * region.scale), region.pixels.width);
+  assert.equal(Math.round(region.h * region.scale), region.pixels.height);
+  assert.ok(whole(region.w * region.scale) && whole(region.h * region.scale));
   assert.ok(regionCovers(region, visible, canvas));
+});
+
+test("the region scale is a 32-bit number, and the region is on its pixel grid", () => {
+  // The engine reads the scale as a 32-bit number. A scale that is not one
+  // would put the region between the pixels the engine renders.
+  let seed = 1161;
+  const random = () => {
+    seed = (seed * 1664525 + 1013904223) % 4294967296;
+    return seed / 4294967296;
+  };
+  for (let run = 0; run < 500; run += 1) {
+    const scale = 0.3 + random() * 20;
+    const region = previewRegion({ width: 3000, height: 2000 }, { x: random() * 2000, y: random() * 1200, width: 600, height: 400 }, scale, 96);
+    assert.ok(region);
+    assert.equal(Math.fround(region.scale), region.scale, `scale ${region.scale} does not survive 32 bits`);
+    // The decimal text of the request reads back as the same 32-bit number.
+    assert.equal(Math.fround(Number(String(region.scale))), region.scale);
+    for (const value of [region.x, region.y, region.w, region.h]) {
+      assert.ok(Math.abs(value * region.scale - Math.round(value * region.scale)) < 1e-9, `${value} × ${region.scale}`);
+    }
+  }
+  assert.equal(previewRegion(canvas, { x: 0, y: 0, width: 100, height: 100 }, 2)?.scale, 2);
+  assert.equal(previewRegion(canvas, { x: 0, y: 0, width: 100, height: 100 }, 1e-60), null);
 });
 
 test("every region is inside the canvas and inside the engine limits", () => {
@@ -197,4 +227,123 @@ test("the pasteboard keeps part of the canvas in view", () => {
   assert.deepEqual(clampCanvasPosition({ left: 5000, top: 5000 }, size, view, 96), { left: 100 + 1200 - 96, top: 50 + 800 - 96 });
   // Far left and far up.
   assert.deepEqual(clampCanvasPosition({ left: -9000, top: -9000 }, size, view, 96), { left: 100 + 96 - 2000, top: 50 + 96 - 1400 });
+});
+
+test("the pasteboard margins put the canvas origin on a whole device pixel", () => {
+  const insets = { left: 48, right: 48, top: 48, bottom: 48 };
+  // Pixel ratio 1, a whole viewport: the margin is what the rule says.
+  assert.deepEqual(
+    pasteboardMargins({ left: 100, top: 50, width: 1203, height: 801 }, insets, 96, 1),
+    { left: 1203 - 96 - 48, right: 1203 - 96 - 48, top: 801 - 96 - 48, bottom: 801 - 96 - 48 },
+  );
+  // A viewport smaller than two times the kept part keeps half of itself.
+  assert.deepEqual(
+    pasteboardMargins({ left: 0, top: 0, width: 150, height: 1000 }, insets, 96, 1),
+    { left: 27, right: 27, top: 856, bottom: 856 },
+  );
+  // No room: the margin is never negative.
+  assert.deepEqual(
+    pasteboardMargins({ left: 0, top: 0, width: 60, height: 60 }, insets, 96, 1),
+    { left: 0, right: 0, top: 0, bottom: 0 },
+  );
+  let seed = 4242;
+  const random = () => {
+    seed = (seed * 1664525 + 1013904223) % 4294967296;
+    return seed / 4294967296;
+  };
+  for (const density of [1, 1.1, 1.25, 4 / 3, 1.5, 1.75, 2, 2.625, 3]) {
+    for (let run = 0; run < 200; run += 1) {
+      const view = { left: random() * 400, top: random() * 200, width: 300 + random() * 1500, height: 300 + random() * 900 };
+      const margins = pasteboardMargins(view, insets, 96, density);
+      const label = JSON.stringify({ density, view, margins });
+      // Where the canvas is with the stage scrolled to its start.
+      assert.ok(whole((view.left + insets.left + margins.left) * density), label);
+      assert.ok(whole((view.top + insets.top + margins.top) * density), label);
+      // The margin after the canvas is a whole number of device pixels, so
+      // the end of the scroll range is one too.
+      assert.ok(whole(margins.right * density) && whole(margins.bottom * density), label);
+      // Less than one device pixel below the rule: 96 pixels stay in view.
+      for (const [margin, length, inset] of [
+        [margins.left, view.width, insets.left], [margins.right, view.width, insets.right],
+        [margins.top, view.height, insets.top], [margins.bottom, view.height, insets.bottom],
+      ]) {
+        const rule = length - 96 - inset;
+        assert.ok(margin <= rule + 1e-6 && margin > rule - 1 / density - 1e-6, label);
+      }
+    }
+  }
+});
+
+test("the gesture limits are the ends of the scroll range of the settled layout", () => {
+  const insets = { left: 48, right: 48, top: 48, bottom: 48 };
+  let seed = 99;
+  const random = () => {
+    seed = (seed * 1664525 + 1013904223) % 4294967296;
+    return seed / 4294967296;
+  };
+  for (const density of [1, 1.1, 1.25, 4 / 3, 2]) {
+    for (let run = 0; run < 200; run += 1) {
+      const view = { left: random() * 400, top: random() * 200, width: 300 + random() * 1500, height: 300 + random() * 900 };
+      const size = { width: 100 + random() * 8000, height: 100 + random() * 8000 };
+      const margins = pasteboardMargins(view, insets, 96, density);
+      const limits = canvasLimits(view, size, insets, margins);
+      const label = JSON.stringify({ density, view, size, margins, limits });
+      // The layout: the stage is inset, margin, canvas, margin, inset.
+      const stage = {
+        width: insets.left + margins.left + size.width + margins.right + insets.right,
+        height: insets.top + margins.top + size.height + margins.bottom + insets.bottom,
+      };
+      assert.ok(stage.width >= view.width && stage.height >= view.height, label);
+      // Scroll position 0, and the last scroll position.
+      const at = (scroll, origin, start) => start + origin - scroll;
+      assert.ok(Math.abs(limits.left.max - at(0, insets.left + margins.left, view.left)) < 1e-9, label);
+      assert.ok(Math.abs(limits.left.min - at(stage.width - view.width, insets.left + margins.left, view.left)) < 1e-9, label);
+      assert.ok(Math.abs(limits.top.max - at(0, insets.top + margins.top, view.top)) < 1e-9, label);
+      assert.ok(Math.abs(limits.top.min - at(stage.height - view.height, insets.top + margins.top, view.top)) < 1e-9, label);
+      // At each end, 96 pixels of the canvas are in view, to one device pixel.
+      const shownAtMax = view.left + view.width - limits.left.max;
+      const shownAtMin = limits.left.min + size.width - view.left;
+      assert.ok(shownAtMax >= 96 - 1e-6 && shownAtMax < 96 + 1 / density + 1e-6, label);
+      assert.ok(shownAtMin >= 96 - 1e-6 && shownAtMin < 96 + 1 / density + 1e-6, label);
+    }
+  }
+  // A stage smaller than the viewport does not scroll: one position.
+  const tiny = canvasLimits({ left: 0, top: 0, width: 60, height: 60 }, { width: 2, height: 2 }, { left: 0, right: 0, top: 0, bottom: 0 },
+    pasteboardMargins({ left: 0, top: 0, width: 60, height: 60 }, { left: 0, right: 0, top: 0, bottom: 0 }, 96, 1));
+  assert.ok(tiny.left.min <= tiny.left.max && tiny.top.min <= tiny.top.max);
+});
+
+test("only an engine from 1.16.1 is asked for a region", () => {
+  for (const version of ["1.16.1", "1.16.2", "1.16.10", "1.17.0", "1.100.0", "2.0.0", "10.0.0", "v1.16.1", " 1.16.1 ", "1.16.1-rc.1", "1.16.1+build.5"]) {
+    assert.equal(engineRendersRegions(version), true, version);
+  }
+  for (const version of ["1.16.0", "1.15.9", "1.9.99", "0.99.99", "1.16", "1.16.x", "ui-test", "", "1.16.1.5", "latest", "16.1"]) {
+    assert.equal(engineRendersRegions(version), false, version);
+  }
+  // No version, or one that is not text: an older engine.
+  for (const version of [undefined, null, 1.161, {}]) assert.equal(engineRendersRegions(version), false);
+});
+
+test("the size in a PNG header says whether an answer is the region", () => {
+  const header = (width, height) => {
+    const bytes = new Uint8Array(24);
+    bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
+    new DataView(bytes.buffer).setUint32(16, width);
+    new DataView(bytes.buffer).setUint32(20, height);
+    return bytes;
+  };
+  assert.deepEqual(pngSize(header(1392, 796)), { width: 1392, height: 796 });
+  // 1080 by 1080 at 800 % and pixel ratio 2: what an older engine answers.
+  assert.deepEqual(pngSize(header(17280, 17280)), { width: 17280, height: 17280 });
+  assert.deepEqual(pngSize(header(0x80000001, 1)), { width: 0x80000001, height: 1 });
+  assert.equal(pngSize(header(10, 10).slice(0, 23)), null);
+  assert.equal(pngSize(new Uint8Array(24)), null);
+  assert.equal(pngSize(new TextEncoder().encode('{"error":{"code":"notFound"}}')), null);
+
+  const asked = { width: 1392, height: 796 };
+  assert.equal(isRegionAnswer({ width: 1392, height: 796 }, asked), true);
+  // The engine rounds the size on its side: one pixel is not another image.
+  assert.equal(isRegionAnswer({ width: 1393, height: 795 }, asked), true);
+  assert.equal(isRegionAnswer({ width: 1394, height: 796 }, asked), false);
+  assert.equal(isRegionAnswer({ width: 17280, height: 17280 }, asked), false);
 });

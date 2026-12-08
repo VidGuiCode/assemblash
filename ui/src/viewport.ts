@@ -109,6 +109,7 @@ export interface PreviewRegion {
  * covers the visible rectangle plus `margin` pixels on each side, cut to the
  * canvas, and it never asks for more than `maxSide` pixels on a side: the
  * margin goes first, and a viewport larger than the limit lowers the scale.
+ * The scale of the answer is a 32-bit number, which is what the engine reads.
  */
 export function previewRegion(
   canvas: Size,
@@ -119,13 +120,16 @@ export function previewRegion(
 ): PreviewRegion | null {
   if (![canvas.width, canvas.height, visible.x, visible.y, visible.width, visible.height, scale].every(Number.isFinite)) return null;
   if (canvas.width <= 0 || canvas.height <= 0 || visible.width <= 0 || visible.height <= 0 || scale <= 0) return null;
-  let s = Math.min(scale, REGION_MAX_SCALE);
+  // The engine reads the scale as a 32-bit number. The region is computed
+  // from that same number, so its edges are whole pixels for the engine too.
+  let s = Math.fround(Math.min(scale, REGION_MAX_SCALE));
   const shownWidth = Math.min(canvas.width, visible.x + visible.width) - Math.max(0, visible.x);
   const shownHeight = Math.min(canvas.height, visible.y + visible.height) - Math.max(0, visible.y);
   if (shownWidth <= 0 || shownHeight <= 0) return null;
   // A viewport with more pixels than the engine renders in one request.
   const longest = Math.max(shownWidth, shownHeight) * s;
-  if (longest > maxSide - 2) s *= (maxSide - 2) / longest;
+  if (longest > maxSide - 2) s = Math.fround(s * ((maxSide - 2) / longest));
+  if (!(s > 0)) return null;
 
   const axis = (start: number, length: number, total: number): { from: number; to: number } | null => {
     // The last whole pixel of the canvas. A canvas whose size at this scale
@@ -206,6 +210,9 @@ export function canvasLayout(canvas: Size, zoom: number): { width: number; heigh
  * The pasteboard lets the canvas go almost anywhere, but not out of sight: at
  * least `keep` pixels of it (or all of it, when it is smaller) stay inside the
  * view on each axis. Returns the position of the canvas' top-left corner.
+ *
+ * This states the rule. The page applies it with `pasteboardMargins` and
+ * `canvasLimits`, which add the rounding of the settled layout.
  */
 export function clampCanvasPosition(
   position: { left: number; top: number },
@@ -223,4 +230,93 @@ export function clampCanvasPosition(
     left: clamp(position.left, size.width, view.left, view.width),
     top: clamp(position.top, size.height, view.top, view.height),
   };
+}
+
+export interface Insets { left: number; right: number; top: number; bottom: number }
+
+/**
+ * The pasteboard: the margin on each side of the canvas, in CSS pixels.
+ *
+ * The canvas can go to a side until only `keep` pixels of it stay in the view
+ * (half the view, when the view is smaller than two times `keep`). `view` is
+ * the content area of the stage viewport on the screen, and `insets` is the
+ * stage padding. The margin before the canvas is rounded down so that the
+ * canvas origin is on a whole device pixel of the screen; the scroll position
+ * moves in whole device pixels, so the canvas then stays on that grid. The
+ * margin after the canvas is a whole number of device pixels.
+ */
+export function pasteboardMargins(view: ScreenRect, insets: Insets, keep: number, density: number): Insets {
+  const ratio = Number.isFinite(density) && density > 0 ? density : 1;
+  const floor = (value: number): number => Math.floor(value * ratio + 1e-6) / ratio;
+  const stay = (length: number): number => Math.max(0, Math.min(keep, length / 2));
+  const before = (start: number, length: number, inset: number): number => {
+    const origin = start + inset;
+    return Math.max(0, floor(origin + Math.max(0, length - stay(length) - inset)) - origin);
+  };
+  const after = (length: number, inset: number): number => floor(Math.max(0, length - stay(length) - inset));
+  return {
+    left: before(view.left, view.width, insets.left),
+    right: after(view.width, insets.right),
+    top: before(view.top, view.height, insets.top),
+    bottom: after(view.height, insets.bottom),
+  };
+}
+
+/**
+ * Where the top-left corner of the canvas can be on the screen.
+ *
+ * These are the two ends of the scroll range of the settled layout: a canvas
+ * of `size` with `margins` and `insets` around it, in a viewport `view`. A
+ * gesture that stays inside them settles without a move.
+ */
+export function canvasLimits(
+  view: ScreenRect,
+  size: Size,
+  insets: Insets,
+  margins: Insets,
+): { left: { min: number; max: number }; top: { min: number; max: number } } {
+  const axis = (start: number, length: number, extent: number, before: number, after: number): { min: number; max: number } => {
+    const max = start + before;
+    // A stage smaller than the viewport does not scroll: one position only.
+    return { min: Math.min(max, start + length - after - extent), max };
+  };
+  return {
+    left: axis(view.left, view.width, size.width, insets.left + margins.left, insets.right + margins.right),
+    top: axis(view.top, view.height, size.height, insets.top + margins.top, insets.bottom + margins.bottom),
+  };
+}
+
+/**
+ * Whether an engine of this version renders one region of the canvas.
+ *
+ * The region parameters of the preview route came with 1.16.1. An older
+ * engine ignores them and renders the whole canvas at the scale of the
+ * request, which above 100 % is a very large image. A version this cannot
+ * read is treated as an older engine.
+ */
+export function engineRendersRegions(version: unknown): boolean {
+  if (typeof version !== "string") return false;
+  const match = /^v?(\d+)\.(\d+)\.(\d+)(?![\d.])/.exec(version.trim());
+  if (!match) return false;
+  const [major, minor, patch] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  if (major !== 1) return major > 1;
+  if (minor !== 16) return minor > 16;
+  return patch >= 1;
+}
+
+/**
+ * The pixel size a PNG file states in its header, or null if `bytes` is not
+ * the start of a PNG file. The first 24 bytes are enough.
+ */
+export function pngSize(bytes: Uint8Array): Size | null {
+  const start = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52];
+  if (bytes.length < 24 || start.some((byte, index) => bytes[index] !== byte)) return null;
+  const number = (at: number): number =>
+    ((bytes[at]! << 24) | (bytes[at + 1]! << 16) | (bytes[at + 2]! << 8) | bytes[at + 3]!) >>> 0;
+  return { width: number(16), height: number(20) };
+}
+
+/** Whether an image of `size` is the answer to a region request for `pixels`. */
+export function isRegionAnswer(size: Size, pixels: Size): boolean {
+  return Math.abs(size.width - pixels.width) <= 1 && Math.abs(size.height - pixels.height) <= 1;
 }

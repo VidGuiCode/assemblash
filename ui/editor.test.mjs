@@ -22,8 +22,8 @@ const png = Buffer.from(
 // region request, so the page can check that the answer has the size it
 // asked for. Stored uncompressed-fast; the size is what matters here.
 const solidPngs = new Map();
-function solidPng(width, height) {
-  const key = `${width}x${height}`;
+function solidPng(width, height, colour = [0x66, 0x66, 0x66]) {
+  const key = `${width}x${height}:${colour.join(",")}`;
   const cached = solidPngs.get(key);
   if (cached) return cached;
   const chunk = (type, data) => {
@@ -38,7 +38,8 @@ function solidPng(width, height) {
   header.writeUInt32BE(width, 0);
   header.writeUInt32BE(height, 4);
   header.set([8, 2, 0, 0, 0], 8); // 8-bit RGB
-  const row = Buffer.alloc(1 + width * 3, 0x66);
+  const row = Buffer.alloc(1 + width * 3);
+  for (let x = 0; x < width; x += 1) row.set(colour, 1 + x * 3);
   row[0] = 0; // filter: none
   const pixels = Buffer.alloc(row.length * height);
   for (let y = 0; y < height; y += 1) row.copy(pixels, y * row.length);
@@ -243,8 +244,22 @@ function json(response, status, body) {
   response.end(JSON.stringify(body));
 }
 
+// The first engine that renders one region of the canvas. The page asks an
+// engine for a region only when the engine names this version or a later one.
+const REGION_ENGINE_VERSION = "1.16.1";
+
 async function startFixtureServer() {
   let document = freshDocument();
+  let engineVersion = REGION_ENGINE_VERSION;
+  // An engine before 1.16.1 ignores the region parameters: it renders the
+  // whole canvas at the scale of the request.
+  let ignoreRegions = false;
+  // One colour for each document content, as a render would differ. Two
+  // documents with the same version number give two colours.
+  const previewColour = () => {
+    const sum = crc32(Buffer.from(JSON.stringify(document)));
+    return [sum & 0xff, (sum >>> 8) & 0xff, (sum >>> 16) & 0xff];
+  };
   let fontFaces = defaultFontFaces();
   let failInstall = null;
   let pendingReclaimedLock = null;
@@ -305,7 +320,7 @@ async function startFixtureServer() {
 
     if (request.method === "GET" && url.pathname === "/api/version") {
       sessionCookieReads.push(request.headers.cookie ?? null);
-      return send(200, { name: "assemblash", version: "ui-test", schemaVersion: 1, canShutdown: false });
+      return send(200, { name: "assemblash", version: engineVersion, schemaVersion: 1, canShutdown: false });
     }
     if (request.method === "POST" && url.pathname === "/api/browser-session") {
       let body = "";
@@ -620,6 +635,9 @@ async function startFixtureServer() {
         project: segments[2] ?? null, version: query.get("v"), scale,
         only: query.get("only"), exclude: query.get("exclude"), encode: query.get("encode"),
         region: null, aborted: false, answered: false, refused: null,
+        // Whether the request named a region, even if the engine ignored it.
+        regionAsked: ["x", "y", "w", "h"].some((name) => query.has(name)),
+        colour: previewColour(),
       };
       previewRequests.push(record);
       // The page gave up on this request before the answer: it cancelled it.
@@ -636,8 +654,12 @@ async function startFixtureServer() {
       // The region contract of the engine: all four or none, finite, inside
       // the canvas, and an answer of round(w × scale) by round(h × scale).
       const named = ["x", "y", "w", "h"].filter((name) => query.has(name));
-      let body = png;
-      if (named.length > 0) {
+      // The whole canvas has the colour of the document, like the region. A
+      // render of some layers only (the drag compositor) keeps the plain PNG.
+      let body = record.only === null && record.exclude === null ? solidPng(1, 1, record.colour) : png;
+      if (named.length > 0 && ignoreRegions) {
+        body = solidPng(Math.round(document.canvas.width * scale), Math.round(document.canvas.height * scale), record.colour);
+      } else if (named.length > 0) {
         const [x, y, w, h] = ["x", "y", "w", "h"].map((name) => query.has(name) ? Number(query.get(name)) : Number.NaN);
         const inside = [x, y, w, h].every(Number.isFinite) && w > 0 && h > 0 && x >= 0 && y >= 0
           && x + w <= document.canvas.width && y + h <= document.canvas.height;
@@ -648,12 +670,12 @@ async function startFixtureServer() {
           return refuse("previewTooLarge", "the preview region is larger than 4096 by 4096 pixels");
         }
         record.region = { x, y, w, h, width, height };
-        body = solidPng(width, height);
+        body = solidPng(width, height, record.colour);
       }
       const answer = () => {
         if (response.destroyed) return;
         record.answered = true;
-        response.writeHead(200, { "content-type": "image/png" });
+        response.writeHead(200, { "content-type": "image/png", "cache-control": "no-store" });
         response.end(body);
       };
       if (previewDelayMs > 0) setTimeout(answer, previewDelayMs);
@@ -805,6 +827,16 @@ async function startFixtureServer() {
     delayPreviews(ms) {
       previewDelayMs = ms;
     },
+    // The version the engine names at /api/version.
+    setEngineVersion(version) {
+      engineVersion = version;
+    },
+    // Answers a region request as an engine before 1.16.1 does.
+    ignoreRegions(enabled) {
+      ignoreRegions = enabled;
+    },
+    // The colour a render of the document has now.
+    previewColour,
     // A typed refusal, in the engine's own words, for the next write.
     armWriteRefusal(code, message) {
       failWrite = { code, message };
@@ -860,6 +892,8 @@ async function startFixtureServer() {
     },
     reset() {
       document = freshDocument();
+      engineVersion = REGION_ENGINE_VERSION;
+      ignoreRegions = false;
       fontFaces = defaultFontFaces();
       failInstall = null;
       pendingReclaimedLock = null;
@@ -4946,14 +4980,18 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
   })()`);
   const whole = (value, tolerance = 1e-6) => Math.abs(value - Math.round(value)) <= tolerance;
   // A page that holds nothing from the journeys before it.
-  const freshEditor = async (width, height, deviceScaleFactor) => {
+  const freshPage = async (width, height, deviceScaleFactor, prepare = () => {}) => {
     fixture.reset();
+    prepare();
     await setViewport(page, width, height, deviceScaleFactor);
     const targetUrl = new URL(`?camera-run=${Date.now()}-${Math.random().toString(16).slice(2)}`, fixture.url).href;
     await page.send("Page.navigate", { url: targetUrl });
     await page.waitFor(
       `location.href === ${JSON.stringify(targetUrl)} && document.readyState === "complete" && document.querySelector("#status")?.textContent?.toLowerCase().includes("ready")`,
       "a fresh editor", 10000);
+  };
+  const freshEditor = async (width, height, deviceScaleFactor, prepare = () => {}) => {
+    await freshPage(width, height, deviceScaleFactor, prepare);
     await openProject(page);
     await waitForSaved(page);
   };
@@ -5251,6 +5289,486 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     assert.ok(!nudged.liveBlobs.includes(after.region.src) && !nudged.liveBlobs.includes(after.base.src),
       "the images of the old version kept their blobs");
     assert.equal(await page.evaluate(`document.querySelector("#save-state").textContent.includes("All changes saved")`), true);
+    await page.click("#zoom-value");
+    await waitForView(page, "Fit at the end");
+  });
+
+  // --- 1.16.1 review: the keyboard on the canvas, a reused version, an older engine ---
+
+  // Real input, as a person makes it: the browser moves the focus itself, and
+  // a cancelled `pointerdown` keeps it where it was.
+  const mouseClick = async (page, point) => {
+    await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: point.x, y: point.y });
+    await page.send("Input.dispatchMouseEvent", { type: "mousePressed", x: point.x, y: point.y, button: "left", buttons: 1, clickCount: 1 });
+    await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: point.x, y: point.y, button: "left", buttons: 0, clickCount: 1 });
+  };
+  const pressKey = async (page, key, code, virtualKey, extra = {}) => {
+    await page.send("Input.dispatchKeyEvent", { type: "keyDown", key, code, windowsVirtualKeyCode: virtualKey, ...extra });
+    await page.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: virtualKey, ...(extra.modifiers ? { modifiers: extra.modifiers } : {}) });
+  };
+  const spaceDown = (page) => page.send("Input.dispatchKeyEvent", { type: "keyDown", key: " ", code: "Space", windowsVirtualKeyCode: 32, text: " ", unmodifiedText: " " });
+  const spaceUp = (page) => page.send("Input.dispatchKeyEvent", { type: "keyUp", key: " ", code: "Space", windowsVirtualKeyCode: 32 });
+  const centreOf = (page, selector) => page.evaluate(`(() => {
+    const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  })()`);
+  const panReady = (page) => page.evaluate(`document.querySelector("#stage-viewport").classList.contains("pan-ready")`);
+  const activeId = (page) => page.evaluate(`document.activeElement?.id ?? ""`);
+  // A point of the bare canvas in the viewport: no layer under it, and none
+  // under the point a drag of 80 by 60 pixels ends on.
+  const bareCanvasPoint = (page) => page.evaluate(`(() => {
+    const viewport = document.querySelector("#stage-viewport");
+    const outer = viewport.getBoundingClientRect();
+    const view = { left: outer.left + viewport.clientLeft, top: outer.top + viewport.clientTop };
+    const canvas = document.querySelector("#canvas").getBoundingClientRect();
+    const right = Math.min(view.left + viewport.clientWidth, canvas.right) - 120;
+    const bottom = Math.min(view.top + viewport.clientHeight, canvas.bottom) - 100;
+    for (let y = Math.max(view.top, canvas.top) + 40; y < bottom; y += 20) {
+      for (let x = Math.max(view.left, canvas.left) + 40; x < right; x += 20) {
+        if (document.elementFromPoint(x, y)?.id === "overlay" && document.elementFromPoint(x + 80, y + 60)?.id === "overlay") return { x, y };
+      }
+    }
+    return null;
+  })()`);
+  // Holds Space, drags with the left button, and says what the page did.
+  const spaceDrag = async (page, from, dx, dy) => {
+    const before = await page.evaluate(viewSnapshot);
+    await spaceDown(page);
+    const ready = await panReady(page);
+    await page.send("Input.dispatchMouseEvent", { type: "mousePressed", x: from.x, y: from.y, button: "left", buttons: 1, clickCount: 1 });
+    await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: from.x + dx, y: from.y + dy, button: "left", buttons: 1 });
+    const during = await page.evaluate(`(async () => {
+      await ${frames};
+      return {
+        panning: document.querySelector("#stage-viewport").classList.contains("panning"),
+        marquee: document.querySelector(".selection-marquee") !== null,
+        layerDrag: document.querySelector("#drag-preview-selection") !== null
+          || document.querySelector("#canvas-image").classList.contains("drag-preview-hidden"),
+      };
+    })()`);
+    await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: from.x + dx, y: from.y + dy, button: "left", buttons: 0, clickCount: 1 });
+    await spaceUp(page);
+    await page.waitFor(`!document.querySelector("#stage-viewport").classList.contains("panning")`, "the Space pan to end");
+    await waitForView(page, "the Space pan");
+    return { before, ready, during, after: await page.evaluate(viewSnapshot) };
+  };
+  const assertPanned = (result, dx, dy, what) => {
+    assert.equal(result.ready, true, `${what}: Space is not the pan key`);
+    assert.deepEqual(result.during, { panning: true, marquee: false, layerDrag: false }, `${what}: the drag is not a pan`);
+    assert.equal(result.after.label, result.before.label, `${what}: Space changed the zoom`);
+    assert.ok(Math.abs(result.after.canvas.left - result.before.canvas.left - dx) <= 1
+      && Math.abs(result.after.canvas.top - result.before.canvas.top - dy) <= 1,
+    `${what}: the view did not move with the pointer: ${JSON.stringify({ before: result.before.canvas, after: result.after.canvas })}`);
+    assert.equal(result.after.width, result.before.width, `${what}: the canvas size changed`);
+  };
+  // The colour of the first pixel of the two images on the canvas.
+  const shownColours = `(() => {
+    const read = (image) => {
+      if (!image || !image.complete || image.naturalWidth === 0) return null;
+      const canvas = document.createElement("canvas");
+      canvas.width = 1;
+      canvas.height = 1;
+      const context = canvas.getContext("2d");
+      context.drawImage(image, 0, 0, 1, 1, 0, 0, 1, 1);
+      return [...context.getImageData(0, 0, 1, 1).data.slice(0, 3)];
+    };
+    return { base: read(document.querySelector("#canvas-image")), region: read(document.querySelector("#canvas-region")) };
+  })()`;
+  const allSaved = (page) => page.evaluate(`document.querySelector("#save-state").textContent.includes("All changes saved")`);
+  const middlePan = async (page, dx, dy) => {
+    const start = await viewportPoint(page, 0.5, 0.5);
+    await page.send("Input.dispatchMouseEvent", { type: "mousePressed", x: start.x, y: start.y, button: "middle", buttons: 4, clickCount: 1 });
+    await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: start.x + dx, y: start.y + dy, button: "middle", buttons: 4 });
+    await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: start.x + dx, y: start.y + dy, button: "middle", buttons: 0, clickCount: 1 });
+    await page.waitFor(`!document.querySelector("#stage-viewport").classList.contains("panning")`, "the pan to end");
+    await page.evaluate(`new Promise((resolve) => setTimeout(resolve, 160))`);
+    await waitForView(page, "the pan");
+  };
+
+  await t.test("Space pans after a mouse click on a button, and does not press the button again", async () => {
+    await freshEditor(1400, 900, 1);
+    await page.click("#zoom-100");
+    await waitForView(page, "100 %");
+    await selectLayer(page, "layer_text");
+
+    // A real click on a toolbar button: the button has the focus.
+    await mouseClick(page, await centreOf(page, "#zoom-in"));
+    await page.waitFor(`document.querySelector("#zoom-value").textContent === "120%"`, "120 percent from the zoom button");
+    await waitForView(page, "120 %");
+    assert.equal(await activeId(page), "zoom-in");
+    fixture.writes.length = 0;
+
+    // A real click on the canvas, on the selected layer. The handlers there
+    // cancel `pointerdown`, so only the page itself can move the focus.
+    const grip = await centreOf(page, ".handle-box");
+    await mouseClick(page, grip);
+    assert.deepEqual(await page.evaluate(`({
+      active: document.activeElement?.id,
+      ring: getComputedStyle(document.querySelector("#canvas")).outlineStyle,
+      selected: [...document.querySelectorAll(".layer.selected")].map((one) => one.dataset.id),
+    })`), { active: "canvas", ring: "none", selected: ["layer_text"] });
+
+    // Space and a drag that starts on the selected layer: the view moves,
+    // the layer does not, and the zoom button is not pressed again.
+    const onLayer = await spaceDrag(page, grip, 80, 60);
+    assertPanned(onLayer, 80, 60, "a drag from the selected layer");
+    // Space and a drag that starts on the bare canvas: no marquee.
+    const bare = await bareCanvasPoint(page);
+    assert.ok(bare, "no bare canvas point in the viewport");
+    assertPanned(await spaceDrag(page, bare, -70, -40), -70, -40, "a drag from the bare canvas");
+    assert.equal(fixture.writes.length, 0, `Space and a drag changed the document: ${JSON.stringify(fixture.writes)}`);
+    assert.deepEqual(await page.evaluate(`[...document.querySelectorAll(".layer.selected")].map((one) => one.dataset.id)`), ["layer_text"]);
+    assert.equal(await page.evaluate(`document.querySelector("#zoom-value").textContent`), "120%");
+
+    // The same without a click on the canvas: the button still has the
+    // focus, and the pointer has moved to the canvas.
+    await mouseClick(page, await centreOf(page, "#zoom-in"));
+    await page.waitFor(`document.querySelector("#zoom-value").textContent === "144%"`, "144 percent from the zoom button");
+    await waitForView(page, "144 %");
+    assert.equal(await activeId(page), "zoom-in");
+    const second = await bareCanvasPoint(page);
+    assert.ok(second, "no bare canvas point in the viewport at 144 %");
+    await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: second.x, y: second.y });
+    assertPanned(await spaceDrag(page, second, 60, 50), 60, 50, "a drag with the focus on the clicked button");
+    await page.evaluate(frames);
+    assert.equal(await page.evaluate(`document.querySelector("#zoom-value").textContent`), "144%", "Space pressed the zoom button on release");
+    assert.equal(fixture.writes.length, 0);
+
+    // Undo keeps the focus after a mouse click too: Space must not repeat it.
+    await page.evaluate(`document.querySelector("#canvas").focus()`);
+    await page.key("ArrowRight");
+    await waitForWrites(fixture, 1);
+    await waitForSaved(page);
+    // The button is enabled when the history has been read.
+    await page.waitFor(`!document.querySelector("#undo").disabled`, "undo to be available");
+    await mouseClick(page, await centreOf(page, "#undo"));
+    await waitFor(() => fixture.undos.length === 1, "the undo from the mouse click");
+    await waitForSaved(page);
+    await waitForView(page, "the undo");
+    const third = await bareCanvasPoint(page);
+    await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: third.x, y: third.y });
+    assertPanned(await spaceDrag(page, third, 40, 30), 40, 30, "a drag with the focus on Undo");
+    assert.equal(fixture.undos.length, 1, "Space repeated the undo");
+    await page.click("#zoom-value");
+    await waitForView(page, "Fit at the end");
+  });
+
+  await t.test("Space on a button the keyboard moved the focus to presses the button, with the pointer over the canvas", async () => {
+    await freshEditor(1400, 900, 1);
+    await page.click("#zoom-100");
+    await waitForView(page, "100 %");
+    // The pointer rests over the canvas for the whole journey.
+    const bare = await bareCanvasPoint(page);
+    assert.ok(bare, "no bare canvas point in the viewport");
+    await mouseClick(page, bare);
+    assert.equal(await activeId(page), "canvas");
+
+    for (let press = 0; press < 12 && await activeId(page) !== "zoom-in"; press += 1) await pressKey(page, "Tab", "Tab", 9);
+    assert.equal(await activeId(page), "zoom-in", "Tab did not reach the zoom button");
+    await spaceDown(page);
+    assert.equal(await panReady(page), false, "Space is the pan key on a button the keyboard chose");
+    await spaceUp(page);
+    await page.waitFor(`document.querySelector("#zoom-value").textContent === "120%"`, "Space to press the zoom button");
+    await waitForView(page, "120 %");
+    assert.equal(await panReady(page), false);
+
+    // Back on the canvas from the keyboard: the focus ring shows, and Space pans.
+    for (let press = 0; press < 12 && await activeId(page) !== "canvas"; press += 1) await pressKey(page, "Tab", "Tab", 9, { modifiers: 8 });
+    assert.equal(await activeId(page), "canvas", "Shift+Tab did not reach the canvas");
+    assert.notEqual(await page.evaluate(`getComputedStyle(document.querySelector("#canvas")).outlineStyle`), "none",
+      "the canvas shows no focus ring for a keyboard focus");
+    await spaceDown(page);
+    assert.equal(await panReady(page), true);
+    await spaceUp(page);
+    assert.equal(await panReady(page), false);
+    assert.equal(await page.evaluate(`document.querySelector("#zoom-value").textContent`), "120%");
+    await page.click("#zoom-value");
+    await waitForView(page, "Fit at the end");
+  });
+
+  await t.test("with no document open, Space presses the focused button on the empty stage", async () => {
+    await freshPage(1400, 900, 1);
+    assert.equal(await page.evaluate(`document.querySelector("#canvas").hidden`), true);
+    // The pointer is over the stage, and the focus did not come from a key.
+    const point = await viewportPoint(page, 0.5, 0.1);
+    await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: point.x, y: point.y });
+    await page.evaluate(`document.querySelector("#empty-create").focus()`);
+    assert.equal(await activeId(page), "empty-create");
+    await spaceDown(page);
+    assert.equal(await panReady(page), false, "Space is the pan key with no canvas on the page");
+    await spaceUp(page);
+    await page.waitFor(`document.querySelector('#new-project-dialog[data-state="open"]') !== null`, "Space to press Create project");
+    await pressKey(page, "Escape", "Escape", 27);
+    await page.waitFor(`document.querySelector('#new-project-dialog[data-state="open"]') === null`, "the project dialog to close");
+  });
+
+  await t.test("a version number that comes back after an undo does not keep the region of the other document", async () => {
+    await freshEditor(1400, 900, 1);
+    await page.click("#zoom-100");
+    const layerCentre = await centreOf(page, '.layer-hitbox[data-id="layer_text"]');
+    await wheelZoom(page, 2, layerCentre);
+    await page.waitFor(`document.querySelector("#zoom-value").textContent === "200%"`, "200 percent zoom");
+    await waitForView(page, "200 %");
+    await trackBlobUrls(page);
+    await selectLayer(page, "layer_text");
+    await page.evaluate(`document.querySelector("#canvas").focus()`);
+    fixture.writes.length = 0;
+    const original = fixture.previewColour();
+
+    // Edit A: version 2.
+    await page.key("ArrowRight");
+    await waitForWrites(fixture, 1);
+    await waitForSaved(page);
+    await page.waitFor(`document.querySelector("#canvas-region")?.dataset.version === "2"`, "the region of edit A");
+    await waitForView(page, "edit A");
+    assert.equal(fixture.version(), 2);
+    const colourA = fixture.previewColour();
+    const shownA = await page.evaluate(viewSnapshot);
+    assert.ok(shownA.region && !shownA.region.hidden);
+    assert.deepEqual(await page.evaluate(shownColours), { base: colourA, region: colourA });
+
+    // Renders are slow from here: the region of the undone document is
+    // still on its way when edit B arrives.
+    fixture.delayPreviews(1200);
+    const mark = fixture.previewRequests().length;
+    await page.waitFor(`!document.querySelector("#undo").disabled`, "undo to be available");
+    await page.click("#undo");
+    await waitFor(
+      () => fixture.previewRequests().slice(mark).some((request) => request.region !== null && request.version === "1"),
+      "the region request of the undone document");
+    assert.equal(fixture.version(), 1);
+    // Edit B: other content, with the version number edit A had.
+    await page.key("ArrowDown");
+    await waitForWrites(fixture, 2);
+    await waitForSaved(page);
+    assert.equal(fixture.version(), 2);
+    const colourB = fixture.previewColour();
+    assert.notDeepEqual(colourB, colourA);
+    assert.notDeepEqual(colourB, original);
+    await waitFor(
+      () => fixture.previewRequests().slice(mark).some((request) => request.region !== null && request.version === "2" && request.answered),
+      "the region request of edit B");
+    await waitForView(page, "edit B");
+    await page.waitFor(`JSON.stringify(${shownColours}) === ${JSON.stringify(JSON.stringify({ base: colourB, region: colourB }))}`,
+      "the base image and the region of edit B");
+    const shownB = await page.evaluate(viewSnapshot);
+    assert.ok(shownB.region && !shownB.region.hidden && shownB.region.visibility === "visible");
+    assert.equal(shownB.region.version, "2");
+    assert.notEqual(shownB.region.src, shownA.region.src, "the region of edit A is still on the canvas");
+    assert.notEqual(shownB.base.src, shownA.base.src);
+    assert.deepEqual(shownB.region.region, shownA.region.region);
+    // The Properties panel holds blobs of its own while a layer is selected,
+    // so this names the previews: the images of edit A are released.
+    assert.ok(!shownB.liveBlobs.includes(shownA.region.src) && !shownB.liveBlobs.includes(shownA.base.src),
+      "the images of edit A kept their blobs");
+    const later = fixture.previewRequests().slice(mark).filter((request) => request.only === null && request.exclude === null);
+    assert.ok(later.every((request) => request.refused === null), JSON.stringify(later));
+    // The renders of the undone document were replaced before they arrived.
+    assert.ok(later.filter((request) => request.version === "1").every((request) => !request.answered), JSON.stringify(later));
+    assert.deepEqual(later.filter((request) => request.answered).map((request) => request.colour), [colourB, colourB]);
+    assert.equal(await allSaved(page), true);
+    fixture.delayPreviews(0);
+    await page.click("#zoom-value");
+    await waitForView(page, "Fit at the end");
+  });
+
+  await t.test("an engine before 1.16.1 is not asked for a region, and the editor shows the base image only", async () => {
+    await freshEditor(1400, 900, 2, () => fixture.setEngineVersion("1.16.0"));
+    assert.equal(await page.evaluate(`document.querySelector("#setting-version").textContent`), "1.16.0");
+    await page.click("#zoom-100");
+    await waitForView(page, "100 % at pixel ratio 2");
+    await trackBlobUrls(page);
+    await wheelZoom(page, 4, await viewportPoint(page, 0.4, 0.45));
+    await page.waitFor(`document.querySelector("#zoom-value").textContent === "400%"`, "400 percent zoom from Ctrl-wheel");
+    await waitForView(page, "400 % on an older engine");
+    await middlePan(page, -300, -200);
+    const panned = await page.evaluate(viewSnapshot);
+    assert.ok(everyLiveBlobIsShown(panned), `a preview that was not shown kept its blob: ${JSON.stringify(panned.liveBlobs)}`);
+    assert.deepEqual(panned.shownBlobs.length, 1, "the base image is the one image on the canvas");
+    fixture.writes.length = 0;
+    await selectLayer(page, "layer_text");
+    await page.evaluate(`document.querySelector("#canvas").focus()`);
+    await page.key("ArrowRight");
+    await waitForWrites(fixture, 1);
+    await waitForSaved(page);
+    await waitForView(page, "an edit on an older engine");
+
+    const requests = fixture.previewRequests();
+    assert.deepEqual(requests.filter((request) => request.regionAsked), [], "an engine before 1.16.1 was asked for a region");
+    // 400 % at pixel ratio 2 is scale 8: the whole canvas is never asked for at that scale.
+    assert.ok(requests.length > 0 && requests.every((request) => request.scale <= 1 && request.refused === null), JSON.stringify(requests));
+    const shown = await page.evaluate(viewSnapshot);
+    assert.equal(shown.width, "4000px");
+    assert.equal(shown.region, null, "a region image is on the canvas");
+    assert.ok(shown.base.src.startsWith("blob:") && shown.base.visibility === "visible");
+    assert.equal(shown.view, "settled");
+    assert.equal(await allSaved(page), true, "the missing region reached the person as an error");
+    await page.click("#zoom-value");
+    await waitForView(page, "Fit at the end");
+    await setViewport(page, 1400, 900, 1);
+    await waitForView(page, "pixel ratio 1");
+  });
+
+  await t.test("an answer that is not the region stops the region requests for the session", async () => {
+    // The engine names 1.16.1 and answers as an older one: a mismatched pair.
+    await freshEditor(1400, 900, 1, () => fixture.ignoreRegions(true));
+    await page.click("#zoom-100");
+    await waitForView(page, "100 %");
+    await trackBlobUrls(page);
+    await wheelZoom(page, 2, await viewportPoint(page, 0.4, 0.45));
+    await page.waitFor(`document.querySelector("#zoom-value").textContent === "200%"`, "200 percent zoom");
+    await waitForView(page, "200 %");
+    const first = fixture.previewRequests().filter((request) => request.regionAsked);
+    assert.equal(first.length, 1, `one region request finds the engine out: ${JSON.stringify(first)}`);
+    assert.equal(first[0].answered, true);
+    assert.equal(first[0].scale, 2);
+
+    // A pan, a zoom and an edit: each would ask for a region again.
+    await middlePan(page, -300, -200);
+    await wheelZoom(page, 2, await viewportPoint(page, 0.5, 0.5));
+    await page.waitFor(`document.querySelector("#zoom-value").textContent === "400%"`, "400 percent zoom");
+    await waitForView(page, "400 %");
+    const zoomed = await page.evaluate(viewSnapshot);
+    assert.ok(everyLiveBlobIsShown(zoomed), `the answer that was not shown kept its blob: ${JSON.stringify(zoomed.liveBlobs)}`);
+    assert.equal(zoomed.shownBlobs.length, 1, "the base image is the one image on the canvas");
+    fixture.writes.length = 0;
+    await selectLayer(page, "layer_text");
+    await page.evaluate(`document.querySelector("#canvas").focus()`);
+    await page.key("ArrowRight");
+    await waitForWrites(fixture, 1);
+    await waitForSaved(page);
+    await waitForView(page, "an edit after the engine was found out");
+
+    const requests = fixture.previewRequests();
+    assert.equal(requests.filter((request) => request.regionAsked).length, 1,
+      `the page asked for a region again: ${JSON.stringify(requests.filter((request) => request.regionAsked))}`);
+    assert.ok(requests.filter((request) => !request.regionAsked).every((request) => request.scale <= 1));
+    const shown = await page.evaluate(viewSnapshot);
+    assert.equal(shown.region, null, "the whole canvas is on the page as a region");
+    assert.ok(shown.base.src.startsWith("blob:") && shown.base.visibility === "visible");
+    assert.equal(shown.view, "settled");
+    assert.equal(await allSaved(page), true, "the answer that was not a region reached the person as an error");
+    await page.click("#zoom-value");
+    await waitForView(page, "Fit at the end");
+  });
+
+  await t.test("a gesture that ends at the edge of the pasteboard settles without a move", async () => {
+    // Four viewport widths and heights: the pasteboard margin had a rounding
+    // of four pixels, so three of the four showed the jump.
+    for (const extra of [0, 1, 2, 3]) {
+      await freshEditor(1400 + extra, 900 + extra, 1);
+      await page.click("#zoom-100");
+      await waitForView(page, "100 %");
+      // Toward the lower right corner, then toward the upper left one. Each
+      // drag stays inside the viewport; four of them reach the edge.
+      for (const direction of [1, -1]) {
+        let settled = null;
+        for (let drag = 0; drag < 4; drag += 1) {
+          const size = (await page.evaluate(viewSnapshot)).viewport;
+          // Whole pixels: a part-pixel would move to the device-pixel grid.
+          const corner = await viewportPoint(page, direction > 0 ? 0.15 : 0.85, direction > 0 ? 0.15 : 0.85);
+          const start = { x: Math.round(corner.x), y: Math.round(corner.y) };
+          const end = { x: start.x + direction * Math.round(size.width * 0.7), y: start.y + direction * Math.round(size.height * 0.7) };
+          await page.send("Input.dispatchMouseEvent", { type: "mousePressed", x: start.x, y: start.y, button: "middle", buttons: 4, clickCount: 1 });
+          await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: end.x, y: end.y, button: "middle", buttons: 4 });
+          const gesture = await page.evaluate(`(async () => { await ${frames}; return ${viewSnapshot}; })()`);
+          assert.match(gesture.transform, /^translate3d/, "the pan is not a transform");
+          await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: end.x, y: end.y, button: "middle", buttons: 0, clickCount: 1 });
+          await page.waitFor(`!document.querySelector("#stage-viewport").classList.contains("panning")`, "the pan to end");
+          settled = await page.evaluate(viewSnapshot);
+          assert.equal(settled.transform, "");
+          assert.ok(Math.abs(settled.canvas.left - gesture.canvas.left) < 0.01 && Math.abs(settled.canvas.top - gesture.canvas.top) < 0.01,
+            `the canvas moved when the gesture settled: ${JSON.stringify({ extra, direction, drag, gesture: gesture.canvas, settled: settled.canvas })}`);
+          await waitForView(page, "the pan toward the edge");
+        }
+        // At the edge, 96 pixels of the canvas stay in view on each axis.
+        const inView = {
+          x: Math.min(settled.canvas.left + settled.canvas.width, settled.viewport.left + settled.viewport.width) - Math.max(settled.canvas.left, settled.viewport.left),
+          y: Math.min(settled.canvas.top + settled.canvas.height, settled.viewport.top + settled.viewport.height) - Math.max(settled.canvas.top, settled.viewport.top),
+        };
+        assert.ok(inView.x >= 96 && inView.x < 97 && inView.y >= 96 && inView.y < 97,
+          `the pasteboard does not keep 96 pixels of the canvas in view: ${JSON.stringify({ extra, direction, inView })}`);
+      }
+    }
+    await setViewport(page, 1400, 900, 1);
+    await page.click("#zoom-value");
+    await waitForView(page, "Fit at the end");
+  });
+
+  await t.test("Fit shows no scroll bars and has the whole viewport, and a zoom from Fit settles without a move", async () => {
+    await freshEditor(1400, 900, 1);
+    await page.click("#zoom-value");
+    await waitForView(page, "Fit");
+    // The space the scroll bars take, and the size Fit gives the canvas.
+    const measure = `(() => {
+      const viewport = document.querySelector("#stage-viewport");
+      const stage = getComputedStyle(document.querySelector("#stage"));
+      return {
+        bars: { x: viewport.offsetWidth - viewport.clientWidth - 2 * viewport.clientLeft, y: viewport.offsetHeight - viewport.clientHeight - 2 * viewport.clientTop },
+        outer: { width: viewport.offsetWidth - 2 * viewport.clientLeft, height: viewport.offsetHeight - 2 * viewport.clientTop },
+        inset: { x: parseFloat(stage.paddingLeft) + parseFloat(stage.paddingRight), y: parseFloat(stage.paddingTop) + parseFloat(stage.paddingBottom) },
+        scrolls: viewport.scrollWidth > viewport.clientWidth && viewport.scrollHeight > viewport.clientHeight,
+      };
+    })()`;
+    const fit = { ...await page.evaluate(viewSnapshot), ...await page.evaluate(measure) };
+    assert.deepEqual(fit.bars, { x: 0, y: 0 }, "the stage shows scroll bars at Fit");
+    assert.equal(fit.scrolls, true, "the pasteboard does not scroll at Fit");
+    // Fit is the largest canvas the whole viewport holds, inside the stage inset.
+    const expected = Math.min((fit.outer.width - fit.inset.x) / 1000, (fit.outer.height - fit.inset.y) / 700, 1);
+    assert.equal(fit.width, `${Math.round(1000 * expected)}px`, "Fit does not use the whole viewport");
+    const centre = { x: fit.viewport.left + fit.viewport.width / 2, y: fit.viewport.top + fit.viewport.height / 2 };
+    assert.ok(Math.abs(fit.canvas.left + fit.canvas.width / 2 - centre.x) <= 1 && Math.abs(fit.canvas.top + fit.canvas.height / 2 - centre.y) <= 1,
+      `the canvas is not centred at Fit: ${JSON.stringify(fit.canvas)}`);
+
+    // A zoom gesture from Fit, toward the lower right corner: the scroll
+    // bars show when it settles, and the canvas does not move then.
+    const corner = await viewportPoint(page, 0.02, 0.02);
+    const during = await page.evaluate(`(async () => { ${wheelBurst(30, -30, corner)}; await ${frames}; return ${viewSnapshot}; })()`);
+    assert.match(during.transform, /^translate3d\(.+\) scale\(.+\)$/);
+    await waitForView(page, "the zoom from Fit");
+    const zoomed = { ...await page.evaluate(viewSnapshot), ...await page.evaluate(measure) };
+    assert.ok(zoomed.bars.x > 0 && zoomed.bars.y > 0, "this browser has no classic scroll bars to test with");
+    assert.equal(zoomed.transform, "");
+    assert.ok(Math.abs(zoomed.canvas.left - during.canvas.left) <= 1 && Math.abs(zoomed.canvas.top - during.canvas.top) <= 1
+      && Math.abs(zoomed.canvas.width - during.canvas.width) <= 1,
+    `the canvas moved when the gesture from Fit settled: ${JSON.stringify({ gesture: during.canvas, settled: zoomed.canvas })}`);
+
+    // The same at the edge of the pasteboard: Fit again, then one gesture
+    // that zooms in and pushes the canvas as far as it goes.
+    await page.click("#zoom-value");
+    await waitForView(page, "Fit again");
+    const again = { ...await page.evaluate(viewSnapshot), ...await page.evaluate(measure) };
+    assert.deepEqual(again.bars, { x: 0, y: 0 }, "the scroll bars stay after a return to Fit");
+    assert.equal(again.width, fit.width);
+    // One gesture: wheel ticks that leave Fit, then a middle-button drag far
+    // past the edge. Sent in one task, so the gesture cannot settle between.
+    const pushed = await page.evaluate(`(async () => {
+      ${wheelBurst(4, -30, centre)};
+      const viewport = document.querySelector("#stage-viewport");
+      const at = { bubbles: true, cancelable: true, pointerId: 91, pointerType: "mouse", button: 1, buttons: 4 };
+      viewport.dispatchEvent(new PointerEvent("pointerdown", { ...at, clientX: ${Math.round(centre.x)}, clientY: ${Math.round(centre.y)} }));
+      window.dispatchEvent(new PointerEvent("pointermove", { ...at, button: -1, clientX: ${Math.round(centre.x) + 4000}, clientY: ${Math.round(centre.y) + 4000} }));
+      await ${frames};
+      return ${viewSnapshot};
+    })()`);
+    assert.equal(pushed.view, "moving", "the gesture settled before it was measured");
+    assert.match(pushed.transform, /^translate3d\(.+\) scale\(.+\)$/);
+    // The pointer is still down: the view settles because it is still.
+    await waitForView(page, "the gesture from Fit to the edge");
+    const edge = { ...await page.evaluate(viewSnapshot), ...await page.evaluate(measure) };
+    await page.evaluate(`window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 91, pointerType: "mouse", button: 1 }))`);
+    await page.waitFor(`!document.querySelector("#stage-viewport").classList.contains("panning")`, "the pan to end");
+    assert.ok(edge.bars.x > 0 && edge.bars.y > 0 && edge.label !== fit.label, "the gesture did not leave Fit");
+    assert.equal(edge.transform, "");
+    assert.ok(Math.abs(edge.canvas.left - pushed.canvas.left) <= 1 && Math.abs(edge.canvas.top - pushed.canvas.top) <= 1,
+      `the canvas moved at the edge when the gesture from Fit settled: ${JSON.stringify({ gesture: pushed.canvas, settled: edge.canvas, bars: edge.bars })}`);
+    const inView = {
+      x: edge.viewport.left + edge.viewport.width - edge.canvas.left,
+      y: edge.viewport.top + edge.viewport.height - edge.canvas.top,
+    };
+    assert.ok(inView.x >= 96 && inView.x < 97 && inView.y >= 96 && inView.y < 97,
+      `the canvas is not at the edge of the pasteboard: ${JSON.stringify(inView)}`);
+    await waitForView(page, "the pan at the edge");
     await page.click("#zoom-value");
     await waitForView(page, "Fit at the end");
   });
