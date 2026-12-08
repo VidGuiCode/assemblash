@@ -20,6 +20,10 @@ use resvg::usvg;
 use crate::error::RenderError;
 use crate::fonts::FontSet;
 
+mod region_plan;
+
+pub use region_plan::REGION_RENDER_MAX_SIDE;
+
 /// Font files available to a rasterization, and the families they provide.
 #[derive(Debug, Clone)]
 pub struct LoadedFonts {
@@ -180,6 +184,9 @@ pub const METADATA_PREFIX: &str = "assemblash";
 pub struct RenderTree {
     tree: usvg::Tree,
     source_bytes: usize,
+    /// Whether the rasterizer draws a group of this tree into an image of its
+    /// own. Only such a tree needs the check that a region render makes.
+    layered: bool,
 }
 
 // A tree is shared between the threads that render from it. This fails to
@@ -266,9 +273,11 @@ pub fn svg_to_tree(svg: &str, fonts: &LoadedFonts) -> Result<RenderTree, RenderE
     let tree = usvg::Tree::from_str(svg, &options)
         .map_err(|source| RenderError::MalformedSvg(source.to_string()))?;
 
+    let layered = region_plan::has_layers(&tree);
     Ok(RenderTree {
         tree,
         source_bytes: svg.len(),
+        layered,
     })
 }
 
@@ -309,17 +318,93 @@ pub fn tree_to_pixmap(tree: &RenderTree, scale: f32) -> Result<tiny_skia::Pixmap
 ///
 /// The image is [`Region::pixel_size`] pixels. It shows what the same
 /// rectangle of [`tree_to_pixmap`] at this scale shows: the canvas is scaled,
-/// then moved so the corner of the region is the corner of the image. Only
-/// the region is allocated, so a small region at a high scale stays cheap.
+/// then moved so the corner of the region is the corner of the image.
 ///
 /// When `x × scale` and `y × scale` are whole numbers the move is a whole
 /// number of pixels, and the region lines up with the pixel grid of the full
 /// render.
+///
+/// # Memory
+///
+/// The image of the region is not the only allocation. The rasterizer draws
+/// each group that has an opacity, a blend mode, a clip, a mask, or a filter
+/// into an image of its own. That image can be 5 times as wide and 5 times as
+/// high as the image the render draws into: 25 times its bytes, for each
+/// such group that is inside another one. A filter adds some copies of the
+/// image of its group.
+///
+/// # Padding
+///
+/// The rasterizer cuts the image of each such group to that 5 by 5 window. In
+/// a small region the cut can remove pixels that a blur or a shadow reads, or
+/// a whole group that is inside two others. This function checks the tree for
+/// that. If the cut changes the region, the render draws into a larger image
+/// and this function copies the region out of it. The larger image has a
+/// maximum side of [`REGION_RENDER_MAX_SIDE`] pixels.
+///
+/// If no image inside that limit gives the right pixels, the answer is
+/// [`RenderError::RegionRenderTooLarge`]. The answer is never an image with
+/// pixels that the cut changed. A tree with no such group has no check and no
+/// padding.
 pub fn tree_region_to_pixmap(
     tree: &RenderTree,
     region: Region,
     scale: f32,
 ) -> Result<tiny_skia::Pixmap, RenderError> {
+    let PlannedRegion { plan, size, start } = plan_region(tree, region, scale)?;
+    let (width, height) = size;
+
+    let mut pixmap = tiny_skia::Pixmap::new(plan.width, plan.height)
+        .ok_or(RenderError::CanvasTooLarge { width, height })?;
+
+    resvg::render(
+        &tree.tree,
+        region_plan::transform(scale, start, plan.left, plan.top),
+        &mut pixmap.as_mut(),
+    );
+
+    if plan == region_plan::RegionPlan::exact(size) {
+        return Ok(pixmap);
+    }
+    // Whole pixels are copied, so the region has the pixels the larger image
+    // has, bit for bit.
+    i32::try_from(plan.left)
+        .ok()
+        .zip(i32::try_from(plan.top).ok())
+        .and_then(|(left, top)| tiny_skia::IntRect::from_xywh(left, top, width, height))
+        .and_then(|rect| pixmap.clone_rect(rect))
+        .filter(|cut| (cut.width(), cut.height()) == size)
+        .ok_or(RenderError::CanvasTooLarge { width, height })
+}
+
+/// The size, in pixels, of the image that [`tree_region_to_pixmap`] draws
+/// into for a region. It is the size of the region when the render needs no
+/// padding. For tests and for measurements.
+#[doc(hidden)]
+pub fn region_render_size(
+    tree: &RenderTree,
+    region: Region,
+    scale: f32,
+) -> Result<(u32, u32), RenderError> {
+    let planned = plan_region(tree, region, scale)?;
+    Ok((planned.plan.width, planned.plan.height))
+}
+
+/// A region request that is checked, and the image its render draws into.
+struct PlannedRegion {
+    plan: region_plan::RegionPlan,
+    /// The size of the region in pixels.
+    size: (u32, u32),
+    /// The corner of the region in pixels of the full render.
+    start: (f64, f64),
+}
+
+/// Checks a region request and finds the image its render draws into.
+fn plan_region(
+    tree: &RenderTree,
+    region: Region,
+    scale: f32,
+) -> Result<PlannedRegion, RenderError> {
     check_scale(scale)?;
     if !region.is_valid() {
         return Err(RenderError::InvalidRegion {
@@ -331,22 +416,18 @@ pub fn tree_region_to_pixmap(
     }
 
     let (width, height) = region.pixel_size(scale);
-
-    let mut pixmap = tiny_skia::Pixmap::new(width.max(1), height.max(1))
-        .ok_or(RenderError::CanvasTooLarge { width, height })?;
-
-    // `0.0 - …` and not a negation: a region at the origin then moves by
-    // positive zero, which is the transform of the full render bit for bit.
-    let move_x = (0.0 - region.x * f64::from(scale)) as f32;
-    let move_y = (0.0 - region.y * f64::from(scale)) as f32;
-
-    resvg::render(
-        &tree.tree,
-        tiny_skia::Transform::from_row(scale, 0.0, 0.0, scale, move_x, move_y),
-        &mut pixmap.as_mut(),
-    );
-
-    Ok(pixmap)
+    let size = (width.max(1), height.max(1));
+    let start = (region.x * f64::from(scale), region.y * f64::from(scale));
+    let plan = if tree.layered {
+        region_plan::plan(&tree.tree, scale, start, size, tree.pixel_size(scale)).ok_or(
+            RenderError::RegionRenderTooLarge {
+                limit: REGION_RENDER_MAX_SIDE,
+            },
+        )?
+    } else {
+        region_plan::RegionPlan::exact(size)
+    };
+    Ok(PlannedRegion { plan, size, start })
 }
 
 /// Rasterizes an SVG string.

@@ -563,6 +563,14 @@ impl AppState {
         self.inner.previews.stats()
     }
 
+    /// The permits of the preview renders.
+    ///
+    /// For tests: a test that holds the permits sees which requests need one.
+    #[doc(hidden)]
+    pub fn preview_render_permits(&self) -> Arc<tokio::sync::Semaphore> {
+        self.inner.previews.permits()
+    }
+
     /// The open session for a project, opening it the first time it is asked
     /// for.
     ///

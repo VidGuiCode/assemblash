@@ -3577,6 +3577,250 @@ fn stats(state: &assemblash_server::AppState) -> assemblash_server::preview::Pre
     state.preview_cache_stats()
 }
 
+/// A project with a canvas of the given size.
+fn create_project_sized(harness: &Harness, id: &str, width: f64, height: f64) {
+    let response = http::post_json(
+        &harness.url("/api/projects"),
+        &json!({ "id": id, "width": width, "height": height, "background": "#ffffff" }),
+    );
+    assert_eq!(response.status, 201, "{}", response.json());
+}
+
+// A request for the whole canvas has a limit on its output: 16384 pixels on a
+// side and 128 megapixels. The refusal comes before the parse and the render.
+#[test]
+fn a_preview_of_the_whole_canvas_has_an_output_limit() {
+    let (harness, state) = Harness::start_with_state(Default::default());
+    // A thin canvas, so the largest side that is allowed is a small image.
+    create_project_sized(&harness, "thin", 4096.0, 2.0);
+    create_project_sized(&harness, "square", 4000.0, 4000.0);
+
+    for (project, query) in [
+        // 16388 pixels wide: one step above the side limit.
+        ("thin", "scale=4.001"),
+        ("thin", "scale=4.001&encode=fast"),
+        ("thin", "scale=33"),
+        // 12000 x 12000 pixels: inside the side limit, above the pixel limit.
+        ("square", "scale=3"),
+        // 80000 x 80000 pixels: 25.6 GB for the image alone.
+        ("square", "scale=20"),
+        ("square", "scale=1e30"),
+    ] {
+        let refused = preview(&harness, project, query);
+        assert_eq!(
+            refused.status,
+            400,
+            "{project} {query}: {}",
+            String::from_utf8_lossy(&refused.body)
+        );
+        assert_eq!(error_code(&refused), "previewTooLarge", "{project} {query}");
+        let details = &refused.json()["error"]["details"];
+        assert_eq!(details["maxSide"], 16384, "{project} {query}");
+        assert_eq!(details["maxPixels"], 128_000_000, "{project} {query}");
+    }
+    let now = stats(&state);
+    assert_eq!(
+        (now.tree_builds, now.renders),
+        (0, 0),
+        "a refused request does not parse and does not render"
+    );
+
+    // The largest side that is allowed: 16384 pixels.
+    let widest = png(&harness, "thin", "scale=4&encode=fast");
+    assert_eq!((widest.0, widest.1), (16384, 8));
+    // The limit is on the output, not on the scale: a region of the same
+    // canvas at a higher scale is a small output, and it is allowed.
+    let part = png(&harness, "thin", "scale=32&x=0&y=0&w=100&h=2&encode=fast");
+    assert_eq!((part.0, part.1), (3200, 64));
+}
+
+// A scale that is not a positive finite number is refused before any work,
+// with the status and the code it always had.
+#[test]
+fn a_bad_scale_is_refused_before_any_work() {
+    let (harness, state) = Harness::start_with_state(Default::default());
+    project_of_rectangles(&harness, "poster");
+
+    for query in [
+        "scale=0",
+        "scale=-1",
+        "scale=NaN",
+        "scale=inf",
+        "scale=-inf",
+        "scale=0&encode=fast",
+        "scale=NaN&x=10&y=10&w=50&h=50",
+    ] {
+        let refused = preview(&harness, "poster", query);
+        assert_eq!(
+            refused.status,
+            400,
+            "{query}: {}",
+            String::from_utf8_lossy(&refused.body)
+        );
+        assert_eq!(error_code(&refused), "badRequest", "{query}");
+    }
+    let now = stats(&state);
+    assert_eq!(
+        (now.tree_builds, now.renders, now.trees, now.images),
+        (0, 0, 0, 0),
+        "a bad scale does not parse and does not render"
+    );
+}
+
+// The server rasterizes two previews at the same time and no more. A request
+// that a cache answers needs no permit. This test holds the two permits, so
+// it sees which requests wait.
+#[test]
+fn a_render_waits_for_a_permit_and_a_cached_preview_does_not() {
+    use assemblash_server::preview::PREVIEW_RENDER_PERMITS;
+
+    let (harness, state) = Harness::start_with_state(Default::default());
+    project_of_rectangles(&harness, "poster");
+    let warm = preview(&harness, "poster", "scale=1");
+    assert_eq!(warm.status, 200);
+    let before = stats(&state);
+
+    let permits = state.preview_render_permits();
+    assert_eq!(PREVIEW_RENDER_PERMITS, 2);
+    assert_eq!(permits.available_permits(), PREVIEW_RENDER_PERMITS);
+    let held = std::sync::Arc::clone(&permits)
+        .try_acquire_many_owned(PREVIEW_RENDER_PERMITS as u32)
+        .expect("no render is running");
+
+    // A cached preview is answered while no permit is free.
+    let again = preview(&harness, "poster", "scale=1");
+    assert_eq!(again.status, 200);
+    assert_eq!(again.body, warm.body);
+
+    // A preview that needs a render waits.
+    let (send, receive) = std::sync::mpsc::channel();
+    let url = harness.url("/api/projects/poster/preview.png?scale=3");
+    let cold = std::thread::spawn(move || {
+        let response = http::get(&url);
+        send.send(()).unwrap();
+        response
+    });
+    assert!(
+        receive
+            .recv_timeout(std::time::Duration::from_millis(600))
+            .is_err(),
+        "a render started with no permit"
+    );
+    assert_eq!(
+        stats(&state).renders,
+        before.renders,
+        "nothing was rendered"
+    );
+    // The server still answers other requests while a preview waits.
+    assert_eq!(preview(&harness, "poster", "scale=1").body, warm.body);
+
+    drop(held);
+    let response = cold.join().unwrap();
+    assert_eq!(response.status, 200);
+    assert_eq!(stats(&state).renders, before.renders + 1);
+    assert_eq!(
+        permits.available_permits(),
+        PREVIEW_RENDER_PERMITS,
+        "the render gave its permit back"
+    );
+}
+
+// A client that goes away does not stop a render that started. So the wait
+// for a permit is in the request: a request whose client went away while it
+// waited ends there, and it never renders.
+#[test]
+fn a_request_whose_client_went_away_before_its_permit_does_not_render() {
+    use assemblash_server::preview::PREVIEW_RENDER_PERMITS;
+    use std::io::Write as _;
+
+    let (harness, state) = Harness::start_with_state(Default::default());
+    project_of_rectangles(&harness, "poster");
+    let permits = state.preview_render_permits();
+    let held = std::sync::Arc::clone(&permits)
+        .try_acquire_many_owned(PREVIEW_RENDER_PERMITS as u32)
+        .expect("no render is running");
+
+    let authority = harness.base.strip_prefix("http://").unwrap().to_owned();
+    let mut gone = std::net::TcpStream::connect(&authority).unwrap();
+    write!(
+        gone,
+        "GET /api/projects/poster/preview.png?scale=5 HTTP/1.1\r\nHost: {authority}\r\n\r\n"
+    )
+    .unwrap();
+    gone.flush().unwrap();
+    // The request is now at the wait for a permit. A second client asks for
+    // another preview and stays.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let url = harness.url("/api/projects/poster/preview.png?scale=3");
+    let stays = std::thread::spawn(move || http::get(&url));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(stats(&state).renders, 0);
+
+    drop(gone);
+    // Time for the server to see that the connection closed.
+    std::thread::sleep(std::time::Duration::from_millis(1000));
+    drop(held);
+
+    assert_eq!(stays.join().unwrap().status, 200);
+    // Time for a render of the first request, if the server made one.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let now = stats(&state);
+    assert_eq!(
+        (now.renders, now.images),
+        (1, 1),
+        "only the request whose client stayed was rendered"
+    );
+    assert_eq!(permits.available_permits(), PREVIEW_RENDER_PERMITS);
+}
+
+// A region that the rasterizer cannot render right inside the size limit is
+// refused with a type. Here a blur reaches much farther than the largest
+// image a region render draws into.
+#[test]
+fn a_region_that_cannot_be_rendered_right_is_refused_with_a_type() {
+    let harness = Harness::start();
+    create_project_sized(&harness, "soft", 2000.0, 2000.0);
+    let layer = add_rect(&harness, "soft", [500.0, 500.0, 1000.0, 1000.0], "#1e2228");
+    let response = http::post_json(
+        &harness.url("/api/projects/soft/operations"),
+        &json!({ "operation": {
+            "op": "update", "id": layer,
+            "effects": [{ "type": "blur", "radius": 400.0 }]
+        } }),
+    );
+    assert_eq!(response.status, 200, "{}", response.json());
+
+    let refused = preview(
+        &harness,
+        "soft",
+        "scale=32&x=990&y=990&w=10&h=10&encode=fast",
+    );
+    assert_eq!(
+        refused.status,
+        400,
+        "{}",
+        String::from_utf8_lossy(&refused.body)
+    );
+    assert_eq!(error_code(&refused), "previewTooLarge");
+    assert_eq!(refused.json()["error"]["details"]["maxRenderSide"], 4096);
+
+    // The same region with a small blur is rendered.
+    let response = http::post_json(
+        &harness.url("/api/projects/soft/operations"),
+        &json!({ "operation": {
+            "op": "update", "id": layer,
+            "effects": [{ "type": "blur", "radius": 2.0 }]
+        } }),
+    );
+    assert_eq!(response.status, 200, "{}", response.json());
+    let part = png(
+        &harness,
+        "soft",
+        "scale=32&x=990&y=990&w=10&h=10&encode=fast",
+    );
+    assert_eq!((part.0, part.1), (320, 320));
+}
+
 // A response does not say where it came from, so this reads the counters: a
 // request that was answered before costs no parse and no render, and a new
 // scale or region of the same document costs a render and no parse.

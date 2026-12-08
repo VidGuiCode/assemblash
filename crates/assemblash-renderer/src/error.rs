@@ -355,6 +355,21 @@ pub enum RenderError {
         height: u32,
     },
 
+    /// A region that cannot be rendered right inside the size limit.
+    ///
+    /// The rasterizer cuts the image of each group that has an opacity, a
+    /// blend mode, a clip, a mask, or a filter. For this region the cut
+    /// changes pixels, and the larger render that prevents it is above the
+    /// limit.
+    #[error(
+        "this region cannot be rendered correctly inside {limit} x {limit} pixels: a blur, a          shadow, or a nested group needs a larger render. Use a lower scale, a larger region,          or the whole canvas"
+    )]
+    RegionRenderTooLarge {
+        /// The largest side, in pixels, of the image a region render draws
+        /// into.
+        limit: u32,
+    },
+
     /// The PNG encoder or decoder refused the data.
     #[error("PNG encoding failed: {0}")]
     PngEncoding(String),

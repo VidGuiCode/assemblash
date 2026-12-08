@@ -22,8 +22,8 @@ pub use fonts::{FontFaceData, FontMetrics, FontSet};
 pub use install::{FontFetcher, HttpFetcher, InstallError, Manifest};
 pub use raster::{
     document_to_png, document_to_tree, pixmap_to_png, pixmap_to_png_fast, pixmap_to_rgba,
-    svg_to_pixmap, svg_to_tree, tree_region_to_pixmap, tree_to_pixmap, LoadedFonts, PngMetadata,
-    Region, RenderTree,
+    region_render_size, svg_to_pixmap, svg_to_tree, tree_region_to_pixmap, tree_to_pixmap,
+    LoadedFonts, PngMetadata, Region, RenderTree, REGION_RENDER_MAX_SIDE,
 };
 pub use store::{FontRecord, FontStore, FontStoreError};
 pub use svg::{doc_to_svg, layout_text, AssetHrefs, TextLayout};

@@ -279,6 +279,13 @@ The server ignores a parameter that it does not know. The reference editor sends
 
 Without `x`, `y`, `w`, `h`, and `encode`, the PNG has the same bytes as the PNG export at that scale.
 
+**Whole canvas.** Without a region, the image is the whole canvas. From 1.16.1, the image has these limits:
+
+- Each side is not larger than 16384 pixels.
+- The image has not more than 128,000,000 pixels (128 megapixels).
+
+The limits are on the image, not on `scale`. A small canvas can have a `scale` of more than 32. The server refuses a larger image with `previewTooLarge` before it renders.
+
 From 1.16.1, the region parameters and `encode` are a stable part of the HTTP API.
 
 **Region.** Send `x`, `y`, `w`, and `h` together. The answer is the PNG of that region only. Its size is `round(w × scale)` by `round(h × scale)` pixels. Use a region to show a part of a large canvas at a high scale.
@@ -288,7 +295,24 @@ From 1.16.1, the region parameters and `encode` are a stable part of the HTTP AP
 - `scale` is not more than 32.
 - The image is not larger than 4096 by 4096 pixels, and not smaller than 1 by 1 pixel.
 
-A region shows the same picture as the same rectangle of the full preview at that scale. Make `x × scale` and `y × scale` whole numbers. The region then starts on a pixel of the full preview. Flat areas, images, gradients, shadows, and blurs agree to one colour level of 255. A small number of pixels on the edge of a curved shape or a glyph can differ by more. The renderer clips each shape to the image that it draws, and a clipped curve gets other edge pixels.
+A region shows the same picture as the same rectangle of the full preview at that scale. Make `x × scale` and `y × scale` whole numbers. The region then starts on a pixel of the full preview.
+
+The pixels of a region are not always the same bytes as the pixels of the full preview. The renderer clips each shape to the image that it draws, and a clipped curve gets other edge pixels. Thus a small number of pixels on the edge of a curved shape or a glyph can differ. The tests of the renderer measure the difference on the reference documents:
+
+- At most 0.25 % of the pixels of a region differ by more than one colour level of 255. The tests permit 1 %.
+- The mean difference is at most 0.11 colour level. The tests permit 0.25.
+- A region that has only shapes on whole pixels has the same pixels as the full preview. This includes a region near a blur or a shadow.
+
+**Blurs, shadows, and nested groups.** The renderer draws each layer that has an opacity below 1, a blend mode, a clip, or an effect into an image of its own. It limits that image to 5 times the width and 5 times the height of the image that it renders. In a small region, that limit can remove pixels that a blur or a shadow reads. It can also remove a layer that is inside two or more such layers.
+
+The server checks each region request for this. When it is necessary, the server renders a larger area and sends only the region. The answer has the size that you requested. Such a request takes more time. The larger area has a maximum of 4096 by 4096 pixels.
+
+If no area inside that maximum gives the correct pixels, the server answers `previewTooLarge`. It does not send an image with incorrect pixels. This can occur at a high `scale` in these conditions:
+
+- The region is near a blur or a shadow that has a very large radius.
+- The region is in a layer that is inside two or more groups or clips, and the region is far from the top left corner of those groups.
+
+Then use a lower `scale`, a larger region, or the full preview.
 
 **Encoding.** `encode=fast` gives the same pixels and the same metadata in a larger file. The server makes the file in less time. Use it for an image that a person looks at on a screen. Do not use it when you compare the bytes with an export.
 
@@ -302,10 +326,14 @@ A refusal has status `400`:
 | --- | --- |
 | `invalidPreviewRegion` | A region value is absent, is not a finite number, or is out of range. Or the region is not inside the canvas, or it is smaller than one pixel. |
 | `invalidPreviewEncoding` | `encode` has a value that is not `fast`. |
-| `previewTooLarge` | With a region, `scale` is more than 32, or the image is larger than 4096 by 4096 pixels. |
+| `previewTooLarge` | With a region, `scale` is more than 32, or the image is larger than 4096 by 4096 pixels, or the correct render of the region needs an area larger than 4096 by 4096 pixels. Without a region, a side of the image is larger than 16384 pixels, or the image has more than 128,000,000 pixels. |
 | `invalidPreviewFilter` | `only` and `exclude` are used together, or a list has 0 or more than 100 layer IDs. |
 
 The server keeps the parsed document and the last previews in memory. It keeps at most 4 parsed documents and 64 MiB of previews. A request that the server answered before gets the same bytes again in less time. A change to the document, to a font, or to an asset file gives a new render. The server removes these items when the project closes.
+
+The server renders at most 2 previews at the same time. One more preview request waits until a render is complete. A request that the server answered before does not wait. If a client closes the connection while its request waits, the server does not render that request.
+
+A render uses more memory than its image. The image of each layer that has an opacity below 1, a blend mode, a clip, or an effect can be 25 times as large as the image of the render. An image of 4096 by 4096 pixels is 64 MiB, and one such layer that covers it adds 1,600 MiB.
 
 An error has one envelope. The common codes are:
 

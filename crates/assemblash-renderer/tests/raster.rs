@@ -18,7 +18,8 @@ use assemblash_renderer::raster::{font_files_in, read_png_metadata, LoadedFonts,
 use assemblash_renderer::RenderError;
 use assemblash_renderer::{
     doc_to_svg, document_to_png, document_to_tree, pixmap_to_png, pixmap_to_png_fast,
-    svg_to_pixmap, svg_to_tree, tree_region_to_pixmap, tree_to_pixmap, AssetHrefs, Region,
+    region_render_size, svg_to_pixmap, svg_to_tree, tree_region_to_pixmap, tree_to_pixmap,
+    AssetHrefs, Region, REGION_RENDER_MAX_SIDE,
 };
 
 fn font_dir() -> PathBuf {
@@ -770,5 +771,226 @@ fn a_region_that_is_not_a_rectangle_is_refused() {
             tree_to_pixmap(&tree, scale),
             Err(RenderError::InvalidScale(_))
         ));
+    }
+}
+
+// --- 1.16.1: a region render and the layer cut of the rasterizer -------------
+
+// The rasterizer draws each group with an opacity, a clip, a mask, a blend
+// mode, or a filter into an image of its own, and cuts that image to 5 times
+// the image of the render. In a small region the cut removed pixels that a
+// blur reads, and whole groups that are inside two others. These tests use
+// shapes on whole pixels, so a correct region is the cut of the full render
+// bit for bit. Each canvas is larger than `REGION_RENDER_MAX_SIDE` at its
+// scale, so a render of the whole canvas is not a way to pass.
+
+/// A region at a whole scale, as a square of `side` units at `x`, `y`.
+fn square(x: f64, y: f64, side: f64) -> Region {
+    Region {
+        x,
+        y,
+        width: side,
+        height: side,
+    }
+}
+
+/// Checks that a region render is the cut of the full render bit for bit.
+/// Gives the size of the image the region render drew into.
+fn assert_is_the_cut(
+    tree: &assemblash_renderer::RenderTree,
+    full: &tiny_skia::Pixmap,
+    region: Region,
+    scale: f32,
+) -> (u32, u32) {
+    let part = tree_region_to_pixmap(tree, region, scale).unwrap();
+    let (width, height) = region.pixel_size(scale);
+    assert_eq!((part.width(), part.height()), (width, height), "{region:?}");
+    let left = (region.x * f64::from(scale)) as u32;
+    let top = (region.y * f64::from(scale)) as u32;
+    let expected = cut(full, left, top, width, height);
+    let differing = part
+        .data()
+        .chunks_exact(4)
+        .zip(expected.chunks_exact(4))
+        .filter(|(ours, theirs)| ours != theirs)
+        .count();
+    assert_eq!(
+        differing,
+        0,
+        "{region:?} at scale {scale}: {differing} of {} pixels are not the pixels of the full \
+         render",
+        width * height
+    );
+    let drawn = region_render_size(tree, region, scale).unwrap();
+    assert!(
+        drawn.0 >= width && drawn.1 >= height,
+        "{region:?}: drawn into {drawn:?}"
+    );
+    assert!(
+        drawn.0 <= REGION_RENDER_MAX_SIDE.max(width)
+            && drawn.1 <= REGION_RENDER_MAX_SIDE.max(height),
+        "{region:?}: drawn into {drawn:?}, above the limit"
+    );
+    drawn
+}
+
+const BLUR_ON_LARGE_CANVAS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="1100" viewBox="0 0 1100 1100">
+  <defs>
+    <filter id="f" x="-50%" y="-50%" width="200%" height="200%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="20"/>
+    </filter>
+  </defs>
+  <rect width="1100" height="1100" fill="#ffffff"/>
+  <rect x="300" y="300" width="400" height="400" fill="#102030" filter="url(#f)"/>
+</svg>"##;
+
+const SHADOW_ON_LARGE_CANVAS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="1100" viewBox="0 0 1100 1100">
+  <defs>
+    <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="1100" height="1100" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="60" stdDeviation="30" flood-color="#000000"/>
+    </filter>
+  </defs>
+  <rect width="1100" height="1100" fill="#ffffff"/>
+  <rect x="300" y="300" width="400" height="300" fill="#c8102e" filter="url(#f)"/>
+</svg>"##;
+
+// A blur with a standard deviation of 20 units reads 80 pixels and more away
+// at scale 4. A region of 20 units is 80 pixels, so the cut at two region
+// sizes removed pixels the blur reads: half of the pixels were wrong.
+#[test]
+fn a_small_region_next_to_a_blur_is_the_cut_of_the_full_render() {
+    let fonts = LoadedFonts::from_bytes([]);
+    let tree = svg_to_tree(BLUR_ON_LARGE_CANVAS, &fonts).unwrap();
+    let scale = 4.0;
+    let full = tree_to_pixmap(&tree, scale).unwrap();
+    assert!(full.width() > REGION_RENDER_MAX_SIDE);
+
+    for region in [
+        square(290.0, 490.0, 20.0),
+        square(690.0, 690.0, 20.0),
+        square(296.0, 296.0, 8.0),
+        square(498.0, 700.0, 2.0),
+    ] {
+        let drawn = assert_is_the_cut(&tree, &full, region, scale);
+        let (width, height) = region.pixel_size(scale);
+        assert!(
+            drawn.0 > width || drawn.1 > height,
+            "{region:?}: the blur reaches past two region sizes, so the render is padded"
+        );
+    }
+    // A region that the cut does not change is drawn with no padding.
+    let large = square(200.0, 200.0, 200.0);
+    assert_eq!(assert_is_the_cut(&tree, &full, large, scale), (800, 800));
+}
+
+// A shadow with a standard deviation of 30 units and an offset of 60 units:
+// each pixel of a region of 40 units was wrong, by 60 levels and more.
+#[test]
+fn a_small_region_next_to_a_drop_shadow_is_the_cut_of_the_full_render() {
+    let fonts = LoadedFonts::from_bytes([]);
+    let tree = svg_to_tree(SHADOW_ON_LARGE_CANVAS, &fonts).unwrap();
+    let scale = 4.0;
+    let full = tree_to_pixmap(&tree, scale).unwrap();
+    assert!(full.width() > REGION_RENDER_MAX_SIDE);
+
+    for region in [
+        square(480.0, 640.0, 40.0),
+        square(280.0, 600.0, 40.0),
+        square(480.0, 700.0, 40.0),
+        square(700.0, 300.0, 10.0),
+    ] {
+        let drawn = assert_is_the_cut(&tree, &full, region, scale);
+        let (width, height) = region.pixel_size(scale);
+        assert!(
+            drawn.0 > width || drawn.1 > height,
+            "{region:?}: the shadow reaches past two region sizes, so the render is padded"
+        );
+    }
+}
+
+/// A dark square that covers the canvas, inside `depth` groups with an
+/// opacity. Each such group is one image of its own in the rasterizer.
+fn nested_opacity_svg(canvas: u32, depth: usize) -> String {
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{canvas}" height="{canvas}" viewBox="0 0 {canvas} {canvas}"><rect width="{canvas}" height="{canvas}" fill="#ffffff"/>{open}<rect width="{canvas}" height="{canvas}" fill="#102030"/>{close}</svg>"##,
+        open = r#"<g opacity="0.9">"#.repeat(depth),
+        close = "</g>".repeat(depth),
+    )
+}
+
+// The window of a group inside a group starts at the image of the parent
+// group. Three groups deep, the window of the last group was fully left of
+// and above a small region that is not near the corner of the canvas: the
+// group was not drawn at all, and each pixel of the region was wrong.
+#[test]
+fn a_small_region_inside_nested_groups_is_the_cut_of_the_full_render() {
+    let fonts = LoadedFonts::from_bytes([]);
+    let scale = 4.0;
+    for depth in 1..=4 {
+        let tree = svg_to_tree(&nested_opacity_svg(1100, depth), &fonts).unwrap();
+        let full = tree_to_pixmap(&tree, scale).unwrap();
+        for (x, y) in [(10.0, 10.0), (500.0, 500.0), (900.0, 900.0)] {
+            let region = square(x, y, 20.0);
+            let drawn = assert_is_the_cut(&tree, &full, region, scale);
+            if depth <= 2 {
+                assert_eq!(drawn, (80, 80), "depth {depth}: no padding is necessary");
+            }
+        }
+    }
+}
+
+// When no image inside the limit gives the right pixels, the answer is a
+// refusal with a type. It is never an image with wrong pixels.
+#[test]
+fn a_region_that_cannot_be_rendered_right_is_refused() {
+    let fonts = LoadedFonts::from_bytes([]);
+    let far = square(2900.0, 2900.0, 20.0);
+    let scale = 8.0;
+
+    let deep = svg_to_tree(&nested_opacity_svg(3000, 3), &fonts).unwrap();
+    match tree_region_to_pixmap(&deep, far, scale) {
+        Err(RenderError::RegionRenderTooLarge { limit }) => {
+            assert_eq!(limit, REGION_RENDER_MAX_SIDE);
+        }
+        Err(other) => panic!("the wrong refusal: {other}"),
+        Ok(_) => panic!("a region that the cut changes was rendered"),
+    }
+    assert!(matches!(
+        region_render_size(&deep, far, scale),
+        Err(RenderError::RegionRenderTooLarge { .. })
+    ));
+    // The same region near the corner of the canvas needs no padding.
+    assert_eq!(
+        region_render_size(&deep, square(10.0, 10.0, 20.0), scale).unwrap(),
+        (160, 160)
+    );
+
+    // One group deep, the same far region needs no padding and is rendered.
+    let shallow = svg_to_tree(&nested_opacity_svg(3000, 1), &fonts).unwrap();
+    assert_eq!(
+        region_render_size(&shallow, far, scale).unwrap(),
+        (160, 160)
+    );
+    let part = tree_region_to_pixmap(&shallow, far, scale).unwrap();
+    // 90 % of #102030 on white.
+    assert_eq!(&part.data()[..4], &[40, 54, 69, 255]);
+}
+
+// A tree with no group that the rasterizer draws into its own image has no
+// cut, so its region render has no check and no padding at any size.
+#[test]
+fn a_region_of_a_tree_with_no_layers_is_drawn_with_no_padding() {
+    let fonts = LoadedFonts::from_bytes([]);
+    let tree = svg_to_tree(&pixel_aligned_svg(), &fonts).unwrap();
+    for (region, scale) in [
+        (square(84.0, 4.0, 2.0), 32.0_f32),
+        (square(20.0, 15.0, 40.0), 8.0),
+        (square(0.5, 0.25, 30.0), 1.0),
+    ] {
+        assert_eq!(
+            region_render_size(&tree, region, scale).unwrap(),
+            region.pixel_size(scale),
+            "{region:?} at scale {scale}"
+        );
     }
 }
