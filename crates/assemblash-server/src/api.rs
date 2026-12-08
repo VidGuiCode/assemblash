@@ -2273,10 +2273,17 @@ async fn preview(
         query.h.as_deref(),
     )?;
     let scale = query.scale;
+    // Before any work: a scale that is not one never reads the project.
+    crate::preview::check_scale(scale)?;
+    // Before the project is read: a render that ends after the project
+    // closed then leaves nothing in the caches.
+    let generation = state.previews().generation(&id);
     let (document, directory) = read_for_render(&state, id.clone())?;
     let document = filtered_preview(document, query.only.as_deref(), query.exclude.as_deref())?;
-    if let Some(region) = &region {
-        crate::preview::check_region(region, scale, &document)?;
+    // The output limits, before the fonts, the assets, and the parse.
+    match &region {
+        Some(region) => crate::preview::check_region(region, scale, &document)?,
+        None => crate::preview::check_canvas(scale, &document)?,
     }
     let (fonts, fonts_generation) = state.fonts_for_keyed(&document)?;
     let (hrefs, assets_generation) = state.asset_hrefs_keyed(&document, &directory)?;
@@ -2290,13 +2297,52 @@ async fn preview(
         scale,
         region,
         encoding,
+        generation,
     };
-    // The editor asks for three renders per committed edit (the canvas and
-    // the two drag-compositor halves). Rasterizing them on the blocking pool
-    // keeps them from stalling each other or the writes behind them.
-    let bytes = tokio::task::spawn_blocking(move || state.previews().render(job))
-        .await
-        .map_err(join_error)??;
+
+    // A request that was answered before needs no render and no permit. This
+    // also waits for a request that renders the same thing now.
+    let lookup = state.clone();
+    let (prepared, cached) = tokio::task::spawn_blocking(move || {
+        let previews = lookup.previews();
+        let prepared = previews.prepare(job)?;
+        let cached = previews.cached(&prepared);
+        Ok::<_, ApiError>((prepared, cached))
+    })
+    .await
+    .map_err(join_error)??;
+
+    let bytes = match cached {
+        Some(bytes) => bytes,
+        None => {
+            // One render can allocate many times its output, so only a few
+            // run at the same time. The wait is here, in the request: when
+            // the client goes away, the request ends and never renders.
+            let permit = state
+                .previews()
+                .permits()
+                .acquire_owned()
+                .await
+                .map_err(|_| {
+                    ApiError::new(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "internal",
+                        "the preview renders are stopped",
+                    )
+                })?;
+            // The editor asks for three renders per committed edit (the
+            // canvas and the two drag-compositor halves). Rasterizing them
+            // on the blocking pool keeps them from stalling the writes
+            // behind them. The permit goes with the render: a render that
+            // started keeps it until it ends, with or without its client.
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                state.previews().render(prepared)
+            })
+            .await
+            .map_err(join_error)??
+        }
+    };
     Ok((
         [
             (header::CONTENT_TYPE, "image/png"),
