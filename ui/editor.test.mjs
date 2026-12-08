@@ -254,6 +254,9 @@ async function startFixtureServer() {
   // An engine before 1.16.1 ignores the region parameters: it renders the
   // whole canvas at the scale of the request.
   let ignoreRegions = false;
+  // The engine refuses a region it cannot render inside its pixel limit, for
+  // example next to a very large blur.
+  let refuseRegions = false;
   // One colour for each document content, as a render would differ. Two
   // documents with the same version number give two colours.
   const previewColour = () => {
@@ -669,6 +672,7 @@ async function startFixtureServer() {
         if (!(scale > 0 && scale <= 32) || width < 1 || height < 1 || width > 4096 || height > 4096) {
           return refuse("previewTooLarge", "the preview region is larger than 4096 by 4096 pixels");
         }
+        if (refuseRegions) return refuse("previewTooLarge", "the preview region needs more pixels than one render has");
         record.region = { x, y, w, h, width, height };
         body = solidPng(width, height, record.colour);
       }
@@ -835,6 +839,10 @@ async function startFixtureServer() {
     ignoreRegions(enabled) {
       ignoreRegions = enabled;
     },
+    // Refuses each region request as too large to render.
+    refuseRegions(enabled) {
+      refuseRegions = enabled;
+    },
     // The colour a render of the document has now.
     previewColour,
     // A typed refusal, in the engine's own words, for the next write.
@@ -894,6 +902,7 @@ async function startFixtureServer() {
       document = freshDocument();
       engineVersion = REGION_ENGINE_VERSION;
       ignoreRegions = false;
+      refuseRegions = false;
       fontFaces = defaultFontFaces();
       failInstall = null;
       pendingReclaimedLock = null;
@@ -5648,6 +5657,39 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     assert.ok(shown.base.src.startsWith("blob:") && shown.base.visibility === "visible");
     assert.equal(shown.view, "settled");
     assert.equal(await allSaved(page), true, "the answer that was not a region reached the person as an error");
+    await page.click("#zoom-value");
+    await waitForView(page, "Fit at the end");
+  });
+
+  await t.test("a region the engine refuses as too large leaves the base image, with no error and no repeat", async () => {
+    await freshEditor(1400, 900, 1, () => fixture.refuseRegions(true));
+    await page.click("#zoom-100");
+    await waitForView(page, "100 %");
+    await wheelZoom(page, 2, await viewportPoint(page, 0.4, 0.45));
+    await page.waitFor(`document.querySelector("#zoom-value").textContent === "200%"`, "200 percent zoom");
+    await waitForView(page, "200 % with a refused region");
+    const refused = fixture.previewRequests().filter((request) => request.regionAsked);
+    assert.equal(refused.length, 1, JSON.stringify(refused));
+    assert.equal(refused[0].refused, "previewTooLarge");
+    let shown = await page.evaluate(viewSnapshot);
+    assert.equal(shown.region, null, "a region image is on the canvas");
+    assert.ok(shown.base.src.startsWith("blob:") && shown.base.visibility === "visible");
+    assert.equal(shown.view, "settled");
+    assert.equal(await allSaved(page), true, "the refused region reached the person as an error");
+
+    // The same view again: a selection draws the view and asks for nothing.
+    await selectLayer(page, "layer_text");
+    await waitForView(page, "a selection in the same view");
+    assert.equal(fixture.previewRequests().filter((request) => request.regionAsked).length, 1, "the refused request was sent again");
+
+    // Another view is another request, and the engine can render that one.
+    fixture.refuseRegions(false);
+    await middlePan(page, -300, -200);
+    await page.waitFor(`document.querySelector("#canvas-region") !== null`, "the region of the new view");
+    await waitForView(page, "the view after the pan");
+    shown = await page.evaluate(viewSnapshot);
+    assert.ok(shown.region && shown.region.visibility === "visible", JSON.stringify(shown.region));
+    assert.equal(await allSaved(page), true);
     await page.click("#zoom-value");
     await waitForView(page, "Fit at the end");
   });

@@ -1147,6 +1147,12 @@ let revisedDocument: Document | null = null;
  * session after one answer that is not the region that was asked for.
  */
 let regionRendering = false;
+/**
+ * The region request the engine refused as too large, if it was the last one.
+ * A region next to a very large blur can need more pixels than one render
+ * has. The same request is not sent again; the base image shows that view.
+ */
+let regionRefused: string | null = null;
 /** The document state the base image on the page depicts. */
 let baseShown: { project: string; revision: number; scale: number } | null = null;
 /** The sharp region on the page, and the document state it depicts. */
@@ -1364,6 +1370,11 @@ function refreshRegion(): void {
     return;
   }
   const key = [project, revision, region.scale, region.x, region.y, region.w, region.h].join("\n");
+  if (key === regionRefused) {
+    regionPreviews.cancel();
+    drawViewState();
+    return;
+  }
   regionPreviews.request(key, async (signal) => {
     let url: string;
     try {
@@ -1381,7 +1392,11 @@ function refreshRegion(): void {
       }
       url = URL.createObjectURL(blob);
     } catch (error) {
-      if (!signal.aborted && !api.isAbort(error)) report("preview", error);
+      if (signal.aborted || api.isAbort(error)) return;
+      // Not a failure of the document: this view has no sharp region. The
+      // base image stays, and a region of another view can still be shown.
+      if (error instanceof api.ApiError && error.code === "previewTooLarge") regionRefused = key;
+      else report("preview", error);
       return;
     }
     const image = document.createElement("img");
