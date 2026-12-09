@@ -56,6 +56,28 @@ let browser;
 const result = { check: "styledRunsEditor", executed: true, ok: false, binarySha256: hash(readFileSync(binary)), binaryVersion: cli("--version"), uiSource: "embedded", checks: {} };
 const pause = () => new Promise((done) => setTimeout(done, 30));
 async function until(probe, name) { const end = Date.now() + 30000; while (Date.now() < end) { if (await probe()) return; await pause(); } throw new Error(`Timeout: ${name}`); }
+// The canvas image uses the fast PNG encoding since 1.16.1, so its file bytes
+// differ from the export. The pixels must not: decode both and compare them.
+async function previewPixelsMatch(page, exportBytes) {
+  return page.evaluate(`(async (data) => {
+    const pixels = async (src) => {
+      const image = new Image();
+      image.src = src;
+      await image.decode();
+      const canvas = new OffscreenCanvas(image.naturalWidth, image.naturalHeight);
+      const context = canvas.getContext("2d");
+      context.drawImage(image, 0, 0);
+      return context.getImageData(0, 0, canvas.width, canvas.height);
+    };
+    const shown = await pixels(document.querySelector("#canvas-image").src);
+    const exported = await pixels("data:image/png;base64," + data);
+    if (shown.width !== exported.width || shown.height !== exported.height) return false;
+    for (let index = 0; index < shown.data.length; index += 1) {
+      if (shown.data[index] !== exported.data[index]) return false;
+    }
+    return true;
+  })(${JSON.stringify(Buffer.from(exportBytes).toString("base64"))})`);
+}
 async function request(path, payload) {
   const response = await fetch(base + path, payload === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
   const body = await response.json();
@@ -289,15 +311,10 @@ try {
   result.checks.clearKeyboardUndo = true;
   const exported = await request("/api/projects/runs/export", { name: "runs-editor", scale: 1 });
   const exportBytes = readFileSync(join(project, exported.path));
-  let preview;
-  await until(async () => {
-    preview = await page.evaluate(`fetch(document.querySelector('#canvas-image').src).then(r=>r.arrayBuffer()).then(b=>Array.from(new Uint8Array(b)))`);
-    return hash(Buffer.from(preview)) === hash(exportBytes);
-  }, "authoritative preview matches actual export");
-  assert.equal(hash(Buffer.from(preview)), hash(exportBytes));
+  await until(() => previewPixelsMatch(page, exportBytes), "authoritative preview matches actual export");
   result.export = exported;
-  result.previewSha256 = hash(Buffer.from(preview));
-  writeFileSync(join(evidenceDir, "runs-preview.png"), Buffer.from(preview));
+  result.previewSha256 = hash(exportBytes);
+  writeFileSync(join(evidenceDir, "runs-preview.png"), exportBytes);
   result.checks.previewExport = true;
   result.externalAssetRequests = external.length;
   assert.equal(external.length, 0);

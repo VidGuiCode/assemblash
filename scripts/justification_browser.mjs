@@ -55,6 +55,28 @@ let browser;
 const result = { check: "justificationEditor", executed: true, ok: false, binarySha256: hash(readFileSync(binary)), binaryVersion: cli("--version"), uiSource: "embedded", serverPid: server.pid, checks: {} };
 const pause = () => new Promise((done) => setTimeout(done, 30));
 async function until(probe, name) { const end = Date.now() + 30000; while (Date.now() < end) { if (await probe()) return; await pause(); } throw new Error(`Timeout: ${name}`); }
+// The canvas image uses the fast PNG encoding since 1.16.1, so its file bytes
+// differ from the export. The pixels must not: decode both and compare them.
+async function previewPixelsMatch(page, exportBytes) {
+  return page.evaluate(`(async (data) => {
+    const pixels = async (src) => {
+      const image = new Image();
+      image.src = src;
+      await image.decode();
+      const canvas = new OffscreenCanvas(image.naturalWidth, image.naturalHeight);
+      const context = canvas.getContext("2d");
+      context.drawImage(image, 0, 0);
+      return context.getImageData(0, 0, canvas.width, canvas.height);
+    };
+    const shown = await pixels(document.querySelector("#canvas-image").src);
+    const exported = await pixels("data:image/png;base64," + data);
+    if (shown.width !== exported.width || shown.height !== exported.height) return false;
+    for (let index = 0; index < shown.data.length; index += 1) {
+      if (shown.data[index] !== exported.data[index]) return false;
+    }
+    return true;
+  })(${JSON.stringify(Buffer.from(exportBytes).toString("base64"))})`);
+}
 async function request(path, payload) {
   const response = await fetch(base + path, payload === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
   const body = await response.json();
@@ -213,7 +235,7 @@ try {
   await page.waitFor(`document.querySelector('#canvas-image')?.complete&&document.querySelector('#canvas-image')?.naturalWidth===600`,"one-to-one preview scale");
   const exported=await request("/api/projects/runs/export",{name:"justify-editor",scale:1});
   const exportBytes=readFileSync(join(project,exported.path));
-  await until(async()=>{const preview=await page.evaluate(`fetch(document.querySelector('#canvas-image').src).then(r=>r.arrayBuffer()).then(b=>Array.from(new Uint8Array(b)))`);return hash(Buffer.from(preview))===hash(exportBytes);},"preview export parity");
+  await until(()=>previewPixelsMatch(page,exportBytes),"preview export parity");
   result.previewSha256=hash(exportBytes);
   writeFileSync(join(dirname(output),"justify-preview.png"),exportBytes);
   result.checks.previewExport=true;
