@@ -330,6 +330,22 @@ pub enum RenderError {
     #[error("render scale must be a positive finite number, got {0}")]
     InvalidScale(f32),
 
+    /// A render region that is not a finite rectangle with a positive size.
+    #[error(
+        "render region must be finite with a positive size, got x {x}, y {y}, \
+         width {width}, height {height}"
+    )]
+    InvalidRegion {
+        /// Requested left edge.
+        x: f64,
+        /// Requested top edge.
+        y: f64,
+        /// Requested width.
+        width: f64,
+        /// Requested height.
+        height: f64,
+    },
+
     /// The requested pixel size cannot be allocated.
     #[error("cannot rasterize {width}x{height} pixels")]
     CanvasTooLarge {
@@ -337,6 +353,21 @@ pub enum RenderError {
         width: u32,
         /// Requested height.
         height: u32,
+    },
+
+    /// A region that cannot be rendered right inside the size limit.
+    ///
+    /// The rasterizer cuts the image of each group that has an opacity, a
+    /// blend mode, a clip, a mask, or a filter. For this region the cut
+    /// changes pixels, and the larger render that prevents it is above the
+    /// limit.
+    #[error(
+        "this region cannot be rendered correctly inside {limit} x {limit} pixels: a blur, a          shadow, or a nested group needs a larger render. Use a lower scale, a larger region,          or the whole canvas"
+    )]
+    RegionRenderTooLarge {
+        /// The largest side, in pixels, of the image a region render draws
+        /// into.
+        limit: u32,
     },
 
     /// The PNG encoder or decoder refused the data.

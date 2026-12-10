@@ -54,7 +54,7 @@ A launch without arguments creates the workspace, starts the server, and opens t
 Builds need Rust 1.92 or newer:
 
 ```sh
-cargo install --git https://github.com/VidGuiCode/assemblash --tag v1.16.0 assemblash-cli
+cargo install --git https://github.com/VidGuiCode/assemblash --tag v1.16.1 assemblash-cli
 ```
 
 The main commands:
@@ -206,7 +206,7 @@ The main routes:
 | `POST /api/projects/{id}/undo`, `.../redo` | Undo or redo. |
 | `GET /api/projects/{id}/history` | Read the journal. `?tail=N` reads the newest `N` entries, up to 1000. |
 | `POST /api/projects/{id}/assets` | Import an asset. |
-| `GET /api/projects/{id}/preview.png`, `.../preview.svg`, `.../thumbnail.png` | Render a preview or thumbnail. |
+| `GET /api/projects/{id}/preview.png`, `.../preview.svg`, `.../thumbnail.png` | Render a preview or thumbnail. See [Preview parameters](#preview-parameters). |
 | `GET /api/projects/{id}/text-layout`, `.../overlaps` | Measure one text layer and list overlapping layer pairs. |
 | `POST /api/projects/{id}/export` | Write an export. |
 | `GET /api/projects/{id}/exports/{file}` | Read a written export. |
@@ -262,6 +262,78 @@ curl -o deck.pdf http://127.0.0.1:8787/api/projects/cover/exports/deck.pdf
 `GET .../exports/{file}` serves the `.png`, `.svg`, `.pdf`, `.jpg`, and `.webp` files of the `exports/` directory, with the media type of the format. A JPEG export is always `<name>.jpg`.
 
 `POST .../variants` takes `variants` or `csv`, and `scale`, `format`, `quality`, `name`, and `preview`. A `pdf` batch writes one PDF with one page for each variant. See [Variants](paint-and-rendering.md#variants).
+
+### Preview parameters
+
+`GET /api/projects/{id}/preview.png` renders the document to a PNG. Every parameter is optional.
+
+| Parameter | Meaning |
+| --- | --- |
+| `scale` | The number of pixels for each document unit. The default is `1`. |
+| `only` | A comma-separated list of 1 to 100 layer IDs. The image shows only these layers, on a transparent canvas. |
+| `exclude` | A comma-separated list of 1 to 100 layer IDs. The image shows the canvas without these layers. Do not use `exclude` with `only`. |
+| `x`, `y`, `w`, `h` | A region of the canvas, in document units. From 1.16.1. |
+| `encode` | `fast` selects fast PNG compression. From 1.16.1. |
+
+The server ignores a parameter that it does not know. The reference editor sends `v` with the document version, so that a browser does not show an old image.
+
+Without `x`, `y`, `w`, `h`, and `encode`, the PNG has the same bytes as the PNG export at that scale.
+
+**Whole canvas.** Without a region, the image is the whole canvas. From 1.16.1, the image has these limits:
+
+- Each side is not larger than 16384 pixels.
+- The image has not more than 128,000,000 pixels (128 megapixels).
+
+The limits are on the image, not on `scale`. A small canvas can have a `scale` of more than 32. The server refuses a larger image with `previewTooLarge` before it renders.
+
+From 1.16.1, the region parameters and `encode` are a stable part of the HTTP API.
+
+**Region.** Send `x`, `y`, `w`, and `h` together. The answer is the PNG of that region only. Its size is `round(w × scale)` by `round(h × scale)` pixels. Use a region to show a part of a large canvas at a high scale.
+
+- Each value is a finite number. `w` and `h` are greater than 0. `x` and `y` are not negative.
+- The region is inside the canvas: `x + w` is not more than the canvas width, and `y + h` is not more than the canvas height.
+- `scale` is not more than 32.
+- The image is not larger than 4096 by 4096 pixels, and not smaller than 1 by 1 pixel.
+
+A region shows the same picture as the same rectangle of the full preview at that scale. Make `x × scale` and `y × scale` whole numbers. The region then starts on a pixel of the full preview.
+
+The pixels of a region are not always the same bytes as the pixels of the full preview. The renderer clips each shape to the image that it draws, and a clipped curve gets other edge pixels. Thus a small number of pixels on the edge of a curved shape or a glyph can differ. The tests of the renderer measure the difference on the reference documents:
+
+- At most 0.25 % of the pixels of a region differ by more than one colour level of 255. The tests permit 1 %.
+- The mean difference is at most 0.11 colour level. The tests permit 0.25.
+- A region that has only shapes on whole pixels has the same pixels as the full preview. This includes a region near a blur or a shadow.
+
+**Blurs, shadows, and nested groups.** The renderer draws each layer that has an opacity below 1, a blend mode, a clip, or an effect into an image of its own. It limits that image to 5 times the width and 5 times the height of the image that it renders. In a small region, that limit can remove pixels that a blur or a shadow reads. It can also remove a layer that is inside two or more such layers.
+
+The server checks each region request for this. When it is necessary, the server renders a larger area and sends only the region. The answer has the size that you requested. Such a request takes more time. The larger area has a maximum of 4096 by 4096 pixels.
+
+If no area inside that maximum gives the correct pixels, the server answers `previewTooLarge`. It does not send an image with incorrect pixels. This can occur at a high `scale` in these conditions:
+
+- The region is near a blur or a shadow that has a very large radius.
+- The region is in a layer that is inside two or more groups or clips, and the region is far from the top left corner of those groups.
+
+Then use a lower `scale`, a larger region, or the full preview.
+
+**Encoding.** `encode=fast` gives the same pixels and the same metadata in a larger file. The server makes the file in less time. Use it for an image that a person looks at on a screen. Do not use it when you compare the bytes with an export.
+
+```sh
+curl -o part.png   'http://127.0.0.1:8787/api/projects/cover/preview.png?scale=4&x=200&y=100&w=350&h=225&encode=fast'
+```
+
+A refusal has status `400`:
+
+| Code | Cause |
+| --- | --- |
+| `invalidPreviewRegion` | A region value is absent, is not a finite number, or is out of range. Or the region is not inside the canvas, or it is smaller than one pixel. |
+| `invalidPreviewEncoding` | `encode` has a value that is not `fast`. |
+| `previewTooLarge` | With a region, `scale` is more than 32, or the image is larger than 4096 by 4096 pixels, or the correct render of the region needs an area larger than 4096 by 4096 pixels. Without a region, a side of the image is larger than 16384 pixels, or the image has more than 128,000,000 pixels. |
+| `invalidPreviewFilter` | `only` and `exclude` are used together, or a list has 0 or more than 100 layer IDs. |
+
+The server keeps the parsed document and the last previews in memory. It keeps at most 4 parsed documents and 64 MiB of previews. A request that the server answered before gets the same bytes again in less time. A change to the document, to a font, or to an asset file gives a new render. The server removes these items when the project closes.
+
+The server renders at most 2 previews at the same time. One more preview request waits until a render is complete. A request that the server answered before does not wait. If a client closes the connection while its request waits, the server does not render that request.
+
+A render uses more memory than its image. The image of each layer that has an opacity below 1, a blend mode, a clip, or an effect can be 25 times as large as the image of the render. An image of 4096 by 4096 pixels is 64 MiB, and one such layer that covers it adds 1,600 MiB.
 
 An error has one envelope. The common codes are:
 

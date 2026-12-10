@@ -51,13 +51,13 @@ allowlist on every push (PRD R8). Assemblash itself is Apache-2.0.
 
 | Crate | Version | Licence |
 | ----- | ------- | ------- |
-| assemblash-cli | 1.16.0 | Apache-2.0 |
-| assemblash-core | 1.16.0 | Apache-2.0 |
-| assemblash-export | 1.16.0 | Apache-2.0 |
-| assemblash-liveness | 1.16.0 | Apache-2.0 |
-| assemblash-mcp | 1.16.0 | Apache-2.0 |
-| assemblash-renderer | 1.16.0 | Apache-2.0 |
-| assemblash-server | 1.16.0 | Apache-2.0 |
+| assemblash-cli | 1.16.1 | Apache-2.0 |
+| assemblash-core | 1.16.1 | Apache-2.0 |
+| assemblash-export | 1.16.1 | Apache-2.0 |
+| assemblash-liveness | 1.16.1 | Apache-2.0 |
+| assemblash-mcp | 1.16.1 | Apache-2.0 |
+| assemblash-renderer | 1.16.1 | Apache-2.0 |
+| assemblash-server | 1.16.1 | Apache-2.0 |
 
 ## Dependencies
 
@@ -231,9 +231,9 @@ allowlist on every push (PRD R8). Assemblash itself is Apache-2.0.
 | ryu | 1.0.23 | Apache-2.0 OR BSL-1.0 |
 | schemars | 1.2.2 | MIT |
 | schemars_derive | 1.2.2 | MIT |
-| serde | 1.0.229 | MIT OR Apache-2.0 |
-| serde_core | 1.0.229 | MIT OR Apache-2.0 |
-| serde_derive | 1.0.229 | MIT OR Apache-2.0 |
+| serde | 1.0.230 | MIT OR Apache-2.0 |
+| serde_core | 1.0.230 | MIT OR Apache-2.0 |
+| serde_derive | 1.0.230 | MIT OR Apache-2.0 |
 | serde_derive_internals | 0.30.0 | MIT OR Apache-2.0 |
 | serde_json | 1.0.157 | MIT OR Apache-2.0 |
 | serde_path_to_error | 0.1.20 | MIT OR Apache-2.0 |

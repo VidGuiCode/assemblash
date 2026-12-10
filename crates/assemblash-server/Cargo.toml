@@ -28,11 +28,13 @@ thiserror = "2.0.19"
 # service (the hosted MCP endpoint) behind this server's access check.
 tower-service = "0.3.3"
 # Only the pieces the server needs: a current-thread-capable multi-thread
-# runtime and a TCP listener. No process, signal, or filesystem features.
+# runtime, a TCP listener, and the semaphore that bounds the preview renders.
+# No process, signal, or filesystem features.
 tokio = { version = "1.49.0", default-features = false, features = [
     "macros",
     "net",
     "rt-multi-thread",
+    "sync",
 ] }
 # The check that a recorded editor serves a workspace
 # (`instance::serves_workspace`), shared by the MCP relay and the CLI. Already

@@ -19,6 +19,7 @@ pub mod batch;
 pub mod error;
 pub mod generated;
 pub mod instance;
+pub mod preview;
 pub mod render;
 pub mod site;
 pub mod state;

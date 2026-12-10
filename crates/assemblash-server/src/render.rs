@@ -115,6 +115,9 @@ struct AssetIdentity {
 struct HrefCacheEntry {
     fingerprint: Vec<AssetIdentity>,
     hrefs: std::sync::Arc<assemblash_renderer::AssetHrefs>,
+    /// Which build these hrefs are. A new number for each build, never used
+    /// twice, so it names the asset bytes a render was made from.
+    generation: u64,
 }
 
 /// A bounded cache of asset data-URI strings, one entry per project.
@@ -132,6 +135,8 @@ struct HrefCacheEntry {
 #[derive(Default)]
 pub(crate) struct HrefCache {
     entries: std::sync::Mutex<std::collections::HashMap<PathBuf, HrefCacheEntry>>,
+    /// The number of builds so far.
+    builds: std::sync::atomic::AtomicU64,
 }
 
 impl HrefCache {
@@ -145,6 +150,23 @@ impl HrefCache {
         project_dir: &Path,
     ) -> Result<
         std::sync::Arc<assemblash_renderer::AssetHrefs>,
+        assemblash_core::storage::StorageError,
+    > {
+        Ok(self.get_keyed(document, project_dir)?.0)
+    }
+
+    /// [`HrefCache::get`], with the number of the build the hrefs came from.
+    ///
+    /// The number changes when, and only when, the hrefs were built again: an
+    /// asset file changed, the document names other assets, or the entry was
+    /// evicted. A cache of something made from these hrefs puts the number in
+    /// its key. A changed asset file then never serves an old render.
+    pub(crate) fn get_keyed(
+        &self,
+        document: &Document,
+        project_dir: &Path,
+    ) -> Result<
+        (std::sync::Arc<assemblash_renderer::AssetHrefs>, u64),
         assemblash_core::storage::StorageError,
     > {
         let mut fingerprint = Vec::with_capacity(document.assets.len());
@@ -173,7 +195,7 @@ impl HrefCache {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(entry) = entries.get(project_dir) {
             if entry.fingerprint == fingerprint {
-                return Ok(std::sync::Arc::clone(&entry.hrefs));
+                return Ok((std::sync::Arc::clone(&entry.hrefs), entry.generation));
             }
         }
 
@@ -187,14 +209,19 @@ impl HrefCache {
                 entries.remove(&oldest);
             }
         }
+        let generation = self
+            .builds
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1;
         entries.insert(
             project_dir.to_path_buf(),
             HrefCacheEntry {
                 fingerprint,
                 hrefs: std::sync::Arc::clone(&hrefs),
+                generation,
             },
         );
-        Ok(hrefs)
+        Ok((hrefs, generation))
     }
 }
 

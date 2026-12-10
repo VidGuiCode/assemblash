@@ -371,6 +371,25 @@ impl From<RenderError> for ApiError {
                 Self::new(StatusCode::UNPROCESSABLE_ENTITY, "invalidDocument", message)
             }
             RenderError::InvalidScale(_) => Self::bad_request(message),
+            RenderError::InvalidRegion {
+                x,
+                y,
+                width,
+                height,
+            } => Self::new(
+                StatusCode::BAD_REQUEST,
+                crate::preview::INVALID_PREVIEW_REGION,
+                message,
+            )
+            .with_details(json!({ "x": x, "y": y, "w": width, "h": height })),
+            // The request is one the server does not render: a lower scale,
+            // a larger region, or the whole canvas is the way out.
+            RenderError::RegionRenderTooLarge { limit } => Self::new(
+                StatusCode::BAD_REQUEST,
+                crate::preview::PREVIEW_TOO_LARGE,
+                message,
+            )
+            .with_details(json!({ "maxRenderSide": limit })),
             _ => Self::new(StatusCode::UNPROCESSABLE_ENTITY, "renderFailed", message),
         }
     }
@@ -440,6 +459,13 @@ mod tests {
 
     use super::*;
     use assemblash_core::ids::LayerId;
+
+    #[test]
+    fn a_region_that_cannot_be_rendered_right_is_a_typed_refusal() {
+        let error = ApiError::from(RenderError::RegionRenderTooLarge { limit: 4096 });
+        assert_eq!(error.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(error.code(), crate::preview::PREVIEW_TOO_LARGE);
+    }
 
     #[test]
     fn styled_layout_errors_keep_codes_and_original_indices() {

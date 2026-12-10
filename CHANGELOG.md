@@ -10,6 +10,91 @@ schema change is always noted explicitly.
 
 ## [Unreleased]
 
+## [1.16.1] — 2026-12-10
+
+**Fast canvas zoom.** Zoom and pan in the editor move the image that is
+already on the screen, and the sharp image comes after the gesture. The
+editor asks the engine for the visible part of the canvas only. The engine
+keeps the parsed picture of a document between requests. On a test document
+of 3000 × 3000 pixels with twelve large photos, a wheel zoom was sharp after
+8.3 seconds in 1.16.0 and is sharp after 0.4 seconds in 1.16.1. The preview
+route has two new optional parameter groups. This is the first release of
+the 1.16.x series, which changes the editor in steps.
+
+`schemaVersion` stays 1. Documents and the operation API do not change. No
+MCP tool and no CLI flag changes. The gate goldens do not change: every
+export has the same bytes as in 1.16.0.
+
+**Oldest build that opens a 1.16.1 document: the same as for 1.16.0.**
+
+**Version numbers from this release.** A PATCH release (`1.16.1`,
+`1.16.2`, …) can contain improvements and small additions, not only defect
+fixes. A MINOR release contains a large new feature. A change that breaks
+the document schema or the operation API is a MAJOR release, as before.
+`CONTRIBUTING.md` has the rule.
+
+### Added
+
+- Region previews. `GET /api/projects/{id}/preview.png` takes `x`, `y`, `w`
+  and `h`, in document units, and returns that rectangle of the canvas only,
+  at `round(w × scale)` by `round(h × scale)` pixels. Send all four or none.
+  The region must be inside the canvas, `scale` is at most 32, and the image
+  is at most 4096 by 4096 pixels. A region shows the same picture as the
+  same rectangle of the full preview. When a blur, a shadow or a nested
+  group needs pixels from outside the region, the engine renders a larger
+  area and sends only the region. New refusals, all with status `400`:
+  `invalidPreviewRegion`, and `previewTooLarge` when the image is too large
+  or when no area inside the limit gives the correct pixels.
+- `encode=fast` on `preview.png`: the same pixels in a larger file, made in
+  less time. A value that is not `fast` is refused with
+  `invalidPreviewEncoding`. Without a region and without `encode`, the
+  preview keeps the same bytes as the PNG export at that scale.
+- The region parameters and `encode` are a stable part of the HTTP API from
+  this release. `docs/automation.md`, part "Preview parameters", has the
+  rules.
+- A pasteboard round the canvas. The canvas can go almost out of the view in
+  each direction, so that each corner can come to the middle of the screen.
+- The largest zoom is 800 %. It was 400 %.
+
+### Changed
+
+- Zoom and pan no longer wait for the engine. During a gesture the editor
+  moves and scales the image that it has. It asks for a new image when the
+  gesture ends, and only for the newest view: a request that a newer view
+  replaced is cancelled.
+- Above the size that the whole-canvas image gives, the editor shows a sharp
+  image of the visible part over a softer image of the whole canvas. The
+  whole-canvas image is at most 2048 pixels on its longest side. During a
+  drag on a large canvas, the image can thus be softer than in 1.16.0 until
+  the drag ends.
+- The engine keeps the parsed picture of up to four documents, and up to
+  64 MiB of finished preview images. A second request for the same document
+  does not parse it again, and requests that arrive together share one
+  parse. An edit, a font change, an asset change, or a project close makes
+  the kept data invalid.
+- The engine renders at most two new previews at the same time. Other
+  preview requests wait. A preview that the engine has kept is sent at once.
+- The rasterizer and the PNG encoder are compiled for speed and no longer
+  for size. The binary is about 4 % larger. The bytes of every export stay
+  the same.
+- Space is the pan key only where it cannot be another key. Space pans when
+  the canvas has the keyboard, or after a click on a button while the
+  pointer is on the canvas. When the keyboard moved the focus to a button,
+  Space presses that button; before, Space did nothing there. Space does not
+  pan while you type, or while a dialog or a menu is open.
+- A click on the canvas takes the keyboard focus. A text field that was in
+  use commits its value on that click.
+- The scroll bars of the canvas show at a zoom level that you chose, and
+  not at "Fit".
+
+### Fixed
+
+- A whole-canvas preview had no size limit. A large `scale` could make the
+  engine use all the memory of the machine. Now the image is at most 16384
+  pixels on a side and at most 128,000,000 pixels. A larger request is
+  refused with `previewTooLarge` before the engine renders. A smaller
+  preview has the same bytes as before.
+
 ## [1.16.0] — 2026-11-29
 
 **Bulk data, project copies, and the agent workflow.** Variants come from a

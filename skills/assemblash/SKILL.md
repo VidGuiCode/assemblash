@@ -624,6 +624,24 @@ Send the next change with `expectedVersion` set to `version`.
 
 ## HTTP notes
 
+- `GET /api/projects/{id}/preview.png` (1.16.1) takes a region and a fast
+  encoding. Send `x`, `y`, `w`, and `h` together, in document units, with
+  `scale`. The answer is the PNG of that region only, `round(w × scale)` by
+  `round(h × scale)` pixels. The limits are a scale of 32 and an image of
+  4096 by 4096 pixels. Use a region to look at one part of a large canvas at
+  a high scale. `encode=fast` gives the same pixels in a larger file, in less
+  time. Without a region and without `encode`, the PNG has the bytes of the
+  PNG export. Without a region, the limits are 16384 pixels on a side and
+  128,000,000 pixels. The refusals are `400` with `invalidPreviewRegion`,
+  `invalidPreviewEncoding`, or `previewTooLarge`.
+- A region near a blur or a shadow, or in a layer inside nested groups or
+  clips, can need a render of a larger area. The server does that render
+  and sends only the region. If the larger area is more than 4096 by 4096
+  pixels, the answer is `400 previewTooLarge` and not an image with
+  incorrect pixels. Then use a lower `scale`, a larger region, or the full
+  preview.
+- The server renders at most 2 previews at the same time. One more preview
+  request waits. A request that the server answered before does not wait.
 - `GET /api/projects/{id}/overlaps` returns `{"pairs": [["layer_a","layer_b"],
   …]}` — the same pairs in the same order as `assemblash overlaps` and MCP
   `find_overlaps`. Narrow it with `?layers=`, repeated or comma-separated. A

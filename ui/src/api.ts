@@ -1171,8 +1171,18 @@ export function svgUrl(project: string, version: number): string {
  *
  * The bytes are fetched and handed to the element as a blob.
  */
-export async function imageObjectUrl(url: string): Promise<string> {
-  return URL.createObjectURL(await fetchBlob(url));
+export async function imageObjectUrl(url: string, signal?: AbortSignal): Promise<string> {
+  return URL.createObjectURL(await fetchBlob(url, signal));
+}
+
+/**
+ * Whether a failed request is one this page cancelled itself.
+ *
+ * A cancelled preview is not a failure: a newer request replaced it. The
+ * caller drops it and says nothing to the person.
+ */
+export function isAbort(error: unknown): boolean {
+  return typeof error === "object" && error !== null && (error as { name?: unknown }).name === "AbortError";
 }
 
 /**
@@ -1182,8 +1192,10 @@ export async function imageObjectUrl(url: string): Promise<string> {
  * file is, and a blob URL has thrown that away by the time it is handed to an
  * anchor.
  */
-export async function fetchBlob(url: string): Promise<Blob> {
-  const response = await fetch(url);
+export async function fetchBlob(url: string, signal?: AbortSignal): Promise<Blob> {
+  // Never from the HTTP cache: one URL can name two renders. The version in
+  // a preview URL comes back after an undo, with other content behind it.
+  const response = await fetch(url, signal ? { signal, cache: "no-store" } : { cache: "no-store" });
   if (response.status === 401) {
     goToLogin();
     throw new ApiError("unauthorized", "this server needs an access token", null);
@@ -1209,6 +1221,23 @@ export async function fetchBlob(url: string): Promise<Blob> {
   return await response.blob();
 }
 
+/** What a preview request may add to the scale and the version. */
+export interface PreviewOptions {
+  only?: readonly string[];
+  exclude?: readonly string[];
+  /**
+   * A rectangle of the canvas, in document units. The answer is the PNG of
+   * that rectangle only, `round(w × scale)` by `round(h × scale)` pixels.
+   */
+  region?: { x: number; y: number; w: number; h: number };
+  /**
+   * `fast` asks for quick PNG compression: the same pixels in a larger file.
+   * Every preview the editor shows while a person works asks for it. A
+   * request without it keeps the bytes of the export (PRD §16.3, R3).
+   */
+  encode?: "fast";
+}
+
 /**
  * Where the rendered PNG lives.
  *
@@ -1220,11 +1249,18 @@ export function pngUrl(
   project: string,
   version: number,
   scale = 1,
-  filter?: { only?: readonly string[]; exclude?: readonly string[] },
+  options?: PreviewOptions,
 ): string {
   const query = new URLSearchParams({ scale: String(scale), v: String(version) });
-  if (filter?.only?.length) query.set("only", filter.only.join(","));
-  if (filter?.exclude?.length) query.set("exclude", filter.exclude.join(","));
+  if (options?.only?.length) query.set("only", options.only.join(","));
+  if (options?.exclude?.length) query.set("exclude", options.exclude.join(","));
+  if (options?.region) {
+    query.set("x", String(options.region.x));
+    query.set("y", String(options.region.y));
+    query.set("w", String(options.region.w));
+    query.set("h", String(options.region.h));
+  }
+  if (options?.encode) query.set("encode", options.encode);
   return `/api/projects/${encodeURIComponent(project)}/preview.png?${query.toString()}`;
 }
 
