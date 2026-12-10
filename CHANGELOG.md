@@ -10,7 +10,7 @@ schema change is always noted explicitly.
 
 ## [Unreleased]
 
-## [1.16.1] — YYYY-MM-DD
+## [1.16.1] — 2026-12-10
 
 **Fast canvas zoom.** Zoom and pan in the editor move the image that is
 already on the screen, and the sharp image comes after the gesture. The
