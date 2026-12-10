@@ -253,8 +253,10 @@ try {
   // --- exit test 10: closing a tab releases the lock ---------------------------
   await openFromPicker("gamma");
   assert.ok(existsSync(lockFile("alpha")), "an open tab holds its project's lock");
-  const refused = cli("add-rect", join(workspace, "projects", "alpha"), "--x", "1", "--y", "1", "--width", "5", "--height", "5");
-  assert.notEqual(refused.status, 0, "a CLI write to an open tab's project is refused");
+  // Since 1.16.0 the CLI sends a write to the running editor. `--no-forward`
+  // keeps the direct write, which the lock of an open tab must refuse.
+  const refused = cli("--no-forward", "add-rect", join(workspace, "projects", "alpha"), "--x", "1", "--y", "1", "--width", "5", "--height", "5");
+  assert.notEqual(refused.status, 0, "a direct CLI write to an open tab's project is refused");
   await page.click(`[data-tab-close="alpha"]`);
   await page.waitFor(`!document.querySelector('[data-tab-id="alpha"]')`, "alpha tab closed");
   await until(() => !existsSync(lockFile("alpha")), "alpha lock released", 10000);
