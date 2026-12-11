@@ -682,4 +682,10 @@ export const fr: Record<keyof typeof en, string> = {
   "canvas.zoomFitButton": "Ajuster le canevas à la vue",
   "shortcuts.panelsToggle": "Masquer ou afficher tous les panneaux",
   "shortcuts.drawerClose": "Fermer le panneau ouvert",
+  "layers.protectedMark": "Calque protégé",
+  "layers.readOnlyMark": "Calque en lecture seule",
+  "layers.lockedMark": "Calque verrouillé",
+  "layers.hiddenMark": "Calque masqué",
+  "history.empty": "Aucune modification pour le moment.",
+  "history.current": "Actuel",
 };

@@ -680,4 +680,10 @@ export const en = {
   "canvas.zoomFitButton": "Fit canvas to view",
   "shortcuts.panelsToggle": "Hide or show all panels",
   "shortcuts.drawerClose": "Close the open drawer",
+  "layers.protectedMark": "Protected layer",
+  "layers.readOnlyMark": "Read-only layer",
+  "layers.lockedMark": "Locked layer",
+  "layers.hiddenMark": "Hidden layer",
+  "history.empty": "No changes yet.",
+  "history.current": "Current",
 } as const;

@@ -686,4 +686,10 @@ export const de: Record<keyof typeof en, string> = {
   "canvas.zoomFitButton": "Leinwand an Ansicht anpassen",
   "shortcuts.panelsToggle": "Alle Bereiche aus- oder einblenden",
   "shortcuts.drawerClose": "Geöffneten Bereich schließen",
+  "layers.protectedMark": "Geschützte Ebene",
+  "layers.readOnlyMark": "Schreibgeschützte Ebene",
+  "layers.lockedMark": "Gesperrte Ebene",
+  "layers.hiddenMark": "Ausgeblendete Ebene",
+  "history.empty": "Noch keine Änderungen.",
+  "history.current": "Aktuell",
 } as const;
