@@ -682,4 +682,9 @@ export const fr: Record<keyof typeof en, string> = {
   "canvas.zoomFitButton": "Ajuster le canevas à la vue",
   "shortcuts.panelsToggle": "Masquer ou afficher tous les panneaux",
   "shortcuts.drawerClose": "Fermer le panneau ouvert",
+  "text.caption": "Légende mono",
+  "text.bodySample": "Pour les phrases et les passages plus longs.",
+  "assets.projectTitle": "Ressources du projet",
+  "assets.empty": "Les images que vous importez dans ce projet s’affichent ici.",
+  "assets.insert": "Insérer {name}",
 };
