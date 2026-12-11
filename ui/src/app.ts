@@ -987,9 +987,31 @@ function wireLongPressMenu(
 
 let hintedProject: string | null = null;
 let canvasHintTimer: number | undefined;
+/** The sessionStorage key that says the person panned the canvas in this session. */
+const PAN_HINT_KEY = "assemblash-pan-hint-v1";
+
+/** Whether the person panned the canvas in this browser session. */
+function panHintLearned(): boolean {
+  try {
+    return window.sessionStorage.getItem(PAN_HINT_KEY) !== null;
+  } catch {
+    return false;
+  }
+}
+
+/** The person panned the canvas: the pan hint does not show again in this session. */
+function notePanLearned(): void {
+  window.clearTimeout(canvasHintTimer);
+  dom.canvasHints.hidden = true;
+  try {
+    window.sessionStorage.setItem(PAN_HINT_KEY, "panned");
+  } catch {
+    // No storage: the hint shows again for the next project.
+  }
+}
 
 function showCanvasHint(): void {
-  if (!state.project || hintedProject === state.project) return;
+  if (!state.project || hintedProject === state.project || panHintLearned()) return;
   hintedProject = state.project;
   dom.canvasHints.hidden = false;
   window.clearTimeout(canvasHintTimer);
@@ -1092,7 +1114,7 @@ async function loadPresets(): Promise<void> {
 
 /** How long the view must be still before a gesture settles, in milliseconds. */
 const VIEW_IDLE_MS = 110;
-/** How much of the canvas always stays in the viewport, in CSS pixels. */
+/** How much of the canvas always stays in the free area between the panels, in CSS pixels. */
 const PASTEBOARD_KEEP = 96;
 /** How far the sharp region reaches past the viewport, in CSS pixels. */
 const REGION_MARGIN = 96;
@@ -4020,9 +4042,9 @@ function viewportCentre(): { x: number; y: number } {
 /**
  * Lays the canvas out at the settled zoom, on its pasteboard.
  *
- * The pasteboard is a margin around the canvas, sized from the viewport: the
- * canvas can go to any side until only `PASTEBOARD_KEEP` pixels of it remain
- * in view. The stage gets its exact size, so the canvas is at one known
+ * The pasteboard is a margin around the canvas, sized from the free area of
+ * the viewport: the canvas can go to any side until only `PASTEBOARD_KEEP`
+ * pixels of it remain between the open panels. The stage gets its exact size, so the canvas is at one known
  * place in it and the scroll position alone says where the canvas is.
  */
 function layoutCanvas(): void {
@@ -4067,6 +4089,8 @@ function scrollBarSpace(): { x: number; y: number } {
   const density = window.devicePixelRatio || 1;
   if (stageScrollBars?.density !== density) {
     const probe = document.createElement("div");
+    // The class gives the probe the scroll bars of the stage viewport.
+    probe.className = "stage-scroll-probe";
     probe.style.cssText = "position:absolute;top:0;left:0;width:100px;height:100px;overflow:scroll;visibility:hidden;contain:strict";
     document.body.append(probe);
     stageScrollBars = { density, x: probe.offsetWidth - probe.clientWidth, y: probe.offsetHeight - probe.clientHeight };
@@ -4291,6 +4315,7 @@ function panBy(dx: number, dy: number): void {
     dom.stageViewport.scrollTop -= dy;
     return;
   }
+  if (dx !== 0 || dy !== 0) notePanLearned();
   gesture.x += dx;
   gesture.y += dy;
   clampGesture(gesture);
