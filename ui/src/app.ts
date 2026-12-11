@@ -89,6 +89,7 @@ import {
 } from "./status-chrome.js";
 import { positionPopoverIsOpen, setPositionPopoverOpen } from "./position-popover-mantine.js";
 import { mountDockSection } from "./dock-section-mantine.js";
+import { clearThumbnails, setThumbnailGate, thumbnailsSettle, THUMBNAIL_LAYER_LIMIT } from "./layer-thumbnails.js";
 import { setAssetUploadHandler } from "./chrome.js";
 
 interface State {
@@ -494,6 +495,9 @@ const structurePanel = mountStructurePanel(el<HTMLElement>("structure-panel"), {
     openContextMenu(x, y);
   },
 });
+// No thumbnail request starts while a gesture or a text edit runs.
+setThumbnailGate(() => dom.canvas.dataset["view"] !== "moving" && dom.canvas.dataset["view"] !== "loading" && !state.drag && !pendingResize && !state.editingText
+  && !dom.overlay.querySelector(".selection-marquee"));
 const contextMenuController = mountContextMenu(el<HTMLElement>("context-menu-root"));
 const dom = {
   newProject: el<HTMLButtonElement>("new-project"),
@@ -1466,7 +1470,36 @@ function drawLayers(): void {
     query: layerQuery,
     history: historySnapshot,
     dock: activeDock,
+    thumbnails: layerThumbnailSource(),
   });
+}
+
+let thumbnailProject: string | null = null;
+let thumbnailDocument: Document | null = null;
+
+/**
+ * The source of the layer thumbnails, or null for type icons only.
+ * A document with many layers gets no thumbnails: one preview request for
+ * each layer is then too much work for the engine.
+ */
+function layerThumbnailSource(): StructureSnapshot["thumbnails"] {
+  if (state.project !== thumbnailProject) {
+    thumbnailProject = state.project;
+    clearThumbnails();
+  }
+  if (!state.project || !state.document) return null;
+  // A changed document moves the start of the requests, so a run of edits
+  // sends none of them until the edits stop.
+  if (state.document !== thumbnailDocument) {
+    thumbnailDocument = state.document;
+    thumbnailsSettle();
+  }
+  if (api.flatten(api.layersOf(state.document)).length > THUMBNAIL_LAYER_LIMIT) return null;
+  return {
+    project: state.project,
+    version: api.versionOf(state.document),
+    canvas: { width: state.document.canvas.width, height: state.document.canvas.height },
+  };
 }
 
 /**
@@ -1909,9 +1942,9 @@ function drawInspectorContent(): void {
       icon,
       className,
       iconOnly,
+      tooltip: true,
       disabled,
       onMount(button) {
-        button.title = translate(labelKey);
         decorate?.(button);
       },
       onClick: run,
@@ -1936,6 +1969,7 @@ function drawInspectorContent(): void {
     mountedInspectorWidgets.push(mountInspectorField(size, {
       id: "toolbar-font-size",
       label: () => translate("editor.fontSize"),
+      title: () => translate("editor.fontSize"),
       value: String(layer.fontSize),
       type: "number",
       size: "xs",
@@ -1996,18 +2030,21 @@ function drawInspectorContent(): void {
   dom.inspector.append(
     action("editor.centreHorizontally", "ph-align-center-horizontal", () => {
       void send("centre horizontally", { op: "centerOnCanvas", ids, axis: "horizontal" } as Operation);
-    }),
+    }, guarded, "toolbar-action toolbar-compact"),
     action("editor.centreVertically", "ph-align-center-vertical", () => {
       void send("centre vertically", { op: "centerOnCanvas", ids, axis: "vertical" } as Operation);
-    }),
+    }, guarded, "toolbar-action toolbar-compact"),
     action("position.title", "ph-bounding-box", () => togglePositionPopover(), false, "toolbar-action position-button"),
-    action("layers.groupButton", "ph-stack", () => {
-      if (ids.length > 1) void send("group", { op: "group", ids } as Operation);
-    }, guarded || ids.length < 2),
-    action("editor.duplicate", "ph-copy", () => {
-      void sendBatch("duplicate", ids.map((id) => ({ op: "duplicate", id } as Operation)));
-    }),
   );
+  // Group needs two layers or more. With one layer the control does not show.
+  if (ids.length > 1) {
+    dom.inspector.append(action("layers.groupButton", "ph-stack", () => {
+      void send("group", { op: "group", ids } as Operation);
+    }));
+  }
+  dom.inspector.append(action("editor.duplicate", "ph-copy", () => {
+    void sendBatch("duplicate", ids.map((id) => ({ op: "duplicate", id } as Operation)));
+  }));
 
   if (!layer) {
     const note = document.createElement("p");
