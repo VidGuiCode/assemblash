@@ -12,6 +12,7 @@ import {
   canvasLayout,
   canvasLimits,
   clampCanvasPosition,
+  freeArea,
   clampZoom,
   engineRendersRegions,
   isRegionAnswer,
@@ -234,12 +235,12 @@ test("the pasteboard margins put the canvas origin on a whole device pixel", () 
   // Pixel ratio 1, a whole viewport: the margin is what the rule says.
   assert.deepEqual(
     pasteboardMargins({ left: 100, top: 50, width: 1203, height: 801 }, insets, 96, 1),
-    { left: 1203 - 96 - 48, right: 1203 - 96 - 48, top: 801 - 96 - 48, bottom: 801 - 96 - 48 },
+    { left: 1203 - 96 - 96, right: 1203 - 96 - 96, top: 801 - 96 - 96, bottom: 801 - 96 - 96 },
   );
-  // A viewport smaller than two times the kept part keeps half of itself.
+  // A free area smaller than two times the kept part keeps half of itself.
   assert.deepEqual(
     pasteboardMargins({ left: 0, top: 0, width: 150, height: 1000 }, insets, 96, 1),
-    { left: 27, right: 27, top: 856, bottom: 856 },
+    { left: 27, right: 27, top: 808, bottom: 808 },
   );
   // No room: the margin is never negative.
   assert.deepEqual(
@@ -262,12 +263,14 @@ test("the pasteboard margins put the canvas origin on a whole device pixel", () 
       // The margin after the canvas is a whole number of device pixels, so
       // the end of the scroll range is one too.
       assert.ok(whole(margins.right * density) && whole(margins.bottom * density), label);
-      // Less than one device pixel below the rule: 96 pixels stay in view.
-      for (const [margin, length, inset] of [
-        [margins.left, view.width, insets.left], [margins.right, view.width, insets.right],
-        [margins.top, view.height, insets.top], [margins.bottom, view.height, insets.bottom],
+      // Less than one device pixel below the rule: 96 pixels stay in the
+      // free area, which is the view without the insets of the two sides.
+      const free = freeArea(view, insets);
+      for (const [margin, length] of [
+        [margins.left, free.width], [margins.right, free.width],
+        [margins.top, free.height], [margins.bottom, free.height],
       ]) {
-        const rule = length - 96 - inset;
+        const rule = length - 96;
         assert.ok(margin <= rule + 1e-6 && margin > rule - 1 / density - 1e-6, label);
       }
     }
@@ -300,17 +303,55 @@ test("the gesture limits are the ends of the scroll range of the settled layout"
       assert.ok(Math.abs(limits.left.min - at(stage.width - view.width, insets.left + margins.left, view.left)) < 1e-9, label);
       assert.ok(Math.abs(limits.top.max - at(0, insets.top + margins.top, view.top)) < 1e-9, label);
       assert.ok(Math.abs(limits.top.min - at(stage.height - view.height, insets.top + margins.top, view.top)) < 1e-9, label);
-      // At each end, 96 pixels of the canvas are in view, to one device pixel.
-      const shownAtMax = view.left + view.width - limits.left.max;
-      const shownAtMin = limits.left.min + size.width - view.left;
+      // At each end, 96 pixels of the canvas are in the free area, to one
+      // device pixel. The panels cover the rest of the view.
+      const free = freeArea(view, insets);
+      const shownAtMax = free.left + free.width - limits.left.max;
+      const shownAtMin = limits.left.min + size.width - free.left;
       assert.ok(shownAtMax >= 96 - 1e-6 && shownAtMax < 96 + 1 / density + 1e-6, label);
       assert.ok(shownAtMin >= 96 - 1e-6 && shownAtMin < 96 + 1 / density + 1e-6, label);
+      const shownAtTop = free.top + free.height - limits.top.max;
+      const shownAtBottom = limits.top.min + size.height - free.top;
+      assert.ok(shownAtTop >= 96 - 1e-6 && shownAtTop < 96 + 1 / density + 1e-6, label);
+      assert.ok(shownAtBottom >= 96 - 1e-6 && shownAtBottom < 96 + 1 / density + 1e-6, label);
     }
   }
   // A stage smaller than the viewport does not scroll: one position.
   const tiny = canvasLimits({ left: 0, top: 0, width: 60, height: 60 }, { width: 2, height: 2 }, { left: 0, right: 0, top: 0, bottom: 0 },
     pasteboardMargins({ left: 0, top: 0, width: 60, height: 60 }, { left: 0, right: 0, top: 0, bottom: 0 }, 96, 1));
   assert.ok(tiny.left.min <= tiny.left.max && tiny.top.min <= tiny.top.max);
+});
+
+test("the kept part of the canvas is in the free area between the panels", () => {
+  // A wide inspector on the right, a rail and a drawer on the left, a pill
+  // at the top and at the bottom: the insets are not equal.
+  const view = { left: 0, top: 52, width: 1280, height: 668 };
+  const insets = { left: 376, right: 312, top: 92, bottom: 80 };
+  const free = freeArea(view, insets);
+  assert.deepEqual(free, { left: 376, top: 144, width: 592, height: 496 });
+  // The insets can be larger than the view: the free area is empty, not negative.
+  assert.deepEqual(freeArea({ left: 0, top: 0, width: 100, height: 100 }, insets), { left: 376, top: 92, width: 0, height: 0 });
+  for (const size of [{ width: 2160, height: 2160 }, { width: 300, height: 200 }, { width: 40, height: 30 }]) {
+    const margins = pasteboardMargins(view, insets, 96, 1);
+    const limits = canvasLimits(view, size, insets, margins);
+    const stay = { x: Math.min(96, size.width), y: Math.min(96, size.height) };
+    // The canvas as far right and down as it goes, then as far left and up.
+    for (const at of [{ left: limits.left.max, top: limits.top.max }, { left: limits.left.min, top: limits.top.min }]) {
+      const shown = {
+        x: Math.min(at.left + size.width, free.left + free.width) - Math.max(at.left, free.left),
+        y: Math.min(at.top + size.height, free.top + free.height) - Math.max(at.top, free.top),
+      };
+      assert.ok(shown.x >= stay.x - 1e-6 && shown.y >= stay.y - 1e-6, JSON.stringify({ size, at, shown }));
+      // The rule of the pasteboard gives the same position.
+      assert.deepEqual(clampCanvasPosition(at, size, free, 96), at);
+    }
+    // A position past the limits is not one the rule allows.
+    const past = clampCanvasPosition({ left: limits.left.max + 50, top: limits.top.min - 50 }, size, free, 96);
+    assert.deepEqual(past, { left: limits.left.max, top: limits.top.min });
+  }
+  // No panels: the free area is the view, and the rule is the one of 1.16.1.
+  const none = { left: 0, right: 0, top: 0, bottom: 0 };
+  assert.deepEqual(pasteboardMargins(view, none, 96, 1), { left: 1280 - 96, right: 1280 - 96, top: 668 - 96, bottom: 668 - 96 });
 });
 
 test("only an engine from 1.16.1 is asked for a region", () => {

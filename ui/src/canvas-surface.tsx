@@ -17,13 +17,15 @@ function CanvasSurface() {
   useLocaleRevision();
   return <>
     <div id="canvas-empty" className="canvas-empty">
-      <div className="empty-mark">{icon("ph-sparkle")}</div>
-      <p className="eyebrow">{t("editor.structuredEyebrow")}</p>
-      <h1>{t("editor.emptyTitleFirst")}<br />{t("editor.emptyTitleSecond")}</h1>
-      <p>{t("editor.emptyDescription")}</p>
-      <Button id="empty-create" className="button button-primary" type="button" variant="filled">
-        {icon("ph-plus")} {t("editor.createProject")}
-      </Button>
+      <div className="canvas-empty-card">
+        <div className="empty-mark">{icon("ph-sparkle")}</div>
+        <p className="eyebrow">{t("editor.structuredEyebrow")}</p>
+        <h1>{t("editor.emptyTitleFirst")}<br />{t("editor.emptyTitleSecond")}</h1>
+        <p>{t("editor.emptyDescription")}</p>
+        <Button id="empty-create" className="button button-primary" type="button" variant="filled">
+          {icon("ph-plus")} {t("editor.createProject")}
+        </Button>
+      </div>
       <div id="recents-mount" />
     </div>
     <div id="canvas" hidden tabIndex={0} aria-label={t("canvas.label")}>
@@ -66,7 +68,7 @@ function CanvasControls() {
       <ActionIcon id="panels-toggle" type="button" size={36} variant="subtle" color="gray" aria-pressed={hidden}
         title={panelsLabel} aria-label={panelsLabel}>{icon(hidden ? "ph-eye-slash" : "ph-eye")}</ActionIcon>
     </div>
-    <p id="canvas-hints" className="canvas-hints" hidden>{t("canvas.panHint")}</p>
+    <p id="canvas-hints" className="canvas-hints" hidden>{icon("ph-hand-grabbing")}<span>{t("canvas.panHint")}</span></p>
   </>;
 }
 
@@ -98,6 +100,7 @@ function RecentProjects({
   useLocaleRevision();
   return <SimpleGrid id="recents" className="recents" type="container" cols={{ base: 1, "30rem": 2 }} spacing="sm"
     aria-label={t("projects.recentLabel")} hidden={projects.length < 2}>
+    <h2 className="recents-title">{t("projects.recentLabel")}</h2>
     {projects.map(({ project, thumbnail }) => {
       const name = project.name ?? project.id;
       return <Card component="article" className="recent-card" key={project.id} withBorder radius="md" padding="xs">

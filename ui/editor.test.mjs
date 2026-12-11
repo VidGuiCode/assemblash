@@ -3253,11 +3253,21 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
 
   await t.test("the canvas hint names panning, and Space prevents a marquee inside the canvas", async () => {
     fixture.reset();
+    // A journey before this one panned the canvas. The hint shows only until
+    // the first pan of a browser session, so this journey starts a new one.
+    await page.evaluate(`(() => { sessionStorage.removeItem("assemblash-pan-hint-v1"); return true; })()`);
     await openProject(page);
     assert.equal(await page.evaluate(`document.querySelector("#canvas-hints").hidden`), false);
     const hint = await page.evaluate(`document.querySelector("#canvas-hints").textContent`);
     assert.match(hint, /Space/);
     assert.doesNotMatch(hint, /Shift|Ctrl/);
+    // The hint is in the place of the contextual pill and does not cover the canvas.
+    const hintPlace = await page.evaluate(`(() => {
+      const hint = document.querySelector("#canvas-hints");
+      const h = hint.getBoundingClientRect(), c = document.querySelector("#canvas").getBoundingClientRect();
+      return { shown: h.width > 0 && h.height > 0, apart: h.bottom <= c.top || h.top >= c.bottom || h.right <= c.left || h.left >= c.right, h: [h.left, h.top, h.right, h.bottom], c: [c.left, c.top, c.right, c.bottom] };
+    })()`);
+    assert.ok(hintPlace.shown && hintPlace.apart, `the pan hint covers the canvas: ${JSON.stringify(hintPlace)}`);
 
     await page.key(" ", { code: "Space" });
     const panning = await page.evaluate(`(() => {
@@ -3317,6 +3327,21 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
       assert.ok(value >= 0 && value <= 100, `marquee percentage ${value} stayed inside the canvas`);
     }
     await page.waitFor("document.querySelector('#canvas-hints').hidden", "the canvas hint to close", 6500);
+    // The first pan ends the hint for this browser session.
+    assert.equal(await page.evaluate(`sessionStorage.getItem("assemblash-pan-hint-v1")`), null);
+    await page.evaluate(`(() => {
+      document.querySelector("#canvas-hints").hidden = false;
+      const viewport = document.querySelector("#stage-viewport");
+      const box = document.querySelector("#overlay").getBoundingClientRect();
+      const at = { bubbles: true, cancelable: true, pointerId: 3, pointerType: "mouse", button: 1, buttons: 4 };
+      viewport.dispatchEvent(new PointerEvent("pointerdown", { ...at, clientX: box.left + 20, clientY: box.top + 20 }));
+      window.dispatchEvent(new PointerEvent("pointermove", { ...at, button: -1, clientX: box.left + 32, clientY: box.top + 28 }));
+      window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 3, pointerType: "mouse", button: 1 }));
+      return true;
+    })()`);
+    assert.equal(await page.evaluate(`document.querySelector("#canvas-hints").hidden`), true, "a pan does not close the pan hint");
+    assert.equal(await page.evaluate(`sessionStorage.getItem("assemblash-pan-hint-v1")`), "panned");
+    await page.click("#zoom-value");
   });
 
   await t.test("a slot is edited beside its row as one updateSlot operation", async () => {
@@ -5002,8 +5027,15 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     const region = document.querySelector("#canvas-region");
     const box = (node) => { const r = node.getBoundingClientRect(); return { left: r.left, top: r.top, width: r.width, height: r.height }; };
     const outer = viewport.getBoundingClientRect();
+    const padding = getComputedStyle(document.querySelector("#stage"));
+    const inset = { left: parseFloat(padding.paddingLeft), right: parseFloat(padding.paddingRight), top: parseFloat(padding.paddingTop), bottom: parseFloat(padding.paddingBottom) };
     return {
       dpr: window.devicePixelRatio,
+      // The free area: the viewport without the space of the open panels.
+      free: {
+        left: outer.left + viewport.clientLeft + inset.left, top: outer.top + viewport.clientTop + inset.top,
+        width: viewport.clientWidth - inset.left - inset.right, height: viewport.clientHeight - inset.top - inset.bottom,
+      },
       label: document.querySelector("#zoom-value").textContent,
       view: canvas.dataset.view,
       width: canvas.style.width, height: canvas.style.height, transform: canvas.style.transform,
@@ -5772,13 +5804,27 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
             `the canvas moved when the gesture settled: ${JSON.stringify({ extra, direction, drag, gesture: gesture.canvas, settled: settled.canvas })}`);
           await waitForView(page, "the pan toward the edge");
         }
-        // At the edge, 96 pixels of the canvas stay in view on each axis.
+        // At the edge, 96 pixels of the canvas stay in the free area between
+        // the open panels on each axis.
         const inView = {
-          x: Math.min(settled.canvas.left + settled.canvas.width, settled.viewport.left + settled.viewport.width) - Math.max(settled.canvas.left, settled.viewport.left),
-          y: Math.min(settled.canvas.top + settled.canvas.height, settled.viewport.top + settled.viewport.height) - Math.max(settled.canvas.top, settled.viewport.top),
+          x: Math.min(settled.canvas.left + settled.canvas.width, settled.free.left + settled.free.width) - Math.max(settled.canvas.left, settled.free.left),
+          y: Math.min(settled.canvas.top + settled.canvas.height, settled.free.top + settled.free.height) - Math.max(settled.canvas.top, settled.free.top),
         };
         assert.ok(inView.x >= 96 && inView.x < 97 && inView.y >= 96 && inView.y < 97,
-          `the pasteboard does not keep 96 pixels of the canvas in view: ${JSON.stringify({ extra, direction, inView })}`);
+          `the pasteboard does not keep 96 pixels of the canvas in the free area: ${JSON.stringify({ extra, direction, inView })}`);
+        // No panel covers the kept part.
+        const kept = {
+          left: Math.max(settled.canvas.left, settled.free.left), top: Math.max(settled.canvas.top, settled.free.top),
+          right: Math.min(settled.canvas.left + settled.canvas.width, settled.free.left + settled.free.width),
+          bottom: Math.min(settled.canvas.top + settled.canvas.height, settled.free.top + settled.free.height),
+        };
+        const covered = await page.evaluate(`[".toolrail", ".add-panel", ".structure", ".zoom-controls"].filter((selector) => {
+          const node = document.querySelector(selector);
+          if (!node || !node.getClientRects().length || getComputedStyle(node).visibility === "hidden") return false;
+          const r = node.getBoundingClientRect(), kept = ${JSON.stringify(kept)};
+          return r.left < kept.right && r.right > kept.left && r.top < kept.bottom && r.bottom > kept.top;
+        })`);
+        assert.deepEqual(covered, [], `a panel covers the kept part of the canvas: ${JSON.stringify({ extra, direction, kept })}`);
       }
     }
     await setViewport(page, 1400, 900, 1);
@@ -5854,9 +5900,10 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     assert.equal(edge.transform, "");
     assert.ok(Math.abs(edge.canvas.left - pushed.canvas.left) <= 1 && Math.abs(edge.canvas.top - pushed.canvas.top) <= 1,
       `the canvas moved at the edge when the gesture from Fit settled: ${JSON.stringify({ gesture: pushed.canvas, settled: edge.canvas, bars: edge.bars })}`);
+    // The edge of the pasteboard is in the free area between the open panels.
     const inView = {
-      x: edge.viewport.left + edge.viewport.width - edge.canvas.left,
-      y: edge.viewport.top + edge.viewport.height - edge.canvas.top,
+      x: edge.free.left + edge.free.width - edge.canvas.left,
+      y: edge.free.top + edge.free.height - edge.canvas.top,
     };
     assert.ok(inView.x >= 96 && inView.x < 97 && inView.y >= 96 && inView.y < 97,
       `the canvas is not at the edge of the pasteboard: ${JSON.stringify(inView)}`);
