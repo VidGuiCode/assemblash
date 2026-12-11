@@ -90,6 +90,7 @@ import {
 import { positionPopoverIsOpen, setPositionPopoverOpen } from "./position-popover-mantine.js";
 import { mountDockSection } from "./dock-section-mantine.js";
 import { setAssetUploadHandler } from "./chrome.js";
+import { assetLabel, setAssetInsertHandler, setProjectAssets } from "./project-assets.js";
 
 interface State {
   project: string | null;
@@ -535,6 +536,7 @@ const dom = {
   addText: el<HTMLButtonElement>("add-text"),
   addShape: el<HTMLButtonElement>("add-shape"),
   addImage: el<HTMLButtonElement>("add-image"),
+  addFonts: el<HTMLButtonElement>("add-fonts"),
   uploadFeedback: el<HTMLDivElement>("upload-feedback"),
   openTemplates: el<HTMLButtonElement>("open-templates"),
   deleteLayer: el<HTMLButtonElement>("delete-layer"),
@@ -1027,6 +1029,7 @@ function applyDocument(doc: Document): void {
     documentRevision += 1;
   }
   state.document = doc;
+  setProjectAssets(state.project, doc);
   state.selection = state.selection.filter((id) =>
     api.flatten(api.layersOf(doc)).some(({ layer }) => layer.id === id),
   );
@@ -4872,6 +4875,7 @@ function adoptTab(entry: TabEntry<TabRecord> | null): void {
   homeReturn = null;
   const record = entry?.record;
   state = record?.state ?? blankState(null);
+  setProjectAssets(state.project, state.document);
   layerQuery = record?.layerQuery ?? "";
   historySnapshot = record?.historySnapshot ?? null;
   activeDock = record?.activeDock ?? "layers";
@@ -5135,11 +5139,11 @@ const addSections = [
   ["add-shape-section", "toolbar.elementsButton", dom.addShape],
   ["add-upload-section", "toolbar.uploadsButton", dom.addImage],
   ["add-template-section", "toolbar.templatesButton", dom.templatesToggle],
-  ["add-fonts-section", "toolbar.fontsButton", dom.selectTool],
+  ["add-fonts-section", "toolbar.fontsButton", dom.addFonts],
 ] as const;
 
 function activateEditorTool(active: HTMLButtonElement): void {
-  for (const tool of [dom.selectTool, dom.addText, dom.addShape, dom.addImage, dom.templatesToggle]) {
+  for (const tool of [dom.selectTool, dom.addText, dom.addShape, dom.addImage, dom.templatesToggle, dom.addFonts]) {
     const selected = tool === active;
     tool.classList.toggle("active", selected);
     tool.setAttribute("aria-pressed", String(selected));
@@ -5238,6 +5242,7 @@ dom.addText.addEventListener("click", () => showAddSection("add-text-section", d
 dom.addShape.addEventListener("click", () => showAddSection("add-shape-section", dom.addShape));
 dom.addImage.addEventListener("click", () => showAddSection("add-upload-section", dom.addImage));
 dom.templatesToggle.addEventListener("click", () => showAddSection("add-template-section", dom.templatesToggle));
+dom.addFonts.addEventListener("click", () => void guard("fonts", () => openFontManager()));
 
 /**
  * Shows the font manager, with the store as it is right now.
@@ -5247,14 +5252,30 @@ dom.templatesToggle.addEventListener("click", () => showAddSection("add-template
  * keyboard, rather than a panel it has to go looking through.
  */
 async function openFontManager(focusInstall = false): Promise<void> {
-  showAddSection("add-fonts-section", dom.selectTool);
+  showAddSection("add-fonts-section", dom.addFonts);
   await fontsPanel.reload();
   if (focusInstall) fontsPanel.focusInstall();
 }
 
-async function createTextPreset(preset: "plain" | "heading" | "subheading" | "body"): Promise<void> {
+type TextPreset = "plain" | "heading" | "subheading" | "body" | "caption";
+
+/**
+ * The installed family of the mono caption: the first family of the mono
+ * pack that is in the font store. With no such family, the caption uses the
+ * default family, as each other preset does.
+ */
+async function monoFamily(families: readonly string[]): Promise<string | undefined> {
+  try {
+    const mono = (await api.fontCatalogue()).packs["mono"] ?? [];
+    return mono.find((name) => families.includes(name));
+  } catch {
+    return undefined;
+  }
+}
+
+async function createTextPreset(preset: TextPreset): Promise<void> {
   const families = await api.fonts();
-  const family = families[0];
+  const family = (preset === "caption" ? await monoFamily(families) : undefined) ?? families[0];
   if (!family) {
     // Text needs a font, and this is a browser: sending somebody to a command
     // line for the one thing the page just refused to do is the defect, not
@@ -5270,6 +5291,7 @@ async function createTextPreset(preset: "plain" | "heading" | "subheading" | "bo
     heading: { text: "Add a heading", fontSize: 64, width: 600, height: 100 },
     subheading: { text: "Add a subheading", fontSize: 36, width: 520, height: 64 },
     body: { text: "Add body text", fontSize: 22, width: 460, height: 120 },
+    caption: { text: "Add a caption", fontSize: 16, width: 360, height: 40 },
   }[preset];
   const transform = {
     x: Math.round((state.document.canvas.width - settings.width) / 2),
@@ -5294,7 +5316,7 @@ async function createTextPreset(preset: "plain" | "heading" | "subheading" | "bo
   );
   const created = result.created?.[0];
   if (created) state.selection = [created];
-  const presetKey = { plain: "text.plain", heading: "text.heading", subheading: "text.subheading", body: "text.body" }[preset] as MessageKey;
+  const presetKey = { plain: "text.plain", heading: "text.heading", subheading: "text.subheading", body: "text.body", caption: "text.caption" }[preset] as MessageKey;
   say(translate("editor.addedText", { preset: translate(presetKey) }));
   await refresh();
   const layer = selectedLayer();
@@ -5389,7 +5411,7 @@ async function createPath(d: string): Promise<void> {
 dom.addPanel.addEventListener("click", (event) => {
   const target = event.target as HTMLElement;
   const button = target.closest<HTMLButtonElement>("[data-text-preset]");
-  const preset = button?.dataset["textPreset"] as "heading" | "subheading" | "body" | undefined;
+  const preset = button?.dataset["textPreset"] as TextPreset | undefined;
   if (preset) void guard(`add ${preset}`, () => createTextPreset(preset));
   const shape = target.closest<HTMLButtonElement>("[data-shape]")?.dataset["shape"];
   if (shape === "rect" || shape === "ellipse" || shape === "line") {
@@ -5426,6 +5448,33 @@ dom.exportButton.addEventListener("click", () => exporter.open());
 
 setAssetUploadHandler((file) => addAssetFile(file,
   file.type === "image/svg+xml" || file.name.toLowerCase().endsWith(".svg") ? "svg" : "image"));
+setAssetInsertHandler(insertProjectAsset);
+
+/**
+ * Adds a layer that draws an asset the project already holds.
+ *
+ * It is the second step of an upload, alone: one create, at the size of the
+ * picture, in the middle of the canvas. No file is copied.
+ */
+function insertProjectAsset(asset: api.Asset): void {
+  void guard("add asset", async () => {
+    if (!state.project || !state.document) return;
+    const { width, height } = placedAssetSize(asset, state.document.canvas);
+    const transform = {
+      x: Math.round((state.document.canvas.width - width) / 2),
+      y: Math.round((state.document.canvas.height - height) / 2),
+      width,
+      height,
+    };
+    const create = asset.mediaType === "image/svg+xml"
+      ? { op: "create", position: { at: "root" }, transform, type: "svg", asset: asset.id }
+      : { op: "create", position: { at: "root" }, transform, type: "image", asset: asset.id, fit: "contain" };
+    const result = await api.applyOperation(state.project, create as Operation, api.versionOf(state.document));
+    if (result.created?.length) state.selection = result.created;
+    say(translate("uploads.addedVersion", { name: assetLabel(asset), version: result.version }));
+    await refresh();
+  });
+}
 
 /**
  * Runs a dialog's action in the queue and gives its refusal back to the dialog.
