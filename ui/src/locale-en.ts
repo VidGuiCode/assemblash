@@ -680,4 +680,9 @@ export const en = {
   "canvas.zoomFitButton": "Fit canvas to view",
   "shortcuts.panelsToggle": "Hide or show all panels",
   "shortcuts.drawerClose": "Close the open drawer",
+  "text.caption": "Mono caption",
+  "text.bodySample": "Use it for sentences and longer passages.",
+  "assets.projectTitle": "Project assets",
+  "assets.empty": "The images that you import into this project show here.",
+  "assets.insert": "Insert {name}",
 } as const;

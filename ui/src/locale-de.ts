@@ -686,4 +686,9 @@ export const de: Record<keyof typeof en, string> = {
   "canvas.zoomFitButton": "Leinwand an Ansicht anpassen",
   "shortcuts.panelsToggle": "Alle Bereiche aus- oder einblenden",
   "shortcuts.drawerClose": "Geöffneten Bereich schließen",
+  "text.caption": "Mono-Beschriftung",
+  "text.bodySample": "Für Sätze und längere Abschnitte.",
+  "assets.projectTitle": "Projektdateien",
+  "assets.empty": "Die Bilder, die Sie in dieses Projekt importieren, erscheinen hier.",
+  "assets.insert": "{name} einfügen",
 } as const;

@@ -3807,7 +3807,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     const shapeControls = await page.evaluate(`[...document.querySelectorAll("#add-shape-section [data-shape]")].map((button) => ({
       height: button.getBoundingClientRect().height,
       radius: parseFloat(getComputedStyle(button).borderTopLeftRadius),
-      icon: !!button.querySelector(".shape-preset-icon i"),
+      icon: !!button.querySelector(".shape-preset-icon svg"),
     }))`);
     assert.equal(shapeControls.length, 4);
     assert.ok(shapeControls.every((control) => control.height >= 48 && control.radius >= 12 && control.icon));
