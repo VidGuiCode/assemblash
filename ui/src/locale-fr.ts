@@ -673,4 +673,13 @@ export const fr: Record<keyof typeof en, string> = {
   "generated.addedVersion": "Calque généré ajouté dans la version {version}.",
   "generated.regeneratedVersion": "Calque généré à nouveau dans la version {version}.",
   "generated.needsProject": "Ouvrez d’abord un projet.",
+  "home.button": "Accueil",
+  "projects.openMenu": "Nouveau projet ou ouvrir un projet",
+  "panels.hideAll": "Masquer les panneaux",
+  "panels.showAll": "Afficher les panneaux",
+  "panels.hiddenStatus": "Panneaux masqués. Appuyez sur {keys} pour les afficher.",
+  "panels.shownStatus": "Panneaux affichés.",
+  "canvas.zoomFitButton": "Ajuster le canevas à la vue",
+  "shortcuts.panelsToggle": "Masquer ou afficher tous les panneaux",
+  "shortcuts.drawerClose": "Fermer le panneau ouvert",
 };

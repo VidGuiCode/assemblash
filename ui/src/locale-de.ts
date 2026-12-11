@@ -677,4 +677,13 @@ export const de: Record<keyof typeof en, string> = {
   "generated.addedVersion": "Erzeugte Ebene in Version {version} hinzugefügt.",
   "generated.regeneratedVersion": "Ebene in Version {version} neu erzeugt.",
   "generated.needsProject": "Öffnen Sie zuerst ein Projekt.",
+  "home.button": "Start",
+  "projects.openMenu": "Neues Projekt oder Projekt öffnen",
+  "panels.hideAll": "Bereiche ausblenden",
+  "panels.showAll": "Bereiche einblenden",
+  "panels.hiddenStatus": "Bereiche ausgeblendet. Drücken Sie {keys}, um sie einzublenden.",
+  "panels.shownStatus": "Bereiche eingeblendet.",
+  "canvas.zoomFitButton": "Leinwand an Ansicht anpassen",
+  "shortcuts.panelsToggle": "Alle Bereiche aus- oder einblenden",
+  "shortcuts.drawerClose": "Geöffneten Bereich schließen",
 } as const;

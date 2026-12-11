@@ -671,4 +671,13 @@ export const en = {
   "generated.addedVersion": "Generated layer added in version {version}.",
   "generated.regeneratedVersion": "Generated layer made again in version {version}.",
   "generated.needsProject": "Open a project first.",
+  "home.button": "Home",
+  "projects.openMenu": "New or open project",
+  "panels.hideAll": "Hide panels",
+  "panels.showAll": "Show panels",
+  "panels.hiddenStatus": "Panels hidden. Press {keys} to show them.",
+  "panels.shownStatus": "Panels shown.",
+  "canvas.zoomFitButton": "Fit canvas to view",
+  "shortcuts.panelsToggle": "Hide or show all panels",
+  "shortcuts.drawerClose": "Close the open drawer",
 } as const;
