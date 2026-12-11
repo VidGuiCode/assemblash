@@ -76,6 +76,12 @@ async function freePort() {
   return port;
 }
 mkdirSync(join(workspace, "projects"), { recursive: true });
+// A `--friendly` server opens the default browser unless the workspace refuses it.
+const configPath = join(workspace, "config.toml");
+const configText = existsSync(configPath) ? readFileSync(configPath, "utf8") : "";
+if (!/^[ \t]*open-browser[ \t]*=[ \t]*false[ \t]*$/m.test(configText)) {
+  writeFileSync(configPath, "open-browser = false\n" + configText.replace(/^[ \t]*open-browser[ \t]*=.*\r?\n?/m, ""));
+}
 const project = join(workspace, "projects", "latency");
 if (existsSync(project)) throw new Error("Use a fresh benchmark workspace");
 command(["new", project, "--width", "1920", "--height", "1080", "--background", "#fafafa", "--name", "Latency"]);

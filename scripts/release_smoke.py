@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import queue
+import re
 import socket
 import subprocess
 import sys
@@ -60,8 +61,35 @@ def json_request(base: str, method: str, path: str, payload: object | None = Non
         raise SmokeFailure(f"{method} {path} returned non-JSON: {body[:300]!r}") from error
 
 
+def keep_browser_closed(workspace: Path) -> None:
+    """Set `open-browser = false` in the workspace `config.toml`.
+
+    A `--friendly` server opens the editor in the default browser unless the
+    workspace configuration refuses it. A test run must not open a browser
+    tab. The function creates the folder and the file if they are absent. It
+    keeps all other keys of an existing file.
+    """
+    workspace.mkdir(parents=True, exist_ok=True)
+    config = workspace / "config.toml"
+    line = "open-browser = false"
+    text = config.read_text(encoding="utf-8") if config.is_file() else ""
+    if tomllib.loads(text).get("open-browser") is False:
+        return
+    # Top-level keys come before the first table header.
+    table = re.search(r"^\s*\[", text, re.MULTILINE)
+    head, tail = (text[:table.start()], text[table.start():]) if table else (text, "")
+    head, replaced = re.subn(r"^[ \t]*open-browser[ \t]*=.*$", line, head, count=1, flags=re.MULTILINE)
+    if not replaced:
+        head = line + "\n" + head
+    text = head + tail
+    if tomllib.loads(text).get("open-browser") is not False:
+        raise SmokeFailure(f"could not set open-browser = false in {config}")
+    config.write_text(text, encoding="utf-8")
+
+
 class Server:
     def __init__(self, binary: Path, workspace: Path):
+        keep_browser_closed(workspace)
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             self.port = probe.getsockname()[1]
