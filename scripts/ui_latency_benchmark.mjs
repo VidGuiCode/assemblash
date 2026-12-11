@@ -16,6 +16,13 @@ for (const key of ["binary", "workspace", "fixture", "output"]) {
 }
 const binary = resolve(options.binary);
 const workspace = resolve(options.workspace);
+// The project list is in the menu of the add button. A build before the
+// floating shell has the search field in the top bar.
+const OPEN_PROJECT_LIST = `(() => {
+  const add = document.querySelector("#project-add");
+  if (!add) document.querySelector("#project-search").focus();
+  else if (add.getAttribute("aria-expanded") !== "true") add.click();
+})()`;
 const fixture = resolve(options.fixture);
 const sampleCount = Number(options.samples ?? 20);
 // Project tabs open before the measured one (1.14.0 exit test 8). Each extra
@@ -269,7 +276,7 @@ try {
     if (oldPicker) {
       await evaluate(`(() => { const select = document.querySelector("#projects"); select.value = "latency"; select.dispatchEvent(new Event("change", { bubbles: true })); })()`);
     } else {
-      await evaluate('document.querySelector("#project-search").focus()');
+      await evaluate(OPEN_PROJECT_LIST);
       await until(() => evaluate(`Boolean(document.querySelector('#project-options [data-project-id="${id}"]'))`), "project picker rows");
       await evaluate(`document.querySelector('#project-options [data-project-id="${id}"]').click()`);
     }
@@ -324,7 +331,7 @@ try {
 
   /** Exit test 7: a one-page PNG baseline, then the page set as one PDF, then the PDF request alone. */
   async function measureExports() {
-    await evaluate('document.querySelector("#project-search").focus()');
+    await evaluate(OPEN_PROJECT_LIST);
     await until(() => evaluate(`Boolean(document.querySelector('#project-options [data-page-set="bench-set"]'))`), "page set in the picker");
     await evaluate(`document.querySelector('#project-options [data-page-set="bench-set"]').click()`);
     await until(() => evaluate(`document.querySelectorAll(".project-tab[data-page-set]").length === ${exportPages} && document.querySelector('[role="tab"][aria-selected="true"]')?.dataset.tabId === "page-01" && document.querySelector("#canvas-image")?.naturalWidth > 0`), "page set open", 120000);

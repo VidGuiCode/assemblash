@@ -113,7 +113,7 @@ try {
     await click("#properties-tab");
   }
   async function open() {
-    await click("#project-picker-toggle");
+    await click("#project-add");
     await page.waitFor(`document.querySelector('[data-project-id="runs"]')`,"project listing");
     await click('[data-project-id="runs"]');
     await page.waitFor(`document.querySelector('#canvas-image')?.complete && document.querySelector('#canvas-image')?.naturalWidth>0`,"Rust preview");
