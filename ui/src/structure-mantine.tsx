@@ -66,7 +66,12 @@ function LayerThumb({ layer, offset, source }: { layer: api.Layer; offset: Thumb
     if (ready) { setImage(ready); return; }
     if (!inView) return;
     // The image of the state before stays until the new one arrives.
-    return requestThumbnail(key, () => latest.current ? thumbnailUrl(layer, latest.current, offset) : null, setImage);
+    const project = source!.project;
+    return requestThumbnail(project, key, () => {
+      // A row that changed to another project gets no request under this key.
+      const now = latest.current;
+      return now && now.project === project ? thumbnailUrl(layer, now, offset) : null;
+    }, setImage);
   }, [key, inView]);
   return <Box ref={box} className="layer-icon" data-thumbnail={image ? "" : undefined}>
     {icon(layerIcon(layer))}

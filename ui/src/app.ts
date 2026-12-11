@@ -89,7 +89,7 @@ import {
 } from "./status-chrome.js";
 import { positionPopoverIsOpen, setPositionPopoverOpen } from "./position-popover-mantine.js";
 import { mountDockSection } from "./dock-section-mantine.js";
-import { clearThumbnails, setThumbnailGate, thumbnailsSettle, THUMBNAIL_LAYER_LIMIT } from "./layer-thumbnails.js";
+import { allowThumbnails, clearThumbnails, releaseThumbnails, setThumbnailBusy, setThumbnailGate, thumbnailsSettle, THUMBNAIL_LAYER_LIMIT } from "./layer-thumbnails.js";
 import { setAssetUploadHandler } from "./chrome.js";
 import { assetLabel, setAssetInsertHandler, setProjectAssets } from "./project-assets.js";
 
@@ -499,6 +499,9 @@ const structurePanel = mountStructurePanel(el<HTMLElement>("structure-panel"), {
 // No thumbnail request starts while a gesture or a text edit runs.
 setThumbnailGate(() => dom.canvas.dataset["view"] !== "moving" && dom.canvas.dataset["view"] !== "loading" && !state.drag && !pendingResize && !state.editingText
   && !dom.overlay.querySelector(".selection-marquee"));
+// The engine renders its own document. While an action is on its way, that
+// document can be newer than the layer that a thumbnail is stored for.
+setThumbnailBusy(() => queue.active);
 const contextMenuController = mountContextMenu(el<HTMLElement>("context-menu-root"));
 const dom = {
   newProject: el<HTMLButtonElement>("new-project"),
@@ -606,6 +609,25 @@ const projectPicker = mountProjectPicker({
   },
 }, document.querySelector<HTMLElement>(".project-combobox")!);
 dom.projectAdd.addEventListener("click", () => projectPicker.setOpen());
+// The project menu is a dialog. Escape closes it from each control in it and
+// gives the focus back to the button that opened it. The event stops here:
+// the window handler would close the drawer or clear the selection.
+dom.projectMenu.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || !dom.projectMenu.parentElement!.hasAttribute("data-open")) return;
+  event.preventDefault();
+  event.stopPropagation();
+  projectPicker.setOpen(false);
+  dom.projectAdd.focus();
+});
+// The menu closes when the focus goes to a control that is not in it. A
+// focus that goes to no control keeps the menu: a press on the menu itself
+// and a change of window do that.
+dom.projectMenu.addEventListener("focusout", (event) => {
+  if (!dom.projectMenu.parentElement!.hasAttribute("data-open")) return;
+  const next = event.relatedTarget;
+  if (!(next instanceof Node) || dom.projectMenu.contains(next) || dom.projectAdd.contains(next)) return;
+  projectPicker.setOpen(false);
+});
 
 const namePrompt = mountNamePrompt();
 const generatedDialog = mountGeneratedDialog();
@@ -1053,6 +1075,8 @@ function applyDocument(doc: Document): void {
   if (doc !== revisedDocument) {
     revisedDocument = doc;
     documentRevision += 1;
+    // A thumbnail on its way shows a document that is not this one.
+    thumbnailsSettle();
   }
   state.document = doc;
   setProjectAssets(state.project, doc);
@@ -1510,7 +1534,7 @@ let thumbnailDocument: Document | null = null;
 function layerThumbnailSource(): StructureSnapshot["thumbnails"] {
   if (state.project !== thumbnailProject) {
     thumbnailProject = state.project;
-    clearThumbnails();
+    clearThumbnails(state.project);
   }
   if (!state.project || !state.document) return null;
   // A changed document moves the start of the requests, so a run of edits
@@ -1893,7 +1917,8 @@ function syncSelectedTextProperties(layers: Layer[]): void {
   const key = layers.map((one) => one.id).join(",");
   if (key !== lastPropertiesSelection && layers.length === 1 && layers[0]?.type === "text") {
     showDock("properties");
-    if (window.matchMedia("(max-width: 720px)").matches) setStructureOpen(true);
+    // While the person hid the panels, a selection does not show them again.
+    if (window.matchMedia("(max-width: 720px)").matches && !panelsHidden()) setStructureOpen(true);
   }
   lastPropertiesSelection = key;
 }
@@ -4934,6 +4959,8 @@ function releaseCanvasImage(): void {
 /** Points the page at one tab's record, or at no project when `entry` is null. */
 function adoptTab(entry: TabEntry<TabRecord> | null): void {
   tabs.activate(entry?.id ?? null);
+  // A project that closed gets thumbnails again when it opens again.
+  if (entry) allowThumbnails(entry.id);
   homeReturn = null;
   const record = entry?.record;
   state = record?.state ?? blankState(null);
@@ -5033,8 +5060,12 @@ async function closeTab(id: string): Promise<void> {
   drawTabs();
   saveOpenTabs();
   // A preview of this project still on its way would open the project
-  // again on the server, and take the lock back. It finishes first.
+  // again on the server, and take the lock back. It finishes first. The
+  // thumbnails use the same route: no new one starts for this project, and
+  // each one on its way finishes first.
+  const thumbnails = releaseThumbnails(id);
   if (visible) await previewsIdle();
+  await thumbnails;
   await api.closeProject(id);
   if (visible) {
     if (next) await showTab(next);
@@ -5054,6 +5085,8 @@ async function forgetTab(id: string): Promise<void> {
   if (visible) stashVisibleTab();
   const { next } = tabs.close(id);
   releaseTabThumbnail(entry);
+  // The project is gone: no thumbnail request starts for it.
+  void releaseThumbnails(id);
   if (visible) {
     if (next) await showTab(next);
     else {
@@ -5109,6 +5142,8 @@ function syncProjectButtons(): void {
 
 /** Reads a newly opened project, and asks the template panel what it offers. */
 async function openProject(templateDraft: TemplateDraft | null = null): Promise<void> {
+  // A project that opens shows its panels.
+  setPanelsHidden(false, false);
   try {
     await refresh();
   } catch (error) {
@@ -5229,6 +5264,8 @@ function structureOpen(): boolean {
 
 /** Opens or closes the inspector in the active layout. */
 function setStructureOpen(open: boolean): void {
+  // An inspector that opens must be on the page.
+  if (open) setPanelsHidden(false, false);
   if (compactLayout()) dom.structure.classList.toggle("mobile-open", open);
   else dom.structure.classList.toggle("dock-closed", !open);
   dom.dockToggle.setAttribute("aria-expanded", String(structureOpen()));
@@ -5242,13 +5279,30 @@ function panelsHidden(): boolean {
 /** Hides or shows the rail, the drawer, the inspector and the contextual pill. */
 function setPanelsHidden(hidden: boolean, announce = true): void {
   if (hidden === panelsHidden()) return;
+  // With no project on the page, the button that shows the panels again is
+  // not there. The panels stay.
+  if (hidden && dom.canvas.hidden) return;
   // A hidden panel cannot keep the keyboard.
   const focused = document.activeElement;
+  const templateTools = dom.templatesPanel;
   const inPanel = focused instanceof HTMLElement
-    && [dom.addPanel, dom.structure, dom.inspector, dom.selectTool.closest(".toolrail")].some((panel) => panel?.contains(focused));
+    && [dom.addPanel, dom.structure, dom.inspector, dom.selectTool.closest(".toolrail"), dom.positionPopover, templateTools]
+      .some((panel) => panel?.contains(focused));
   dom.workspace.classList.toggle("panels-hidden", hidden);
   setCanvasPanelsHidden(hidden);
-  if (hidden && inPanel && !dom.canvas.hidden) dom.canvas.focus();
+  if (hidden) {
+    // These two are not in the workspace, so they would stay on the screen.
+    togglePositionPopover(false);
+    if (templateTools.classList.contains("open")) {
+      templates.setOpen(false);
+      dom.openTemplates.hidden = false;
+    }
+    if (inPanel) {
+      const target = !dom.canvas.hidden ? dom.canvas
+        : dom.panelsToggle.getClientRects().length > 0 ? dom.panelsToggle : dom.home;
+      target.focus();
+    }
+  }
   if (announce) {
     say(hidden
       ? translate("panels.hiddenStatus", { keys: shortcutHint("panels.toggle") })
@@ -5260,6 +5314,8 @@ function setPanelsHidden(hidden: boolean, announce = true): void {
 let drawerOpener: HTMLElement | null = null;
 
 function showAddSection(id = "add-text-section", active = dom.addText): void {
+  // A drawer that opens must be on the page.
+  setPanelsHidden(false, false);
   openAddSection = id;
   if (id !== "add-fonts-section") fontsPanel.releaseSamples();
   // The opener is the button that has the keyboard. With no such button, it
@@ -6084,11 +6140,16 @@ window.addEventListener("keydown", (event) => {
   // Never steal a key from someone editing a value.
   if (typingInAField(event.target)) return;
   // On the canvas, and with no text edit, Tab hides the panels. In every
-  // other place Tab moves the focus.
+  // other place Tab moves the focus: a resize handle or the rotation handle
+  // that has the focus is not the canvas. The handles and the template tools
+  // come after the canvas in the Tab order. While the template tools are
+  // open, Tab on the canvas moves the focus to them.
   if (
     panelScopes.includes("canvas")
     && event.target === dom.canvas && !dom.canvas.hidden && !state.editingText
     && !settings.isOpen() && !contextMenuController.isOpen()
+    && !dom.templatesPanel.classList.contains("open")
+    && !(document.activeElement instanceof Element && document.activeElement.closest("[data-resize-handle], .rotation-handle"))
   ) {
     event.preventDefault();
     setPanelsHidden(!panelsHidden());

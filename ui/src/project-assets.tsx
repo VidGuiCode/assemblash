@@ -8,6 +8,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Button, Text } from "@mantine/core";
 
 import * as api from "./api.js";
+import { cachedThumbnail, requestThumbnail } from "./layer-thumbnails.js";
 import { formatNumber, t } from "./i18n.js";
 import type { Asset, Document } from "./api.js";
 import { useLocaleRevision } from "./mantine-root.js";
@@ -61,7 +62,19 @@ export function assetLabel(asset: Asset): string {
  * canvas. The region is the part of the layer box that is on the canvas.
  */
 export function thumbnailUrl(project: string, document: Document, asset: Asset): string | null {
+  return thumbnailOf(project, document, asset)?.url ?? null;
+}
+
+/**
+ * The preview request of one asset and the identity of its picture.
+ *
+ * The key holds the layer, as the key of a layer thumbnail does. Thus a change
+ * of opacity, effects, fit or flip gets a new picture.
+ */
+function thumbnailOf(project: string, document: Document, asset: Asset): { url: string; key: string } | null {
   const canvas = document.canvas;
+  // Only a layer at the root is examined, and a layer with rotation is not
+  // used: the region of such a layer is not its box.
   for (const layer of api.layersOf(document)) {
     const drawn = layer as { type?: string; asset?: string; visible?: boolean };
     if ((drawn.type !== "image" && drawn.type !== "svg") || drawn.asset !== asset.id) continue;
@@ -74,56 +87,38 @@ export function thumbnailUrl(project: string, document: Document, asset: Asset):
     const h = Math.min(Math.floor(canvas.height), Math.ceil(box.y + box.height)) - y;
     if (w < 1 || h < 1) continue;
     const scale = Math.min(1, THUMBNAIL_SIDE / Math.max(w, h));
-    return api.pngUrl(project, api.versionOf(document), Number(scale.toFixed(4)), {
+    const url = api.pngUrl(project, api.versionOf(document), Number(scale.toFixed(4)), {
       only: [layer.id],
       region: { x, y, w, h },
       encode: "fast",
     });
+    const key = [project, "asset", asset.hash, `${canvas.width}x${canvas.height}`, JSON.stringify(layer)].join("\n");
+    return { url, key };
   }
   return null;
 }
 
-/** The thumbnails that loaded, by project, asset hash and layer placement. */
-const loaded = new Map<string, Promise<Blob>>();
-
-function thumbnailBlob(key: string, url: string): Promise<Blob> {
-  let pending = loaded.get(key);
-  if (!pending) {
-    pending = api.fetchBlob(url).catch((error: unknown) => {
-      loaded.delete(key);
-      throw error;
-    });
-    loaded.set(key, pending);
-    if (loaded.size > 96) {
-      const oldest = loaded.keys().next().value;
-      if (oldest) loaded.delete(oldest);
-    }
-  }
-  return pending;
-}
-
-function Thumbnail({ url, cacheKey, visible }: { url: string | null; cacheKey: string; visible: boolean }) {
-  const [src, setSrc] = useState("");
+/**
+ * The picture of one asset. It comes from the loader of the layer thumbnails,
+ * so the close of a project stops and waits for these requests also.
+ */
+function Thumbnail({ project, url, cacheKey, visible }: { project: string; url: string | null; cacheKey: string; visible: boolean }) {
+  const [src, setSrc] = useState(() => cachedThumbnail(cacheKey) ?? "");
   // The key does not contain the document version. An edit to another layer
   // does not request the thumbnail again.
-  const request = useRef(url);
-  request.current = url;
+  const request = useRef({ project, url });
+  request.current = { project, url };
   useEffect(() => {
-    if (!visible || !request.current) return;
-    let active = true;
-    let objectUrl = "";
-    void thumbnailBlob(cacheKey, request.current).then((blob) => {
-      if (!active) return;
-      objectUrl = URL.createObjectURL(blob);
-      setSrc(objectUrl);
-    }).catch(() => {
-      if (active) setSrc("");
-    });
-    return () => {
-      active = false;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
-  }, [cacheKey, visible]);
+    const ready = cachedThumbnail(cacheKey);
+    setSrc(ready ?? "");
+    if (ready || !visible || !request.current.url) return;
+    return requestThumbnail(
+      project,
+      cacheKey,
+      () => request.current.project === project ? request.current.url : null,
+      (image) => setSrc(image ?? ""),
+    );
+  }, [cacheKey, project, visible]);
   if (!url) return null;
   return src
     ? <img className="asset-thumb-image" src={src} alt="" aria-hidden="true" decoding="async" />
@@ -157,10 +152,10 @@ export function ProjectAssets() {
       ) : (
         <div className="asset-grid">
           {assets.map((asset) => {
-            const url = thumbnailUrl(project, document, asset);
+            const thumbnail = thumbnailOf(project, document, asset);
+            const url = thumbnail?.url ?? null;
+            const key = thumbnail?.key ?? [project, "asset", asset.hash].join("\n");
             const name = assetLabel(asset);
-            const region = url ? new URL(url, window.location.origin).searchParams : null;
-            const key = [project, asset.hash, region?.get("only"), region?.get("x"), region?.get("y"), region?.get("w"), region?.get("h")].join("|");
             return (
               <Button
                 key={asset.id}
@@ -174,7 +169,7 @@ export function ProjectAssets() {
               >
                 <span className="asset-thumb-frame">
                   <i className={`ph ${asset.mediaType === "image/svg+xml" ? "ph-vector-two" : "ph-image"}`} aria-hidden="true" />
-                  <Thumbnail url={url} cacheKey={key} visible={visible} />
+                  <Thumbnail project={project} url={url} cacheKey={key} visible={visible} />
                 </span>
                 <span className="asset-thumb-name">{name}</span>
               </Button>

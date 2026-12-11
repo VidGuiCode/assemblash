@@ -9,10 +9,22 @@ test("a binding matches only its exact modifiers", () => {
   assert.equal(matchesKeys("Mod+.", press(".", { ctrlKey: true })), true);
   assert.equal(matchesKeys("Mod+.", press(".", { metaKey: true })), true);
   assert.equal(matchesKeys("Mod+.", press(".")), false);
-  assert.equal(matchesKeys("Mod+.", press(".", { ctrlKey: true, shiftKey: true })), false);
+  assert.equal(matchesKeys("Mod+.", press(".", { ctrlKey: true, altKey: true })), false);
+  assert.equal(matchesKeys("Mod+z", press("z", { ctrlKey: true })), true);
+  assert.equal(matchesKeys("Mod+z", press("Z", { ctrlKey: true, shiftKey: true })), false);
   assert.equal(matchesKeys("Tab", press("Tab")), true);
   assert.equal(matchesKeys("Tab", press("Tab", { shiftKey: true })), false);
   assert.equal(matchesKeys("Tab", press("Tab", { ctrlKey: true })), false);
+});
+
+test("a punctuation key that needs Shift on the keyboard matches its binding", () => {
+  // On a French or Belgian AZERTY keyboard, "." is Shift and ";".
+  const azerty = press(".", { ctrlKey: true, shiftKey: true });
+  assert.equal(matchesKeys("Mod+.", azerty), true);
+  assert.deepEqual(shortcutScopes("panels.toggle", azerty), ["global"]);
+  assert.equal(matchesKeys("Mod+.", press(".", { shiftKey: true })), false);
+  assert.equal(matchesKeys("Mod+Shift+.", press(".", { ctrlKey: true })), false);
+  assert.equal(matchesKeys("Mod+Shift+.", azerty), true);
 });
 
 test("the panel shortcut applies everywhere with the modifier and on the canvas with Tab", () => {

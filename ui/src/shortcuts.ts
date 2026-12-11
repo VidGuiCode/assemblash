@@ -56,15 +56,22 @@ export interface KeyPress {
 
 const MODIFIERS = new Set(["Mod", "Alt", "Shift"]);
 
-/** Whether a key press is exactly this binding: no modifier more, none less. */
+/**
+ * Whether a key press is exactly this binding: no modifier more, none less.
+ *
+ * Shift is not compared for a punctuation key when the binding names no
+ * Shift. Some keyboards need Shift to type the character: on a French or
+ * Belgian AZERTY keyboard, `.` is Shift and `;`.
+ */
 export function matchesKeys(keys: string, press: KeyPress): boolean {
   const names = keys.split("+");
   const key = names[names.length - 1] ?? "";
   const wanted = new Set(names.slice(0, -1).filter((name) => MODIFIERS.has(name)));
+  const punctuation = key.length === 1 && !/[\p{L}\p{N}\s]/u.test(key);
   return press.key.toLowerCase() === key.toLowerCase()
     && (press.ctrlKey || press.metaKey) === wanted.has("Mod")
     && press.altKey === wanted.has("Alt")
-    && press.shiftKey === wanted.has("Shift");
+    && (press.shiftKey === wanted.has("Shift") || (punctuation && !wanted.has("Shift")));
 }
 
 /** The scopes in which a key press starts this shortcut. An empty list means none. */

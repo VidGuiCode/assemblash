@@ -86,12 +86,15 @@ export interface HistoryEntry {
 export class ApiError extends Error {
   readonly code: string;
   readonly details: unknown;
+  /** The HTTP status of the answer, when the caller recorded it. */
+  readonly status: number | null;
 
-  constructor(code: string, message: string, details: unknown) {
+  constructor(code: string, message: string, details: unknown, status: number | null = null) {
     super(message);
     this.name = "ApiError";
     this.code = code;
     this.details = details;
+    this.status = status;
   }
 }
 
@@ -1216,7 +1219,7 @@ export async function fetchBlob(url: string, signal?: AbortSignal): Promise<Blob
     } catch {
       // Not the envelope: keep the status as the code.
     }
-    throw new ApiError(code, message, details);
+    throw new ApiError(code, message, details, response.status);
   }
   return await response.blob();
 }
