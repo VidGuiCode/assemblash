@@ -685,4 +685,10 @@ export const en = {
   "assets.projectTitle": "Project assets",
   "assets.empty": "The images that you import into this project show here.",
   "assets.insert": "Insert {name}",
+  "layers.protectedMark": "Protected layer",
+  "layers.readOnlyMark": "Read-only layer",
+  "layers.lockedMark": "Locked layer",
+  "layers.hiddenMark": "Hidden layer",
+  "history.empty": "No changes yet.",
+  "history.current": "Current",
 } as const;

@@ -687,4 +687,10 @@ export const fr: Record<keyof typeof en, string> = {
   "assets.projectTitle": "Ressources du projet",
   "assets.empty": "Les images que vous importez dans ce projet s’affichent ici.",
   "assets.insert": "Insérer {name}",
+  "layers.protectedMark": "Calque protégé",
+  "layers.readOnlyMark": "Calque en lecture seule",
+  "layers.lockedMark": "Calque verrouillé",
+  "layers.hiddenMark": "Calque masqué",
+  "history.empty": "Aucune modification pour le moment.",
+  "history.current": "Actuel",
 };

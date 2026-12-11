@@ -691,4 +691,10 @@ export const de: Record<keyof typeof en, string> = {
   "assets.projectTitle": "Projektdateien",
   "assets.empty": "Die Bilder, die Sie in dieses Projekt importieren, erscheinen hier.",
   "assets.insert": "{name} einfügen",
+  "layers.protectedMark": "Geschützte Ebene",
+  "layers.readOnlyMark": "Schreibgeschützte Ebene",
+  "layers.lockedMark": "Gesperrte Ebene",
+  "layers.hiddenMark": "Ausgeblendete Ebene",
+  "history.empty": "Noch keine Änderungen.",
+  "history.current": "Aktuell",
 } as const;
