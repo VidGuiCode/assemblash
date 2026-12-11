@@ -10,6 +10,89 @@ schema change is always noted explicitly.
 
 ## [Unreleased]
 
+## [1.16.2] — release date open
+
+**Floating studio shell.** The editor has a new layout. One top bar replaces
+the three stacked bars. The canvas fills the window. The tool rail, the
+creation drawer and the inspector float over the canvas, and each closes
+independently. This is the second release of the 1.16.x series. It changes
+the reference interface only.
+
+`schemaVersion` stays 1. Documents and the operation API do not change. No
+HTTP route, no MCP tool and no CLI flag changes. The gate goldens do not
+change: every export has the same bytes as in 1.16.1.
+
+**Oldest build that opens a 1.16.2 document: the same as for 1.16.1.**
+
+### Added
+
+- A Home button in the top bar. It shows the start screen with the recent
+  projects. The open tabs stay open, in their order.
+- A command to hide all panels. Press `Tab` while the canvas has the
+  keyboard and no text is in edit, or press `Ctrl+.` (`Cmd+.` on macOS), or
+  click the button in the zoom control. The same action shows them again.
+- A Fonts tool in the tool rail. It opens the font manager.
+- Text cards in the Text drawer. Each card shows the style that it adds. A
+  new mono caption card adds a 16 px caption in an installed monospace
+  family. If no monospace family is installed, it uses the default family.
+- Shape cards and a project file grid in the Elements drawer. A click on a
+  file adds a layer with that image or SVG.
+- Small pictures of image, SVG and shape layers in the Layers list. They
+  load only for the rows in view. A document with more than 60 layers shows
+  the type icons only.
+- The script `scripts/ui_screenshots.mjs`. It captures five views of the
+  editor in two themes at three sizes. CI captures the set on Linux and
+  keeps it as the `ui-screenshots` artefact.
+
+### Changed
+
+- The project tabs are in the top bar. The project search field is in the
+  menu of the add button (`+`), with the command for a new project.
+- Fit uses the free area between the open panels. If a panel opens or closes
+  while the view is at Fit, the canvas fits again. A zoom that you chose
+  does not change.
+- At a zoom that you chose, 96 px of the canvas always stay in the free area
+  between the panels. Before, the limit used the whole window.
+- The toolbar for the selection shows only while a layer is selected. It is
+  one row of icon buttons with tooltips. The canvas size and background
+  command is the document size button in the zoom control.
+- The status bar is gone. The status message is a line at the lower left of
+  the canvas. The document size is in the zoom control. The number of
+  connected agents is in the top bar. The update question and the update
+  notice are floating notices.
+- Below a window width of 900 px, the inspector is a sheet at the bottom of
+  the window. Before, the compact layout started at 1024 px.
+- Up to a window width of 560 px, the tool rail shows icons only. Each tool
+  keeps its name for a screen reader and as a tooltip.
+- `Escape` closes the open drawer and returns the keyboard to the tool that
+  opened it. `Escape` in the menu of the add button closes that menu.
+- `Group` and `Delete` in the Layers list show only when they can act.
+- The History list marks the current entry and dims the entries that are
+  undone.
+- The pan hint shows above the canvas and does not show again after the
+  first pan of a browser session.
+- Panels have thin borders and soft shadows. The palette does not change.
+- The smart guides use the focus colour.
+
+### Fixed
+
+- The Remove button in the font manager is fully visible.
+- The smoke scripts and `scripts/ui_latency_benchmark.mjs` set
+  `open-browser = false` in the test workspace before they start a server.
+  Before, `scripts/paint_smoke.py` opened a browser tab at each server
+  start.
+
+### Removed
+
+- The workflows `spike-gradient.yml` and `spike-styled-runs.yml`. Both
+  spikes are complete.
+
+### Custom style sheet size
+
+The custom style sheet `ui/src/studio.css` had 40,563 bytes in 1.16.1 and
+has 59,010 bytes in 1.16.2. The interface kit supplies every control.
+The custom rules are for the layout, the surfaces and the canvas.
+
 ## [1.16.1] — 2026-12-10
 
 **Fast canvas zoom.** Zoom and pan in the editor move the image that is

@@ -54,7 +54,7 @@ A launch without arguments creates the workspace, starts the server, and opens t
 Builds need Rust 1.92 or newer:
 
 ```sh
-cargo install --git https://github.com/VidGuiCode/assemblash --tag v1.16.1 assemblash-cli
+cargo install --git https://github.com/VidGuiCode/assemblash --tag v1.16.2 assemblash-cli
 ```
 
 The main commands:
@@ -421,7 +421,7 @@ In the `insert_layer_tree` input schema, the `children` of a group is an untyped
 
 A change to a text layer reports the same warnings immediately, in the `warnings` field of the result. An agent cannot see its own render. Thus the agent learns three things at once: the text does not fit its layer box, a word was split, or another layer covers the text.
 
-While an agent is connected, the editor shows "1 AI agent connected" in its status bar. The MCP server provides 63 tools.
+While an agent is connected, the top bar of the editor shows an agent icon and the number of connected agents. The tooltip reads "1 AI agent connected". The MCP server provides 63 tools.
 
 For agents that work in a checkout of this repository, the skill is `skills/assemblash/SKILL.md`. It explains the document-first workflow and the guarantees that an integration must keep.
 
