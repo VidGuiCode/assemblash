@@ -674,7 +674,16 @@ const i = {
   "generated.replaceSpecTitle": "Edit the spec and make the layer again",
   "generated.addedVersion": "Generated layer added in version {version}.",
   "generated.regeneratedVersion": "Generated layer made again in version {version}.",
-  "generated.needsProject": "Open a project first."
+  "generated.needsProject": "Open a project first.",
+  "home.button": "Home",
+  "projects.openMenu": "New or open project",
+  "panels.hideAll": "Hide panels",
+  "panels.showAll": "Show panels",
+  "panels.hiddenStatus": "Panels hidden. Press {keys} to show them.",
+  "panels.shownStatus": "Panels shown.",
+  "canvas.zoomFitButton": "Fit canvas to view",
+  "shortcuts.panelsToggle": "Hide or show all panels",
+  "shortcuts.drawerClose": "Close the open drawer"
 }, v = {
   "app.description": "Assemblash — composition visuelle structurée avec des modifications précises et réversibles.",
   "app.homeLabel": "Accueil Assemblash",
@@ -1351,7 +1360,16 @@ const i = {
   "generated.replaceSpecTitle": "Modifier la spécification et générer à nouveau le calque",
   "generated.addedVersion": "Calque généré ajouté dans la version {version}.",
   "generated.regeneratedVersion": "Calque généré à nouveau dans la version {version}.",
-  "generated.needsProject": "Ouvrez d’abord un projet."
+  "generated.needsProject": "Ouvrez d’abord un projet.",
+  "home.button": "Accueil",
+  "projects.openMenu": "Nouveau projet ou ouvrir un projet",
+  "panels.hideAll": "Masquer les panneaux",
+  "panels.showAll": "Afficher les panneaux",
+  "panels.hiddenStatus": "Panneaux masqués. Appuyez sur {keys} pour les afficher.",
+  "panels.shownStatus": "Panneaux affichés.",
+  "canvas.zoomFitButton": "Ajuster le canevas à la vue",
+  "shortcuts.panelsToggle": "Masquer ou afficher tous les panneaux",
+  "shortcuts.drawerClose": "Fermer le panneau ouvert"
 }, b = {
   "app.description": "Assemblash — strukturierte visuelle Gestaltung mit präzisen, umkehrbaren Änderungen.",
   "app.homeLabel": "Assemblash-Startseite",
@@ -2028,7 +2046,16 @@ const i = {
   "generated.replaceSpecTitle": "Spezifikation bearbeiten und Ebene neu erzeugen",
   "generated.addedVersion": "Erzeugte Ebene in Version {version} hinzugefügt.",
   "generated.regeneratedVersion": "Ebene in Version {version} neu erzeugt.",
-  "generated.needsProject": "Öffnen Sie zuerst ein Projekt."
+  "generated.needsProject": "Öffnen Sie zuerst ein Projekt.",
+  "home.button": "Start",
+  "projects.openMenu": "Neues Projekt oder Projekt öffnen",
+  "panels.hideAll": "Bereiche ausblenden",
+  "panels.showAll": "Bereiche einblenden",
+  "panels.hiddenStatus": "Bereiche ausgeblendet. Drücken Sie {keys}, um sie einzublenden.",
+  "panels.shownStatus": "Bereiche eingeblendet.",
+  "canvas.zoomFitButton": "Leinwand an Ansicht anpassen",
+  "shortcuts.panelsToggle": "Alle Bereiche aus- oder einblenden",
+  "shortcuts.drawerClose": "Geöffneten Bereich schließen"
 }, h = "assemblash.language", k = {
   en: i,
   fr: v,
@@ -2072,11 +2099,11 @@ function p(e, t = {}) {
 function x(e) {
   return new Intl.NumberFormat(n === "pseudo" ? "en" : n).format(e);
 }
-function j(e, t, r = {}) {
+function w(e, t, r = {}) {
   const o = new Intl.PluralRules(n === "pseudo" ? "en" : n).select(t), a = `${e}.${o}`, s = `${e}.other`, l = Object.hasOwn(i, a) ? a : s;
   return p(l, { ...r, count: x(t) });
 }
-const w = /* @__PURE__ */ new Set(["title", "placeholder", "aria-label", "aria-description", "alt"]);
+const j = /* @__PURE__ */ new Set(["title", "placeholder", "aria-label", "aria-description", "alt"]);
 function u(e = document) {
   document.documentElement.lang = n === "pseudo" ? "en" : n;
   const t = [];
@@ -2085,14 +2112,14 @@ function u(e = document) {
     const o = r.getAttribute("data-i18n");
     o && Object.hasOwn(i, o) && (r.textContent = p(o));
     const a = r.getAttribute("data-i18n-count"), s = Number(r.getAttribute("data-count"));
-    a && Number.isFinite(s) && Object.hasOwn(i, `${a}.other`) && (r.textContent = j(a, s));
+    a && Number.isFinite(s) && Object.hasOwn(i, `${a}.other`) && (r.textContent = w(a, s));
     const l = r.getAttribute("data-i18n-attr");
     if (l)
       for (const c of l.split(";")) {
         const d = c.indexOf(":");
         if (d < 0) continue;
         const m = c.slice(0, d).trim(), g = c.slice(d + 1).trim();
-        w.has(m) && Object.hasOwn(i, g) && r.setAttribute(m, p(g));
+        j.has(m) && Object.hasOwn(i, g) && r.setAttribute(m, p(g));
       }
   }
 }
@@ -2109,7 +2136,7 @@ if (typeof document < "u") {
 }
 export {
   u as bindTranslations,
-  j as formatCount,
+  w as formatCount,
   x as formatNumber,
   C as getLocale,
   A as setLocale,
