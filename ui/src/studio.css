@@ -775,6 +775,7 @@ ol#history li.undone { opacity: 0.5; text-decoration: line-through; }
   /* The rail holds seven tools on one row. */
   .toolrail { grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 0; padding: 2px; }
   .toolrail .tool { min-width: 0; padding-inline: 1px !important; font-size: 0.53rem; letter-spacing: -0.01em; }
+}
 
 /* Canvas and pasteboard. */
 :root {
