@@ -89,7 +89,7 @@ import {
 } from "./status-chrome.js";
 import { positionPopoverIsOpen, setPositionPopoverOpen } from "./position-popover-mantine.js";
 import { mountDockSection } from "./dock-section-mantine.js";
-import { clearThumbnails, setThumbnailGate, thumbnailsSettle, THUMBNAIL_LAYER_LIMIT } from "./layer-thumbnails.js";
+import { allowThumbnails, clearThumbnails, releaseThumbnails, setThumbnailBusy, setThumbnailGate, thumbnailsSettle, THUMBNAIL_LAYER_LIMIT } from "./layer-thumbnails.js";
 import { setAssetUploadHandler } from "./chrome.js";
 import { assetLabel, setAssetInsertHandler, setProjectAssets } from "./project-assets.js";
 
@@ -499,6 +499,9 @@ const structurePanel = mountStructurePanel(el<HTMLElement>("structure-panel"), {
 // No thumbnail request starts while a gesture or a text edit runs.
 setThumbnailGate(() => dom.canvas.dataset["view"] !== "moving" && dom.canvas.dataset["view"] !== "loading" && !state.drag && !pendingResize && !state.editingText
   && !dom.overlay.querySelector(".selection-marquee"));
+// The engine renders its own document. While an action is on its way, that
+// document can be newer than the layer that a thumbnail is stored for.
+setThumbnailBusy(() => queue.active);
 const contextMenuController = mountContextMenu(el<HTMLElement>("context-menu-root"));
 const dom = {
   newProject: el<HTMLButtonElement>("new-project"),
@@ -1053,6 +1056,8 @@ function applyDocument(doc: Document): void {
   if (doc !== revisedDocument) {
     revisedDocument = doc;
     documentRevision += 1;
+    // A thumbnail on its way shows a document that is not this one.
+    thumbnailsSettle();
   }
   state.document = doc;
   setProjectAssets(state.project, doc);
@@ -1510,7 +1515,7 @@ let thumbnailDocument: Document | null = null;
 function layerThumbnailSource(): StructureSnapshot["thumbnails"] {
   if (state.project !== thumbnailProject) {
     thumbnailProject = state.project;
-    clearThumbnails();
+    clearThumbnails(state.project);
   }
   if (!state.project || !state.document) return null;
   // A changed document moves the start of the requests, so a run of edits
@@ -4934,6 +4939,8 @@ function releaseCanvasImage(): void {
 /** Points the page at one tab's record, or at no project when `entry` is null. */
 function adoptTab(entry: TabEntry<TabRecord> | null): void {
   tabs.activate(entry?.id ?? null);
+  // A project that closed gets thumbnails again when it opens again.
+  if (entry) allowThumbnails(entry.id);
   homeReturn = null;
   const record = entry?.record;
   state = record?.state ?? blankState(null);
@@ -5033,8 +5040,12 @@ async function closeTab(id: string): Promise<void> {
   drawTabs();
   saveOpenTabs();
   // A preview of this project still on its way would open the project
-  // again on the server, and take the lock back. It finishes first.
+  // again on the server, and take the lock back. It finishes first. The
+  // thumbnails use the same route: no new one starts for this project, and
+  // each one on its way finishes first.
+  const thumbnails = releaseThumbnails(id);
   if (visible) await previewsIdle();
+  await thumbnails;
   await api.closeProject(id);
   if (visible) {
     if (next) await showTab(next);
@@ -5054,6 +5065,8 @@ async function forgetTab(id: string): Promise<void> {
   if (visible) stashVisibleTab();
   const { next } = tabs.close(id);
   releaseTabThumbnail(entry);
+  // The project is gone: no thumbnail request starts for it.
+  void releaseThumbnails(id);
   if (visible) {
     if (next) await showTab(next);
     else {

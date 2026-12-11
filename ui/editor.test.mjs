@@ -308,6 +308,11 @@ async function startFixtureServer() {
   const previewRequests = [];
   // How long the "renderer" takes, so a journey can see a request cancelled.
   let previewDelayMs = 0;
+  // The close requests in the order of arrival, and how long the answer takes.
+  // A close gives the project lock back; a preview request that arrives after
+  // it would take the lock again.
+  const closeCalls = [];
+  let closeDelayMs = 0;
   const fontCalls = [];
   const server = createServer((request, response) => {
     const url = new URL(request.url ?? "/", "http://localhost");
@@ -641,6 +646,8 @@ async function startFixtureServer() {
         // Whether the request named a region, even if the engine ignored it.
         regionAsked: ["x", "y", "w", "h"].some((name) => query.has(name)),
         colour: previewColour(),
+        // Whether the close request of this project arrived before this one.
+        afterClose: closeCalls.some((call) => call.project === (segments[2] ?? null)),
       };
       previewRequests.push(record);
       // The page gave up on this request before the answer: it cancelled it.
@@ -683,6 +690,18 @@ async function startFixtureServer() {
         response.end(body);
       };
       if (previewDelayMs > 0) setTimeout(answer, previewDelayMs);
+      else answer();
+      return;
+    }
+    if (request.method === "POST" && projectId && segments.length === 4 && segments[3] === "close") {
+      request.resume();
+      closeCalls.push({
+        project: projectId,
+        // The preview requests of this project that have no answer at this time.
+        unanswered: previewRequests.filter((one) => one.project === projectId && !one.answered && !one.aborted && one.refused === null).length,
+      });
+      const answer = () => send(200, { closed: true });
+      if (closeDelayMs > 0) setTimeout(answer, closeDelayMs);
       else answer();
       return;
     }
@@ -831,6 +850,27 @@ async function startFixtureServer() {
     delayPreviews(ms) {
       previewDelayMs = ms;
     },
+    closeCalls: () => structuredClone(closeCalls),
+    delayClose(ms) {
+      closeDelayMs = ms;
+    },
+    // Three layers that get a thumbnail in the layer list, and one asset
+    // that gets a thumbnail in the asset grid.
+    addPictureLayers() {
+      document.assets.push({ id: "asset_picture", path: "asset_picture.png", hash: "sha256:picture", mediaType: "image/png", width: 400, height: 200 });
+      const common = { opacity: 1, visible: true, locked: false, protected: false, readOnly: false, effects: [] };
+      document.layers.push(
+        { ...common, id: "layer_picture", name: "Picture", type: "image", asset: "asset_picture", fit: "cover", transform: { x: 500, y: 100, width: 400, height: 200, rotation: 0 } },
+        { ...common, id: "layer_box", name: "Box", type: "shape", shape: { kind: "rect", cornerRadius: 0 }, fill: "#2f6fed", transform: { x: 100, y: 450, width: 200, height: 100, rotation: 0 } },
+        { ...common, id: "layer_disc", name: "Disc", type: "shape", shape: { kind: "ellipse" }, fill: "#d64545", transform: { x: 400, y: 450, width: 120, height: 120, rotation: 0 } },
+      );
+    },
+    // Another client changes every picture layer, so each thumbnail is asked for again.
+    editPicturesAsAgent() {
+      for (const id of ["layer_picture", "layer_box", "layer_disc"]) findLayer(document, id).opacity = 0.5;
+      document.version += 1;
+      return document.version;
+    },
     // The version the engine names at /api/version.
     setEngineVersion(version) {
       engineVersion = version;
@@ -910,6 +950,8 @@ async function startFixtureServer() {
       refuseWriteNumber = 0;
       failPreviews = 0;
       previewDelayMs = 0;
+      closeDelayMs = 0;
+      closeCalls.length = 0;
       templateMode = false;
       variantCalls.length = 0;
       secondProject = false;
@@ -6020,6 +6062,54 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
       "the tab to bring the project back");
     assert.equal(await page.evaluate(`document.querySelector("#home-button").getAttribute("aria-pressed")`), "false");
     await waitForSaved(page);
+  });
+
+  await t.test("no thumbnail request reaches the server after the close request of its project", async () => {
+    await freshEditor(1400, 900, 1, () => fixture.addPictureLayers());
+    // The asset grid is in the Elements drawer; the layer list is open.
+    await page.click("#add-shape");
+    const thumbnails = () => fixture.previewRequests().filter((request) => request.project === "demo" && request.only !== null);
+    const rowsWithPicture = `[...document.querySelectorAll("#layers .layer-icon[data-thumbnail]")].length`;
+    await page.waitFor(`${rowsWithPicture} === 3 && document.querySelector("#project-assets .asset-thumb-image") !== null`,
+      "the three layer thumbnails and the asset thumbnail");
+    assert.ok(thumbnails().some((request) => request.only === "layer_box"), "the layer list asked for no thumbnail");
+    assert.ok(thumbnails().filter((request) => request.only === "layer_picture").length >= 2,
+      "the asset grid asked for no thumbnail of its own");
+    assert.equal(fixture.closeCalls().length, 0);
+
+    // Another client changes the picture layers, so four thumbnails are
+    // wanted again. Two requests run at the same time; the others wait. Each
+    // render and the close answer take long enough to show a late request.
+    const loaded = thumbnails().length;
+    fixture.delayPreviews(500);
+    fixture.delayClose(800);
+    fixture.editPicturesAsAgent();
+    await waitFor(() => thumbnails().slice(loaded).some((request) => !request.answered),
+      "a thumbnail request on its way after the edit of another client", 10000);
+    await page.click('[data-tab-close="demo"]');
+    await waitFor(() => fixture.closeCalls().length === 1, "the close request");
+    await page.waitFor(`document.querySelector("#canvas").hidden && document.querySelector("#status").textContent.includes("Closed")`,
+      "the tab to close", 10000);
+    // Time for a request that waited in the page to go out, if one could.
+    await new Promise((resolve) => setTimeout(resolve, 900));
+
+    const close = fixture.closeCalls()[0];
+    assert.equal(close.project, "demo");
+    assert.equal(close.unanswered, 0, "the close request arrived before the answer to a preview of the project");
+    const after = thumbnails().slice(loaded);
+    assert.ok(after.length >= 1 && after.every((request) => request.answered && !request.aborted),
+      `a thumbnail request on its way was not completed before the close: ${JSON.stringify(after)}`);
+    assert.deepEqual(fixture.previewRequests().filter((request) => request.project === "demo" && request.afterClose), [],
+      "a preview request arrived after the close request of its project");
+    assert.ok(after.length < 4, `a thumbnail request that waited in the page was sent: ${after.length}`);
+
+    // The project opens again, and its thumbnails load again.
+    fixture.delayPreviews(0);
+    fixture.delayClose(0);
+    const reopened = thumbnails().length;
+    await openProject(page);
+    await page.waitFor(`${rowsWithPicture} === 3`, "the layer thumbnails after the project opened again");
+    assert.ok(thumbnails().length > reopened, "the project that opened again asked for no thumbnail");
   });
 
   await t.test("login uses the Mantine token form and keeps the bearer session check", async () => {
