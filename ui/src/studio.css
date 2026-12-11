@@ -734,7 +734,16 @@ body.stopped .topbar-actions { opacity: 0.45; pointer-events: none; }
 @media (max-width: 720px) {
   /* The rail holds seven tools on one row. */
   .toolrail { grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 0; padding: 2px; }
-  .toolrail .tool { min-width: 0; padding-inline: 1px !important; font-size: 0.53rem; letter-spacing: -0.01em; }
+  .toolrail .tool { min-width: 0; padding-inline: 2px !important; }
+}
+@media (max-width: 560px) {
+  /* A phone has no room for seven captions at a size that a person can read.
+     The rail shows the icons only. Each button keeps its name for assistive
+     technology and its tooltip, and is 44 pixels wide or more. */
+  .toolrail { grid-template-columns: repeat(7, minmax(2.75rem, 1fr)); }
+  .toolrail .tool { min-width: 2.75rem; }
+  .toolrail .tool-label { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
+  .toolrail .tool i { font-size: 1.5rem; }
 }
 
 /* Canvas and pasteboard. */

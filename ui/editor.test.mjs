@@ -1315,6 +1315,10 @@ async function layoutGeometry(page) {
           rect: rect(node),
           captionText: caption?.textContent.trim() ?? "",
           caption: rect(caption),
+          captionShown: caption ? caption.getBoundingClientRect().width > 1 && caption.getBoundingClientRect().height > 1 : false,
+          ariaLabel: node.getAttribute("aria-label") ?? "",
+          title: node.title,
+          iconShown: shown(node.querySelector("i")),
           inner: rect(inner),
           labelBox: rect(labelBox),
         };
@@ -2084,6 +2088,15 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     const problems = [];
     const evidenceDirectory = process.env.ASSEMBLASH_LAYOUT_EVIDENCE_DIR;
     const check = (condition, message) => { if (!condition) problems.push(message); };
+    // On a phone the rail shows the icons only. Each button keeps its name.
+    const checkIconOnlyRailButton = (button, index, name) => {
+      check(!button.captionShown, `${name}: rail caption “${button.captionText}” shows on a phone`);
+      check(button.iconShown, `${name}: rail button ${index} shows no icon`);
+      check(button.ariaLabel.trim().length > 0 && button.title.trim().length > 0,
+        `${name}: rail button ${index} has no accessible name or no tooltip`);
+      check(button.rect.right - button.rect.left >= 44 && button.rect.bottom - button.rect.top >= 44,
+        `${name}: rail button ${index} is smaller than 44 by 44 pixels: ${JSON.stringify(button.rect)}`);
+    };
     const navigateFixture = async () => {
       const targetUrl = new URL(`?layout-run=${Date.now()}-${Math.random().toString(16).slice(2)}`, fixture.url).href;
       await page.send("Page.navigate", { url: targetUrl });
@@ -2223,7 +2236,9 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
         check(isInside(button.rect, toolrail), `${name}: rail button ${index} is clipped`);
         check(isInside(button.rect, { left: 0, top: 0, right: geometry.viewport.width, bottom: geometry.viewport.height }),
           `${name}: rail button ${index} is outside the viewport`);
-        if (geometry.viewport.width <= 720) {
+        if (geometry.viewport.width <= 560) {
+          checkIconOnlyRailButton(button, index, name);
+        } else if (geometry.viewport.width <= 720) {
           check(button.caption && button.captionText.length > 0,
             `${name}: rail button ${index} has no visible caption`);
           check(isInside(button.inner, button.rect) && isInside(button.labelBox, button.inner),
@@ -2325,7 +2340,9 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
         assertHeaderAlignment(geometry, name);
         const windowRect = { left: 0, top: 0, right: width, bottom: 760 };
         check(isInside(geometry.topbar, windowRect), `${name}: top bar extends outside the window`);
-        if (width <= 720) {
+        if (width <= 560) {
+          for (const [index, button] of geometry.toolButtons.entries()) checkIconOnlyRailButton(button, index, name);
+        } else if (width <= 720) {
           for (const [index, button] of geometry.toolButtons.entries()) {
             check(button.caption && button.captionText.length > 0,
               `${name}: rail button ${index} has no visible caption`);
