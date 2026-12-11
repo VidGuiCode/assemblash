@@ -77,35 +77,50 @@ const uploadButtonStyles = {
   },
 } as const;
 
-function Header() {
+function Brand() {
   return <>
-    <a className="brand" href="/" aria-label="Assemblash home" data-i18n-attr="aria-label:app.homeLabel">
+    <span className="brand">
       <svg className="brand-mark" viewBox="0 0 64 64" fill="none" aria-hidden="true" focusable="false">
         <path d="M32 6 57 19 32 32 7 19 32 6Z" fill="#ef3325" opacity=".28" />
         <path d="M32 19 57 32 32 45 7 32l25-13Z" fill="#ef3325" opacity=".58" />
         <path d="M32 32 57 45 32 58 7 45l25-13Z" fill="#ef3325" />
         <path d="m32 17 10 5.2-10 5.2-10-5.2L32 17Z" fill="white" opacity=".94" />
       </svg>
-      <span>Assemblash</span>
-    </a>
+      <span className="brand-name">Assemblash</span>
+    </span>
+    <ActionIcon id="home-button" className="icon-button" type="button" size={36} variant="subtle" color="gray" title="Home" data-i18n-attr="title:home.button;aria-label:home.button" aria-label="Home">
+      {icon("ph-house")}
+    </ActionIcon>
+  </>;
+}
+
+function Header() {
+  return <>
     <div className="project-control">
-      <div className="project-combobox" />
-      <ActionIcon id="new-project" className="icon-button" type="button" size={40} variant="default" title="New project" data-i18n-attr="title:projects.newButton;aria-label:projects.newButton" aria-label="New project">
+      <ActionIcon id="project-add" className="icon-button" type="button" size={36} variant="subtle" color="gray" title="New or open project" aria-haspopup="dialog" aria-expanded="false" aria-controls="project-menu" data-i18n-attr="title:projects.openMenu;aria-label:projects.openMenu" aria-label="New or open project">
         {icon("ph-plus")}
       </ActionIcon>
+      <div id="project-menu" className="project-menu float-surface" role="dialog" aria-label="New or open project" data-i18n-attr="aria-label:projects.openMenu">
+        <Button id="new-project" className="project-menu-new" type="button" variant="default" styles={leadingButtonStyles} aria-label="New project" data-i18n-attr="aria-label:projects.newButton">
+          {icon("ph-plus")}<span data-i18n="projects.newButton">New project</span>
+        </Button>
+        <div className="project-combobox" />
+      </div>
     </div>
-    <div className="topbar-history" aria-label="Document history" data-i18n-attr="aria-label:history.documentLabel">
-      <ActionIcon id="undo" className="icon-button" type="button" size={40} variant="default" disabled title="Undo" data-i18n-attr="title:history.undo;aria-label:history.undo" aria-label="Undo">{icon("ph-arrow-counter-clockwise")}</ActionIcon>
-      <ActionIcon id="redo" className="icon-button" type="button" size={40} variant="default" disabled title="Redo" data-i18n-attr="title:history.redo;aria-label:history.redo" aria-label="Redo">{icon("ph-arrow-clockwise")}</ActionIcon>
-      <Button id="history-shortcut" className="version-pill" type="button" variant="default" styles={headerButtonStyles} title="Show history" data-i18n-attr="title:history.show">
-        {icon("ph-clock-counter-clockwise")}<span><span data-i18n="history.version">Version</span> <span id="version">–</span></span>
-      </Button>
+    <span className="topbar-spacer" />
+    <div className="topbar-history" role="group" aria-label="Document history" data-i18n-attr="aria-label:history.documentLabel">
       <span id="save-state" className="save-state" />
+      <Button id="history-shortcut" className="version-pill" type="button" variant="subtle" color="gray" styles={headerButtonStyles} title="Show history" data-i18n-attr="title:history.show">
+        {icon("ph-clock-counter-clockwise")}<span><span className="sr-only" data-i18n="history.version">Version</span> <span id="version">–</span></span>
+      </Button>
+      <ActionIcon id="undo" className="icon-button" type="button" size={36} variant="subtle" color="gray" disabled title="Undo" data-i18n-attr="title:history.undo;aria-label:history.undo" aria-label="Undo">{icon("ph-arrow-counter-clockwise")}</ActionIcon>
+      <ActionIcon id="redo" className="icon-button" type="button" size={36} variant="subtle" color="gray" disabled title="Redo" data-i18n-attr="title:history.redo;aria-label:history.redo" aria-label="Redo">{icon("ph-arrow-clockwise")}</ActionIcon>
     </div>
     <div className="topbar-actions">
-      <ActionIcon id="settings" className="icon-button" type="button" size={40} variant="default" title="Settings" data-i18n-attr="title:settings.openButton;aria-label:settings.openButton" aria-label="Settings">{icon("ph-gear-six")}</ActionIcon>
+      <span id="agents-indicator-root" />
+      <ActionIcon id="settings" className="icon-button" type="button" size={36} variant="subtle" color="gray" title="Settings" data-i18n-attr="title:settings.openButton;aria-label:settings.openButton" aria-label="Settings">{icon("ph-gear-six")}</ActionIcon>
       <Button id="export" className="button button-primary export-button" type="button" styles={headerButtonStyles} aria-label="Export" data-i18n-attr="aria-label:export.openButton">
-        {icon("ph-export")}<span data-i18n="export.openButton">Export</span>{icon("ph-caret-down")}
+        {icon("ph-export")}<span className="export-label" data-i18n="export.openButton">Export</span>{icon("ph-caret-down")}
       </Button>
     </div>
   </>;
@@ -188,12 +203,14 @@ function AddPanel() {
 
 /** Mount standard editor chrome through the one Mantine provider. */
 export function mountChrome(): void {
+  const brand = document.getElementById("chrome-brand-root");
   const header = document.getElementById("chrome-header-root");
   const rail = document.getElementById("chrome-toolrail-root");
   const add = document.getElementById("chrome-add-root");
-  if (!(header instanceof HTMLElement) || !(rail instanceof HTMLElement) || !(add instanceof HTMLElement)) {
+  if (!(brand instanceof HTMLElement) || !(header instanceof HTMLElement) || !(rail instanceof HTMLElement) || !(add instanceof HTMLElement)) {
     throw new Error("Missing editor chrome mounts");
   }
+  mountMantinePortal("chrome-brand", brand, <Brand />);
   mountMantinePortal("chrome-header", header, <Header />);
   mountMantinePortal("chrome-tools", rail, <ToolRail />);
   mountMantinePortal("chrome-add", add, <AddPanel />);

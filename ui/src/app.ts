@@ -64,6 +64,7 @@ import { TabList, parseOpenTabs, type TabEntry } from "./tabs.js";
 import { planPageSetOpen } from "./page-sets.js";
 import { refusalMessage } from "./refusals.js";
 import { mountProjectTabs } from "./project-tabs-mantine.js";
+import { shortcutHint, shortcutScopes } from "./shortcuts.js";
 import { mountStructurePanel, type DockView, type ReorderPosition, type StructureSnapshot } from "./structure-mantine.js";
 import { mountPaintInput } from "./paint-input.js";
 import { mountRunsEditor, type RunsSubmit } from "./text-runs-mantine.js";
@@ -73,8 +74,9 @@ import { mountCanvasAnchorPicker, type CanvasAnchor } from "./canvas-anchor-mant
 import { batchMantinePortals, registerLocaleRefresh } from "./mantine-root.js";
 import { mountInspectorField, mountInspectorButton, mountInspectorCheckbox } from "./inspector-controls-mantine.js";
 import { mountContextMenu, type ContextMenuItem } from "./context-menu-mantine.js";
-import { mountRecentProjects } from "./canvas-surface.js";
+import { mountRecentProjects, setPanelsHidden as setCanvasPanelsHidden } from "./canvas-surface.js";
 import {
+  mountAgentIndicator,
   mountStatusChrome,
   currentStatusKind,
   setAgentCount,
@@ -458,8 +460,7 @@ const structurePanel = mountStructurePanel(el<HTMLElement>("structure-panel"), {
     drawOverlay();
     drawInspector();
     if (window.matchMedia("(max-width: 720px)").matches && selectedLayer()?.type !== "text") {
-      dom.structure.classList.remove("mobile-open");
-      dom.dockToggle.setAttribute("aria-expanded", "false");
+      setStructureOpen(false);
     }
   },
   toggleVisibility(id) {
@@ -496,6 +497,10 @@ const structurePanel = mountStructurePanel(el<HTMLElement>("structure-panel"), {
 const contextMenuController = mountContextMenu(el<HTMLElement>("context-menu-root"));
 const dom = {
   newProject: el<HTMLButtonElement>("new-project"),
+  home: el<HTMLButtonElement>("home-button"),
+  projectAdd: el<HTMLButtonElement>("project-add"),
+  projectMenu: el<HTMLElement>("project-menu"),
+  workspace: el<HTMLElement>("workspace"),
   renameProject: el<HTMLButtonElement>("rename-project"),
   duplicateProject: el<HTMLButtonElement>("duplicate-project"),
   deleteProject: el<HTMLButtonElement>("delete-project"),
@@ -551,6 +556,9 @@ const dom = {
   zoomValue: el<HTMLButtonElement>("zoom-value"),
   zoomIn: el<HTMLButtonElement>("zoom-in"),
   zoom100: el<HTMLButtonElement>("zoom-100"),
+  zoomFit: el<HTMLButtonElement>("zoom-fit"),
+  editCanvas: el<HTMLButtonElement>("edit-canvas"),
+  panelsToggle: el<HTMLButtonElement>("panels-toggle"),
   get templatesPanel(): HTMLElement { return el<HTMLElement>("templates"); },
   templatesToggle: el<HTMLButtonElement>("templates-toggle"),
   get templatesClose(): HTMLButtonElement { return el<HTMLButtonElement>("templates-close"); },
@@ -573,6 +581,7 @@ mountStatusChrome(
     setUpdateBanner(null);
   },
 );
+mountAgentIndicator(el<HTMLElement>("agents-indicator-root"));
 
 const projectPicker = mountProjectPicker({
   openProject: (projectId) => openFromQueue(projectId),
@@ -581,7 +590,16 @@ const projectPicker = mountProjectPicker({
     cancelResizeGesture();
     void guard("open page set", () => openPageSet(name));
   },
+  openChanged: (open) => {
+    // The list is in the menu of the add button. The menu shows with the list.
+    const control = dom.projectMenu.parentElement!;
+    const hadFocus = dom.projectMenu.contains(document.activeElement);
+    control.toggleAttribute("data-open", open);
+    dom.projectAdd.setAttribute("aria-expanded", String(open));
+    if (!open && hadFocus) dom.projectAdd.focus();
+  },
 }, document.querySelector<HTMLElement>(".project-combobox")!);
+dom.projectAdd.addEventListener("click", () => projectPicker.setOpen());
 
 const namePrompt = mountNamePrompt();
 const generatedDialog = mountGeneratedDialog();
@@ -1817,10 +1835,7 @@ function syncSelectedTextProperties(layers: Layer[]): void {
   const key = layers.map((one) => one.id).join(",");
   if (key !== lastPropertiesSelection && layers.length === 1 && layers[0]?.type === "text") {
     showDock("properties");
-    if (window.matchMedia("(max-width: 720px)").matches) {
-      dom.structure.classList.add("mobile-open");
-      dom.dockToggle.setAttribute("aria-expanded", "true");
-    }
+    if (window.matchMedia("(max-width: 720px)").matches) setStructureOpen(true);
   }
   lastPropertiesSelection = key;
 }
@@ -1858,31 +1873,10 @@ function drawInspectorContent(): void {
   dom.deleteLayer.disabled = layers.length === 0 || layers.some((one) => !editableLayer(one));
   dom.groupLayers.disabled = layers.length < 2 || layers.some((one) => !editableLayer(one));
   renderPositionFields(layers);
-  if (state.document) {
-    const canvasButtonHost = document.createElement("span");
-    canvasButtonHost.style.display = "contents";
-    mountedInspectorWidgets.push(mountInspectorButton(canvasButtonHost, {
-      id: "edit-canvas",
-      label: () => translate("editor.canvasSizeBackground"),
-      icon: "ph-frame-corners",
-      className: "toolbar-action",
-      onClick() {
-      contextMenuController.close();
-      state.selection = [];
-      drawLayers();
-      drawOverlay();
-      drawInspector();
-      showDock("properties");
-      },
-    }));
-    dom.inspector.append(canvasButtonHost);
-  }
+  // The contextual pill shows only while a layer is selected.
+  dom.inspector.hidden = layers.length === 0;
 
   if (layers.length === 0) {
-    const hint = document.createElement("div");
-    hint.className = "inspector-empty";
-    hint.innerHTML = '<i class="ph ph-cursor-click" aria-hidden="true"></i><span data-i18n="editor.selectLayerHint">Select a layer to edit it</span>';
-    dom.inspector.append(hint);
     const note = document.createElement("p");
     note.className = "empty-panel-copy";
     note.dataset["i18n"] = state.document ? "editor.setCanvasHint" : "editor.openProjectHint";
@@ -4733,6 +4727,7 @@ function drawTabs(): void {
     group: entry.group,
     thumbnail: entry.group ? entry.record.thumbnail : null,
   })));
+  dom.home.setAttribute("aria-pressed", String(tabs.active === null));
 }
 
 /** Gives back the thumbnail pixels of a tab. */
@@ -4816,7 +4811,11 @@ async function openPageSet(name: string): Promise<void> {
 
 /** Writes the open tabs and their order to the workspace. A failure costs only the restore. */
 function saveOpenTabs(): void {
-  void api.saveOpenTabs(tabs.serialize()).catch((error: unknown) => {
+  // While the start screen shows, the record keeps the project that was
+  // visible before it.
+  const record = tabs.serialize();
+  if (record.active === null && homeReturn !== null && tabs.has(homeReturn)) record.active = homeReturn;
+  void api.saveOpenTabs(record).catch((error: unknown) => {
     console.error("could not save the open tabs", error);
   });
 }
@@ -4870,6 +4869,7 @@ function releaseCanvasImage(): void {
 /** Points the page at one tab's record, or at no project when `entry` is null. */
 function adoptTab(entry: TabEntry<TabRecord> | null): void {
   tabs.activate(entry?.id ?? null);
+  homeReturn = null;
   const record = entry?.record;
   state = record?.state ?? blankState(null);
   layerQuery = record?.layerQuery ?? "";
@@ -5099,7 +5099,33 @@ dom.reload.addEventListener("click", () => void guard("reload", async () => {
   say(translate("projects.refreshed"));
 }));
 
-dom.newProject.addEventListener("click", () => projectCreator.open());
+dom.newProject.addEventListener("click", () => {
+  projectPicker.setOpen(false);
+  projectCreator.open();
+});
+
+/**
+ * The project that was visible before the start screen showed. Home is not a
+ * tab: the open-tab record keeps this project as the active one.
+ */
+let homeReturn: string | null = null;
+
+/** Shows the start screen. The open tabs stay open, in their order. */
+async function showHome(): Promise<void> {
+  const active = tabs.active;
+  if (!active) return;
+  stashVisibleTab();
+  adoptTab(null);
+  homeReturn = active.id;
+  showNoProject();
+  await drawRecents();
+}
+
+dom.home.addEventListener("click", () => {
+  if (!tabs.active) return;
+  cancelResizeGesture();
+  void guard("home", showHome);
+});
 
 dom.emptyCreate.addEventListener("click", () => dom.newProject.click());
 dom.agents.addEventListener("click", () => void agents.open());
@@ -5123,12 +5149,60 @@ function activateEditorTool(active: HTMLButtonElement): void {
 /** The Add panel section shown last, kept with a tab when the tab is hidden. */
 let openAddSection: string | null = null;
 
+/** Whether the layout is the narrow one: the inspector is a bottom sheet. */
+function compactLayout(): boolean {
+  return window.matchMedia("(max-width: 900px)").matches;
+}
+
+/** Whether the inspector shows. A wide window and a narrow one keep it apart. */
+function structureOpen(): boolean {
+  return compactLayout()
+    ? dom.structure.classList.contains("mobile-open")
+    : !dom.structure.classList.contains("dock-closed");
+}
+
+/** Opens or closes the inspector in the active layout. */
+function setStructureOpen(open: boolean): void {
+  if (compactLayout()) dom.structure.classList.toggle("mobile-open", open);
+  else dom.structure.classList.toggle("dock-closed", !open);
+  dom.dockToggle.setAttribute("aria-expanded", String(structureOpen()));
+}
+
+/** Whether the floating panels are hidden to show only the canvas. */
+function panelsHidden(): boolean {
+  return dom.workspace.classList.contains("panels-hidden");
+}
+
+/** Hides or shows the rail, the drawer, the inspector and the contextual pill. */
+function setPanelsHidden(hidden: boolean, announce = true): void {
+  if (hidden === panelsHidden()) return;
+  // A hidden panel cannot keep the keyboard.
+  const focused = document.activeElement;
+  const inPanel = focused instanceof HTMLElement
+    && [dom.addPanel, dom.structure, dom.inspector, dom.selectTool.closest(".toolrail")].some((panel) => panel?.contains(focused));
+  dom.workspace.classList.toggle("panels-hidden", hidden);
+  setCanvasPanelsHidden(hidden);
+  if (hidden && inPanel && !dom.canvas.hidden) dom.canvas.focus();
+  if (announce) {
+    say(hidden
+      ? translate("panels.hiddenStatus", { keys: shortcutHint("panels.toggle") })
+      : translate("panels.shownStatus"));
+  }
+}
+
+/** The control that opened the drawer. `Escape` gives the focus back to it. */
+let drawerOpener: HTMLElement | null = null;
+
 function showAddSection(id = "add-text-section", active = dom.addText): void {
   openAddSection = id;
   if (id !== "add-fonts-section") fontsPanel.releaseSamples();
+  // The opener is the button that has the keyboard. With no such button, it
+  // is the rail tool of the section.
+  const focused = document.activeElement;
+  if (focused instanceof HTMLButtonElement && !dom.addPanel.contains(focused)) drawerOpener = focused;
+  else if (dom.addPanel.classList.contains("collapsed") || !drawerOpener) drawerOpener = active;
   dom.addPanel.classList.remove("collapsed");
-  dom.structure.classList.remove("mobile-open");
-  dom.dockToggle.setAttribute("aria-expanded", "false");
+  if (compactLayout()) setStructureOpen(false);
   templates.setOpen(false);
   const panelKey = addSections.find(([sectionId]) => sectionId === id)?.[1] ?? "toolbar.textButton";
   dom.addPanelTitle.dataset["i18n"] = panelKey;
@@ -5148,6 +5222,15 @@ function closeAddPanel(): void {
   fontsPanel.releaseSamples();
   dom.addPanel.classList.add("collapsed");
   activateEditorTool(dom.selectTool);
+}
+
+/** Closes the drawer from the keyboard and gives the focus back to its opener. */
+function closeAddPanelFromKeyboard(): void {
+  const opener = drawerOpener;
+  closeAddPanel();
+  drawerOpener = null;
+  if (opener && opener.isConnected && opener.getClientRects().length > 0) opener.focus();
+  else if (!dom.canvas.hidden) dom.canvas.focus();
 }
 
 dom.addPanelClose.addEventListener("click", closeAddPanel);
@@ -5471,10 +5554,11 @@ function showDock(view: "properties" | "layers" | "history"): void {
 
 dom.historyShortcut.addEventListener("click", () => showDock("history"));
 dom.dockToggle.addEventListener("click", () => {
-  const open = dom.structure.classList.toggle("mobile-open");
-  dom.dockToggle.setAttribute("aria-expanded", String(open));
+  const open = !structureOpen();
+  setStructureOpen(open);
   if (open) {
-    closeAddPanel();
+    // On a narrow window the sheet and the drawer use the same place.
+    if (compactLayout()) closeAddPanel();
     dom.layersTab.focus();
   }
 });
@@ -5482,8 +5566,7 @@ dom.selectTool.addEventListener("click", () => {
   if (!state.document) return;
   closeAddPanel();
   templates.setOpen(false);
-  dom.structure.classList.remove("mobile-open");
-  dom.dockToggle.setAttribute("aria-expanded", "false");
+  if (compactLayout()) setStructureOpen(false);
   dom.canvas.focus();
 });
 
@@ -5589,10 +5672,7 @@ dom.openTemplates.addEventListener("click", () => {
     say(translate("editor.noSlotsHint"));
     closeAddPanel();
     showDock("properties");
-    if (window.matchMedia("(max-width: 1024px)").matches) {
-      dom.structure.classList.add("mobile-open");
-      dom.dockToggle.setAttribute("aria-expanded", "true");
-    }
+    setStructureOpen(true);
     return;
   }
   templates.setOpen(true);
@@ -5609,6 +5689,19 @@ dom.zoomOut.addEventListener("click", () => setZoom(currentZoomScale() / 1.2));
 dom.zoomIn.addEventListener("click", () => setZoom(currentZoomScale() * 1.2));
 dom.zoomValue.addEventListener("click", () => setZoom(null));
 dom.zoom100.addEventListener("click", () => setZoom(1));
+dom.zoomFit.addEventListener("click", () => setZoom(null));
+dom.panelsToggle.addEventListener("click", () => setPanelsHidden(!panelsHidden()));
+// The canvas settings are in the Properties view while no layer is selected.
+dom.editCanvas.addEventListener("click", () => {
+  contextMenuController.close();
+  state.selection = [];
+  drawLayers();
+  drawOverlay();
+  drawInspector();
+  showDock("properties");
+  setPanelsHidden(false, false);
+  setStructureOpen(true);
+});
 dom.stageViewport.addEventListener("wheel", (event) => {
   if (!(event.ctrlKey || event.metaKey)) return;
   event.preventDefault();
@@ -5631,16 +5724,29 @@ dom.stageViewport.addEventListener("scroll", () => {
   touchView();
 }, { passive: true });
 function syncResponsivePanels(): void {
-  const compact = window.matchMedia("(max-width: 1024px)").matches;
-  if (compact) {
-    dom.structure.classList.remove("mobile-open");
-    dom.dockToggle.setAttribute("aria-expanded", "false");
+  dom.structure.classList.remove("mobile-open");
+  if (compactLayout()) {
     fontsPanel.releaseSamples();
     dom.addPanel.classList.add("collapsed");
-  } else {
-    dom.structure.classList.remove("mobile-open");
-    dom.dockToggle.setAttribute("aria-expanded", "true");
   }
+  dom.dockToggle.setAttribute("aria-expanded", String(structureOpen()));
+}
+
+// A panel that opens or closes changes the free area of the stage. At Fit the
+// canvas fits again. At a zoom the person chose, the canvas stays in place.
+const panelObserver = new MutationObserver(viewportResized);
+for (const panel of [dom.workspace, dom.addPanel, dom.structure]) {
+  panelObserver.observe(panel, { attributes: true, attributeFilter: ["class"] });
+}
+// A floating notice takes its height from the top of the free area.
+const noticeStack = dom.statusChromeRoot.querySelector<HTMLElement>(".notice-stack");
+if (noticeStack) {
+  new ResizeObserver(() => {
+    const height = noticeStack.offsetHeight;
+    dom.workspace.style.setProperty("--notice-height", `${height}px`);
+    dom.workspace.toggleAttribute("data-notice", height > 0);
+    viewportResized();
+  }).observe(noticeStack);
 }
 
 window.addEventListener("resize", () => {
@@ -5857,8 +5963,26 @@ window.addEventListener("keydown", (event) => {
     cancelResizeGesture();
     return;
   }
+  // The panel shortcut that always applies, also in a field.
+  const panelScopes = shortcutScopes("panels.toggle", event);
+  if (panelScopes.includes("global")) {
+    event.preventDefault();
+    setPanelsHidden(!panelsHidden());
+    return;
+  }
   // Never steal a key from someone editing a value.
   if (typingInAField(event.target)) return;
+  // On the canvas, and with no text edit, Tab hides the panels. In every
+  // other place Tab moves the focus.
+  if (
+    panelScopes.includes("canvas")
+    && event.target === dom.canvas && !dom.canvas.hidden && !state.editingText
+    && !settings.isOpen() && !contextMenuController.isOpen()
+  ) {
+    event.preventDefault();
+    setPanelsHidden(!panelsHidden());
+    return;
+  }
   if (
     event.target instanceof Element &&
     event.target.closest("button[data-text-align]") &&
@@ -5933,9 +6057,9 @@ window.addEventListener("keydown", (event) => {
       settings.close();
       return;
     }
-    if (!dom.addPanel.classList.contains("collapsed")) {
+    if (!dom.addPanel.classList.contains("collapsed") && !panelsHidden()) {
       event.preventDefault();
-      closeAddPanel();
+      closeAddPanelFromKeyboard();
       return;
     }
     state.selection = [];
@@ -5989,6 +6113,9 @@ window.addEventListener("keydown", (event) => {
  */
 function showNoProject(): void {
   cancelResizeGesture();
+  // The button that shows the panels again is in the zoom pill, and the
+  // zoom pill shows only with a project.
+  setPanelsHidden(false, false);
   setDocumentDimensions(null);
   dom.canvas.hidden = true;
   dom.canvasControlsRoot.hidden = true;
@@ -5997,6 +6124,8 @@ function showNoProject(): void {
   clearCanvasLayout();
   releaseCanvasImage();
   dom.canvasEmpty.hidden = false;
+  // The start screen begins at its top, not at the scroll position of a canvas.
+  dom.stageViewport.scrollTo(0, 0);
   syncProjectButtons();
   dom.undo.disabled = true;
   dom.redo.disabled = true;
