@@ -26,7 +26,8 @@ mkdirSync(output, { recursive: true });
 
 // The selectors that the capture uses. Change them here when the interface changes.
 const SELECT = {
-  pickerToggle: "#project-picker-toggle",
+  // The button in the top bar that opens the project menu.
+  projectMenu: "#project-add",
   pickerOption: (id) => `#project-options [data-project-id="${id}"]`,
   layerRow: (id) => `#layers .layer[data-id="${id}"]`,
   exportOpen: "#export",
@@ -122,8 +123,10 @@ try {
       assert.equal(await page.evaluate(`document.documentElement.dataset.mantineColorScheme`), theme, "theme applied");
       // The open-tab record restores the project after the first open.
       if (!await page.evaluate(`Boolean(document.querySelector('[role="tab"][data-tab-id="${PROJECT}"]'))`)) {
-        await page.click(SELECT.pickerToggle);
-        await page.waitFor(`document.querySelector(${JSON.stringify(SELECT.pickerOption(PROJECT))})`, "project in the picker");
+        await page.click(SELECT.projectMenu);
+        await page.waitFor(`document.querySelector(${JSON.stringify(SELECT.projectMenu)}).getAttribute("aria-expanded") === "true"`
+          + ` && document.querySelector(${JSON.stringify(SELECT.pickerOption(PROJECT))})?.getClientRects().length > 0`,
+        "project in the open project menu");
         await page.click(SELECT.pickerOption(PROJECT));
       }
       await page.waitFor(previewReady, "preview", 30000);
