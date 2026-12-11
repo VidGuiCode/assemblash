@@ -224,6 +224,26 @@ jobs:
           python scripts/justification_smoke.py
           --binary "${{ runner.os == 'Windows' && 'target/debug/assemblash.exe' || 'target/debug/assemblash' }}"
           --workspace "${{ runner.temp }}/assemblash-justification-smoke"
+      # The review screenshot set. Font rasterisation differs between
+      # operating systems, so one target captures it.
+      - uses: actions/setup-node@v4
+        if: matrix.target-name == 'linux-x86_64'
+        with:
+          node-version: "22"
+      - name: Capture the interface screenshot set
+        if: matrix.target-name == 'linux-x86_64'
+        run: >-
+          node scripts/ui_screenshots.mjs
+          --binary target/debug/assemblash
+          --workspace "${{ runner.temp }}/assemblash-ui-screenshots-workspace"
+          --output "${{ runner.temp }}/assemblash-ui-screenshots"
+      - name: Upload the interface screenshot set
+        if: matrix.target-name == 'linux-x86_64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-screenshots
+          path: ${{ runner.temp }}/assemblash-ui-screenshots/
+          if-no-files-found: error
 
   render-identity:
     name: Compare renderer bytes on all six targets
