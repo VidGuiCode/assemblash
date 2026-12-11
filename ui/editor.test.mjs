@@ -2758,6 +2758,37 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     await page.evaluate(`document.querySelector("#settings-dialog").close("cancel")`);
     await waitForSettingsClose(page);
 
+    // With the drawer and the inspector open, a long message keeps a useful
+    // width, and the status line stays clear of the zoom pill and the canvas.
+    for (const width of [1000, 1100, 1280]) {
+      await setViewport(page, width, 800, 1);
+      if (await page.evaluate(`document.querySelector("#add-panel").classList.contains("collapsed")`)) await page.click("#add-text");
+      if (await page.evaluate(`document.querySelector("#dock-toggle").getAttribute("aria-expanded") !== "true"`)) await page.click("#dock-toggle");
+      await page.click("#zoom-fit");
+      await page.evaluate(`new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve))))`);
+      const line = await page.evaluate(`(() => {
+        const status = document.querySelector("#status");
+        const text = status.firstChild;
+        const before = text.data;
+        text.data = "The engine refused this operation because the layer is protected, and the page shows the reason in full here.";
+        const box = (node) => { const r = node.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width }; };
+        const shown = (node) => node.getClientRects().length > 0 && getComputedStyle(node).visibility !== "hidden";
+        const result = {
+          status: box(status), zoom: box(document.querySelector(".zoom-controls")), canvas: box(document.querySelector("#canvas")),
+          drawer: shown(document.querySelector("#add-panel")), inspector: shown(document.querySelector("#structure-panel")),
+          title: status.title === before,
+        };
+        text.data = before;
+        return result;
+      })()`);
+      const apart = (a, b) => a.right <= b.left + 1 || b.right <= a.left + 1 || a.bottom <= b.top + 1 || b.bottom <= a.top + 1;
+      check(line.drawer && line.inspector, `${width}px: the drawer and the inspector are not both open: ${JSON.stringify(line)}`);
+      check(line.status.width >= 200, `${width}px: the status line is ${line.status.width}px wide`);
+      check(apart(line.status, line.zoom), `${width}px: the status line and the zoom pill overlap: ${JSON.stringify(line)}`);
+      check(apart(line.status, line.canvas), `${width}px: the status line covers the canvas at Fit: ${JSON.stringify(line)}`);
+      check(line.title, `${width}px: the title of the status line is not its full text`);
+    }
+
     assert.deepEqual(problems, [], `layout regressions:\n${problems.join("\n")}`);
   }
   await t.test("responsive layout keeps recents, panels, toolbar, and canvas reachable", { only: LAYOUT_ONLY }, runResponsiveLayoutJourney);

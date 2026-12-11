@@ -594,6 +594,11 @@ body.stopped .topbar-actions { opacity: 0.45; pointer-events: none; }
 @media (max-width: 1500px) {
   /* The save state keeps its icon. The words stay for assistive technology. */
   .save-text { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
+  /* The free area is too narrow for the status line and the zoom pill in one
+     row. The status line gets its own row above the zoom pill, with the full
+     width of the free area. The stage keeps that row free at Fit. */
+  .status-line { max-width: calc(100% - var(--inset-left) - var(--inset-right)); bottom: calc(var(--float-gap) + var(--zoom-space) + var(--rail-bottom-space)); }
+  .workspace { --status-space: 1.75rem; }
 }
 @media (max-width: 1280px) {
   :root { --structure-width: 17rem; }
@@ -615,8 +620,6 @@ body.stopped .topbar-actions { opacity: 0.45; pointer-events: none; }
     height: min(26rem, 55%); box-shadow: var(--elevation-3);
   }
   .structure:not(.mobile-open) { display: none; }
-  .status-line { max-width: calc(100% - var(--inset-left) - var(--inset-right)); bottom: calc(var(--float-gap) + var(--zoom-space) + var(--rail-bottom-space)); }
-  .workspace { --status-space: 1.75rem; }
 }
 @media (max-width: 720px) {
   :root { --topbar-height: 3rem; --float-gap: 0.5rem; }
