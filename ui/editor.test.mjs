@@ -6110,6 +6110,33 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
       "the tab to bring the project back");
     assert.equal(await page.evaluate(`document.querySelector("#home-button").getAttribute("aria-pressed")`), "false");
     await waitForSaved(page);
+
+    // The project menu is a dialog. Escape closes it from the "New project"
+    // button, gives the focus back to its button, and closes nothing else.
+    const menuOpen = `document.querySelector("#project-add").getAttribute("aria-expanded") === "true"`;
+    if (await page.evaluate(`document.querySelector("#add-panel").classList.contains("collapsed")`)) await page.click("#add-text");
+    await selectLayer(page, "layer_text");
+    await page.click("#project-add");
+    await page.waitFor(menuOpen, "the project menu to open");
+    assert.equal(await shown("#project-menu"), true);
+    await page.evaluate(`document.querySelector("#new-project").focus()`);
+    assert.equal(await activeId(page), "new-project");
+    await pressKey(page, "Escape", "Escape", 27);
+    await page.waitFor(`!(${menuOpen})`, "Escape on the New project button to close the project menu");
+    assert.equal(await shown("#project-menu"), false);
+    assert.equal(await activeId(page), "project-add", "Escape did not give the focus back to the menu button");
+    assert.deepEqual(await page.evaluate(`({
+      drawer: !document.querySelector("#add-panel").classList.contains("collapsed"),
+      selected: document.querySelector('.layer[data-id="layer_text"]').classList.contains("selected"),
+      dialog: document.querySelector("#new-project-dialog")?.open ?? false
+    })`), { drawer: true, selected: true, dialog: false }, "Escape in the project menu reached the page");
+    // The menu closes when the focus goes to a control outside it.
+    await page.click("#project-add");
+    await page.waitFor(`${menuOpen} && document.activeElement?.id === "project-search"`, "the project menu to open with the focus in it");
+    await page.evaluate(`document.querySelector("#settings").focus()`);
+    await page.waitFor(`!(${menuOpen})`, "the project menu to close when the focus leaves it");
+    assert.equal(await shown("#project-menu"), false);
+    assert.equal(await activeId(page), "settings", "the menu that closed took the focus back");
   });
 
   await t.test("no thumbnail request reaches the server after the close request of its project", async () => {

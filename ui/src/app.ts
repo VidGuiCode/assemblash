@@ -609,6 +609,25 @@ const projectPicker = mountProjectPicker({
   },
 }, document.querySelector<HTMLElement>(".project-combobox")!);
 dom.projectAdd.addEventListener("click", () => projectPicker.setOpen());
+// The project menu is a dialog. Escape closes it from each control in it and
+// gives the focus back to the button that opened it. The event stops here:
+// the window handler would close the drawer or clear the selection.
+dom.projectMenu.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || !dom.projectMenu.parentElement!.hasAttribute("data-open")) return;
+  event.preventDefault();
+  event.stopPropagation();
+  projectPicker.setOpen(false);
+  dom.projectAdd.focus();
+});
+// The menu closes when the focus goes to a control that is not in it. A
+// focus that goes to no control keeps the menu: a press on the menu itself
+// and a change of window do that.
+dom.projectMenu.addEventListener("focusout", (event) => {
+  if (!dom.projectMenu.parentElement!.hasAttribute("data-open")) return;
+  const next = event.relatedTarget;
+  if (!(next instanceof Node) || dom.projectMenu.contains(next) || dom.projectAdd.contains(next)) return;
+  projectPicker.setOpen(false);
+});
 
 const namePrompt = mountNamePrompt();
 const generatedDialog = mountGeneratedDialog();
