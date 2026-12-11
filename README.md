@@ -44,8 +44,8 @@ appearance, open **Settings** → **Application** and select Light, Dark, or
 System. The browser stores this choice locally. It does not change document
 colours.
 
-**Current release: 1.16.1.** The document schema and the operation API are
-stable since 1.0. See the [release notes](https://github.com/VidGuiCode/assemblash/releases/tag/v1.16.1)
+**Current release: 1.16.2.** The document schema and the operation API are
+stable since 1.0. See the [release notes](https://github.com/VidGuiCode/assemblash/releases/tag/v1.16.2)
 or the [changelog](CHANGELOG.md).
 
 ## What one document can hold
@@ -87,8 +87,8 @@ do not install anything else.
 | Mac with an Intel processor | `assemblash-<version>-macos-x86_64.tar.gz` |
 | Debian or Ubuntu | `assemblash_<version>_amd64.deb` (on ARM: `arm64`) |
 
-For example, the Windows file of release 1.16.1 is
-`assemblash-v1.16.1-windows-x86_64.exe`.
+For example, the Windows file of release 1.16.2 is
+`assemblash-v1.16.2-windows-x86_64.exe`.
 
 ### 2. Start Assemblash
 
@@ -160,12 +160,12 @@ project search shows the page sets under **Page sets**. Click a page set to
 open its pages:
 
 - Each page opens in a tab, in the order of the file. The tabs of the set open
-  side by side in the strip. Each tab shows its page number and a small
+  side by side in the top bar. Each tab shows its page number and a small
   thumbnail.
 - A page that is already open keeps its tab and moves into the set. It does
   not open a second time.
 - If the set contains itself, or names a project that does not exist, the
-  status bar shows the problem. No tab opens.
+  status line shows the problem. No tab opens.
 - To export all pages as one PDF, show a page of the set, click **Export**,
   select **PDF**, and then select the choice for all pages of the set.
 
@@ -284,7 +284,7 @@ it once, and one undo reverts it. Run `assemblash --help` or
 Builds need [Rust 1.92 or newer](https://www.rust-lang.org/tools/install):
 
 ```sh
-cargo install --git https://github.com/VidGuiCode/assemblash --tag v1.16.1 assemblash-cli
+cargo install --git https://github.com/VidGuiCode/assemblash --tag v1.16.2 assemblash-cli
 ```
 
 ## Why Assemblash

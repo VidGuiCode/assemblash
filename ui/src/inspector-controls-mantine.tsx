@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Button, Checkbox, NativeSelect, Textarea, TextInput } from "@mantine/core";
+import { Button, Checkbox, NativeSelect, Textarea, TextInput, Tooltip } from "@mantine/core";
 import { mountMantinePortal, useLocaleRevision } from "./mantine-root.js";
 
 export type InspectorLabel = string | (() => string);
@@ -75,6 +75,8 @@ export interface InspectorButtonProps {
   type?: "button" | "submit";
   icon?: string;
   iconOnly?: boolean;
+  /** Show the label in a Mantine tooltip. Use it for a button that can hide its label. */
+  tooltip?: boolean;
   className?: string;
   variant?: "default" | "filled" | "light" | "subtle" | "outline";
   color?: string;
@@ -87,10 +89,11 @@ function InspectorButton(props: InspectorButtonProps) {
   useLocaleRevision();
   const label = labelText(props.label);
   const title = props.title === undefined ? undefined : labelText(props.title);
-  return <Button ref={(button) => { if (button) props.onMount?.(button); }} id={props.id} type={props.type ?? "button"} className={props.className}
+  const button = <Button ref={(button) => { if (button) props.onMount?.(button); }} id={props.id} type={props.type ?? "button"} className={props.className}
     variant={props.variant ?? "default"} color={props.color} disabled={props.disabled}
     title={title} aria-label={label} leftSection={props.icon ? <i className={`ph ${props.icon}`} aria-hidden="true" /> : undefined}
     onClick={props.onClick}><span className={props.iconOnly ? "sr-only" : "toolbar-label"}>{label}</span></Button>;
+  return props.tooltip ? <Tooltip label={label} openDelay={350} position="bottom" withArrow>{button}</Tooltip> : button;
 }
 
 let controlId = 0;

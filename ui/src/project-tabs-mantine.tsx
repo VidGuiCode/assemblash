@@ -1,4 +1,4 @@
-// The project tab strip, rendered with Mantine. The editor owns the tabs and
+// The project tab strip in the top bar, rendered with Mantine. The editor owns the tabs and
 // their records; this strip only draws them and reports what the person did.
 
 import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent } from "react";
@@ -50,7 +50,18 @@ function ProjectTabs({ host, bind }: { host: ProjectTabsHost; bind: (set: (tabs:
     strip.current?.querySelector<HTMLElement>(`[data-tab-id="${CSS.escape(wanted)}"]`)?.focus();
   }, [tabs]);
 
+  // The strip scrolls when the tabs do not fit. The active tab stays in view.
+  const activeId = tabs.find((tab) => tab.active)?.id ?? null;
+  useEffect(() => {
+    if (activeId === null) return;
+    strip.current?.querySelector<HTMLElement>(`[data-tab-id="${CSS.escape(activeId)}"]`)
+      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activeId, tabs.length]);
+
   if (tabs.length === 0) return null;
+  // While the start screen shows, no tab is active. The first tab then keeps
+  // the strip reachable from the keyboard.
+  const anyActive = tabs.some((tab) => tab.active);
 
   const focusTab = (index: number): void => {
     const target = tabs[(index + tabs.length) % tabs.length];
@@ -155,7 +166,7 @@ function ProjectTabs({ host, bind }: { host: ProjectTabsHost; bind: (set: (tabs:
             id={`project-tab-${tab.id}`}
             data-tab-id={tab.id}
             aria-selected={tab.active}
-            tabIndex={tab.active ? 0 : -1}
+            tabIndex={tab.active || (!anyActive && index === 0) ? 0 : -1}
             title={title}
             onClick={() => host.activate(tab.id)}
             onAuxClick={(event) => onAuxClick(event, tab.id)}

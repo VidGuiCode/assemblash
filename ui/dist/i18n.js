@@ -674,7 +674,27 @@ const i = {
   "generated.replaceSpecTitle": "Edit the spec and make the layer again",
   "generated.addedVersion": "Generated layer added in version {version}.",
   "generated.regeneratedVersion": "Generated layer made again in version {version}.",
-  "generated.needsProject": "Open a project first."
+  "generated.needsProject": "Open a project first.",
+  "home.button": "Home",
+  "projects.openMenu": "New or open project",
+  "panels.hideAll": "Hide panels",
+  "panels.showAll": "Show panels",
+  "panels.hiddenStatus": "Panels hidden. Press {keys} to show them.",
+  "panels.shownStatus": "Panels shown.",
+  "canvas.zoomFitButton": "Fit canvas to view",
+  "shortcuts.panelsToggle": "Hide or show all panels",
+  "shortcuts.drawerClose": "Close the open drawer",
+  "text.caption": "Mono caption",
+  "text.bodySample": "Use it for sentences and longer passages.",
+  "assets.projectTitle": "Project assets",
+  "assets.empty": "The images that you import into this project show here.",
+  "assets.insert": "Insert {name}",
+  "layers.protectedMark": "Protected layer",
+  "layers.readOnlyMark": "Read-only layer",
+  "layers.lockedMark": "Locked layer",
+  "layers.hiddenMark": "Hidden layer",
+  "history.empty": "No changes yet.",
+  "history.current": "Current"
 }, v = {
   "app.description": "Assemblash — composition visuelle structurée avec des modifications précises et réversibles.",
   "app.homeLabel": "Accueil Assemblash",
@@ -1351,7 +1371,27 @@ const i = {
   "generated.replaceSpecTitle": "Modifier la spécification et générer à nouveau le calque",
   "generated.addedVersion": "Calque généré ajouté dans la version {version}.",
   "generated.regeneratedVersion": "Calque généré à nouveau dans la version {version}.",
-  "generated.needsProject": "Ouvrez d’abord un projet."
+  "generated.needsProject": "Ouvrez d’abord un projet.",
+  "home.button": "Accueil",
+  "projects.openMenu": "Nouveau projet ou ouvrir un projet",
+  "panels.hideAll": "Masquer les panneaux",
+  "panels.showAll": "Afficher les panneaux",
+  "panels.hiddenStatus": "Panneaux masqués. Appuyez sur {keys} pour les afficher.",
+  "panels.shownStatus": "Panneaux affichés.",
+  "canvas.zoomFitButton": "Ajuster le canevas à la vue",
+  "shortcuts.panelsToggle": "Masquer ou afficher tous les panneaux",
+  "shortcuts.drawerClose": "Fermer le panneau ouvert",
+  "text.caption": "Légende mono",
+  "text.bodySample": "Pour les phrases et les passages plus longs.",
+  "assets.projectTitle": "Ressources du projet",
+  "assets.empty": "Les images que vous importez dans ce projet s’affichent ici.",
+  "assets.insert": "Insérer {name}",
+  "layers.protectedMark": "Calque protégé",
+  "layers.readOnlyMark": "Calque en lecture seule",
+  "layers.lockedMark": "Calque verrouillé",
+  "layers.hiddenMark": "Calque masqué",
+  "history.empty": "Aucune modification pour le moment.",
+  "history.current": "Actuel"
 }, b = {
   "app.description": "Assemblash — strukturierte visuelle Gestaltung mit präzisen, umkehrbaren Änderungen.",
   "app.homeLabel": "Assemblash-Startseite",
@@ -2028,7 +2068,27 @@ const i = {
   "generated.replaceSpecTitle": "Spezifikation bearbeiten und Ebene neu erzeugen",
   "generated.addedVersion": "Erzeugte Ebene in Version {version} hinzugefügt.",
   "generated.regeneratedVersion": "Ebene in Version {version} neu erzeugt.",
-  "generated.needsProject": "Öffnen Sie zuerst ein Projekt."
+  "generated.needsProject": "Öffnen Sie zuerst ein Projekt.",
+  "home.button": "Start",
+  "projects.openMenu": "Neues Projekt oder Projekt öffnen",
+  "panels.hideAll": "Bereiche ausblenden",
+  "panels.showAll": "Bereiche einblenden",
+  "panels.hiddenStatus": "Bereiche ausgeblendet. Drücken Sie {keys}, um sie einzublenden.",
+  "panels.shownStatus": "Bereiche eingeblendet.",
+  "canvas.zoomFitButton": "Leinwand an Ansicht anpassen",
+  "shortcuts.panelsToggle": "Alle Bereiche aus- oder einblenden",
+  "shortcuts.drawerClose": "Geöffneten Bereich schließen",
+  "text.caption": "Mono-Beschriftung",
+  "text.bodySample": "Für Sätze und längere Abschnitte.",
+  "assets.projectTitle": "Projektdateien",
+  "assets.empty": "Die Bilder, die Sie in dieses Projekt importieren, erscheinen hier.",
+  "assets.insert": "{name} einfügen",
+  "layers.protectedMark": "Geschützte Ebene",
+  "layers.readOnlyMark": "Schreibgeschützte Ebene",
+  "layers.lockedMark": "Gesperrte Ebene",
+  "layers.hiddenMark": "Ausgeblendete Ebene",
+  "history.empty": "Noch keine Änderungen.",
+  "history.current": "Aktuell"
 }, h = "assemblash.language", k = {
   en: i,
   fr: v,
@@ -2063,17 +2123,17 @@ function y(e) {
   )}⟧`;
 }
 function p(e, t = {}) {
-  const o = (n === "pseudo" ? i[e] : k[n][e]) ?? i[e] ?? `[${e}]`;
-  return (n === "pseudo" ? y(o) : o).replace(
+  const a = (n === "pseudo" ? i[e] : k[n][e]) ?? i[e] ?? `[${e}]`;
+  return (n === "pseudo" ? y(a) : a).replace(
     /\{([a-zA-Z][a-zA-Z0-9]*)\}/g,
-    (a, s) => Object.hasOwn(t, s) ? String(t[s]) : a
+    (o, s) => Object.hasOwn(t, s) ? String(t[s]) : o
   );
 }
 function x(e) {
   return new Intl.NumberFormat(n === "pseudo" ? "en" : n).format(e);
 }
 function j(e, t, r = {}) {
-  const o = new Intl.PluralRules(n === "pseudo" ? "en" : n).select(t), a = `${e}.${o}`, s = `${e}.other`, l = Object.hasOwn(i, a) ? a : s;
+  const a = new Intl.PluralRules(n === "pseudo" ? "en" : n).select(t), o = `${e}.${a}`, s = `${e}.other`, l = Object.hasOwn(i, o) ? o : s;
   return p(l, { ...r, count: x(t) });
 }
 const w = /* @__PURE__ */ new Set(["title", "placeholder", "aria-label", "aria-description", "alt"]);
@@ -2082,10 +2142,10 @@ function u(e = document) {
   const t = [];
   e instanceof Element && t.push(e), t.push(...e.querySelectorAll("[data-i18n], [data-i18n-attr], [data-i18n-count]"));
   for (const r of t) {
-    const o = r.getAttribute("data-i18n");
-    o && Object.hasOwn(i, o) && (r.textContent = p(o));
-    const a = r.getAttribute("data-i18n-count"), s = Number(r.getAttribute("data-count"));
-    a && Number.isFinite(s) && Object.hasOwn(i, `${a}.other`) && (r.textContent = j(a, s));
+    const a = r.getAttribute("data-i18n");
+    a && Object.hasOwn(i, a) && (r.textContent = p(a));
+    const o = r.getAttribute("data-i18n-count"), s = Number(r.getAttribute("data-count"));
+    o && Number.isFinite(s) && Object.hasOwn(i, `${o}.other`) && (r.textContent = j(o, s));
     const l = r.getAttribute("data-i18n-attr");
     if (l)
       for (const c of l.split(";")) {
@@ -2101,8 +2161,8 @@ if (typeof document < "u") {
   const e = () => {
     u(), new MutationObserver((t) => {
       for (const r of t)
-        for (const o of r.addedNodes)
-          o instanceof Element && u(o);
+        for (const a of r.addedNodes)
+          a instanceof Element && u(a);
     }).observe(document.body, { childList: !0, subtree: !0 });
   };
   document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", e, { once: !0 }) : e();

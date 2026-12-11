@@ -3,6 +3,7 @@ import { Dropzone } from "@mantine/dropzone";
 import "@mantine/dropzone/styles.css";
 import { t } from "./i18n.js";
 import { mountMantinePortal } from "./mantine-root.js";
+import { ProjectAssets } from "./project-assets.js";
 
 let uploadFile: ((file: File) => void) | null = null;
 
@@ -51,19 +52,6 @@ const leadingButtonStyles = {
   label: { flex: "0 1 auto" },
 } as const;
 
-const shapeButtonStyles = {
-  root: { width: "100%", minHeight: "3rem" },
-  inner: { width: "100%" },
-  label: {
-    display: "grid",
-    width: "100%",
-    gridTemplateColumns: "2rem minmax(0, 1fr)",
-    alignItems: "center",
-    gap: "0.75rem",
-    textAlign: "left",
-  },
-} as const;
-
 const uploadButtonStyles = {
   root: { width: "100%", minHeight: "7rem" },
   inner: {
@@ -77,35 +65,50 @@ const uploadButtonStyles = {
   },
 } as const;
 
-function Header() {
+function Brand() {
   return <>
-    <a className="brand" href="/" aria-label="Assemblash home" data-i18n-attr="aria-label:app.homeLabel">
+    <span className="brand">
       <svg className="brand-mark" viewBox="0 0 64 64" fill="none" aria-hidden="true" focusable="false">
         <path d="M32 6 57 19 32 32 7 19 32 6Z" fill="#ef3325" opacity=".28" />
         <path d="M32 19 57 32 32 45 7 32l25-13Z" fill="#ef3325" opacity=".58" />
         <path d="M32 32 57 45 32 58 7 45l25-13Z" fill="#ef3325" />
         <path d="m32 17 10 5.2-10 5.2-10-5.2L32 17Z" fill="white" opacity=".94" />
       </svg>
-      <span>Assemblash</span>
-    </a>
+      <span className="brand-name">Assemblash</span>
+    </span>
+    <ActionIcon id="home-button" className="icon-button" type="button" size={36} variant="subtle" color="gray" title="Home" data-i18n-attr="title:home.button;aria-label:home.button" aria-label="Home">
+      {icon("ph-house")}
+    </ActionIcon>
+  </>;
+}
+
+function Header() {
+  return <>
     <div className="project-control">
-      <div className="project-combobox" />
-      <ActionIcon id="new-project" className="icon-button" type="button" size={40} variant="default" title="New project" data-i18n-attr="title:projects.newButton;aria-label:projects.newButton" aria-label="New project">
+      <ActionIcon id="project-add" className="icon-button" type="button" size={36} variant="subtle" color="gray" title="New or open project" aria-haspopup="dialog" aria-expanded="false" aria-controls="project-menu" data-i18n-attr="title:projects.openMenu;aria-label:projects.openMenu" aria-label="New or open project">
         {icon("ph-plus")}
       </ActionIcon>
+      <div id="project-menu" className="project-menu float-surface" role="dialog" aria-label="New or open project" data-i18n-attr="aria-label:projects.openMenu">
+        <Button id="new-project" className="project-menu-new" type="button" variant="default" styles={leadingButtonStyles} aria-label="New project" data-i18n-attr="aria-label:projects.newButton">
+          {icon("ph-plus")}<span data-i18n="projects.newButton">New project</span>
+        </Button>
+        <div className="project-combobox" />
+      </div>
     </div>
-    <div className="topbar-history" aria-label="Document history" data-i18n-attr="aria-label:history.documentLabel">
-      <ActionIcon id="undo" className="icon-button" type="button" size={40} variant="default" disabled title="Undo" data-i18n-attr="title:history.undo;aria-label:history.undo" aria-label="Undo">{icon("ph-arrow-counter-clockwise")}</ActionIcon>
-      <ActionIcon id="redo" className="icon-button" type="button" size={40} variant="default" disabled title="Redo" data-i18n-attr="title:history.redo;aria-label:history.redo" aria-label="Redo">{icon("ph-arrow-clockwise")}</ActionIcon>
-      <Button id="history-shortcut" className="version-pill" type="button" variant="default" styles={headerButtonStyles} title="Show history" data-i18n-attr="title:history.show">
-        {icon("ph-clock-counter-clockwise")}<span><span data-i18n="history.version">Version</span> <span id="version">–</span></span>
-      </Button>
+    <span className="topbar-spacer" />
+    <div className="topbar-history" role="group" aria-label="Document history" data-i18n-attr="aria-label:history.documentLabel">
       <span id="save-state" className="save-state" />
+      <Button id="history-shortcut" className="version-pill" type="button" variant="subtle" color="gray" styles={headerButtonStyles} title="Show history" data-i18n-attr="title:history.show">
+        {icon("ph-clock-counter-clockwise")}<span><span className="sr-only" data-i18n="history.version">Version</span> <span id="version">–</span></span>
+      </Button>
+      <ActionIcon id="undo" className="icon-button" type="button" size={36} variant="subtle" color="gray" disabled title="Undo" data-i18n-attr="title:history.undo;aria-label:history.undo" aria-label="Undo">{icon("ph-arrow-counter-clockwise")}</ActionIcon>
+      <ActionIcon id="redo" className="icon-button" type="button" size={36} variant="subtle" color="gray" disabled title="Redo" data-i18n-attr="title:history.redo;aria-label:history.redo" aria-label="Redo">{icon("ph-arrow-clockwise")}</ActionIcon>
     </div>
     <div className="topbar-actions">
-      <ActionIcon id="settings" className="icon-button" type="button" size={40} variant="default" title="Settings" data-i18n-attr="title:settings.openButton;aria-label:settings.openButton" aria-label="Settings">{icon("ph-gear-six")}</ActionIcon>
+      <span id="agents-indicator-root" />
+      <ActionIcon id="settings" className="icon-button" type="button" size={36} variant="subtle" color="gray" title="Settings" data-i18n-attr="title:settings.openButton;aria-label:settings.openButton" aria-label="Settings">{icon("ph-gear-six")}</ActionIcon>
       <Button id="export" className="button button-primary export-button" type="button" styles={headerButtonStyles} aria-label="Export" data-i18n-attr="aria-label:export.openButton">
-        {icon("ph-export")}<span data-i18n="export.openButton">Export</span>{icon("ph-caret-down")}
+        {icon("ph-export")}<span className="export-label" data-i18n="export.openButton">Export</span>{icon("ph-caret-down")}
       </Button>
     </div>
   </>;
@@ -117,6 +120,7 @@ const tools = [
   { id: "add-shape", icon: "ph-shapes", aria: "toolbar.openElements", label: "toolbar.elementsButton", pressed: "false", controls: "add-panel" },
   { id: "add-image", icon: "ph-image", aria: "toolbar.openUploads", label: "toolbar.uploadsButton", pressed: "false", controls: "add-panel" },
   { id: "templates-toggle", icon: "ph-layout", aria: "toolbar.openTemplates", label: "toolbar.templatesButton", pressed: "false", controls: "add-panel" },
+  { id: "add-fonts", icon: "ph-text-aa", aria: "toolbar.openFonts", label: "toolbar.fontsButton", pressed: "false", controls: "add-panel" },
 ] as const;
 
 function ToolRail() {
@@ -131,69 +135,114 @@ function ToolRail() {
   </>;
 }
 
+/** The drawn glyph of one shape card. */
+function ShapeGlyph({ kind }: { kind: "rect" | "ellipse" | "line" | "path" }) {
+  return <svg className="shape-glyph" viewBox="0 0 48 36" fill="none" aria-hidden="true" focusable="false">
+    {kind === "rect" && <rect className="shape-glyph-fill" x="7" y="5" width="34" height="26" rx="1.5" />}
+    {kind === "ellipse" && <ellipse className="shape-glyph-fill" cx="24" cy="18" rx="17" ry="13" />}
+    {kind === "line" && <>
+      <path d="M9 28 39 8" />
+      <circle className="shape-glyph-node" cx="9" cy="28" r="2.5" />
+      <circle className="shape-glyph-node" cx="39" cy="8" r="2.5" />
+    </>}
+    {kind === "path" && <>
+      <path className="shape-glyph-fill" d="M8 28C10 8 22 6 25 17s11 9 15-8" />
+      <rect className="shape-glyph-node" x="5.5" y="25.5" width="5" height="5" rx="1" />
+      <rect className="shape-glyph-node" x="37.5" y="6.5" width="5" height="5" rx="1" />
+    </>}
+  </svg>;
+}
+
+const shapes = [
+  { kind: "rect", label: "shapes.rectangle", text: "Rectangle" },
+  { kind: "ellipse", label: "shapes.ellipse", text: "Ellipse" },
+  { kind: "line", label: "shapes.line", text: "Line" },
+  { kind: "path", label: "shapes.path", text: "Path" },
+] as const;
+
+// Each text card shows its label in the style that the preset creates. The
+// number is the font size of the new layer.
+const textPresets = [
+  { preset: "heading", label: "text.heading", text: "Heading", size: 64 },
+  { preset: "subheading", label: "text.subheading", text: "Subheading", size: 36 },
+  { preset: "body", label: "text.body", text: "Body text", size: 22, more: true },
+  { preset: "plain", label: "text.plain", text: "Plain text", size: 24 },
+  { preset: "caption", label: "text.caption", text: "Mono caption", size: 16 },
+] as const;
+
 function AddPanel() {
   return <>
     <div className="panel-heading">
       <Text component="h2" id="add-panel-title"><span data-i18n="toolbar.textButton">Text</span></Text>
       <ActionIcon id="add-panel-close" className="icon-button" type="button" variant="subtle" title="Collapse Add panel" data-i18n-attr="title:panels.collapseAdd;aria-label:panels.collapseAdd" aria-label="Collapse Add panel">{icon("ph-x")}</ActionIcon>
     </div>
-    <section className="add-section" id="add-text-section">
-      <div className="section-title"><h3><span data-i18n="toolbar.textButton">Text</span></h3>{icon("ph-caret-up")}</div>
-      <Button className="text-preset plain" type="button" variant="default" styles={leadingButtonStyles} data-text-preset="plain"><span data-i18n="text.plain">Plain text</span></Button>
-      <Button className="text-preset heading" type="button" variant="default" styles={leadingButtonStyles} data-text-preset="heading"><span data-i18n="text.heading">Heading</span></Button>
-      <Button className="text-preset subheading" type="button" variant="default" styles={leadingButtonStyles} data-text-preset="subheading"><span data-i18n="text.subheading">Subheading</span></Button>
-      <Button className="text-preset body" type="button" variant="default" styles={leadingButtonStyles} data-text-preset="body"><span data-i18n="text.body">Body text</span></Button>
-    </section>
-    <section className="add-section" id="add-shape-section" hidden>
-      <div className="section-title"><h3><span data-i18n="toolbar.elementsButton">Elements</span></h3></div>
-      <div className="shape-row">
-        <Text className="element-group-title" data-i18n="elements.shapes">Shapes</Text>
-        <Button className="shape-preset" type="button" variant="default" radius={12} styles={shapeButtonStyles} data-shape="rect"><span className="shape-preset-icon">{icon("ph-square")}</span><span data-i18n="shapes.rectangle">Rectangle</span></Button>
-        <Button className="shape-preset" type="button" variant="default" radius={12} styles={shapeButtonStyles} data-shape="ellipse"><span className="shape-preset-icon">{icon("ph-circle")}</span><span data-i18n="shapes.ellipse">Ellipse</span></Button>
-        <Text className="element-group-title" data-i18n="elements.lines">Lines</Text>
-        <Button className="shape-preset" type="button" variant="default" radius={12} styles={shapeButtonStyles} data-shape="line"><span className="shape-preset-icon">{icon("ph-line-segment")}</span><span data-i18n="shapes.line">Line</span></Button>
-        <Text className="element-group-title" data-i18n="elements.paths">Paths</Text>
-        <Button className="shape-preset" type="button" variant="default" radius={12} styles={shapeButtonStyles} data-shape="path"><span className="shape-preset-icon">{icon("ph-bezier-curve")}</span><span data-i18n="shapes.path">Path</span></Button>
+    <section className="add-section" id="add-text-section" aria-labelledby="add-panel-title">
+      <div className="add-group text-preset-list">
+        {textPresets.map((entry) => <Button key={entry.preset} className={`add-card text-preset ${entry.preset}`} type="button" variant="default" data-text-preset={entry.preset}>
+          <span className="text-preset-sample" data-i18n={entry.label}>{entry.text}</span>
+          {"more" in entry && <span className="text-preset-more" data-i18n="text.bodySample">Use it for sentences and longer passages.</span>}
+          <span className="text-preset-size" aria-hidden="true">{entry.size}</span>
+        </Button>)}
       </div>
     </section>
-    <section className="add-section" id="add-upload-section" hidden>
-      <div className="section-title"><h3><span data-i18n="toolbar.uploadsButton">Uploads</span></h3></div>
-      <Dropzone id="upload-dropzone" className="upload-dropzone" styles={uploadButtonStyles}
-        multiple={false} dragEventsBubbling={false}
-        accept={{ "image/png": [".png"], "image/jpeg": [".jpg", ".jpeg"], "image/webp": [".webp"], "image/gif": [".gif"], "image/svg+xml": [".svg"] }}
-        inputProps={{ id: "image-file" }}
-        onDrop={(files) => { if (files[0]) uploadFile?.(files[0]); }}
-        onReject={(files) => {
-          const feedback = document.getElementById("upload-feedback");
-          if (feedback && files[0]) feedback.textContent = t("uploads.failed", { name: files[0].file.name });
-        }}>
-        {icon("ph-cloud-arrow-up")}<strong data-i18n="uploads.dropFiles">Drop files here</strong><span data-i18n="uploads.orBrowse">or browse images and SVG</span>
-      </Dropzone>
-      <div id="upload-feedback" className="upload-feedback" aria-live="polite" />
-      <p className="hint" data-i18n="generated.uploadsHint">Make a chart or a table from CSV, or a QR code from text.</p>
-      <Button id="open-generated" className="wide-action" type="button" variant="default" styles={leadingButtonStyles}>{icon("ph-chart-bar")}<span data-i18n="generated.insertButton">Chart, table or QR code</span></Button>
+    <section className="add-section" id="add-shape-section" aria-labelledby="add-panel-title" hidden>
+      <div className="add-group">
+        <Text component="h3" className="add-group-title" data-i18n="elements.shapes">Shapes</Text>
+        <div className="shape-row">
+          {shapes.map((shape) => <Button key={shape.kind} className="add-card shape-preset" type="button" variant="default" radius={12} data-shape={shape.kind}>
+            <span className="shape-preset-icon"><ShapeGlyph kind={shape.kind} /></span>
+            <span className="shape-preset-label" data-i18n={shape.label}>{shape.text}</span>
+          </Button>)}
+        </div>
+      </div>
+      <ProjectAssets />
     </section>
-    <section className="add-section" id="add-template-section" hidden>
-      <div className="section-title"><h3><span data-i18n="toolbar.templatesButton">Templates</span></h3></div>
-      <p className="hint" data-i18n="templates.fillWorkspaceHint">Fill project slots and render variants from this workspace.</p>
-      <Button id="open-templates" className="wide-action" type="button" variant="default" styles={leadingButtonStyles}>{icon("ph-layout")}<span data-i18n="templates.openTools">Open template tools</span></Button>
+    <section className="add-section" id="add-upload-section" aria-labelledby="add-panel-title" hidden>
+      <div className="add-group">
+        <Dropzone id="upload-dropzone" className="upload-dropzone" styles={uploadButtonStyles}
+          multiple={false} dragEventsBubbling={false}
+          accept={{ "image/png": [".png"], "image/jpeg": [".jpg", ".jpeg"], "image/webp": [".webp"], "image/gif": [".gif"], "image/svg+xml": [".svg"] }}
+          inputProps={{ id: "image-file" }}
+          onDrop={(files) => { if (files[0]) uploadFile?.(files[0]); }}
+          onReject={(files) => {
+            const feedback = document.getElementById("upload-feedback");
+            if (feedback && files[0]) feedback.textContent = t("uploads.failed", { name: files[0].file.name });
+          }}>
+          {icon("ph-cloud-arrow-up")}<strong data-i18n="uploads.dropFiles">Drop files here</strong><span data-i18n="uploads.orBrowse">or browse images and SVG</span>
+        </Dropzone>
+        <div id="upload-feedback" className="upload-feedback" aria-live="polite" />
+      </div>
+      <div className="add-group">
+        <p className="hint" data-i18n="generated.uploadsHint">Make a chart or a table from CSV, or a QR code from text.</p>
+        <Button id="open-generated" className="wide-action" type="button" variant="default" styles={leadingButtonStyles}>{icon("ph-chart-bar")}<span data-i18n="generated.insertButton">Chart, table or QR code</span></Button>
+      </div>
     </section>
-    <section className="add-section" id="add-fonts-section" hidden>
-      <div className="section-title"><h3><span data-i18n="toolbar.fontsButton">Fonts</span></h3></div>
-      <p className="hint" data-i18n="fonts.rendererHint">The families the renderer draws with. Imported files are copied into the workspace font store.</p>
-      <div id="fonts-mantine-mount" />
+    <section className="add-section" id="add-template-section" aria-labelledby="add-panel-title" hidden>
+      <div className="add-group">
+        <span className="add-group-mark">{icon("ph-layout")}</span>
+        <p className="hint" data-i18n="templates.fillWorkspaceHint">Fill project slots and render variants from this workspace.</p>
+        <Button id="open-templates" className="wide-action" type="button" variant="default" styles={leadingButtonStyles}>{icon("ph-arrow-square-out")}<span data-i18n="templates.openTools">Open template tools</span></Button>
+      </div>
+    </section>
+    <section className="add-section" id="add-fonts-section" aria-labelledby="add-panel-title" hidden>
+      <div className="add-group">
+        <p className="hint" data-i18n="fonts.rendererHint">The families the renderer draws with. Imported files are copied into the workspace font store.</p>
+        <div id="fonts-mantine-mount" />
+      </div>
     </section>
   </>;
 }
 
 /** Mount standard editor chrome through the one Mantine provider. */
 export function mountChrome(): void {
+  const brand = document.getElementById("chrome-brand-root");
   const header = document.getElementById("chrome-header-root");
   const rail = document.getElementById("chrome-toolrail-root");
   const add = document.getElementById("chrome-add-root");
-  if (!(header instanceof HTMLElement) || !(rail instanceof HTMLElement) || !(add instanceof HTMLElement)) {
+  if (!(brand instanceof HTMLElement) || !(header instanceof HTMLElement) || !(rail instanceof HTMLElement) || !(add instanceof HTMLElement)) {
     throw new Error("Missing editor chrome mounts");
   }
+  mountMantinePortal("chrome-brand", brand, <Brand />);
   mountMantinePortal("chrome-header", header, <Header />);
   mountMantinePortal("chrome-tools", rail, <ToolRail />);
   mountMantinePortal("chrome-add", add, <AddPanel />);

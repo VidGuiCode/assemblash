@@ -340,7 +340,7 @@ function FontManager({ host, controller }: { host: Host; controller: Controller 
             ?? mine[0];
           return (
             <li key={family} className="font-family" data-family={family}>
-              <Group justify="space-between" align="center" wrap="nowrap">
+              <Group className="font-family-head" justify="space-between" align="flex-start" gap="sm" wrap="nowrap">
                 <div className="font-family-text">
                   <strong>{family}</strong>
                   <span className="font-faces">
@@ -350,7 +350,7 @@ function FontManager({ host, controller }: { host: Host; controller: Controller 
                 <Button
                   size="xs"
                   color="red"
-                  variant="light"
+                  variant="subtle"
                   className="small danger-action"
                   data-remove-family={family}
                   data-testid={`remove-font-${family}`}
