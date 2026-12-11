@@ -1681,6 +1681,12 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
       const icon = button.querySelector("i.ph");
       return button.getAttribute("aria-label")?.trim() && icon && getComputedStyle(icon).display !== "none";
     })`), true, "context toolbar actions keep visible icons and accessible labels");
+    // A control that cannot act does not show. One layer: Delete shows, Group does not.
+    assert.deepEqual(await page.evaluate(`({
+      group: document.querySelector("#group-layers").hidden,
+      remove: document.querySelector("#delete-layer").hidden,
+      pillGroup: [...document.querySelectorAll("#inspector button")].some((one) => one.textContent.trim() === "Group"),
+    })`), { group: true, remove: false, pillGroup: false });
 
   });
 
@@ -4243,7 +4249,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     await waitForWrites(fixture, 1);
     await waitForSaved(page);
     assert.deepEqual(fixture.writes[0].body.operation, { op: "update", id: "layer_text", align: "justify" });
-    assert.equal(await page.evaluate(`document.querySelector('button[title="Justify text"]').classList.contains('selected')`), true);
+    assert.equal(await page.evaluate(`document.querySelector('#inspector button[aria-label="Justify text"]').classList.contains('selected')`), true);
     assert.equal(await page.evaluate(`!!document.querySelector('.inline-text-editor')`), false);
     await page.click('button[data-text-align="center"] i');
     await waitForWrites(fixture, 2);
@@ -4260,7 +4266,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     assert.equal(await page.evaluate(`document.querySelector('#stage-viewport').classList.contains('pan-ready')`), false);
     assert.equal(await page.evaluate(`!!document.querySelector('.inline-text-editor')`), false);
     await selectLayer(page, "layer_protected");
-    assert.equal(await page.evaluate(`document.querySelector('button[title="Justify text"]').disabled`), true);
+    assert.equal(await page.evaluate(`document.querySelector('#inspector button[aria-label="Justify text"]').disabled`), true);
   });
 
   await t.test("canvas Enter, F2, and Space keep their existing shortcuts", async () => {
