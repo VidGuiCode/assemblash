@@ -1917,7 +1917,8 @@ function syncSelectedTextProperties(layers: Layer[]): void {
   const key = layers.map((one) => one.id).join(",");
   if (key !== lastPropertiesSelection && layers.length === 1 && layers[0]?.type === "text") {
     showDock("properties");
-    if (window.matchMedia("(max-width: 720px)").matches) setStructureOpen(true);
+    // While the person hid the panels, a selection does not show them again.
+    if (window.matchMedia("(max-width: 720px)").matches && !panelsHidden()) setStructureOpen(true);
   }
   lastPropertiesSelection = key;
 }
@@ -5141,6 +5142,8 @@ function syncProjectButtons(): void {
 
 /** Reads a newly opened project, and asks the template panel what it offers. */
 async function openProject(templateDraft: TemplateDraft | null = null): Promise<void> {
+  // A project that opens shows its panels.
+  setPanelsHidden(false, false);
   try {
     await refresh();
   } catch (error) {
@@ -5261,6 +5264,8 @@ function structureOpen(): boolean {
 
 /** Opens or closes the inspector in the active layout. */
 function setStructureOpen(open: boolean): void {
+  // An inspector that opens must be on the page.
+  if (open) setPanelsHidden(false, false);
   if (compactLayout()) dom.structure.classList.toggle("mobile-open", open);
   else dom.structure.classList.toggle("dock-closed", !open);
   dom.dockToggle.setAttribute("aria-expanded", String(structureOpen()));
@@ -5274,13 +5279,30 @@ function panelsHidden(): boolean {
 /** Hides or shows the rail, the drawer, the inspector and the contextual pill. */
 function setPanelsHidden(hidden: boolean, announce = true): void {
   if (hidden === panelsHidden()) return;
+  // With no project on the page, the button that shows the panels again is
+  // not there. The panels stay.
+  if (hidden && dom.canvas.hidden) return;
   // A hidden panel cannot keep the keyboard.
   const focused = document.activeElement;
+  const templateTools = dom.templatesPanel;
   const inPanel = focused instanceof HTMLElement
-    && [dom.addPanel, dom.structure, dom.inspector, dom.selectTool.closest(".toolrail")].some((panel) => panel?.contains(focused));
+    && [dom.addPanel, dom.structure, dom.inspector, dom.selectTool.closest(".toolrail"), dom.positionPopover, templateTools]
+      .some((panel) => panel?.contains(focused));
   dom.workspace.classList.toggle("panels-hidden", hidden);
   setCanvasPanelsHidden(hidden);
-  if (hidden && inPanel && !dom.canvas.hidden) dom.canvas.focus();
+  if (hidden) {
+    // These two are not in the workspace, so they would stay on the screen.
+    togglePositionPopover(false);
+    if (templateTools.classList.contains("open")) {
+      templates.setOpen(false);
+      dom.openTemplates.hidden = false;
+    }
+    if (inPanel) {
+      const target = !dom.canvas.hidden ? dom.canvas
+        : dom.panelsToggle.getClientRects().length > 0 ? dom.panelsToggle : dom.home;
+      target.focus();
+    }
+  }
   if (announce) {
     say(hidden
       ? translate("panels.hiddenStatus", { keys: shortcutHint("panels.toggle") })
@@ -5292,6 +5314,8 @@ function setPanelsHidden(hidden: boolean, announce = true): void {
 let drawerOpener: HTMLElement | null = null;
 
 function showAddSection(id = "add-text-section", active = dom.addText): void {
+  // A drawer that opens must be on the page.
+  setPanelsHidden(false, false);
   openAddSection = id;
   if (id !== "add-fonts-section") fontsPanel.releaseSamples();
   // The opener is the button that has the keyboard. With no such button, it

@@ -6096,6 +6096,29 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     await pressKey(page, ".", "Period", 190, { modifiers: 2 });
     await page.waitFor(`!document.querySelector("#workspace").classList.contains("panels-hidden")`, "the shortcut to show the panels");
 
+    // The focus does not stay in a panel that hides. This is true for the rail also.
+    const hiddenPanels = `document.querySelector("#workspace").classList.contains("panels-hidden")`;
+    const focusInPanel = `document.activeElement?.closest(".toolrail, #add-panel, #structure-panel, #inspector, #position-popover, #templates") !== null`;
+    await page.evaluate(`document.querySelector("#add-text").focus()`);
+    assert.equal(await page.evaluate(focusInPanel), true);
+    await pressKey(page, ".", "Period", 190, { modifiers: 2 });
+    await page.waitFor(hiddenPanels, "the shortcut to hide the panels from the rail");
+    assert.equal(await page.evaluate(focusInPanel), false, "the focus stayed in a hidden panel");
+    assert.equal(await activeId(page), "canvas");
+
+    // Code that opens a panel shows the hidden panels: Settings opens the Fonts drawer.
+    await openFontsPanel(page);
+    await page.waitFor(`!${hiddenPanels} && getComputedStyle(document.querySelector("#add-panel")).visibility === "visible"`,
+      "the Fonts drawer to show the hidden panels");
+    assert.deepEqual([await shown(".toolrail"), await shown("#add-panel"), await shown("#add-fonts-section")], [true, true, true]);
+    assert.equal(await page.evaluate(`document.querySelector("#panels-toggle").getAttribute("aria-pressed")`), "false");
+    // The inspector that opens shows the hidden panels also.
+    await page.evaluate(`document.querySelector("#canvas").focus()`);
+    await pressKey(page, ".", "Period", 190, { modifiers: 2 });
+    await page.waitFor(hiddenPanels, "the shortcut to hide the panels before the canvas settings");
+    await page.click("#edit-canvas");
+    await page.waitFor(`!${hiddenPanels}`, "the canvas settings to show the hidden panels");
+
     // Home shows the start screen. The tab stays open and brings the project back.
     await page.click("#home-button");
     await page.waitFor(`!document.querySelector("#canvas-empty").hidden && document.querySelector("#canvas").hidden`, "the start screen");
@@ -6105,6 +6128,13 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
       homeIsTab: document.querySelector("#home-button").closest('[role="tablist"]') !== null
     })`), { home: "true", tabs: [["demo", "false", 0]], homeIsTab: false });
     assert.equal(await shown(".zoom-controls"), false);
+    // On the start screen the shortcut hides nothing: the button that shows
+    // the panels again is not there.
+    await pressKey(page, ".", "Period", 190, { modifiers: 2 });
+    await page.evaluate(`new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
+    assert.equal(await page.evaluate(`document.querySelector("#workspace").classList.contains("panels-hidden")`), false,
+      "the shortcut hid the panels on the start screen");
+    assert.equal(await shown(".toolrail"), true, "the rail does not show on the start screen");
     await page.click('[data-tab-id="demo"]');
     await page.waitFor(`!document.querySelector("#canvas").hidden && document.querySelector('[data-tab-id="demo"]').getAttribute("aria-selected") === "true"`,
       "the tab to bring the project back");
