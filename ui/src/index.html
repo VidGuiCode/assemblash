@@ -20,8 +20,9 @@
         <div id="chrome-header-root"></div>
       </header>
 
-      <!-- The canvas is the last stop of the Tab order: on the canvas, Tab
-           hides the panels and does not move the focus. -->
+      <!-- On the canvas, Tab hides the panels and does not move the focus.
+           The resize handles, the rotation handle and the template tools come
+           after the canvas in the Tab order. -->
       <main class="workspace" id="workspace">
         <nav class="toolrail float-surface" aria-label="Editor tools" data-i18n-attr="aria-label:toolbar.label">
           <div id="chrome-toolrail-root"></div>

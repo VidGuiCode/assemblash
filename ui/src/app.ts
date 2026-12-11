@@ -6116,11 +6116,16 @@ window.addEventListener("keydown", (event) => {
   // Never steal a key from someone editing a value.
   if (typingInAField(event.target)) return;
   // On the canvas, and with no text edit, Tab hides the panels. In every
-  // other place Tab moves the focus.
+  // other place Tab moves the focus: a resize handle or the rotation handle
+  // that has the focus is not the canvas. The handles and the template tools
+  // come after the canvas in the Tab order. While the template tools are
+  // open, Tab on the canvas moves the focus to them.
   if (
     panelScopes.includes("canvas")
     && event.target === dom.canvas && !dom.canvas.hidden && !state.editingText
     && !settings.isOpen() && !contextMenuController.isOpen()
+    && !dom.templatesPanel.classList.contains("open")
+    && !(document.activeElement instanceof Element && document.activeElement.closest("[data-resize-handle], .rotation-handle"))
   ) {
     event.preventDefault();
     setPanelsHidden(!panelsHidden());
