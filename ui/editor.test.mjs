@@ -308,6 +308,11 @@ async function startFixtureServer() {
   const previewRequests = [];
   // How long the "renderer" takes, so a journey can see a request cancelled.
   let previewDelayMs = 0;
+  // The close requests in the order of arrival, and how long the answer takes.
+  // A close gives the project lock back; a preview request that arrives after
+  // it would take the lock again.
+  const closeCalls = [];
+  let closeDelayMs = 0;
   const fontCalls = [];
   const server = createServer((request, response) => {
     const url = new URL(request.url ?? "/", "http://localhost");
@@ -641,6 +646,8 @@ async function startFixtureServer() {
         // Whether the request named a region, even if the engine ignored it.
         regionAsked: ["x", "y", "w", "h"].some((name) => query.has(name)),
         colour: previewColour(),
+        // Whether the close request of this project arrived before this one.
+        afterClose: closeCalls.some((call) => call.project === (segments[2] ?? null)),
       };
       previewRequests.push(record);
       // The page gave up on this request before the answer: it cancelled it.
@@ -683,6 +690,18 @@ async function startFixtureServer() {
         response.end(body);
       };
       if (previewDelayMs > 0) setTimeout(answer, previewDelayMs);
+      else answer();
+      return;
+    }
+    if (request.method === "POST" && projectId && segments.length === 4 && segments[3] === "close") {
+      request.resume();
+      closeCalls.push({
+        project: projectId,
+        // The preview requests of this project that have no answer at this time.
+        unanswered: previewRequests.filter((one) => one.project === projectId && !one.answered && !one.aborted && one.refused === null).length,
+      });
+      const answer = () => send(200, { closed: true });
+      if (closeDelayMs > 0) setTimeout(answer, closeDelayMs);
       else answer();
       return;
     }
@@ -831,6 +850,27 @@ async function startFixtureServer() {
     delayPreviews(ms) {
       previewDelayMs = ms;
     },
+    closeCalls: () => structuredClone(closeCalls),
+    delayClose(ms) {
+      closeDelayMs = ms;
+    },
+    // Three layers that get a thumbnail in the layer list, and one asset
+    // that gets a thumbnail in the asset grid.
+    addPictureLayers() {
+      document.assets.push({ id: "asset_picture", path: "asset_picture.png", hash: "sha256:picture", mediaType: "image/png", width: 400, height: 200 });
+      const common = { opacity: 1, visible: true, locked: false, protected: false, readOnly: false, effects: [] };
+      document.layers.push(
+        { ...common, id: "layer_picture", name: "Picture", type: "image", asset: "asset_picture", fit: "cover", transform: { x: 500, y: 100, width: 400, height: 200, rotation: 0 } },
+        { ...common, id: "layer_box", name: "Box", type: "shape", shape: { kind: "rect", cornerRadius: 0 }, fill: "#2f6fed", transform: { x: 100, y: 450, width: 200, height: 100, rotation: 0 } },
+        { ...common, id: "layer_disc", name: "Disc", type: "shape", shape: { kind: "ellipse" }, fill: "#d64545", transform: { x: 400, y: 450, width: 120, height: 120, rotation: 0 } },
+      );
+    },
+    // Another client changes every picture layer, so each thumbnail is asked for again.
+    editPicturesAsAgent() {
+      for (const id of ["layer_picture", "layer_box", "layer_disc"]) findLayer(document, id).opacity = 0.5;
+      document.version += 1;
+      return document.version;
+    },
     // The version the engine names at /api/version.
     setEngineVersion(version) {
       engineVersion = version;
@@ -910,6 +950,8 @@ async function startFixtureServer() {
       refuseWriteNumber = 0;
       failPreviews = 0;
       previewDelayMs = 0;
+      closeDelayMs = 0;
+      closeCalls.length = 0;
       templateMode = false;
       variantCalls.length = 0;
       secondProject = false;
@@ -1273,6 +1315,10 @@ async function layoutGeometry(page) {
           rect: rect(node),
           captionText: caption?.textContent.trim() ?? "",
           caption: rect(caption),
+          captionShown: caption ? caption.getBoundingClientRect().width > 1 && caption.getBoundingClientRect().height > 1 : false,
+          ariaLabel: node.getAttribute("aria-label") ?? "",
+          title: node.title,
+          iconShown: shown(node.querySelector("i")),
           inner: rect(inner),
           labelBox: rect(labelBox),
         };
@@ -1295,7 +1341,19 @@ async function layoutGeometry(page) {
       canvasSettings: box("#properties-panel #canvas-settings"),
       canvasApply: box("#properties-panel #canvas-apply"),
       settingsDialog: box("#settings-dialog"),
-      status: box("#statusbar"),
+      status: box("#status"),
+      // The free area of the stage: the viewport without the space that the
+      // open panels cover. The stage padding holds that space.
+      freeArea: (() => {
+        const viewport = document.querySelector("#stage-viewport").getBoundingClientRect();
+        const stage = getComputedStyle(document.querySelector("#stage"));
+        const round = (value) => Math.round(value * 100) / 100;
+        return {
+          left: round(viewport.left + parseFloat(stage.paddingLeft)), top: round(viewport.top + parseFloat(stage.paddingTop)),
+          right: round(viewport.right - parseFloat(stage.paddingRight)), bottom: round(viewport.bottom - parseFloat(stage.paddingBottom)),
+        };
+      })(),
+      zoomLabel: document.querySelector("#zoom-value")?.textContent ?? "",
     };
   })()`);
 }
@@ -1532,6 +1590,9 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
   });
 
   await t.test("a language change keeps input, focus, and the open page", async () => {
+    // The project search is in the menu of the add button.
+    await page.click("#project-add");
+    await page.waitFor(`document.querySelector("#project-search").getClientRects().length > 0`, "the project menu to open");
     const before = await page.evaluate(`(() => {
       const input = document.querySelector("#project-search");
       input.value = "draft";
@@ -1581,6 +1642,8 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
       return true;
     })()`);
     await page.waitFor(`document.documentElement.lang === "en"`, "English language reset");
+    await page.click("#project-add");
+    await page.waitFor(`document.querySelector("#project-options").hidden`, "the project menu to close");
   });
 
   await t.test("side tools keep the empty workspace stable and Select closes creation for a project", async () => {
@@ -1664,6 +1727,12 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
       const icon = button.querySelector("i.ph");
       return button.getAttribute("aria-label")?.trim() && icon && getComputedStyle(icon).display !== "none";
     })`), true, "context toolbar actions keep visible icons and accessible labels");
+    // A control that cannot act does not show. One layer: Delete shows, Group does not.
+    assert.deepEqual(await page.evaluate(`({
+      group: document.querySelector("#group-layers").hidden,
+      remove: document.querySelector("#delete-layer").hidden,
+      pillGroup: [...document.querySelectorAll("#inspector button")].some((one) => one.textContent.trim() === "Group"),
+    })`), { group: true, remove: false, pillGroup: false });
 
   });
 
@@ -2019,6 +2088,15 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     const problems = [];
     const evidenceDirectory = process.env.ASSEMBLASH_LAYOUT_EVIDENCE_DIR;
     const check = (condition, message) => { if (!condition) problems.push(message); };
+    // On a phone the rail shows the icons only. Each button keeps its name.
+    const checkIconOnlyRailButton = (button, index, name) => {
+      check(!button.captionShown, `${name}: rail caption “${button.captionText}” shows on a phone`);
+      check(button.iconShown, `${name}: rail button ${index} shows no icon`);
+      check(button.ariaLabel.trim().length > 0 && button.title.trim().length > 0,
+        `${name}: rail button ${index} has no accessible name or no tooltip`);
+      check(button.rect.right - button.rect.left >= 44 && button.rect.bottom - button.rect.top >= 44,
+        `${name}: rail button ${index} is smaller than 44 by 44 pixels: ${JSON.stringify(button.rect)}`);
+    };
     const navigateFixture = async () => {
       const targetUrl = new URL(`?layout-run=${Date.now()}-${Math.random().toString(16).slice(2)}`, fixture.url).href;
       await page.send("Page.navigate", { url: targetUrl });
@@ -2101,45 +2179,66 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
       }
     };
     const assertHeaderAlignment = (geometry, label) => {
+      // One top bar: Home, the add button, history, settings and export. A
+      // narrow window keeps Home, the add button, settings and export.
       const alignedIds = new Set([
-        "project-search", "project-picker-toggle", "new-project", "undo", "redo", "history-shortcut", "settings", "export",
+        "home-button", "project-add", "history-shortcut", "undo", "redo", "settings", "export",
       ]);
       const controls = geometry.topbarControls.filter((control) => alignedIds.has(control.id));
       const width = geometry.viewport.width;
-      const expectedCount = width <= 720 ? 4 : width <= 1280 ? 5 : 8;
+      const expectedCount = width <= 720 ? 4 : 7;
       assertAlignedControls(controls, `${label} header controls`, { expectedCount });
     };
     const assertPanelGeometry = async (name, collapsed) => {
       const geometry = await layoutGeometry(page);
       const { workspace, toolrail, add, editor, structure } = geometry;
       assertHeaderAlignment(geometry, name);
+      // The panels float over the stage. The stage fills the workspace, and
+      // its free area is the space between the open panels.
+      const free = geometry.freeArea;
+      const floatGap = 16;
       check(isInside(toolrail, workspace), `${name}: toolrail is outside the workspace`);
       check(isInside(structure, workspace), `${name}: Structure is outside the workspace`);
       check(structure.width <= 340, `${name}: Structure is ${structure.width}px wide`);
-      check(Math.abs(structure.right - workspace.right) <= 2, `${name}: Structure does not reach the workspace edge`);
+      check(workspace.right - structure.right >= 0 && workspace.right - structure.right <= floatGap + 2,
+        `${name}: Structure does not float at the workspace edge`);
+      check(Math.abs(editor.left - workspace.left) <= 2 && Math.abs(editor.right - workspace.right) <= 2
+        && Math.abs(geometry.stageViewport.width - workspace.width) <= 2,
+        `${name}: the stage does not fill the workspace`);
+      check(free.right <= structure.left + 2 && structure.left - free.right <= 2 * floatGap + 2,
+        `${name}: the free area does not end before Structure`);
       if (collapsed) {
         check(add.display === "none" || add.width <= 1, `${name}: collapsed Add still occupies ${add.width}px`);
-        check(Math.abs(editor.left - toolrail.right) <= 2, `${name}: editor does not start after the rail`);
-        check(Math.abs(editor.right - structure.left) <= 2, `${name}: editor and Structure do not meet`);
-        check(editor.width >= workspace.width - toolrail.width - structure.width - 4,
-          `${name}: collapsed editor is only ${editor.width}px wide`);
+        check(free.left >= toolrail.right - 2 && free.left - toolrail.right <= 2 * floatGap + 2,
+          `${name}: the free area does not start after the rail`);
+        check(free.right - free.left >= workspace.width - toolrail.width - structure.width - 6 * floatGap,
+          `${name}: collapsed free area is only ${free.right - free.left}px wide`);
       } else {
         check(add.display !== "none" && add.width >= 180, `${name}: open Add is not usable`);
-        check(Math.abs(add.left - toolrail.right) <= 2, `${name}: Add does not start after the rail`);
-        check(Math.abs(add.right - editor.left) <= 2, `${name}: Add and editor do not meet`);
-        check(Math.abs(editor.right - structure.left) <= 2, `${name}: editor and Structure do not meet`);
-        check(editor.width >= workspace.width - toolrail.width - add.width - structure.width - 4,
-          `${name}: open editor is only ${editor.width}px wide`);
+        check(add.left >= toolrail.right - 2 && add.left - toolrail.right <= floatGap + 2,
+          `${name}: Add does not start after the rail`);
+        check(free.left >= add.right - 2 && free.left - add.right <= 2 * floatGap + 2,
+          `${name}: the free area does not start after Add`);
+        check(free.right - free.left >= workspace.width - toolrail.width - add.width - structure.width - 7 * floatGap,
+          `${name}: open free area is only ${free.right - free.left}px wide`);
         for (const [index, button] of geometry.addButtons.entries()) {
           check(isInside(button.rect, add), `${name}: Add button ${index} is clipped by its panel`);
         }
         assertNoOverlaps(geometry.addButtons, `${name} Add controls`);
       }
+      if (geometry.projectOpen && geometry.zoomLabel === ({ fr: "Ajuster", de: "Anpassen" }[geometry.language] ?? "Fit")) {
+        // At Fit, no open panel covers the canvas.
+        for (const [panel, rect] of [["rail", toolrail], ["Add", collapsed ? null : add], ["Structure", structure]]) {
+          check(!rect || !rectanglesOverlap(geometry.canvas, rect), `${name}: ${panel} covers the canvas at Fit`);
+        }
+      }
       for (const [index, button] of geometry.toolButtons.entries()) {
         check(isInside(button.rect, toolrail), `${name}: rail button ${index} is clipped`);
         check(isInside(button.rect, { left: 0, top: 0, right: geometry.viewport.width, bottom: geometry.viewport.height }),
           `${name}: rail button ${index} is outside the viewport`);
-        if (geometry.viewport.width <= 720) {
+        if (geometry.viewport.width <= 560) {
+          checkIconOnlyRailButton(button, index, name);
+        } else if (geometry.viewport.width <= 720) {
           check(button.caption && button.captionText.length > 0,
             `${name}: rail button ${index} has no visible caption`);
           check(isInside(button.inner, button.rect) && isInside(button.labelBox, button.inner),
@@ -2167,7 +2266,8 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
       if (geometry.projectOpen) {
         check(geometry.zoomControlsVisible, `${name}: zoom controls are hidden while a project is open`);
         check(isInside(geometry.zoomControls, geometry.stageViewport), `${name}: zoom controls are outside the canvas viewport`);
-        assertAlignedControls(geometry.zoomButtons, `${name} zoom controls`, { expectedCount: 4, equalSpacing: true });
+        // The zoom pill: document size, zoom out, zoom value, zoom in, 100 %, Fit, hide panels.
+        assertAlignedControls(geometry.zoomButtons, `${name} zoom controls`, { expectedCount: 7, equalSpacing: true });
         assertNoOverlaps(geometry.zoomButtons, `${name} zoom controls`);
       } else {
         check(!geometry.zoomControlsVisible, `${name}: zoom controls show while no project is open`);
@@ -2208,7 +2308,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
             width: rect.width, height: rect.height, scrollHeight: node.scrollHeight, clientHeight: node.clientHeight };
         };
         const bar = document.querySelector("#consent-bar");
-        return { viewport: { width: innerWidth, height: innerHeight }, bar: box(bar), status: box(document.querySelector(".statusbar")),
+        return { viewport: { width: innerWidth, height: innerHeight }, bar: box(bar), status: box(document.querySelector("#status")),
           text: box(bar.querySelector(".notice-text")), buttons: [box(document.querySelector("#consent-notify")), box(document.querySelector("#consent-off"))] };
       })()`);
       await writeLayoutEvidence(page, evidenceDirectory, viewport.name, consent);
@@ -2219,7 +2319,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
       check(consent.bar.scrollHeight <= consent.bar.clientHeight + 1,
         `${viewport.name}: consent bar content is clipped`);
       check(consent.status.top >= consent.bar.bottom - 1,
-        `${viewport.name}: consent text overlaps the status bar`);
+        `${viewport.name}: consent text overlaps the status line`);
       check(isInside(consent.text, consent.bar), `${viewport.name}: consent text is clipped`);
       for (const [index, button] of consent.buttons.entries()) {
         check(isInside(button, consent.bar), `${viewport.name}: consent button ${index} is clipped`);
@@ -2240,7 +2340,9 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
         assertHeaderAlignment(geometry, name);
         const windowRect = { left: 0, top: 0, right: width, bottom: 760 };
         check(isInside(geometry.topbar, windowRect), `${name}: top bar extends outside the window`);
-        if (width <= 720) {
+        if (width <= 560) {
+          for (const [index, button] of geometry.toolButtons.entries()) checkIconOnlyRailButton(button, index, name);
+        } else if (width <= 720) {
           for (const [index, button] of geometry.toolButtons.entries()) {
             check(button.caption && button.captionText.length > 0,
               `${name}: rail button ${index} has no visible caption`);
@@ -2314,7 +2416,8 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
       "390px Structure panel extends outside the workspace");
     check(mobileStructure.structure.bottom <= mobileStructure.toolrail.top + 2,
       "390px Structure panel overlaps the mobile toolrail");
-    check(mobileStructure.consentBar && mobileStructure.structure.bottom <= mobileStructure.consentBar.top + 2,
+    // The notice floats at the top. The Structure sheet is at the bottom.
+    check(mobileStructure.consentBar && !rectanglesOverlap(mobileStructure.structure, mobileStructure.consentBar),
       "390px Structure panel overlaps the update consent notice");
     await page.click("#dock-toggle");
     await page.waitFor(`!document.querySelector("#structure-panel").classList.contains("mobile-open")`,
@@ -2539,8 +2642,11 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     }
 
     const beforeFitPreview = fixture.previewRequests().length;
-    await setViewport(page, 1280, 760, 1);
-    await setViewport(page, 1440, 760, 1);
+    // The window height makes Fit less than 75 %: the first scale at which
+    // the preview is a reduced render. The floating shell gives the canvas
+    // more space, so Fit at a height of 760 is above that scale.
+    await setViewport(page, 1280, 700, 1);
+    await setViewport(page, 1440, 700, 1);
     await waitFor(
       () => fixture.previewRequests().slice(beforeFitPreview).some((request) => request.scale > 0 && request.scale < 1),
       "fit-scale preview after the viewport changes",
@@ -2668,6 +2774,37 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
       "Settings dialog is clipped by the viewport");
     await page.evaluate(`document.querySelector("#settings-dialog").close("cancel")`);
     await waitForSettingsClose(page);
+
+    // With the drawer and the inspector open, a long message keeps a useful
+    // width, and the status line stays clear of the zoom pill and the canvas.
+    for (const width of [1000, 1100, 1280]) {
+      await setViewport(page, width, 800, 1);
+      if (await page.evaluate(`document.querySelector("#add-panel").classList.contains("collapsed")`)) await page.click("#add-text");
+      if (await page.evaluate(`document.querySelector("#dock-toggle").getAttribute("aria-expanded") !== "true"`)) await page.click("#dock-toggle");
+      await page.click("#zoom-fit");
+      await page.evaluate(`new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve))))`);
+      const line = await page.evaluate(`(() => {
+        const status = document.querySelector("#status");
+        const text = status.firstChild;
+        const before = text.data;
+        text.data = "The engine refused this operation because the layer is protected, and the page shows the reason in full here.";
+        const box = (node) => { const r = node.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width }; };
+        const shown = (node) => node.getClientRects().length > 0 && getComputedStyle(node).visibility !== "hidden";
+        const result = {
+          status: box(status), zoom: box(document.querySelector(".zoom-controls")), canvas: box(document.querySelector("#canvas")),
+          drawer: shown(document.querySelector("#add-panel")), inspector: shown(document.querySelector("#structure-panel")),
+          title: status.title === before,
+        };
+        text.data = before;
+        return result;
+      })()`);
+      const apart = (a, b) => a.right <= b.left + 1 || b.right <= a.left + 1 || a.bottom <= b.top + 1 || b.bottom <= a.top + 1;
+      check(line.drawer && line.inspector, `${width}px: the drawer and the inspector are not both open: ${JSON.stringify(line)}`);
+      check(line.status.width >= 200, `${width}px: the status line is ${line.status.width}px wide`);
+      check(apart(line.status, line.zoom), `${width}px: the status line and the zoom pill overlap: ${JSON.stringify(line)}`);
+      check(apart(line.status, line.canvas), `${width}px: the status line covers the canvas at Fit: ${JSON.stringify(line)}`);
+      check(line.title, `${width}px: the title of the status line is not its full text`);
+    }
 
     assert.deepEqual(problems, [], `layout regressions:\n${problems.join("\n")}`);
   }
@@ -3212,11 +3349,21 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
 
   await t.test("the canvas hint names panning, and Space prevents a marquee inside the canvas", async () => {
     fixture.reset();
+    // A journey before this one panned the canvas. The hint shows only until
+    // the first pan of a browser session, so this journey starts a new one.
+    await page.evaluate(`(() => { sessionStorage.removeItem("assemblash-pan-hint-v1"); return true; })()`);
     await openProject(page);
     assert.equal(await page.evaluate(`document.querySelector("#canvas-hints").hidden`), false);
     const hint = await page.evaluate(`document.querySelector("#canvas-hints").textContent`);
     assert.match(hint, /Space/);
     assert.doesNotMatch(hint, /Shift|Ctrl/);
+    // The hint is in the place of the contextual pill and does not cover the canvas.
+    const hintPlace = await page.evaluate(`(() => {
+      const hint = document.querySelector("#canvas-hints");
+      const h = hint.getBoundingClientRect(), c = document.querySelector("#canvas").getBoundingClientRect();
+      return { shown: h.width > 0 && h.height > 0, apart: h.bottom <= c.top || h.top >= c.bottom || h.right <= c.left || h.left >= c.right, h: [h.left, h.top, h.right, h.bottom], c: [c.left, c.top, c.right, c.bottom] };
+    })()`);
+    assert.ok(hintPlace.shown && hintPlace.apart, `the pan hint covers the canvas: ${JSON.stringify(hintPlace)}`);
 
     await page.key(" ", { code: "Space" });
     const panning = await page.evaluate(`(() => {
@@ -3276,6 +3423,21 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
       assert.ok(value >= 0 && value <= 100, `marquee percentage ${value} stayed inside the canvas`);
     }
     await page.waitFor("document.querySelector('#canvas-hints').hidden", "the canvas hint to close", 6500);
+    // The first pan ends the hint for this browser session.
+    assert.equal(await page.evaluate(`sessionStorage.getItem("assemblash-pan-hint-v1")`), null);
+    await page.evaluate(`(() => {
+      document.querySelector("#canvas-hints").hidden = false;
+      const viewport = document.querySelector("#stage-viewport");
+      const box = document.querySelector("#overlay").getBoundingClientRect();
+      const at = { bubbles: true, cancelable: true, pointerId: 3, pointerType: "mouse", button: 1, buttons: 4 };
+      viewport.dispatchEvent(new PointerEvent("pointerdown", { ...at, clientX: box.left + 20, clientY: box.top + 20 }));
+      window.dispatchEvent(new PointerEvent("pointermove", { ...at, button: -1, clientX: box.left + 32, clientY: box.top + 28 }));
+      window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 3, pointerType: "mouse", button: 1 }));
+      return true;
+    })()`);
+    assert.equal(await page.evaluate(`document.querySelector("#canvas-hints").hidden`), true, "a pan does not close the pan hint");
+    assert.equal(await page.evaluate(`sessionStorage.getItem("assemblash-pan-hint-v1")`), "panned");
+    await page.click("#zoom-value");
   });
 
   await t.test("a slot is edited beside its row as one updateSlot operation", async () => {
@@ -3766,7 +3928,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     const shapeControls = await page.evaluate(`[...document.querySelectorAll("#add-shape-section [data-shape]")].map((button) => ({
       height: button.getBoundingClientRect().height,
       radius: parseFloat(getComputedStyle(button).borderTopLeftRadius),
-      icon: !!button.querySelector(".shape-preset-icon i"),
+      icon: !!button.querySelector(".shape-preset-icon svg"),
     }))`);
     assert.equal(shapeControls.length, 4);
     assert.ok(shapeControls.every((control) => control.height >= 48 && control.radius >= 12 && control.icon));
@@ -4202,7 +4364,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     await waitForWrites(fixture, 1);
     await waitForSaved(page);
     assert.deepEqual(fixture.writes[0].body.operation, { op: "update", id: "layer_text", align: "justify" });
-    assert.equal(await page.evaluate(`document.querySelector('button[title="Justify text"]').classList.contains('selected')`), true);
+    assert.equal(await page.evaluate(`document.querySelector('#inspector button[aria-label="Justify text"]').classList.contains('selected')`), true);
     assert.equal(await page.evaluate(`!!document.querySelector('.inline-text-editor')`), false);
     await page.click('button[data-text-align="center"] i');
     await waitForWrites(fixture, 2);
@@ -4219,7 +4381,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     assert.equal(await page.evaluate(`document.querySelector('#stage-viewport').classList.contains('pan-ready')`), false);
     assert.equal(await page.evaluate(`!!document.querySelector('.inline-text-editor')`), false);
     await selectLayer(page, "layer_protected");
-    assert.equal(await page.evaluate(`document.querySelector('button[title="Justify text"]').disabled`), true);
+    assert.equal(await page.evaluate(`document.querySelector('#inspector button[aria-label="Justify text"]').disabled`), true);
   });
 
   await t.test("canvas Enter, F2, and Space keep their existing shortcuts", async () => {
@@ -4961,8 +5123,15 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     const region = document.querySelector("#canvas-region");
     const box = (node) => { const r = node.getBoundingClientRect(); return { left: r.left, top: r.top, width: r.width, height: r.height }; };
     const outer = viewport.getBoundingClientRect();
+    const padding = getComputedStyle(document.querySelector("#stage"));
+    const inset = { left: parseFloat(padding.paddingLeft), right: parseFloat(padding.paddingRight), top: parseFloat(padding.paddingTop), bottom: parseFloat(padding.paddingBottom) };
     return {
       dpr: window.devicePixelRatio,
+      // The free area: the viewport without the space of the open panels.
+      free: {
+        left: outer.left + viewport.clientLeft + inset.left, top: outer.top + viewport.clientTop + inset.top,
+        width: viewport.clientWidth - inset.left - inset.right, height: viewport.clientHeight - inset.top - inset.bottom,
+      },
       label: document.querySelector("#zoom-value").textContent,
       view: canvas.dataset.view,
       width: canvas.style.width, height: canvas.style.height, transform: canvas.style.transform,
@@ -4982,10 +5151,16 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
       shownBlobs: [...document.querySelectorAll("#canvas img")].map((image) => image.src).filter((src) => src.startsWith("blob:")),
     };
   })()`;
+  // A point of the free area of the stage viewport. The floating panels
+  // cover the rest of the viewport, and the stage padding holds their space.
   const viewportPoint = (page, fractionX, fractionY) => page.evaluate(`(() => {
     const viewport = document.querySelector("#stage-viewport");
     const r = viewport.getBoundingClientRect();
-    return { x: r.left + viewport.clientLeft + viewport.clientWidth * ${fractionX}, y: r.top + viewport.clientTop + viewport.clientHeight * ${fractionY} };
+    const stage = getComputedStyle(document.querySelector("#stage"));
+    const left = parseFloat(stage.paddingLeft), top = parseFloat(stage.paddingTop);
+    const width = viewport.clientWidth - left - parseFloat(stage.paddingRight);
+    const height = viewport.clientHeight - top - parseFloat(stage.paddingBottom);
+    return { x: r.left + viewport.clientLeft + left + width * ${fractionX}, y: r.top + viewport.clientTop + top + height * ${fractionY} };
   })()`);
   const whole = (value, tolerance = 1e-6) => Math.abs(value - Math.round(value)) <= tolerance;
   // A page that holds nothing from the journeys before it.
@@ -5472,8 +5647,10 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     await mouseClick(page, bare);
     assert.equal(await activeId(page), "canvas");
 
-    for (let press = 0; press < 12 && await activeId(page) !== "zoom-in"; press += 1) await pressKey(page, "Tab", "Tab", 9);
-    assert.equal(await activeId(page), "zoom-in", "Tab did not reach the zoom button");
+    // The canvas is the last stop of the Tab order, and Tab on the canvas
+    // hides the panels. Shift+Tab goes back to the zoom pill.
+    for (let press = 0; press < 12 && await activeId(page) !== "zoom-in"; press += 1) await pressKey(page, "Tab", "Tab", 9, { modifiers: 8 });
+    assert.equal(await activeId(page), "zoom-in", "Shift+Tab did not reach the zoom button");
     await spaceDown(page);
     assert.equal(await panReady(page), false, "Space is the pan key on a button the keyboard chose");
     await spaceUp(page);
@@ -5482,8 +5659,8 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     assert.equal(await panReady(page), false);
 
     // Back on the canvas from the keyboard: the focus ring shows, and Space pans.
-    for (let press = 0; press < 12 && await activeId(page) !== "canvas"; press += 1) await pressKey(page, "Tab", "Tab", 9, { modifiers: 8 });
-    assert.equal(await activeId(page), "canvas", "Shift+Tab did not reach the canvas");
+    for (let press = 0; press < 12 && await activeId(page) !== "canvas"; press += 1) await pressKey(page, "Tab", "Tab", 9);
+    assert.equal(await activeId(page), "canvas", "Tab did not reach the canvas");
     assert.notEqual(await page.evaluate(`getComputedStyle(document.querySelector("#canvas")).outlineStyle`), "none",
       "the canvas shows no focus ring for a keyboard focus");
     await spaceDown(page);
@@ -5723,13 +5900,27 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
             `the canvas moved when the gesture settled: ${JSON.stringify({ extra, direction, drag, gesture: gesture.canvas, settled: settled.canvas })}`);
           await waitForView(page, "the pan toward the edge");
         }
-        // At the edge, 96 pixels of the canvas stay in view on each axis.
+        // At the edge, 96 pixels of the canvas stay in the free area between
+        // the open panels on each axis.
         const inView = {
-          x: Math.min(settled.canvas.left + settled.canvas.width, settled.viewport.left + settled.viewport.width) - Math.max(settled.canvas.left, settled.viewport.left),
-          y: Math.min(settled.canvas.top + settled.canvas.height, settled.viewport.top + settled.viewport.height) - Math.max(settled.canvas.top, settled.viewport.top),
+          x: Math.min(settled.canvas.left + settled.canvas.width, settled.free.left + settled.free.width) - Math.max(settled.canvas.left, settled.free.left),
+          y: Math.min(settled.canvas.top + settled.canvas.height, settled.free.top + settled.free.height) - Math.max(settled.canvas.top, settled.free.top),
         };
         assert.ok(inView.x >= 96 && inView.x < 97 && inView.y >= 96 && inView.y < 97,
-          `the pasteboard does not keep 96 pixels of the canvas in view: ${JSON.stringify({ extra, direction, inView })}`);
+          `the pasteboard does not keep 96 pixels of the canvas in the free area: ${JSON.stringify({ extra, direction, inView })}`);
+        // No panel covers the kept part.
+        const kept = {
+          left: Math.max(settled.canvas.left, settled.free.left), top: Math.max(settled.canvas.top, settled.free.top),
+          right: Math.min(settled.canvas.left + settled.canvas.width, settled.free.left + settled.free.width),
+          bottom: Math.min(settled.canvas.top + settled.canvas.height, settled.free.top + settled.free.height),
+        };
+        const covered = await page.evaluate(`[".toolrail", ".add-panel", ".structure", ".zoom-controls"].filter((selector) => {
+          const node = document.querySelector(selector);
+          if (!node || !node.getClientRects().length || getComputedStyle(node).visibility === "hidden") return false;
+          const r = node.getBoundingClientRect(), kept = ${JSON.stringify(kept)};
+          return r.left < kept.right && r.right > kept.left && r.top < kept.bottom && r.bottom > kept.top;
+        })`);
+        assert.deepEqual(covered, [], `a panel covers the kept part of the canvas: ${JSON.stringify({ extra, direction, kept })}`);
       }
     }
     await setViewport(page, 1400, 900, 1);
@@ -5758,7 +5949,8 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     // Fit is the largest canvas the whole viewport holds, inside the stage inset.
     const expected = Math.min((fit.outer.width - fit.inset.x) / 1000, (fit.outer.height - fit.inset.y) / 700, 1);
     assert.equal(fit.width, `${Math.round(1000 * expected)}px`, "Fit does not use the whole viewport");
-    const centre = { x: fit.viewport.left + fit.viewport.width / 2, y: fit.viewport.top + fit.viewport.height / 2 };
+    // The canvas is at the centre of the free area between the open panels.
+    const centre = await viewportPoint(page, 0.5, 0.5);
     assert.ok(Math.abs(fit.canvas.left + fit.canvas.width / 2 - centre.x) <= 1 && Math.abs(fit.canvas.top + fit.canvas.height / 2 - centre.y) <= 1,
       `the canvas is not centred at Fit: ${JSON.stringify(fit.canvas)}`);
 
@@ -5804,15 +5996,225 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     assert.equal(edge.transform, "");
     assert.ok(Math.abs(edge.canvas.left - pushed.canvas.left) <= 1 && Math.abs(edge.canvas.top - pushed.canvas.top) <= 1,
       `the canvas moved at the edge when the gesture from Fit settled: ${JSON.stringify({ gesture: pushed.canvas, settled: edge.canvas, bars: edge.bars })}`);
+    // The edge of the pasteboard is in the free area between the open panels.
     const inView = {
-      x: edge.viewport.left + edge.viewport.width - edge.canvas.left,
-      y: edge.viewport.top + edge.viewport.height - edge.canvas.top,
+      x: edge.free.left + edge.free.width - edge.canvas.left,
+      y: edge.free.top + edge.free.height - edge.canvas.top,
     };
     assert.ok(inView.x >= 96 && inView.x < 97 && inView.y >= 96 && inView.y < 97,
       `the canvas is not at the edge of the pasteboard: ${JSON.stringify(inView)}`);
     await waitForView(page, "the pan at the edge");
     await page.click("#zoom-value");
     await waitForView(page, "Fit at the end");
+  });
+
+  await t.test("the floating shell: focus return, Fit in the free area, the contextual pill, hidden panels and Home", async () => {
+    await freshEditor(1400, 900, 1);
+    await page.click("#zoom-value");
+    await waitForView(page, "Fit");
+    const canvasBox = () => page.evaluate(`(() => { const r = document.querySelector("#canvas").getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, width: r.width }; })()`);
+    const boxOf = (selector) => page.evaluate(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width }; })()`);
+    const shown = (selector) => page.evaluate(`(() => { const node = document.querySelector(${JSON.stringify(selector)}); return Boolean(node && node.getClientRects().length && getComputedStyle(node).visibility !== "hidden"); })()`);
+
+    // Escape closes the drawer and gives the focus back to the control that opened it.
+    await page.evaluate(`document.querySelector("#add-shape").focus()`);
+    await page.click("#add-shape");
+    assert.equal(await page.evaluate(`document.querySelector("#add-shape-section").hidden`), false);
+    await page.key("Escape");
+    assert.deepEqual(await page.evaluate(`({
+      collapsed: document.querySelector("#add-panel").classList.contains("collapsed"),
+      focused: document.activeElement?.id
+    })`), { collapsed: true, focused: "add-shape" });
+
+    // At Fit, the canvas fits again when a panel opens, and no panel covers it.
+    const closedFit = await canvasBox();
+    await page.click("#add-text");
+    await waitForView(page, "Fit with the drawer open");
+    const openFit = await canvasBox();
+    const drawer = await boxOf("#add-panel");
+    const inspector = await boxOf("#structure-panel");
+    assert.equal(await page.evaluate(`document.querySelector("#zoom-value").textContent`), "Fit");
+    assert.ok(openFit.width < closedFit.width - 1, `Fit did not use the smaller free area: ${JSON.stringify({ closedFit, openFit })}`);
+    assert.ok(openFit.left >= drawer.right && openFit.right <= inspector.left,
+      `a panel covers the canvas at Fit: ${JSON.stringify({ openFit, drawer, inspector })}`);
+    await page.click("#dock-toggle");
+    await waitForView(page, "Fit with the inspector closed");
+    assert.equal(await shown("#structure-panel"), false, "the inspector did not close alone");
+    assert.equal(await shown("#add-panel"), true, "the drawer closed with the inspector");
+    assert.ok((await canvasBox()).width > openFit.width + 1, "Fit did not use the space of the closed inspector");
+    await page.click("#dock-toggle");
+    await waitForView(page, "Fit with the inspector open");
+    assert.equal(await page.evaluate(`document.querySelector("#dock-toggle").getAttribute("aria-expanded")`), "true");
+
+    // At a zoom the person chose, a panel that opens or closes does not move the canvas.
+    await page.click("#zoom-100");
+    await waitForView(page, "100 %");
+    const chosen = await canvasBox();
+    await page.click("#add-panel-close");
+    assert.deepEqual(await canvasBox(), chosen, "the canvas moved when the drawer closed");
+    await page.click("#add-text");
+    assert.deepEqual(await canvasBox(), chosen, "the canvas moved when the drawer opened");
+    await page.click("#zoom-fit");
+    await waitForView(page, "Fit from the Fit button");
+    assert.equal(await page.evaluate(`document.querySelector("#zoom-value").textContent`), "Fit");
+
+    // The contextual pill shows only while a layer is selected. The canvas
+    // settings stay reachable from the zoom pill.
+    assert.equal(await page.evaluate(`document.querySelector("#inspector").hidden`), true, "the pill shows with no selection");
+    assert.equal(await shown("#edit-canvas"), true, "the canvas settings have no visible entry point");
+    assert.match(await page.evaluate(`document.querySelector("#document-dimensions").textContent`), /1,000 × 700/);
+    await selectLayer(page, "layer_text");
+    assert.equal(await shown("#inspector"), true, "the pill does not show with a selection");
+    const pill = await boxOf("#inspector");
+    assert.ok(pill.left >= (await boxOf("#add-panel")).right && pill.right <= inspector.left,
+      `the pill is not in the free area: ${JSON.stringify(pill)}`);
+    await page.click("#edit-canvas");
+    await page.waitFor(`document.querySelector("#properties-panel #canvas-settings") !== null`, "the canvas settings");
+    assert.equal(await page.evaluate(`document.querySelector("#inspector").hidden`), true);
+
+    // Hide all panels: Tab on the canvas, the shortcut that always applies, and the button.
+    await page.evaluate(`document.querySelector("#canvas").focus()`);
+    await pressKey(page, "Tab", "Tab", 9);
+    await page.waitFor(`document.querySelector("#workspace").classList.contains("panels-hidden")`, "Tab on the canvas to hide the panels");
+    assert.equal(await activeId(page), "canvas", "Tab on the canvas moved the focus");
+    await page.waitFor(`getComputedStyle(document.querySelector(".toolrail")).visibility === "hidden"`, "the panels to fade out");
+    assert.deepEqual([await shown(".toolrail"), await shown("#add-panel"), await shown("#structure-panel"), await shown(".zoom-controls")],
+      [false, false, false, true]);
+    assert.equal(await page.evaluate(`document.querySelector("#panels-toggle").getAttribute("aria-pressed")`), "true");
+    // In every other place, Tab moves the focus.
+    await page.evaluate(`document.querySelector("#zoom-in").focus()`);
+    await pressKey(page, "Tab", "Tab", 9);
+    assert.equal(await activeId(page), "zoom-100", "Tab did not move the focus from a button");
+    assert.equal(await page.evaluate(`document.querySelector("#workspace").classList.contains("panels-hidden")`), true);
+    await page.click("#panels-toggle");
+    await page.waitFor(`getComputedStyle(document.querySelector(".toolrail")).visibility === "visible"`, "the button to show the panels");
+    await page.click("#layers-tab");
+    await page.evaluate(`document.querySelector("#layer-search").focus()`);
+    await pressKey(page, ".", "Period", 190, { modifiers: 2 });
+    await page.waitFor(`document.querySelector("#workspace").classList.contains("panels-hidden")`, "the shortcut to hide the panels from a field");
+    assert.equal(await activeId(page), "canvas", "a hidden field kept the keyboard");
+    await pressKey(page, ".", "Period", 190, { modifiers: 2 });
+    await page.waitFor(`!document.querySelector("#workspace").classList.contains("panels-hidden")`, "the shortcut to show the panels");
+
+    // The focus does not stay in a panel that hides. This is true for the rail also.
+    const hiddenPanels = `document.querySelector("#workspace").classList.contains("panels-hidden")`;
+    const focusInPanel = `document.activeElement?.closest(".toolrail, #add-panel, #structure-panel, #inspector, #position-popover, #templates") !== null`;
+    await page.evaluate(`document.querySelector("#add-text").focus()`);
+    assert.equal(await page.evaluate(focusInPanel), true);
+    await pressKey(page, ".", "Period", 190, { modifiers: 2 });
+    await page.waitFor(hiddenPanels, "the shortcut to hide the panels from the rail");
+    assert.equal(await page.evaluate(focusInPanel), false, "the focus stayed in a hidden panel");
+    assert.equal(await activeId(page), "canvas");
+
+    // Code that opens a panel shows the hidden panels: Settings opens the Fonts drawer.
+    await openFontsPanel(page);
+    await page.waitFor(`!${hiddenPanels} && getComputedStyle(document.querySelector("#add-panel")).visibility === "visible"`,
+      "the Fonts drawer to show the hidden panels");
+    assert.deepEqual([await shown(".toolrail"), await shown("#add-panel"), await shown("#add-fonts-section")], [true, true, true]);
+    assert.equal(await page.evaluate(`document.querySelector("#panels-toggle").getAttribute("aria-pressed")`), "false");
+    // The inspector that opens shows the hidden panels also.
+    await page.evaluate(`document.querySelector("#canvas").focus()`);
+    await pressKey(page, ".", "Period", 190, { modifiers: 2 });
+    await page.waitFor(hiddenPanels, "the shortcut to hide the panels before the canvas settings");
+    await page.click("#edit-canvas");
+    await page.waitFor(`!${hiddenPanels}`, "the canvas settings to show the hidden panels");
+
+    // Home shows the start screen. The tab stays open and brings the project back.
+    await page.click("#home-button");
+    await page.waitFor(`!document.querySelector("#canvas-empty").hidden && document.querySelector("#canvas").hidden`, "the start screen");
+    assert.deepEqual(await page.evaluate(`({
+      home: document.querySelector("#home-button").getAttribute("aria-pressed"),
+      tabs: [...document.querySelectorAll("[data-tab-id]")].map((tab) => [tab.dataset.tabId, tab.getAttribute("aria-selected"), tab.tabIndex]),
+      homeIsTab: document.querySelector("#home-button").closest('[role="tablist"]') !== null
+    })`), { home: "true", tabs: [["demo", "false", 0]], homeIsTab: false });
+    assert.equal(await shown(".zoom-controls"), false);
+    // On the start screen the shortcut hides nothing: the button that shows
+    // the panels again is not there.
+    await pressKey(page, ".", "Period", 190, { modifiers: 2 });
+    await page.evaluate(`new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
+    assert.equal(await page.evaluate(`document.querySelector("#workspace").classList.contains("panels-hidden")`), false,
+      "the shortcut hid the panels on the start screen");
+    assert.equal(await shown(".toolrail"), true, "the rail does not show on the start screen");
+    await page.click('[data-tab-id="demo"]');
+    await page.waitFor(`!document.querySelector("#canvas").hidden && document.querySelector('[data-tab-id="demo"]').getAttribute("aria-selected") === "true"`,
+      "the tab to bring the project back");
+    assert.equal(await page.evaluate(`document.querySelector("#home-button").getAttribute("aria-pressed")`), "false");
+    await waitForSaved(page);
+
+    // The project menu is a dialog. Escape closes it from the "New project"
+    // button, gives the focus back to its button, and closes nothing else.
+    const menuOpen = `document.querySelector("#project-add").getAttribute("aria-expanded") === "true"`;
+    if (await page.evaluate(`document.querySelector("#add-panel").classList.contains("collapsed")`)) await page.click("#add-text");
+    await selectLayer(page, "layer_text");
+    await page.click("#project-add");
+    await page.waitFor(menuOpen, "the project menu to open");
+    assert.equal(await shown("#project-menu"), true);
+    await page.evaluate(`document.querySelector("#new-project").focus()`);
+    assert.equal(await activeId(page), "new-project");
+    await pressKey(page, "Escape", "Escape", 27);
+    await page.waitFor(`!(${menuOpen})`, "Escape on the New project button to close the project menu");
+    assert.equal(await shown("#project-menu"), false);
+    assert.equal(await activeId(page), "project-add", "Escape did not give the focus back to the menu button");
+    assert.deepEqual(await page.evaluate(`({
+      drawer: !document.querySelector("#add-panel").classList.contains("collapsed"),
+      selected: document.querySelector('.layer[data-id="layer_text"]').classList.contains("selected"),
+      dialog: document.querySelector("#new-project-dialog")?.open ?? false
+    })`), { drawer: true, selected: true, dialog: false }, "Escape in the project menu reached the page");
+    // The menu closes when the focus goes to a control outside it.
+    await page.click("#project-add");
+    await page.waitFor(`${menuOpen} && document.activeElement?.id === "project-search"`, "the project menu to open with the focus in it");
+    await page.evaluate(`document.querySelector("#settings").focus()`);
+    await page.waitFor(`!(${menuOpen})`, "the project menu to close when the focus leaves it");
+    assert.equal(await shown("#project-menu"), false);
+    assert.equal(await activeId(page), "settings", "the menu that closed took the focus back");
+  });
+
+  await t.test("no thumbnail request reaches the server after the close request of its project", async () => {
+    await freshEditor(1400, 900, 1, () => fixture.addPictureLayers());
+    // The asset grid is in the Elements drawer; the layer list is open.
+    await page.click("#add-shape");
+    const thumbnails = () => fixture.previewRequests().filter((request) => request.project === "demo" && request.only !== null);
+    const rowsWithPicture = `[...document.querySelectorAll("#layers .layer-icon[data-thumbnail]")].length`;
+    await page.waitFor(`${rowsWithPicture} === 3 && document.querySelector("#project-assets .asset-thumb-image") !== null`,
+      "the three layer thumbnails and the asset thumbnail");
+    assert.ok(thumbnails().some((request) => request.only === "layer_box"), "the layer list asked for no thumbnail");
+    assert.ok(thumbnails().filter((request) => request.only === "layer_picture").length >= 2,
+      "the asset grid asked for no thumbnail of its own");
+    assert.equal(fixture.closeCalls().length, 0);
+
+    // Another client changes the picture layers, so four thumbnails are
+    // wanted again. Two requests run at the same time; the others wait. Each
+    // render and the close answer take long enough to show a late request.
+    const loaded = thumbnails().length;
+    fixture.delayPreviews(500);
+    fixture.delayClose(800);
+    fixture.editPicturesAsAgent();
+    await waitFor(() => thumbnails().slice(loaded).some((request) => !request.answered),
+      "a thumbnail request on its way after the edit of another client", 10000);
+    await page.click('[data-tab-close="demo"]');
+    await waitFor(() => fixture.closeCalls().length === 1, "the close request");
+    await page.waitFor(`document.querySelector("#canvas").hidden && document.querySelector("#status").textContent.includes("Closed")`,
+      "the tab to close", 10000);
+    // Time for a request that waited in the page to go out, if one could.
+    await new Promise((resolve) => setTimeout(resolve, 900));
+
+    const close = fixture.closeCalls()[0];
+    assert.equal(close.project, "demo");
+    assert.equal(close.unanswered, 0, "the close request arrived before the answer to a preview of the project");
+    const after = thumbnails().slice(loaded);
+    assert.ok(after.length >= 1 && after.every((request) => request.answered && !request.aborted),
+      `a thumbnail request on its way was not completed before the close: ${JSON.stringify(after)}`);
+    assert.deepEqual(fixture.previewRequests().filter((request) => request.project === "demo" && request.afterClose), [],
+      "a preview request arrived after the close request of its project");
+    assert.ok(after.length < 4, `a thumbnail request that waited in the page was sent: ${after.length}`);
+
+    // The project opens again, and its thumbnails load again.
+    fixture.delayPreviews(0);
+    fixture.delayClose(0);
+    const reopened = thumbnails().length;
+    await openProject(page);
+    await page.waitFor(`${rowsWithPicture} === 3`, "the layer thumbnails after the project opened again");
+    assert.ok(thumbnails().length > reopened, "the project that opened again asked for no thumbnail");
   });
 
   await t.test("login uses the Mantine token form and keeps the bearer session check", async () => {

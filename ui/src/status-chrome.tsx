@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { ActionIcon, Anchor, Button, Group, Text } from "@mantine/core";
 import { formatCount, t } from "./i18n.js";
 import { mountMantinePortal, useLocaleRevision } from "./mantine-root.js";
@@ -29,11 +29,21 @@ let snapshot: Snapshot = {
 };
 let saveIcon = "ph-check-circle";
 let saveKey: SaveKey = "save.allChangesSaved";
-let setSnapshot: ((value: Snapshot) => void) | null = null;
+const listeners = new Set<() => void>();
 
 function updateSnapshot(update: Partial<Snapshot>): void {
   snapshot = { ...snapshot, ...update };
-  setSnapshot?.(snapshot);
+  for (const listener of listeners) listener();
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+/** The status snapshot, for each island that shows a part of it. */
+function useSnapshot(): Snapshot {
+  return useSyncExternalStore(subscribe, () => snapshot);
 }
 
 function SaveIndicator() {
@@ -44,58 +54,66 @@ function SaveIndicator() {
     setValue({ icon: saveIcon, key: saveKey });
     return () => { saveUpdater = null; };
   }, []);
-  return <><i className={`ph ${value.icon}`} aria-hidden="true" /><span>{t(value.key)}</span></>;
+  return <><i className={`ph ${value.icon}`} title={t(value.key)} aria-hidden="true" /><span className="save-text">{t(value.key)}</span></>;
 }
 let saveUpdater: ((value: { icon: string; key: SaveKey }) => void) | null = null;
 
+/** The floating notices and the status line of the workspace. */
 function StatusChrome({ onConsent, onDismiss }: {
   onConsent(consent: UpdateConsent): void;
   onDismiss(version: string): void;
 }) {
   useLocaleRevision();
-  const [state, setState] = useState(snapshot);
-  useEffect(() => {
-    setSnapshot = setState;
-    setState(snapshot);
-    return () => { setSnapshot = null; };
-  }, []);
-  const count = state.agents;
+  const state = useSnapshot();
   const banner = state.banner;
   return <>
-    <section id="consent-bar" className="notice-bar" hidden={!state.consentVisible}
-      aria-label={t("updates.consentLabel")}>
-      <Text className="notice-text">{t("updates.consentQuestion")}</Text>
-      <Group className="notice-actions" gap="sm" justify="flex-end" wrap="wrap">
-        <Button id="consent-notify" className="button button-primary" type="button" variant="filled"
-          onClick={() => onConsent("notify")}>{t("updates.checkButton")}</Button>
-        <Button id="consent-off" className="button button-quiet" type="button" variant="subtle"
-          onClick={() => onConsent("off")}>{t("updates.dontCheckButton")}</Button>
-      </Group>
-    </section>
-    <section id="update-banner" className="notice-bar update" hidden={!banner}
-      aria-label={t("updates.newVersionLabel")}>
-      <i className="ph ph-arrow-circle-up" aria-hidden="true" />
-      <Text id="update-banner-text" className="notice-text" data-version={banner?.version ?? ""}>
-        {banner?.text ?? ""}
-      </Text>
-      {banner?.notesUrl
-        ? <Anchor id="update-banner-link" href={banner.notesUrl} target="_blank" rel="noopener noreferrer">{t("updates.releaseNotes")}</Anchor>
-        : <Anchor id="update-banner-link" hidden target="_blank" rel="noopener noreferrer">{t("updates.releaseNotes")}</Anchor>}
-      <ActionIcon id="update-banner-dismiss" className="icon-button" type="button" variant="subtle"
-        title={t("updates.dismiss")} aria-label={t("updates.dismissShort")}
-        onClick={() => banner && onDismiss(banner.version)}>
-        <i className="ph ph-x" aria-hidden="true" />
-      </ActionIcon>
-    </section>
-    <footer className="statusbar">
-      <Text id="status" component="div" data-kind={state.kind} aria-live="polite">{state.message}</Text>
-      <span id="agents-connected" className="agents-connected" hidden={!count}>
-        {count ? <><i className="ph ph-robot" aria-hidden="true" /><span>{formatCount("agents.connected", count)}</span></> : null}
-      </span>
-      <span className="statusbar-spacer" />
-      <Text id="document-dimensions" component="span">{state.dimensions ?? t("projects.noneOpen")}</Text>
-    </footer>
+    <div className="notice-stack">
+      <section id="consent-bar" className="notice-bar float-surface" hidden={!state.consentVisible}
+        aria-label={t("updates.consentLabel")}>
+        <Text className="notice-text">{t("updates.consentQuestion")}</Text>
+        <Group className="notice-actions" gap="sm" justify="flex-end" wrap="wrap">
+          <Button id="consent-notify" className="button button-primary" type="button" variant="filled"
+            onClick={() => onConsent("notify")}>{t("updates.checkButton")}</Button>
+          <Button id="consent-off" className="button button-quiet" type="button" variant="subtle"
+            onClick={() => onConsent("off")}>{t("updates.dontCheckButton")}</Button>
+        </Group>
+      </section>
+      <section id="update-banner" className="notice-bar update float-surface" hidden={!banner}
+        aria-label={t("updates.newVersionLabel")}>
+        <i className="ph ph-arrow-circle-up" aria-hidden="true" />
+        <Text id="update-banner-text" className="notice-text" data-version={banner?.version ?? ""}>
+          {banner?.text ?? ""}
+        </Text>
+        {banner?.notesUrl
+          ? <Anchor id="update-banner-link" href={banner.notesUrl} target="_blank" rel="noopener noreferrer">{t("updates.releaseNotes")}</Anchor>
+          : <Anchor id="update-banner-link" hidden target="_blank" rel="noopener noreferrer">{t("updates.releaseNotes")}</Anchor>}
+        <ActionIcon id="update-banner-dismiss" className="icon-button" type="button" variant="subtle"
+          title={t("updates.dismiss")} aria-label={t("updates.dismissShort")}
+          onClick={() => banner && onDismiss(banner.version)}>
+          <i className="ph ph-x" aria-hidden="true" />
+        </ActionIcon>
+      </section>
+    </div>
+    <Text id="status" className="status-line" component="div" data-kind={state.kind} aria-live="polite"
+      title={state.message}>{state.message}</Text>
   </>;
+}
+
+/** The count of connected agents. It shows only while an agent is connected. */
+function AgentIndicator() {
+  useLocaleRevision();
+  const count = useSnapshot().agents;
+  const label = count ? formatCount("agents.connected", count) : "";
+  return <span id="agents-connected" className="agents-connected" hidden={!count} title={label}>
+    {count ? <><i className="ph ph-robot" aria-hidden="true" /><span className="agents-count" aria-hidden="true">{count}</span><span className="sr-only">{label}</span></> : null}
+  </span>;
+}
+
+/** The size of the open document, for the zoom pill. */
+export function DocumentDimensions() {
+  useLocaleRevision();
+  const dimensions = useSnapshot().dimensions;
+  return <span id="document-dimensions">{dimensions ?? t("projects.noneOpen")}</span>;
 }
 
 export function mountStatusChrome(
@@ -105,6 +123,10 @@ export function mountStatusChrome(
 ): void {
   mountMantinePortal("status-chrome", target,
     <StatusChrome onConsent={onConsent} onDismiss={onDismiss} />);
+}
+
+export function mountAgentIndicator(target: HTMLElement): void {
+  mountMantinePortal("agent-indicator", target, <AgentIndicator />);
 }
 
 export function setStatusMessage(message: string, kind: "info" | "error" = "info"): void {

@@ -204,12 +204,30 @@ export function canvasLayout(canvas: Size, zoom: number): { width: number; heigh
   };
 }
 
+export interface Insets { left: number; right: number; top: number; bottom: number }
+
 /**
- * Keeps part of the canvas in the viewport.
+ * The free area: the part of the viewport that the floating panels do not
+ * cover. `insets` is the stage padding, which holds the space of the panels.
+ * The area is never smaller than nothing.
+ */
+export function freeArea(view: ScreenRect, insets: Insets): ScreenRect {
+  return {
+    left: view.left + insets.left,
+    top: view.top + insets.top,
+    width: Math.max(0, view.width - insets.left - insets.right),
+    height: Math.max(0, view.height - insets.top - insets.bottom),
+  };
+}
+
+/**
+ * Keeps part of the canvas in the free area.
  *
  * The pasteboard lets the canvas go almost anywhere, but not out of sight: at
- * least `keep` pixels of it (or all of it, when it is smaller) stay inside the
- * view on each axis. Returns the position of the canvas' top-left corner.
+ * least `keep` pixels of it (or all of it, when it is smaller) stay inside
+ * `view` on each axis. `view` is the free area between the open panels (see
+ * `freeArea`), so the kept part is never under a panel. Returns the position
+ * of the canvas' top-left corner.
  *
  * This states the rule. The page applies it with `pasteboardMargins` and
  * `canvasLimits`, which add the rounding of the settled layout.
@@ -232,34 +250,32 @@ export function clampCanvasPosition(
   };
 }
 
-export interface Insets { left: number; right: number; top: number; bottom: number }
-
 /**
  * The pasteboard: the margin on each side of the canvas, in CSS pixels.
  *
- * The canvas can go to a side until only `keep` pixels of it stay in the view
- * (half the view, when the view is smaller than two times `keep`). `view` is
- * the content area of the stage viewport on the screen, and `insets` is the
- * stage padding. The margin before the canvas is rounded down so that the
- * canvas origin is on a whole device pixel of the screen; the scroll position
- * moves in whole device pixels, so the canvas then stays on that grid. The
- * margin after the canvas is a whole number of device pixels.
+ * The canvas can go to a side until only `keep` pixels of it stay in the free
+ * area (half the free area, when that is smaller than two times `keep`).
+ * `view` is the content area of the stage viewport on the screen, and
+ * `insets` is the stage padding: the space that the open panels cover. The
+ * free area is the view without the insets, so the kept part of the canvas
+ * is never under a panel. The margin before the canvas is rounded down so
+ * that the canvas origin is on a whole device pixel of the screen; the scroll
+ * position moves in whole device pixels, so the canvas then stays on that
+ * grid. The margin after the canvas is a whole number of device pixels.
  */
 export function pasteboardMargins(view: ScreenRect, insets: Insets, keep: number, density: number): Insets {
   const ratio = Number.isFinite(density) && density > 0 ? density : 1;
   const floor = (value: number): number => Math.floor(value * ratio + 1e-6) / ratio;
-  const stay = (length: number): number => Math.max(0, Math.min(keep, length / 2));
-  const before = (start: number, length: number, inset: number): number => {
-    const origin = start + inset;
-    return Math.max(0, floor(origin + Math.max(0, length - stay(length) - inset)) - origin);
+  const axis = (start: number, length: number, before: number, after: number): { before: number; after: number } => {
+    const free = Math.max(0, length - before - after);
+    // How far the canvas goes past each end of the free area.
+    const room = Math.max(0, free - Math.max(0, Math.min(keep, free / 2)));
+    const origin = start + before;
+    return { before: Math.max(0, floor(origin + room) - origin), after: floor(room) };
   };
-  const after = (length: number, inset: number): number => floor(Math.max(0, length - stay(length) - inset));
-  return {
-    left: before(view.left, view.width, insets.left),
-    right: after(view.width, insets.right),
-    top: before(view.top, view.height, insets.top),
-    bottom: after(view.height, insets.bottom),
-  };
+  const horizontal = axis(view.left, view.width, insets.left, insets.right);
+  const vertical = axis(view.top, view.height, insets.top, insets.bottom);
+  return { left: horizontal.before, right: horizontal.after, top: vertical.before, bottom: vertical.after };
 }
 
 /**

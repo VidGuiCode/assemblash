@@ -137,7 +137,7 @@ Set `align` to `justify` for a text layer.
 
 Justified text needs the exact loaded font bytes and exact shaping for wrapping. Rendering, measurement, overflow, clipping, and automatic text height use the same layout.
 
-Use `--align justify` with CLI `add-text` and `set`. Set `align` to `justify` in HTTP create and update operations. Use the same value with MCP `add_text_layer` and `update_layer`. Choose Justify text on the alignment toolbar. Presets store this alignment value.
+Use `--align justify` with CLI `add-text` and `set`. Set `align` to `justify` in HTTP create and update operations. Use the same value with MCP `add_text_layer` and `update_layer`. Choose Justify text on the toolbar that shows above a selected text layer. Presets store this alignment value.
 
 Versions 1.0.0, 1.10.0, and 1.11.0 refuse a snapshot with `justify` in a text layer or a preset. Undo can restore an earlier alignment while the journal still holds a `justify` update. The older consumers also refuse that journal. Use a consumer with justified alignment support to open or edit these documents. The schema stays at version 1.
 

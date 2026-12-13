@@ -17,7 +17,7 @@ mkdirSync(dirname(output),{recursive:true});
 const hash=bytes=>createHash("sha256").update(bytes).digest("hex");
 const env={...process.env};for(const key of ["ASSEMBLASH_WORKSPACE","ASSEMBLASH_FONT_STORE","ASSEMBLASH_BIND","ASSEMBLASH_TOKEN"])delete env[key];
 function cli(...args){const r=spawnSync(binary,args,{env,encoding:"utf8",windowsHide:true,timeout:30000});assert.equal(r.status,0,r.stderr??String(r.error));return r.stdout.trim();}
-const binaryVersion=cli("--version");assert.equal(binaryVersion,"assemblash 1.16.1");
+const binaryVersion=cli("--version");assert.equal(binaryVersion,"assemblash 1.16.2");
 cli("workspace","--workspace",workspace);
 writeFileSync(join(workspace,"config.toml"),"port = 8787\nopen-browser = false\nbind = '127.0.0.1'\n");
 for(const font of ["NotoSans-Subset.ttf","NotoSans-Bold-Subset.ttf"])cli("font","add",join(repo,"crates/assemblash-renderer/tests/fonts",font),"--license","OFL-1.1","--font-store",join(workspace,"fonts"));
@@ -56,7 +56,7 @@ try{
  const settle=()=>page.evaluate("new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))");
  async function hit(selector){await page.waitFor(`document.querySelector(${JSON.stringify(selector)})`,"native target");await page.evaluate(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:'center',inline:'center'})`);await settle();const p=await page.evaluate(`(()=>{const n=document.querySelector(${JSON.stringify(selector)}),r=n.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;return {x,y,hit:n.contains(document.elementFromPoint(x,y))};})()`);assert.ok(p.hit,selector);return p;}
  async function click(selector,modifiers=0){const p=await hit(selector);for(const type of ["mouseMoved","mousePressed","mouseReleased"])await page.send("Input.dispatchMouseEvent",{type,x:p.x,y:p.y,button:"left",buttons:type==="mouseReleased"?0:1,clickCount:1,modifiers});}
- async function open(){await click("#project-picker-toggle");await click('[data-project-id="resize"]');await page.waitFor("document.querySelector('#canvas-image').naturalWidth>0","preview");await click("#zoom-100");await page.waitFor("document.querySelector('#canvas-image').naturalWidth===800","natural preview");}
+ async function open(){await click("#project-add");await click('[data-project-id="resize"]');await page.waitFor("document.querySelector('#canvas-image').naturalWidth>0","preview");await click("#zoom-100");await page.waitFor("document.querySelector('#canvas-image').naturalWidth===800","natural preview");}
  async function select(ids){await click("#layers-tab");for(let index=0;index<ids.length;index++){const id=ids[index];if(id===childId&&!await page.evaluate(`!!document.querySelector('.layer[data-id="${id}"]')`))await click(`[data-layer-toggle="${groupId}"]`);await click(`.layer[data-id="${id}"]`,index?2:0);}await click("#properties-tab");}
  async function key(name,down,modifiers){await page.send("Input.dispatchKeyEvent",{type:down?"keyDown":"keyUp",key:name,code:name==="Escape"?"Escape":`${name}Left`,windowsVirtualKeyCode:name==="Shift"?16:name==="Alt"?18:27,modifiers});await settle();}
  let pointer;

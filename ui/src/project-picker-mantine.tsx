@@ -15,6 +15,8 @@ export interface ProjectPickerHost {
   search(query: string): void;
   /** Open every page of a page set as tabs, through the editor's queue. */
   openPageSet(name: string): void;
+  /** Tell the editor that the project list opened or closed. */
+  openChanged?(open: boolean): void;
 }
 
 export interface ProjectPicker {
@@ -31,6 +33,8 @@ export interface ProjectPicker {
   setPageSets(names: readonly string[]): void;
   /** Focus the search input. */
   focus(): void;
+  /** Open or close the project list. Without a value, change the state. */
+  setOpen(open?: boolean): void;
   /** Release the React root and global listeners. */
   destroy(): void;
 }
@@ -50,6 +54,7 @@ type Controller = {
   setCurrentProject(projectId: string | null): void;
   setPageSets(names: readonly string[]): void;
   focus(): void;
+  setOpen(open?: boolean): void;
 };
 
 const projectOptionStyles = {
@@ -83,6 +88,7 @@ function ProjectPickerView({ host, controller, boundary }: {
   const [pageSets, setPageSets] = useState<readonly string[]>(controller.pageSets);
   const localeVersion = useLocaleRevision();
   const inputRef = useRef<HTMLInputElement>(null);
+  const focusOnOpen = useRef(false);
   const searchTimer = useRef<number | undefined>(undefined);
   const stateRef = useRef(state);
   stateRef.current = state;
@@ -116,14 +122,31 @@ function ProjectPickerView({ host, controller, boundary }: {
     controller.setPageSets = (names) => setPageSets(names);
     setPageSets(controller.pageSets);
     controller.focus = () => inputRef.current?.focus();
+    controller.setOpen = (next) => {
+      setOpen((current) => {
+        const wanted = next ?? !current;
+        if (wanted && !current) focusOnOpen.current = true;
+        return wanted;
+      });
+      if (next === false) setActiveIndex(-1);
+    };
     return () => {
       window.clearTimeout(searchTimer.current);
       controller.setProjects = () => {};
       controller.setCurrentProject = () => {};
       controller.setPageSets = () => {};
       controller.focus = () => {};
+      controller.setOpen = () => {};
     };
   }, [controller]);
+
+  // The editor shows the list container. The focus moves after that, because
+  // a field that is not shown cannot take the focus.
+  useEffect(() => {
+    host.openChanged?.(open);
+    if (open && focusOnOpen.current) inputRef.current?.focus();
+    focusOnOpen.current = false;
+  }, [open]);
 
   useEffect(() => {
     if (query) return;
@@ -274,8 +297,8 @@ function ProjectPickerView({ host, controller, boundary }: {
         aria-expanded={open}
         onClick={() => {
           const next = !open;
+          if (next) focusOnOpen.current = true;
           setMenuOpen(next);
-          if (next) inputRef.current?.focus();
         }}
       >
         <i className="ph ph-caret-down" aria-hidden="true" />
@@ -367,9 +390,11 @@ export function mountProjectPicker(
     setCurrentProject: () => {},
     setPageSets: () => {},
     focus: () => {},
+    setOpen: () => {},
   };
   const unmount = mountMantinePortal("project-picker", target,
-    <ProjectPickerView host={host} controller={controller} boundary={target} />);
+    <ProjectPickerView host={host} controller={controller}
+      boundary={target.closest<HTMLElement>(".project-control") ?? target} />);
 
   function setProjects(
     projects: readonly api.ProjectSummary[],
@@ -390,6 +415,7 @@ export function mountProjectPicker(
       controller.setPageSets(names);
     },
     focus: () => controller.focus(),
+    setOpen: (open) => controller.setOpen(open),
     destroy: unmount,
   };
 }

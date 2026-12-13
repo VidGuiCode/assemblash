@@ -15,36 +15,37 @@
   <body>
     <div class="app-shell">
       <header class="topbar">
+        <div id="chrome-brand-root"></div>
+        <div id="project-tabs-root" class="project-tabs-root"></div>
         <div id="chrome-header-root"></div>
       </header>
 
-      <div id="project-tabs-root" class="project-tabs-root"></div>
-
-      <main class="workspace">
-        <nav class="toolrail" aria-label="Editor tools" data-i18n-attr="aria-label:toolbar.label">
+      <!-- On the canvas, Tab hides the panels and does not move the focus.
+           The resize handles, the rotation handle and the template tools come
+           after the canvas in the Tab order. -->
+      <main class="workspace" id="workspace">
+        <nav class="toolrail float-surface" aria-label="Editor tools" data-i18n-attr="aria-label:toolbar.label">
           <div id="chrome-toolrail-root"></div>
         </nav>
 
-        <aside id="add-panel" class="add-panel" aria-label="Add content" data-i18n-attr="aria-label:panels.addLabel">
+        <aside id="add-panel" class="add-panel float-surface" aria-label="Add content" data-i18n-attr="aria-label:panels.addLabel">
           <div id="chrome-add-root"></div>
         </aside>
 
+        <aside id="structure-panel" class="structure float-surface" aria-label="Properties, layers and history"></aside>
+
+        <div id="status-chrome-root"></div>
+
         <section class="editor" aria-label="Document editor" data-i18n-attr="aria-label:editor.label">
-          <div id="inspector" class="contextual-toolbar" aria-label="Contextual selection toolbar" data-i18n-attr="aria-label:editor.contextualToolbar">
-            <div class="inspector-empty"><i class="ph ph-cursor-click" aria-hidden="true"></i><span><span data-i18n="editor.selectLayerHint">Select a layer to edit it</span></span></div>
-          </div>
+          <div id="inspector" class="contextual-toolbar float-surface" aria-label="Contextual selection toolbar" data-i18n-attr="aria-label:editor.contextualToolbar" hidden></div>
+          <div id="canvas-controls-root" hidden></div>
           <div class="stage-viewport" id="stage-viewport">
             <div class="stage" id="stage">
               <div id="canvas-surface-root" style="display: contents"></div>
             </div>
           </div>
-          <div id="canvas-controls-root" hidden></div>
         </section>
-
-        <aside id="structure-panel" class="structure" aria-label="Properties, layers and history"></aside>
       </main>
-
-      <div id="status-chrome-root"></div>
     </div>
 
     <!-- The six containers the engine imports; a name it would refuse is

@@ -2,7 +2,7 @@
 
 ## Project status
 
-Assemblash is **released at 1.16.1**.
+Assemblash is **released at 1.16.2**.
 By default, the local-first engine binds `127.0.0.1`.
 It needs no account, no network, and no cloud service.
 
