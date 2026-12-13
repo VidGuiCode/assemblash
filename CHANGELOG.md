@@ -10,7 +10,7 @@ schema change is always noted explicitly.
 
 ## [Unreleased]
 
-## [1.16.2] — release date open
+## [1.16.2] — 2026-12-13
 
 **Floating studio shell.** The editor has a new layout. One top bar replaces
 the three stacked bars. The canvas fills the window. The tool rail, the
