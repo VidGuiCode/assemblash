@@ -1141,6 +1141,10 @@ fn a_reported_stale_lock_can_be_recovered_without_removing_a_changed_claim() {
     let lock = directory.join(assemblash_core::session::LOCK_FILE);
     std::fs::write(&lock, "{\"pid\":424242}").unwrap();
 
+    let gallery = http::get(&harness.url("/api/projects/stale/thumbnail.png?view=gallery"));
+    assert_eq!(gallery.status, 200);
+    assert_eq!(std::fs::read_to_string(&lock).unwrap(), "{\"pid\":424242}");
+
     let refused = http::get(&harness.url("/api/projects/stale/document"));
     assert_eq!(refused.status, 409);
     assert_eq!(error_code(&refused), "projectLocked");
@@ -2705,6 +2709,101 @@ fn preview_bytes_do_not_change_when_the_href_cache_is_warm() {
     );
 }
 
+#[test]
+fn gallery_reads_are_bounded_and_do_not_open_a_closed_project() {
+    use assemblash_core::history::{HISTORY_DIR, JOURNAL_FILE};
+    use assemblash_core::session::LOCK_FILE;
+    use assemblash_core::{storage, Color, Document, SequentialIdSource, Session};
+    let harness = Harness::start();
+    for (id, w, h, expected) in [
+        ("portrait", 1080., 1920., (180, 320)),
+        ("slide", 1920., 1080., (320, 180)),
+        ("small", 63., 32., (63, 32)),
+        ("strip", 1., 4000., (1, 320)),
+    ] {
+        let directory = harness.root().join(PROJECTS_DIR).join(id);
+        let mut document = Document::new(&mut SequentialIdSource::new(), w, h);
+        document.canvas.background = Some(Color::new("#00ff00"));
+        drop(Session::create(&directory, document.clone(), None).unwrap());
+        let lock = directory.join(LOCK_FILE);
+        let journal = directory.join(HISTORY_DIR).join(JOURNAL_FILE);
+        let source = directory.join(storage::DOCUMENT_FILE);
+        let before = (
+            std::fs::read(&source).unwrap(),
+            std::fs::read(&journal).ok(),
+        );
+        let url = harness.url(&format!("/api/projects/{id}/thumbnail.png"));
+        let gallery = || http::get(&format!("{url}?view=gallery"));
+        let refused = http::get(&format!("{url}?view=other"));
+        assert_eq!(refused.status, 400);
+        assert_eq!(error_code(&refused), "invalidThumbnailView");
+        let response = gallery();
+        assert_eq!(response.status, 200);
+        assert_eq!(
+            response.header("cache-control").as_deref(),
+            Some("no-store")
+        );
+        assert_eq!(
+            response.header("content-type").as_deref(),
+            Some("image/png")
+        );
+        let (width, height, _) = decode_png(&response.body);
+        assert_eq!((width, height), expected);
+        assert_eq!(response.body, gallery().body);
+        assert!(!lock.exists());
+        assert_eq!(
+            before,
+            (
+                std::fs::read(&source).unwrap(),
+                std::fs::read(&journal).ok()
+            )
+        );
+
+        // A different edit after undo can reuse the version and project id.
+        document.canvas.background = Some(Color::new("#ff0000"));
+        // A 1 x 4000 strip covers only 0.08 pixel at this scale. Give
+        // the second colour at least one full pixel in this case.
+        if id == "strip" {
+            document.canvas.width = 16.0;
+        }
+        storage::save(&document, &directory).unwrap();
+        let changed = gallery();
+        assert_eq!(changed.status, 200);
+        assert!(response.body != changed.body, "stale image for {id}");
+        assert!(!lock.exists());
+    }
+}
+
+#[test]
+fn gallery_keeps_the_legacy_thumbnail_and_live_lock_unchanged() {
+    let harness = Harness::start();
+    write_template(&harness, "flyer", "Noto Sans");
+    let lock = harness
+        .root()
+        .join(PROJECTS_DIR)
+        .join("flyer")
+        .join(assemblash_core::session::LOCK_FILE);
+    let url = harness.url("/api/projects/flyer/thumbnail.png");
+    let gallery = || http::get(&format!("{url}?view=gallery"));
+    assert_eq!(error_code(&gallery()), "missingFont");
+    assert!(!lock.exists());
+    install_test_font(&harness);
+    let legacy = http::get(&url);
+    let original = std::fs::read(&lock).unwrap();
+    assert_eq!(decode_png(&legacy.body).0, 240);
+    let preview = || http::get(&harness.url("/api/projects/flyer/preview.png")).body;
+    let full = preview();
+    let thumbnail = gallery();
+    assert_eq!(decode_png(&thumbnail.body).0, 320);
+    assert_eq!(legacy.body, http::get(&url).body);
+    assert_eq!(full, preview());
+    assert_eq!(original, std::fs::read(&lock).unwrap());
+    let closed = http::post_json(&harness.url("/api/projects/flyer/close"), &json!({}));
+    assert_eq!(closed.json()["closed"], true);
+    assert_eq!(thumbnail.body, gallery().body);
+    assert!(!lock.exists());
+}
+
 // --- 1.14.0: project tabs ---------------------------------------------------
 
 #[test]
@@ -4007,6 +4106,11 @@ fn an_asset_change_never_gets_an_old_preview() {
     assert_eq!(placed.status, 200, "{}", placed.json());
     assert_eq!(first_pixel(&harness), [10, 20, 30, 255]);
 
+    let gallery = || http::get(&harness.url("/api/projects/poster/thumbnail.png?view=gallery"));
+    let first = gallery();
+    assert_eq!(first.status, 200);
+    assert_eq!(&decode_png(&first.body).2[..4], &[10, 20, 30, 255]);
+
     // The file changes under the same document: other bytes, another length.
     let mut file = harness
         .root()
@@ -4025,6 +4129,14 @@ fn an_asset_change_never_gets_an_old_preview() {
     );
     let region = png(&harness, "poster", "x=0&y=0&w=4&h=4");
     assert_eq!(&region.2[..4], &[200, 40, 90, 255]);
+    assert_eq!(&decode_png(&gallery().body).2[..4], &[200, 40, 90, 255]);
+
+    std::fs::remove_file(file).unwrap();
+    let missing = gallery();
+    let ordinary = preview(&harness, "poster", query);
+    assert_ne!(missing.status, 200);
+    assert_eq!(missing.status, ordinary.status);
+    assert_eq!(error_code(&missing), error_code(&ordinary));
 }
 
 // A removed font is refused on every request, also on one that was answered

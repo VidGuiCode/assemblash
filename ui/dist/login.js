@@ -1,5 +1,5 @@
-import { f as F, u as $, a as H, j as e, B as Se, c as K, g as Ie, b as Te, e as Ce, A as _e, d as ze, h as V, r as f, s as Be, m as Me, i as Ee, P as Ae, S as W, T, G as Le, k as Ne } from "./chunk-mantine-root.js";
-import { u as Re, a as Ve, I as D, b as We, c as De, T as Fe } from "./chunk-Title.js";
+import { f as F, u as $, a as H, j as e, B as Se, c as K, g as Ie, b as Te, e as Ce, A as _e, d as ze, h as V, r as f, s as Be, m as Me, i as Ee, P as Ae, T, G as Le, k as Ne } from "./chunk-mantine-root.js";
+import { u as Re, a as Ve, I as W, b as We, c as De, S as D, T as Fe } from "./chunk-Title.js";
 import { bindTranslations as $e, t as l } from "./i18n.js";
 var q = { root: "m_b183c0a2" };
 const G = K((t, { color: s }) => ({ root: { "--code-bg": s ? Ie(s, t) : void 0 } })), v = F((t) => {
@@ -151,7 +151,7 @@ const j = F((t) => {
     },
     children: /* @__PURE__ */ e.jsx(de, { reveal: b })
   });
-  return /* @__PURE__ */ e.jsx(D.Wrapper, {
+  return /* @__PURE__ */ e.jsx(W.Wrapper, {
     required: h,
     id: g,
     label: Y,
@@ -189,7 +189,7 @@ const j = F((t) => {
     ...S("root"),
     ...be,
     ...te,
-    children: /* @__PURE__ */ e.jsx(D, {
+    children: /* @__PURE__ */ e.jsx(W, {
       component: "div",
       dir: L,
       error: d,
@@ -262,7 +262,7 @@ function Ge() {
       }
     }
   }
-  return /* @__PURE__ */ e.jsx("main", { className: "login-panel", "data-login-version": a, children: /* @__PURE__ */ e.jsx(Ae, { withBorder: !0, shadow: "sm", radius: "md", p: "xl", maw: 500, mx: "auto", children: /* @__PURE__ */ e.jsxs(W, { gap: "lg", children: [
+  return /* @__PURE__ */ e.jsx("main", { className: "login-panel", "data-login-version": a, children: /* @__PURE__ */ e.jsx(Ae, { withBorder: !0, shadow: "sm", radius: "md", p: "xl", maw: 500, mx: "auto", children: /* @__PURE__ */ e.jsxs(D, { gap: "lg", children: [
     /* @__PURE__ */ e.jsxs("div", { children: [
       /* @__PURE__ */ e.jsx(Fe, { order: 1, children: "Assemblash" }),
       /* @__PURE__ */ e.jsxs(T, { mt: "sm", children: [
@@ -278,7 +278,7 @@ function Ge() {
     ] }),
     /* @__PURE__ */ e.jsx("form", { id: "login-form", onSubmit: (i) => {
       d(i);
-    }, children: /* @__PURE__ */ e.jsxs(W, { gap: "md", children: [
+    }, children: /* @__PURE__ */ e.jsxs(D, { gap: "md", children: [
       /* @__PURE__ */ e.jsx(j, { id: "token", label: l("login.accessToken"), value: t, onChange: (i) => s(i.currentTarget.value), autoComplete: "off", spellCheck: !1, required: !0 }),
       /* @__PURE__ */ e.jsx(Le, { justify: "flex-end", children: /* @__PURE__ */ e.jsx(Ne, { type: "submit", loading: y, children: l("login.continue") }) })
     ] }) }),

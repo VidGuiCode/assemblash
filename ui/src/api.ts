@@ -35,6 +35,11 @@ export interface ProjectSummary {
   documentId: string;
   version: number;
   layers: number;
+  /** Gallery fields are absent on older servers and single-project summaries. */
+  width?: number;
+  height?: number;
+  modifiedMs?: number | null;
+  isTemplate?: boolean;
   /**
    * Present only on the first summary fetched after the server automatically
    * cleared a stale lock on this project — the process that held it was
@@ -156,11 +161,15 @@ export interface UnreadableProject {
 export async function listProjectsWithUnreadable(
   query = "",
   limit = 200,
+  options: { sort?: "modified" | "name"; templatesOnly?: boolean; signal?: AbortSignal } = {},
 ): Promise<{ projects: ProjectSummary[]; unreadable: UnreadableProject[] }> {
   const parameters = new URLSearchParams({ limit: String(limit) });
   if (query) parameters.set("query", query);
+  if (options.sort) parameters.set("sort", options.sort);
+  if (options.templatesOnly) parameters.set("templatesOnly", "true");
   const body = await request<{ projects: ProjectSummary[]; unreadable?: UnreadableProject[] }>(
     `/api/projects?${parameters.toString()}`,
+    options.signal ? { signal: options.signal } : undefined,
   );
   return { projects: body.projects, unreadable: body.unreadable ?? [] };
 }
@@ -181,6 +190,12 @@ export async function projectSummary(project: string): Promise<ProjectSummary> {
 /** Where a project's small preview lives. Cached by the engine, not the page. */
 export function thumbnailUrl(project: string): string {
   return `/api/projects/${encodeURIComponent(project)}/thumbnail.png`;
+}
+
+/** Older servers silently ignore the view parameter and acquire a writer lock. */
+export function galleryThumbnailUrl(project: ProjectSummary): string | null {
+  if (project.isTemplate === undefined || project.width === undefined || project.height === undefined) return null;
+  return `${thumbnailUrl(project.id)}?view=gallery`;
 }
 
 export async function createProject(

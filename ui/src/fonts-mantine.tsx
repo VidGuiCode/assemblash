@@ -13,6 +13,7 @@ import {
   TextInput,
 } from "@mantine/core";
 import * as api from "./api.js";
+import { setDefaultPack } from "./status-chrome.js";
 import { formatCount, formatNumber, getLocale, t } from "./i18n.js";
 import type { FontRecord } from "./api.js";
 import type { FontPanel, Host } from "./fonts.js";
@@ -139,7 +140,6 @@ function FontManager({ host, controller }: { host: Host; controller: Controller 
       setSpecimensActive(false);
       setGeneration((value) => value + 1);
     };
-    void reload();
     return () => {
       window.clearTimeout(sampleTimer.current);
       controller.reload = async () => {};
@@ -149,12 +149,18 @@ function FontManager({ host, controller }: { host: Host; controller: Controller 
     };
   }, [controller, reload]);
 
-  const ensureCatalogue = useCallback(async (): Promise<api.FontCatalogue> => {
-    if (catalogue) return catalogue;
-    const next = await api.fontCatalogue();
-    setCatalogue(next);
-    return next;
-  }, [catalogue]);
+  // Startup and the default pack description can ask in the same frame.
+  const catalogueRequest = useRef<Promise<api.FontCatalogue> | null>(null);
+  const ensureCatalogue = useCallback((): Promise<api.FontCatalogue> => {
+    catalogueRequest.current ??= api.fontCatalogue().then((result) => {
+      setCatalogue(result);
+      return result;
+    }).catch((error) => {
+      catalogueRequest.current = null;
+      throw error;
+    });
+    return catalogueRequest.current;
+  }, []);
 
   useEffect(() => {
     void ensureCatalogue().catch(() => setCatalogue(null));
@@ -181,7 +187,7 @@ function FontManager({ host, controller }: { host: Host; controller: Controller 
 
   useEffect(() => {
     if (!families.length) void describeDefaultPack();
-  }, [families.length, describeDefaultPack]);
+  }, [families.length, describeDefaultPack, localeRevision]);
 
   useEffect(() => {
     let active = true;
@@ -197,7 +203,7 @@ function FontManager({ host, controller }: { host: Host; controller: Controller 
     if (host.project()) await host.refresh();
   }, [host]);
 
-  const installDefault = async (): Promise<void> => {
+  const installDefault = useCallback(async (): Promise<void> => {
     await host.guard(t("fonts.installFonts"), async () => {
       setInstalling(true);
       host.say(t("fonts.downloadingDefault"));
@@ -210,7 +216,15 @@ function FontManager({ host, controller }: { host: Host; controller: Controller 
         setInstalling(false);
       }
     });
-  };
+  }, [host, refreshProject, reload]);
+
+  const installDisabled = installing || (catalogue !== null && (catalogue.packs.default ?? []).length === 0);
+  useEffect(() => {
+    setDefaultPack({
+      description: packDescription, error: packDescriptionError, disabled: installDisabled,
+      installing, install: installDefault,
+    });
+  }, [packDescription, packDescriptionError, installDisabled, installing, installDefault]);
 
   const installNamedPack = (pack: string): void => {
     void host.guard(t("fonts.installNamedPack", { pack }), async () => {
@@ -302,7 +316,7 @@ function FontManager({ host, controller }: { host: Host; controller: Controller 
             id="install-default"
             data-testid="install-default"
             ref={installRef}
-            disabled={installing || (catalogue !== null && (catalogue.packs.default ?? []).length === 0)}
+            disabled={installDisabled}
             onClick={() => void installDefault()}
           >
             <Stack gap={2}>

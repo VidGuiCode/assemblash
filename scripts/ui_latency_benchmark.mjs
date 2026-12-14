@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { createServer } from "node:net";
 import { cpus, platform } from "node:os";
 import { join, resolve } from "node:path";
+import { readBrowserPort } from "../ui/browser-harness.mjs";
 
 const options = Object.fromEntries(process.argv.slice(2).reduce((pairs, value, index, args) => {
   if (value.startsWith("--")) pairs.push([value.slice(2), args[index + 1]]);
@@ -54,7 +55,8 @@ async function until(probe, description, ms = 30000) {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
     try {
-      if (await probe()) return;
+      const value = await probe();
+      if (value) return value;
     } catch (error) {
       // A refusal during a navigation is "not yet". Any other error stops the run.
       if (!NAVIGATION_REFUSAL.test(error?.message ?? "")) throw error;
@@ -139,8 +141,7 @@ try {
   }, "server startup");
   chrome = spawn(browserPath, ["--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
     "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdio: "ignore", windowsHide: true });
-  await until(() => existsSync(join(profile, "DevToolsActivePort")), "Chrome startup");
-  const chromePort = readFileSync(join(profile, "DevToolsActivePort"), "utf8").trim().split(/\r?\n/)[0];
+  const chromePort = await until(() => readBrowserPort(profile), "Chrome startup");
   const targets = await (await fetch(`http://127.0.0.1:${chromePort}/json/list`)).json();
   socket = new WebSocket(targets.find((target) => target.type === "page").webSocketDebuggerUrl);
   await new Promise((done, fail) => { socket.addEventListener("open", done, { once: true }); socket.addEventListener("error", fail, { once: true }); });

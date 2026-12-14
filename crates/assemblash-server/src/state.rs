@@ -364,15 +364,27 @@ impl AppState {
     /// reads it again and the answer is complete. Without a cache the answer
     /// is empty: the caller scans the directory itself.
     pub fn refresh_index(&self) -> Vec<UnreadableProject> {
-        let mut unreadable = Vec::new();
+        self.with_fresh_index(|_| Some(()))
+            .map(|(_, unreadable)| unreadable)
+            .unwrap_or_default()
+    }
+
+    /// Keep the rows and the unreadable list from the same refresh.
+    /// A failed refresh or query sends the caller to the directory scan.
+    pub(crate) fn with_fresh_index<T>(
+        &self,
+        query: impl FnOnce(&assemblash_core::index::Index) -> Option<T>,
+    ) -> Option<(T, Vec<UnreadableProject>)> {
         self.with_index(|index| {
-            index.refresh_reporting(&self.inner.workspace, &mut |id, error| {
+            let mut unreadable = Vec::new();
+            index.try_refresh_reporting(&self.inner.workspace, &mut |id, error| {
                 self.report_unlisted(id, error);
                 unreadable.push(UnreadableProject::new(id, error));
-            })
-        });
-        unreadable.sort_by(|a, b| a.id.cmp(&b.id));
-        unreadable
+            })?;
+            unreadable.sort_by(|a, b| a.id.cmp(&b.id));
+            Some((query(index)?, unreadable))
+        })
+        .flatten()
     }
 
     /// Says on standard error that a list left out project `id`, because it

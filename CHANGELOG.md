@@ -10,6 +10,43 @@ schema change is always noted explicitly.
 
 ## [Unreleased]
 
+## [1.16.3] — release date open
+
+**Studio Home and the project gallery.** Select Home or the Assemblash logo to see the workspace.
+The open tabs keep their order and state.
+
+`schemaVersion` stays 1. The document format and operation API do not change.
+The CLI flags and MCP tools do not change.
+The oldest build that opens a document is the same as for 1.16.2.
+
+### Added
+
+- Studio Home shows project previews, canvas dimensions, layer counts and modification times.
+  Search by name or ID. Sort by name or last edit time. Filter for templates.
+  The browser stores the sort order and template filter.
+- Select a card to open its project. Use the card menu to duplicate, rename, export or delete it.
+  The deletion prompt identifies the project. A disabled card gives the reason the project cannot open.
+- Start a project from Instagram 1:1, Slide 16:9, Print A4, Poster 2:3 or custom dimensions.
+  **Use template** opens a copy of a project with slots.
+- The workspace panel shows connected MCP agents, installed font families and update status.
+  It includes the MCP configuration and font controls.
+- `GET /api/projects` adds `width`, `height`, `modifiedMs` and `isTemplate` to each readable project.
+  It accepts `sort` and `templatesOnly`. See the [gallery requests](docs/automation.md#project-gallery).
+- `GET /api/projects/{id}/thumbnail.png?view=gallery` returns a read-only PNG up to 320 × 320 pixels.
+  A request without `view` keeps the 240 px width limit.
+
+### Changed
+
+- An empty workspace shows connection help on Home. Select **Connection instructions** to open the full dialog.
+- Assemblash rebuilds the disposable workspace index for the new gallery fields.
+  A failed cache refresh uses a directory scan.
+
+### Fixed
+
+- Browsing the workspace takes no project locks. Only previews in view load, with up to two requests at a time.
+- A saved tab can reopen when its project is outside the first 200 results.
+- Selected format, page and resolution controls in Export use the colours of the current theme.
+
 ## [1.16.2] — 2026-12-13
 
 **Floating studio shell.** The editor has a new layout. One top bar replaces

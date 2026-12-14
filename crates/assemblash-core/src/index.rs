@@ -38,7 +38,7 @@ pub const INDEX_FILE: &str = "index.db";
 /// deliberately no migration: a migration is what you write for data you
 /// cannot recreate, and every row here can be recreated by reading the
 /// projects directory.
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA: &str = "
 CREATE TABLE projects (
@@ -49,8 +49,12 @@ CREATE TABLE projects (
     layers        INTEGER NOT NULL,
     width         REAL NOT NULL,
     height        REAL NOT NULL,
-    modified      INTEGER NOT NULL,
+    modified      INTEGER,
     source_size   INTEGER NOT NULL,
+    source_stamp  INTEGER NOT NULL,
+    is_template   INTEGER NOT NULL,
+    search_id     TEXT NOT NULL,
+    sort_name     TEXT NOT NULL,
     thumbnail     BLOB,
     thumb_version INTEGER
 );
@@ -76,6 +80,27 @@ pub struct IndexedProject {
     pub height: f64,
     /// Modification time of `document.json`, in milliseconds since the epoch.
     pub modified: i64,
+}
+
+/// Order of the projects in a workspace listing. The project id breaks ties.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectOrder {
+    /// Most recently saved first.
+    Modified,
+    /// Lowercase display name, or the project id if the name is empty.
+    Name,
+}
+
+/// Additional fields for the project browser. Keep the public IndexedProject
+/// structure usable by clients that construct it themselves.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ListedProject {
+    /// Metadata from the document and its file.
+    pub project: IndexedProject,
+    /// Preserve the difference between the Unix epoch and an unknown time.
+    pub modified_ms: Option<i64>,
+    /// The document has at least one template slot.
+    pub is_template: bool,
 }
 
 /// The workspace cache.
@@ -173,32 +198,44 @@ impl Index {
         workspace: &Workspace,
         report: &mut dyn FnMut(&ProjectId, &crate::storage::StorageError),
     ) -> usize {
-        let Ok(ids) = workspace.projects() else {
-            return 0;
-        };
+        self.try_refresh_reporting(workspace, report)
+            .unwrap_or_default()
+    }
+
+    /// Update the cache in one transaction. If a read or a write fails,
+    /// return None so a listing can use the workspace directly.
+    pub fn try_refresh_reporting(
+        &self,
+        workspace: &Workspace,
+        report: &mut dyn FnMut(&ProjectId, &crate::storage::StorageError),
+    ) -> Option<usize> {
+        let ids = workspace.projects().ok()?;
+        let tx = self.connection.unchecked_transaction().ok()?;
         let mut indexed = 0;
 
         for id in &ids {
             let directory = workspace.project_dir(id);
-            let source = directory.join("document.json");
-            let Ok(metadata) = std::fs::metadata(&source) else {
-                self.forget(id);
-                continue;
-            };
-            let modified = millis(&metadata);
+            let source = directory.join(crate::storage::DOCUMENT_FILE);
+            let metadata = std::fs::metadata(&source).ok()?;
+            // Keep the full file timestamp for invalidation. An undo and
+            // another edit can reuse both the version and the file size.
+            let elapsed = metadata
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok());
+            let stamp = elapsed
+                .and_then(|time| i64::try_from(time.as_nanos()).ok())
+                .unwrap_or(0);
+            let modified = elapsed.and_then(|time| i64::try_from(time.as_millis()).ok());
             let size = metadata.len() as i64;
 
-            let known: Option<(i64, i64)> = self
-                .connection
-                .query_row(
-                    "SELECT modified, source_size FROM projects WHERE id = ?1",
-                    [id.as_str()],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
+            let known: Option<(i64, i64)> = tx
+                .prepare_cached("SELECT source_stamp, source_size FROM projects WHERE id = ?1")
+                .ok()?
+                .query_row([id.as_str()], |row| Ok((row.get(0)?, row.get(1)?)))
                 .optional()
-                .ok()
-                .flatten();
-            if known == Some((modified, size)) {
+                .ok()?;
+            if stamp != 0 && known == Some((stamp, size)) {
                 continue;
             }
 
@@ -206,11 +243,19 @@ impl Index {
                 Ok(document) => {
                     let mut layers = 0usize;
                     document.walk_layers(&mut |_| layers += 1);
-                    let _ = self.connection.execute(
+                    // SQLite lower() only handles ASCII. Fold names and ids
+                    // here so the directory scan and index agree on accents.
+                    let sort_name = document
+                        .name
+                        .as_deref()
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or_else(|| id.as_str())
+                        .to_lowercase();
+                    tx.execute(
                         "INSERT INTO projects
                            (id, name, document_id, version, layers, width, height,
-                            modified, source_size, thumbnail, thumb_version)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, NULL)
+                            modified, source_size, source_stamp, is_template, search_id, sort_name)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
                          ON CONFLICT(id) DO UPDATE SET
                            name = excluded.name,
                            document_id = excluded.document_id,
@@ -220,6 +265,9 @@ impl Index {
                            height = excluded.height,
                            modified = excluded.modified,
                            source_size = excluded.source_size,
+                           source_stamp = excluded.source_stamp,
+                           is_template = excluded.is_template,
+                           sort_name = excluded.sort_name,
                            -- The document changed, so any thumbnail of it is
                            -- of something that no longer exists.
                            thumbnail = NULL,
@@ -234,91 +282,103 @@ impl Index {
                             document.canvas.height,
                             modified,
                             size,
+                            stamp,
+                            !document.slots.is_empty(),
+                            id.as_str().to_lowercase(),
+                            sort_name,
                         ],
-                    );
+                    )
+                    .ok()?;
                     indexed += 1;
                 }
                 Err(error) => {
                     report(id, &error);
-                    self.forget(id);
+                    tx.execute("DELETE FROM projects WHERE id = ?1", [id.as_str()])
+                        .ok()?;
                 }
             }
         }
 
         // Anything the cache holds that is no longer on disk.
         let live: std::collections::BTreeSet<&str> = ids.iter().map(ProjectId::as_str).collect();
-        if let Ok(mut statement) = self.connection.prepare("SELECT id FROM projects") {
-            let stale: Vec<String> = statement
-                .query_map([], |row| row.get::<_, String>(0))
-                .map(|rows| {
-                    rows.filter_map(Result::ok)
-                        .filter(|id| !live.contains(id.as_str()))
-                        .collect()
-                })
-                .unwrap_or_default();
-            for id in stale {
-                let _ = self
-                    .connection
-                    .execute("DELETE FROM projects WHERE id = ?1", [id]);
+        let cached = tx
+            .prepare("SELECT id FROM projects")
+            .ok()?
+            .query_map([], |row| row.get::<_, String>(0))
+            .ok()?
+            .collect::<Result<Vec<_>, _>>()
+            .ok()?;
+        for id in cached {
+            if !live.contains(id.as_str()) {
+                tx.execute("DELETE FROM projects WHERE id = ?1", [id])
+                    .ok()?;
             }
         }
-
-        indexed
-    }
-
-    fn forget(&self, id: &ProjectId) {
-        let _ = self
-            .connection
-            .execute("DELETE FROM projects WHERE id = ?1", [id.as_str()]);
+        tx.commit().ok()?;
+        Some(indexed)
     }
 
     /// Every project, most recently modified first.
     pub fn recents(&self, limit: usize) -> Vec<IndexedProject> {
-        self.query(
-            "SELECT id, name, document_id, version, layers, width, height, modified
-               FROM projects ORDER BY modified DESC, id ASC LIMIT ?1",
-            rusqlite::params![limit as i64],
-        )
+        self.search("", limit)
     }
 
     /// Projects whose id or name contains the query, most recent first.
-    ///
-    /// Case-insensitive and substring-based: somebody typing three letters
-    /// into a box is looking for anything that has them, not for a prefix.
     pub fn search(&self, query: &str, limit: usize) -> Vec<IndexedProject> {
-        let pattern = format!("%{}%", escape_like(query));
-        self.query(
-            "SELECT id, name, document_id, version, layers, width, height, modified
-               FROM projects
-              WHERE id LIKE ?1 ESCAPE '\\' OR name LIKE ?1 ESCAPE '\\'
-              ORDER BY modified DESC, id ASC LIMIT ?2",
-            rusqlite::params![pattern, limit as i64],
-        )
+        self.list(query, ProjectOrder::Modified, false, limit)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|row| row.project)
+            .collect()
     }
 
-    fn query(&self, sql: &str, params: &[&dyn rusqlite::ToSql]) -> Vec<IndexedProject> {
-        let Ok(mut statement) = self.connection.prepare(sql) else {
-            return Vec::new();
+    /// Apply both filters and the order before the limit. A failed query
+    /// returns None so the caller can still scan the workspace.
+    pub fn list(
+        &self,
+        query: &str,
+        order: ProjectOrder,
+        templates_only: bool,
+        limit: usize,
+    ) -> Option<Vec<ListedProject>> {
+        let order = match order {
+            ProjectOrder::Modified => "modified DESC",
+            ProjectOrder::Name => "sort_name ASC",
         };
-        let rows = statement.query_map(params, |row| {
-            Ok(IndexedProject {
-                id: ProjectId::new(row.get::<_, String>(0)?).unwrap_or_else(|_| {
-                    // Only reachable if the file was edited by hand into
-                    // something no longer a legal id; such a row is skipped
-                    // below rather than trusted.
-                    ProjectId::new("invalid").unwrap_or_else(|_| unreachable!("literal is valid"))
-                }),
-                name: row.get(1)?,
-                document_id: row.get(2)?,
-                version: row.get::<_, i64>(3)? as u64,
-                layers: row.get::<_, i64>(4)? as usize,
-                width: row.get(5)?,
-                height: row.get(6)?,
-                modified: row.get(7)?,
-            })
-        });
-        rows.map(|rows| rows.filter_map(Result::ok).collect())
-            .unwrap_or_default()
+        let sql = format!(
+            "SELECT id, name, document_id, version, layers, width, height, modified, is_template
+               FROM projects
+              WHERE (?1 = '' OR instr(search_id, ?1) > 0 OR instr(sort_name, ?1) > 0)
+                AND (NOT ?2 OR is_template)
+              ORDER BY {order}, id ASC LIMIT ?3"
+        );
+        let mut statement = self.connection.prepare(&sql).ok()?;
+        let mut rows = statement
+            .query(rusqlite::params![
+                query.to_lowercase(),
+                templates_only,
+                i64::try_from(limit).unwrap_or(i64::MAX)
+            ])
+            .ok()?;
+        let mut projects = Vec::new();
+        while let Some(row) = rows.next().ok()? {
+            let modified_ms: Option<i64> = row.get(7).ok()?;
+            projects.push(ListedProject {
+                modified_ms,
+                project: IndexedProject {
+                    id: ProjectId::new(row.get::<_, String>(0).ok()?).ok()?,
+                    name: row.get(1).ok()?,
+                    document_id: row.get(2).ok()?,
+                    version: row.get::<_, i64>(3).ok()? as u64,
+                    layers: row.get::<_, i64>(4).ok()? as usize,
+                    width: row.get(5).ok()?,
+                    height: row.get(6).ok()?,
+                    modified: modified_ms.unwrap_or_default(),
+                },
+                is_template: row.get(8).ok()?,
+            });
+        }
+        Some(projects)
     }
 
     /// The cached thumbnail for a project, if it is of the version asked for.
@@ -361,27 +421,6 @@ impl Index {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
-}
-
-/// Modification time in milliseconds, or 0 when the platform will not say.
-fn millis(metadata: &std::fs::Metadata) -> i64 {
-    metadata
-        .modified()
-        .ok()
-        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|elapsed| elapsed.as_millis() as i64)
-        .unwrap_or(0)
-}
-
-/// Escapes the wildcards `LIKE` would otherwise interpret.
-///
-/// Without this, searching for `_` matches everything, which looks like the
-/// search is broken rather than like it is doing what it was told.
-fn escape_like(query: &str) -> String {
-    query
-        .replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_")
 }
 
 #[cfg(test)]
@@ -516,6 +555,68 @@ mod tests {
         // And a wildcard is a character to search for, not a pattern.
         assert!(index.search("%", 50).is_empty());
         assert!(index.search("_", 50).is_empty());
+    }
+
+    #[test]
+    fn listing_rebuilds_an_old_index_and_sorts_before_limiting() {
+        let (_scratch, workspace) = workspace_with(&[
+            ("a", Some("Zebra")),
+            ("b", Some("Été")),
+            ("c", Some("alpha")),
+        ]);
+        let index = Index::open(workspace.root()).unwrap();
+        index.refresh(&workspace);
+        index
+            .connection
+            .pragma_update(None, "user_version", 1_i64)
+            .unwrap();
+        drop(index);
+        let index = Index::open(workspace.root()).unwrap();
+        assert_eq!(index.refresh(&workspace), 3);
+        let rows = index.list("", ProjectOrder::Name, false, 1).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].project.id.as_str(), "c");
+        assert!(!rows[0].is_template);
+        assert_eq!(index.search("été", 1)[0].id.as_str(), "b");
+        assert!(index
+            .list("", ProjectOrder::Name, true, 1)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn failed_refresh_cannot_publish_half_a_list() {
+        let (_scratch, workspace) = workspace_with(&[("a", None), ("b", None)]);
+        let index = Index::open(workspace.root()).unwrap();
+        index
+            .connection
+            .execute_batch(
+                "CREATE TRIGGER refuse_b BEFORE INSERT ON projects WHEN new.id = 'b'
+             BEGIN SELECT RAISE(FAIL, 'refuse b'); END;",
+            )
+            .unwrap();
+        assert_eq!(
+            index.try_refresh_reporting(&workspace, &mut |_, _| {}),
+            None
+        );
+        assert!(index.is_empty());
+        index
+            .connection
+            .execute_batch("DROP TRIGGER refuse_b")
+            .unwrap();
+        assert_eq!(index.refresh(&workspace), 2);
+
+        // A missing timestamp sorts after a real timestamp at the epoch.
+        index
+            .connection
+            .execute_batch(
+                "UPDATE projects SET modified = NULL WHERE id = 'a';
+             UPDATE projects SET modified = 0 WHERE id = 'b';",
+            )
+            .unwrap();
+        let rows = index.list("", ProjectOrder::Modified, false, 2).unwrap();
+        assert_eq!(rows[0].modified_ms, Some(0));
+        assert_eq!(rows[1].modified_ms, None);
     }
 
     #[test]

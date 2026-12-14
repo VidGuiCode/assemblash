@@ -1,5 +1,5 @@
 // Capture the review screenshot set of the reference interface.
-// Five views, two themes, three sizes: thirty PNG files.
+// Five editor views and two Home states in three languages. Use three sizes and two themes.
 // The server is a plain `serve`. It does not open a browser. The browser is headless.
 //
 // node scripts/ui_screenshots.mjs --binary <assemblash> --workspace <fresh dir> --output <dir>
@@ -10,6 +10,7 @@ import { createServer } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startBrowser } from "../ui/browser-harness.mjs";
+import { startHomeWorkspace } from "./studio_home_fixture.mjs";
 
 const options = Object.fromEntries(process.argv.slice(2).reduce((all, value, index, args) => {
   if (value.startsWith("--")) all.push([value.slice(2), args[index + 1]]);
@@ -92,10 +93,10 @@ try {
   const ready = `document.readyState === "complete" && document.querySelector("#status")?.textContent?.toLowerCase().includes("ready")`;
   const previewReady = `document.querySelector("#canvas-image")?.naturalWidth > 0`;
 
-  async function shot(name) {
+  async function shot(name, surface = page) {
     // Let transitions and the settled preview finish.
     await pause(450);
-    const image = await page.send("Page.captureScreenshot", { format: "png", fromSurface: true });
+    const image = await surface.send("Page.captureScreenshot", { format: "png", fromSurface: true });
     const file = join(output, `${name}.png`);
     writeFileSync(file, Buffer.from(image.data, "base64"));
     written.push(file);
@@ -152,7 +153,67 @@ try {
       await shot(`${tag}-font-manager`);
     }
   }
-  assert.equal(written.length, THEMES.length * SIZES.length * 5);
+  assert.equal(written.length, 30);
+  await browser.close();
+  browser = null;
+
+  // Home uses separate workspaces so that saved tabs, the installed fonts
+  // and a previous search cannot change the first-use state.
+  for (const [state, count] of [["empty", 0], ["populated", 9]]) {
+    const home = await startHomeWorkspace(binary, join(workspace, `home-${state}`), count, uiDir);
+    let session;
+    try {
+      session = await startBrowser(home.base);
+      assert.ok(session, "Chrome or Chromium is required");
+      const surface = session.page;
+      for (const locale of ["en", "fr", "de"]) {
+        for (const theme of THEMES) {
+          await surface.evaluate(`(() => {
+            localStorage.setItem("assemblash.language", "${locale}");
+            localStorage.setItem("mantine-color-scheme-value", "${theme}");
+            window.beforeReload = true;
+          })()`);
+          await surface.send("Page.reload");
+          await surface.waitFor(`!window.beforeReload && document.readyState === "complete" &&
+            document.documentElement.lang === "${locale}" &&
+            document.documentElement.dataset.mantineColorScheme === "${theme}" &&
+            document.querySelector('.home-gallery[aria-busy="false"]') &&
+            document.querySelectorAll("[data-home-project]").length === ${count} &&
+            !!document.querySelector("[data-first-use]") === ${count === 0} &&
+            document.querySelector("#home-fonts")?.textContent === "0" &&
+            document.querySelector("#home-agents")?.textContent === "0" &&
+            document.querySelector("#home-install-default") &&
+            document.querySelector(".home-font-actions small")?.textContent &&
+            document.querySelector("#agents-dialog")?.dataset.state !== "open"`,
+          `${locale} ${theme} ${state} Home`, 30000);
+          for (const [width, height] of SIZES) {
+            const tag = `${theme}-${width}x${height}-home-${state}-${locale}`;
+            await surface.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+            await surface.evaluate(`(async () => {
+              document.querySelector(".studio-home").scrollTop = 0;
+              await document.fonts.ready;
+              await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            })()`);
+            await surface.waitFor(`(() => {
+              const view = document.querySelector(".studio-home").getBoundingClientRect();
+              return [...document.querySelectorAll(".home-preview img")].every(image => {
+                const box = image.getBoundingClientRect();
+                return box.bottom <= view.top || box.top >= view.bottom || image.naturalWidth > 0;
+              });
+            })()`, `visible images for ${tag}`, 15000);
+            const clipped = await surface.evaluate(`[...document.querySelectorAll(
+              ".studio-home, .home-preset, .home-workspace .mantine-Button-label, .home-toolbar button, .home-meta"
+            )].filter(node => node.scrollWidth > node.clientWidth + 1).map(node => node.id || node.className)`);
+            assert.deepEqual(clipped, [], `controls overflow in ${tag}`);
+            await shot(tag, surface);
+          }
+        }
+      }
+    } finally {
+      try { await session?.close(); } finally { await home.close(); }
+    }
+  }
+  assert.equal(written.length, 66);
   console.log(JSON.stringify({ check: "uiScreenshots", ok: true, count: written.length, output }));
 } finally {
   await browser?.close();

@@ -473,6 +473,9 @@ fn the_interface_opens_edits_and_exports_the_same_document() {
 
     // **What the canvas shows is what the export contains.** Not similar —
     // the same bytes, because they are the same render (PRD §16.3, R3).
+    let gallery = harness.get("/api/projects/poster/thumbnail.png?view=gallery");
+    assert_eq!(gallery.status, 200);
+    assert_eq!(gallery.content_type, "image/png");
     let shown = harness.get("/api/projects/poster/preview.png?scale=1");
     assert_eq!(
         shown.body,
@@ -763,6 +766,8 @@ fn a_wide_bind_needs_a_token_and_then_enforces_it() {
         "main.js",
         "chunk-main.js",
         "api/projects",
+        "api/projects?templatesOnly=true&sort=name",
+        "api/projects/poster/thumbnail.png?view=gallery",
         "api/version",
     ] {
         assert_eq!(

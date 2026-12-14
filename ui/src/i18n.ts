@@ -56,12 +56,23 @@ export function t(key: MessageKey, values: Record<string, string | number> = {})
   );
 }
 
+// Reuse ICU formatters across all cards and rows in one locale.
+let cached: { language: string; numbers: Intl.NumberFormat; plurals: Intl.PluralRules } | undefined;
+
+function formatters() {
+  const language = locale === "pseudo" ? "en" : locale;
+  if (cached?.language !== language) {
+    cached = { language, numbers: new Intl.NumberFormat(language), plurals: new Intl.PluralRules(language) };
+  }
+  return cached;
+}
+
 export function formatNumber(value: number): string {
-  return new Intl.NumberFormat(locale === "pseudo" ? "en" : locale).format(value);
+  return formatters().numbers.format(value);
 }
 
 export function formatCount(key: string, count: number, values: Record<string, string | number> = {}): string {
-  const category = new Intl.PluralRules(locale === "pseudo" ? "en" : locale).select(count);
+  const category = formatters().plurals.select(count);
   const candidate = `${key}.${category}` as MessageKey;
   const fallback = `${key}.other` as MessageKey;
   const selected = Object.hasOwn(en, candidate) ? candidate : fallback;

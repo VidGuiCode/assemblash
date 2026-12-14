@@ -44,8 +44,8 @@ appearance, open **Settings** → **Application** and select Light, Dark, or
 System. The browser stores this choice locally. It does not change document
 colours.
 
-**Current release: 1.16.2.** The document schema and the operation API are
-stable since 1.0. See the [release notes](https://github.com/VidGuiCode/assemblash/releases/tag/v1.16.2)
+**This guide covers version 1.16.3.** The document schema and the operation API are stable since 1.0.
+See the [latest published release](https://github.com/VidGuiCode/assemblash/releases/latest)
 or the [changelog](CHANGELOG.md).
 
 ## What one document can hold
@@ -87,8 +87,8 @@ do not install anything else.
 | Mac with an Intel processor | `assemblash-<version>-macos-x86_64.tar.gz` |
 | Debian or Ubuntu | `assemblash_<version>_amd64.deb` (on ARM: `arm64`) |
 
-For example, the Windows file of release 1.16.2 is
-`assemblash-v1.16.2-windows-x86_64.exe`.
+For version 1.16.3, the Windows x86_64 file name is
+`assemblash-v1.16.3-windows-x86_64.exe`.
 
 ### 2. Start Assemblash
 
@@ -124,27 +124,45 @@ editor that already runs.
 
 ### 3. Make your first document
 
-1. Click **Create a project**. Type a name, select a size, and click
-   **Create project**.
-2. Add content with the tools on the left: **Text**, **Shapes**, **Uploads**
-   (images), and **Vector** (SVG files).
-3. The first time, open **Fonts** and install the default pack (Noto Sans,
-   Noto Serif, and Noto Sans Mono). This is the only step in this guide that
-   downloads something.
-4. Click a layer on the canvas to select it. Drag it to move it. Change its
-   properties in the panel. Use **Undo** and **Redo** at the top.
-5. Click **Export** and select a format: PNG, SVG, PDF, JPEG, or WebP. PNG is
-   the default. For JPEG, set the quality from 1 to 100. WebP is lossless.
-   For a PDF of a document with bleed, select **Add crop marks and bleed** to
-   get a trim box, a bleed box, and crop marks.
+1. On **Home**, select a canvas size. **Custom** lets you enter a width and height in pixels.
+2. Enter a project name.
+3. Select **Create project**.
+4. For text, open **Fonts**.
+5. Install the default font pack or import local font files.
+   The default pack contains Noto Sans, Noto Serif and Noto Sans Mono.
+   You can also select **Install the default font pack** on Home.
+6. Add content with **Text**, **Shapes**, **Uploads** or **Vector**.
+7. Select a layer on the canvas.
+8. Drag the layer to move it. The inspector shows its properties.
+   **Undo** and **Redo** are in the top bar.
+9. Select **Export**.
+10. Choose PNG, SVG, PDF, JPEG or WebP.
+    PNG is the default. JPEG accepts a quality from 1 to 100. WebP is lossless.
+    For a PDF, **Add crop marks and bleed** adds a trim box, a bleed box and crop marks.
 
 Assemblash saves every change immediately. There is no **Save** button.
 
-To work on more than one project, open each one from the project search. Each
-project opens in its own tab under the top bar. Click a tab to show its
-project. Each tab keeps its own selection, zoom, scroll position, panels, and
-undo history. Drag a tab to move it, or press Alt+Shift+Left Arrow or
-Alt+Shift+Right Arrow. Click × on a tab to close it.
+#### Find a project on Studio Home
+
+Select **Home** or the Assemblash logo. The open tabs stay in the top bar.
+The gallery shows the project name, canvas size, layer count and last edit time.
+It loads previews only for projects in view. Browsing the gallery does not lock a project.
+
+- Search by name or project ID. Select **Last edited** or **Name A–Z** to change the order.
+- Select **Templates** to find projects with slots. Select **Use template** to open a copy with a new ID.
+- Select **Show more** to see the next 200 projects.
+- Select a card to open the project. Its menu also lets you duplicate, rename, export or delete the project.
+  Check the project name and ID before you confirm deletion. You cannot undo a deletion.
+- If a preview fails, you can still open the project. A disabled card gives the reason the project cannot open.
+
+The browser stores the sort order and template filter. A reload clears the Home search.
+**Workspace** shows the connected MCP agent count, installed font family count and update status.
+
+#### Work with tabs and page sets
+
+Select a tab to show its project. Each tab keeps its selection, zoom, scroll position, panels and undo history.
+Drag a tab to move it. You can also press Alt+Shift+Left Arrow or Alt+Shift+Right Arrow.
+Select × on a tab to close it.
 
 - A project has one tab only. If you open it again, its tab comes to the front.
 - When an AI agent changes a project in a hidden tab, the tab shows a dot. The
@@ -156,8 +174,7 @@ Alt+Shift+Right Arrow. Click × on a tab to close it.
 
 A page set is an ordered list of projects, for example the pages of a
 carousel. Each set is one file, `page-sets/<name>.json`, in the workspace. The
-project search shows the page sets under **Page sets**. Click a page set to
-open its pages:
+**+** menu shows the page sets under **Page sets**. Select a page set to open its pages.
 
 - Each page opens in a tab, in the order of the file. The tabs of the set open
   side by side in the top bar. Each tab shows its page number and a small
@@ -175,15 +192,13 @@ An AI agent, for example Codex or Claude, can work on your projects while the
 editor is open. You see the agent's changes as they happen.
 
 1. Start Assemblash.
-2. In the editor, click the robot button at the top: **Connect an AI agent**.
-   This window also opens by itself the first time you start Assemblash.
-3. Click **Copy** on the configuration for your AI client.
-4. Paste it into the MCP settings of your AI client, then restart the client.
-   For Codex, add it to `~/.codex/config.toml`, or use **Settings** →
-   **MCP servers** → **Add server** → **STDIO**. For other clients, use the
-   first block when the client starts a command, or the URL when the client
-   asks for a URL.
-5. Ask the agent, for example: "List my Assemblash projects."
+2. Select **Home**.
+3. For JSON, select **Copy MCP config**.
+   For Codex or a server URL, open **Connection instructions** and select **Copy** for your client.
+4. Paste the configuration into the MCP settings of your AI client.
+   For Codex, use `~/.codex/config.toml` or **Settings** → **MCP servers** → **Add server** → **STDIO**.
+5. Restart the client.
+6. Ask the agent to list your Assemblash projects.
 
 The copied configuration contains the full path of the program and of your
 workspace. Do not replace the path with only `assemblash`. A downloaded program
@@ -281,10 +296,17 @@ it once, and one undo reverts it. Run `assemblash --help` or
 
 ### Install from source
 
-Builds need [Rust 1.92 or newer](https://www.rust-lang.org/tools/install):
+Builds need [Rust 1.92 or newer](https://www.rust-lang.org/tools/install).
+From the repository root, install the local version.
 
 ```sh
-cargo install --git https://github.com/VidGuiCode/assemblash --tag v1.16.2 assemblash-cli
+cargo install --locked --path crates/assemblash-cli
+```
+
+After publication, you can install the tagged version directly.
+
+```sh
+cargo install --git https://github.com/VidGuiCode/assemblash --tag v1.16.3 assemblash-cli
 ```
 
 ## Why Assemblash

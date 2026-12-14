@@ -176,7 +176,7 @@ let page;
 const tabOrder = () => page.evaluate(`[...document.querySelectorAll("[data-tab-id]")].map((tab) => tab.dataset.tabId)`);
 const activeTab = () => page.evaluate(`document.querySelector('[role="tab"][aria-selected="true"]')?.dataset.tabId ?? null`);
 async function openFromPicker(id) {
-  await page.evaluate(`document.querySelector("#project-picker-toggle").click()`);
+  await page.click("#project-add");
   await page.waitFor(`document.querySelector('#project-options [data-project-id="${id}"]')`, `${id} in the picker`);
   await page.click(`#project-options [data-project-id="${id}"]`);
   await page.waitFor(`document.querySelector('[role="tab"][aria-selected="true"]')?.dataset.tabId === "${id}"`, `${id} tab visible`);
@@ -257,12 +257,24 @@ try {
   // keeps the direct write, which the lock of an open tab must refuse.
   const refused = cli("--no-forward", "add-rect", join(workspace, "projects", "alpha"), "--x", "1", "--y", "1", "--width", "5", "--height", "5");
   assert.notEqual(refused.status, 0, "a direct CLI write to an open tab's project is refused");
+  await page.click("#home-button");
+  await page.waitFor(`document.querySelector('[data-home-project="alpha"] img')?.naturalWidth > 0`, "Home before close");
+  await expectState(activeTab, null, "Home does not select a project tab");
   await page.click(`[data-tab-close="alpha"]`);
   await page.waitFor(`!document.querySelector('[data-tab-id="alpha"]')`, "alpha tab closed");
+  await expectState(() => api("/api/open-tabs"), { projects: ["beta", "gamma"], active: "gamma" },
+    "closing a hidden tab preserves the active project for reload");
+  await expectState(activeTab, null, "closing a hidden tab leaves Home visible");
+  result.checks.closeOnHome = true;
   await until(() => !existsSync(lockFile("alpha")), "alpha lock released", 10000);
   const written = cli("add-rect", join(workspace, "projects", "alpha"), "--x", "1", "--y", "1", "--width", "5", "--height", "5");
   assert.equal(written.status, 0, `a CLI write after the tab closed: ${written.stderr}`);
   result.checks.closeReleasesLock = true;
+  await page.evaluate(`document.querySelector("#home-search").focus()`);
+  await page.waitFor(`document.querySelector('[data-home-project="alpha"] .home-meta')?.textContent.includes("2 layers")`,
+    "the gallery follows a CLI edit after close", 10000);
+  assert.equal(await page.evaluate("document.activeElement.id"), "home-search");
+  result.checks.followOnHome = true;
 
   // Reorder from the keyboard, then relaunch: the same tabs in the same order.
   await openFromPicker("alpha");

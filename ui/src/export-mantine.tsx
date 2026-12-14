@@ -19,6 +19,21 @@ import { formatNumber, t } from "./i18n.js";
 import { refusalMessage } from "./refusals.js";
 import type { Document } from "./api.js";
 
+// These are Paper buttons. A fixed light red background makes the dark
+// theme's light labels unreadable. Use the same tokens for all three groups.
+function choiceStyle(selected: boolean, disabled = false) {
+  return {
+    textAlign: "left",
+    cursor: disabled ? "not-allowed" : "pointer",
+    ...(selected ? {
+      backgroundColor: "var(--color-accent-soft)",
+      color: "var(--color-ink)",
+      borderColor: "var(--color-accent)",
+      boxShadow: "inset 3px 0 var(--color-accent)",
+    } : {}),
+  } as const;
+}
+
 /** The page set of the visible tab, as the export dialog needs it. */
 export interface ExportPageSet {
   set: string;
@@ -214,7 +229,7 @@ function ExportView({ host, controller }: { host: ExportHost; controller: { curr
         <Stack gap="xs">
           <Text fw={600}>{t("export.format")}</Text>
           <SimpleGrid id="export-formats" role="radiogroup" aria-label={t("export.format")} cols={{ base: 2, xs: 3 }} spacing="xs">
-            {FORMATS.map((one) => <Paper component="button" type="button" key={one.id} data-format={one.id} role="radio" aria-checked={format === one.id} withBorder p="sm" bg={format === one.id ? "red.0" : undefined} style={{ cursor: "pointer", textAlign: "left" }} onClick={() => chooseFormat(one.id)}>
+            {FORMATS.map((one) => <Paper component="button" type="button" key={one.id} data-format={one.id} role="radio" aria-checked={format === one.id} withBorder p="sm" style={choiceStyle(format === one.id)} onClick={() => chooseFormat(one.id)}>
               <Stack gap={4}><Group gap="xs"><i className={`ph ${one.icon}`} aria-hidden="true" /><b>{one.label}</b></Group><Text size="sm">{t(one.detail)}</Text></Stack>
             </Paper>)}
           </SimpleGrid>
@@ -225,7 +240,7 @@ function ExportView({ host, controller }: { host: ExportHost; controller: { curr
               <Group id="export-pages" role="radiogroup" aria-label={t("export.pages")} grow>
                 {([["this", t("export.pagesThis")], ["set", t("export.pagesSet", { count: formatNumber(pageSet.count), set: pageSet.set })]] as const).map(([id, text]) => {
                   const checked = (id === "set") === wholeSet;
-                  return <Paper component="button" type="button" key={id} data-pages={id} role="radio" aria-checked={checked} withBorder p="sm" bg={checked ? "red.0" : undefined} style={{ cursor: "pointer", textAlign: "left" }} onClick={() => { releaseDownload(); setWholeSet(id === "set"); }}>
+                  return <Paper component="button" type="button" key={id} data-pages={id} role="radio" aria-checked={checked} withBorder p="sm" style={choiceStyle(checked)} onClick={() => { releaseDownload(); setWholeSet(id === "set"); }}>
                     <Group gap="xs"><i className={`ph ${id === "set" ? "ph-files" : "ph-file"}`} aria-hidden="true" /><b>{text}</b></Group>
                   </Paper>;
                 })}
@@ -237,7 +252,7 @@ function ExportView({ host, controller }: { host: ExportHost; controller: { curr
           <Group id="export-options" role="radiogroup" aria-label={t("export.resolution")} aria-disabled={vector} grow>
             {RESOLUTIONS.map((one) => {
               const output = currentDocument ? dimensionsFor(currentDocument, one) : null;
-              return <Paper component="button" type="button" key={one.id} data-resolution={one.id} disabled={vector} role="radio" aria-checked={resolution === one.id && !vector} withBorder p="sm" bg={resolution === one.id && !vector ? "red.0" : undefined} style={{ cursor: vector ? "not-allowed" : "pointer", textAlign: "left" }} onClick={() => { setResolution(one.id); releaseDownload(); }}>
+              return <Paper component="button" type="button" key={one.id} data-resolution={one.id} disabled={vector} role="radio" aria-checked={resolution === one.id && !vector} withBorder p="sm" style={choiceStyle(resolution === one.id && !vector, vector)} onClick={() => { setResolution(one.id); releaseDownload(); }}>
                 <Stack gap={4}><Group gap="xs"><i className={`ph ${one.icon}`} aria-hidden="true" /><b>{one.id === "original" ? t("export.original") : one.id === "8k" ? t("export.resolution8k") : one.label}</b></Group>
                 <Text size="sm">{output ? `${formatNumber(output.width)} × ${formatNumber(output.height)}` : t(one.id === "original" ? "export.documentSize" : `export.longEdge${one.id}` as "export.longEdge2k" | "export.longEdge4k" | "export.longEdge8k")}</Text></Stack>
               </Paper>;

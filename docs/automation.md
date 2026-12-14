@@ -51,10 +51,17 @@ Each operation has these properties:
 
 A launch without arguments creates the workspace, starts the server, and opens the editor. A second launch opens the server that already runs. `assemblash workspace` prints the workspace folder.
 
-Builds need Rust 1.92 or newer:
+Builds need Rust 1.92 or newer.
+From the repository root, install the local version.
 
 ```sh
-cargo install --git https://github.com/VidGuiCode/assemblash --tag v1.16.2 assemblash-cli
+cargo install --locked --path crates/assemblash-cli
+```
+
+After publication, you can install the tagged version directly.
+
+```sh
+cargo install --git https://github.com/VidGuiCode/assemblash --tag v1.16.3 assemblash-cli
 ```
 
 The main commands:
@@ -195,7 +202,7 @@ The main routes:
 | Route | Purpose |
 | --- | --- |
 | `GET /api/version`, `GET /api/schema/document`, `GET /api/schema/operation`, `GET /api/capabilities` | Report the version and the path of the running program (`executable`), serve the JSON Schemas, and serve the capability listing. |
-| `GET, POST /api/projects` | List projects and create a project. The list has `projects` and `unreadable`. `unreadable` holds `{id, reason}` for each project that this build cannot read. |
+| `GET, POST /api/projects` | [List projects](#project-gallery) or create a project. |
 | `GET /api/page-sets`, `GET /api/page-sets/{name}` | List the page sets and resolve one set to its ordered pages. Read-only. |
 | `GET, DELETE /api/projects/{id}`, `POST /api/projects/{id}/rename` | Read a project summary, delete a project, and rename a project. |
 | `POST /api/projects/{id}/duplicate` | Make a new project as a copy, with fresh IDs and an empty history. The body is `{ "id": "<NEW_ID>", "name": "<NAME>" }`; `name` is optional. The answer is `201` with the new project summary, or `409 projectExists`. |
@@ -214,7 +221,7 @@ The main routes:
 | `POST /api/projects/{id}/variants` | Render variant batches. |
 | `POST /api/projects/{id}/variants/csv` | Read a variants CSV against the template and render nothing. The body is `{ "csv": "<TEXT>" }`. The answer is `{ "variants": [...] }`. The rules are the same as for `csv` in the variants route. |
 | `POST /api/projects/{id}/recover-lock` | Recover a project lock. |
-| `POST /api/projects/{id}/close` | Close one project and release its lock. The next request opens it again. If a running request holds the project for more than 5 seconds, the route answers `409 projectOpen` and the project stays open. |
+| `POST /api/projects/{id}/close` | Close one project and release its lock. A document request opens it again. If a running request holds the project for more than 5 seconds, the route answers `409 projectOpen` and the project stays open. |
 | `GET, PUT /api/open-tabs` | Read and write the open project tabs of the reference interface. |
 | `GET, POST /api/fonts`, `POST /api/fonts/install`, `DELETE /api/fonts/{family}` | List the font store, import a font, install a family, and remove a family. |
 | `GET /api/update-status`, `POST /api/update-consent`, `GET /api/agent-sessions`, `POST /api/shutdown` | Read and set the update choice, count the connected agents, and stop the server. |
@@ -262,6 +269,53 @@ curl -o deck.pdf http://127.0.0.1:8787/api/projects/cover/exports/deck.pdf
 `GET .../exports/{file}` serves the `.png`, `.svg`, `.pdf`, `.jpg`, and `.webp` files of the `exports/` directory, with the media type of the format. A JPEG export is always `<name>.jpg`.
 
 `POST .../variants` takes `variants` or `csv`, and `scale`, `format`, `quality`, `name`, and `preview`. A `pdf` batch writes one PDF with one page for each variant. See [Variants](paint-and-rendering.md#variants).
+
+### Project gallery
+
+Use `GET /api/projects` to list projects without opening them.
+The response contains the arrays `projects` and `unreadable`.
+Each unreadable project has an `id` and a `reason`.
+Display the reason as text.
+
+From 1.16.3, the list adds four fields to each readable project.
+The fields `id`, `name`, `documentId`, `version` and `layers` keep their meanings.
+The layer count includes nested layers.
+
+| Field | Meaning |
+| --- | --- |
+| `width`, `height` | Canvas dimensions in pixels. The values can include fractions. |
+| `modifiedMs` | Modification time of `document.json` in milliseconds since the Unix epoch. An unknown time is `null`. |
+| `isTemplate` | The document has at least one slot. |
+
+Use the following optional parameters. The server applies the filters and sort order before the limit.
+
+| Parameter | Meaning |
+| --- | --- |
+| `query` | Find this text in a project ID or name. The search ignores case. |
+| `templatesOnly` | Set `true` to list only templates. The default is `false`. |
+| `sort` | Use `modified` for newest first, with unknown times last. Use `name` for the display name or ID. The ID determines the order of equal values. |
+| `limit` | Maximum number of readable projects. The default is 200. |
+
+Specify `sort` to get the same order with or without the workspace index.
+The server searches unreadable projects by ID. The template filter and limit do not remove unreadable projects.
+
+```http
+GET /api/projects?limit=201&sort=modified
+GET /api/projects?query=card&sort=name&templatesOnly=true&limit=201
+GET /api/projects/cover/thumbnail.png?view=gallery
+```
+
+The gallery request returns a PNG with a maximum size of 320 × 320 pixels.
+It keeps the aspect ratio and does not enlarge a small canvas.
+It reads the open document or the saved project without taking a project lock.
+It does not clear a lock recovery notice.
+The response has `Cache-Control: no-store`.
+The server can reuse a preview if the document, fonts and assets still match.
+
+Use `view=gallery` only with a server that supplies the gallery fields.
+An older server can ignore `view` and open the project for writing.
+Without `view`, the thumbnail keeps its original maximum width of 240 pixels.
+The single-project summary and `GET /api/projects/recent` retain their previous fields.
 
 ### Preview parameters
 
@@ -351,7 +405,10 @@ An error has one envelope. The common codes are:
 
 The editor process serves MCP. An agent that connects to it works on the same open projects as the person. Each project has one lock. The editor shows the agent's changes without a reload.
 
-The **Connect an AI agent** dialog gives copy-ready configuration. It contains the full path of the executable and the workspace. It opens by itself on the first launch of an empty workspace.
+Open **Home**. Select **Copy MCP config** to copy the JSON configuration.
+For Codex or a server URL, select **Connection instructions**.
+The dialog shows the executable path and the workspace path.
+The configuration does not contain an access token.
 
 ```json
 {

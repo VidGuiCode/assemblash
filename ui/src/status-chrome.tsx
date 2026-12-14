@@ -2,7 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { ActionIcon, Anchor, Button, Group, Text } from "@mantine/core";
 import { formatCount, t } from "./i18n.js";
 import { mountMantinePortal, useLocaleRevision } from "./mantine-root.js";
-import type { UpdateConsent } from "./api.js";
+import type { UpdateConsent, UpdateStatus } from "./api.js";
 
 type SaveKey = "save.working" | "save.allChangesSaved" | "save.needsAttention";
 interface Banner {
@@ -10,7 +10,17 @@ interface Banner {
   text: string;
   notesUrl: string | null;
 }
+interface DefaultPack {
+  description: string;
+  error: boolean;
+  installing: boolean;
+  disabled: boolean;
+  install(): Promise<void>;
+}
 interface Snapshot {
+  update: UpdateStatus | null;
+  fontCount: number | null;
+  defaultPack: DefaultPack | null;
   message: string;
   kind: "info" | "error";
   dimensions: string | null;
@@ -20,6 +30,9 @@ interface Snapshot {
 }
 
 let snapshot: Snapshot = {
+  update: null,
+  fontCount: null,
+  defaultPack: null,
   message: t("status.starting"),
   kind: "info",
   dimensions: null,
@@ -42,7 +55,7 @@ function subscribe(listener: () => void): () => void {
 }
 
 /** The status snapshot, for each island that shows a part of it. */
-function useSnapshot(): Snapshot {
+export function useWorkspaceStatus(): Snapshot {
   return useSyncExternalStore(subscribe, () => snapshot);
 }
 
@@ -64,7 +77,7 @@ function StatusChrome({ onConsent, onDismiss }: {
   onDismiss(version: string): void;
 }) {
   useLocaleRevision();
-  const state = useSnapshot();
+  const state = useWorkspaceStatus();
   const banner = state.banner;
   return <>
     <div className="notice-stack">
@@ -102,7 +115,7 @@ function StatusChrome({ onConsent, onDismiss }: {
 /** The count of connected agents. It shows only while an agent is connected. */
 function AgentIndicator() {
   useLocaleRevision();
-  const count = useSnapshot().agents;
+  const count = useWorkspaceStatus().agents;
   const label = count ? formatCount("agents.connected", count) : "";
   return <span id="agents-connected" className="agents-connected" hidden={!count} title={label}>
     {count ? <><i className="ph ph-robot" aria-hidden="true" /><span className="agents-count" aria-hidden="true">{count}</span><span className="sr-only">{label}</span></> : null}
@@ -112,7 +125,7 @@ function AgentIndicator() {
 /** The size of the open document, for the zoom pill. */
 export function DocumentDimensions() {
   useLocaleRevision();
-  const dimensions = useSnapshot().dimensions;
+  const dimensions = useWorkspaceStatus().dimensions;
   return <span id="document-dimensions">{dimensions ?? t("projects.noneOpen")}</span>;
 }
 
@@ -145,7 +158,20 @@ export function setDocumentDimensions(value: string | null): void {
   updateSnapshot({ dimensions: value });
 }
 
+export function setDefaultPack(defaultPack: DefaultPack): void {
+  updateSnapshot({ defaultPack });
+}
+
+export function setFontCount(fontCount: number): void {
+  updateSnapshot({ fontCount });
+}
+
+export function setUpdateStatus(update: UpdateStatus): void {
+  updateSnapshot({ update });
+}
+
 export function setAgentCount(count: number | null): void {
+  if (snapshot.agents === count) return;
   updateSnapshot({ agents: count });
 }
 

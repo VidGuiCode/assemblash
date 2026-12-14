@@ -72,6 +72,23 @@ test("rename keeps position, record, and the active tab", () => {
   assert.deepEqual(list.serialize(), { projects: ["z", "b"], active: "z" });
 });
 
+test("Home keeps the page set and hidden changes through a reorder and rename", () => {
+  const tabs = listOf("cover", "back", "notes");
+  tabs.setGroup("deck", ["cover", "back"]);
+  const page = tabs.activate("back");
+  tabs.activate(null);
+  assert.equal(tabs.active, null);
+  assert.ok(tabs.markChanged("back"));
+  tabs.move("notes", 0);
+  tabs.rename("back", "end");
+  assert.equal(tabs.close("notes").next, null);
+  assert.deepEqual(tabs.serialize(), { projects: ["cover", "end"], active: null });
+  assert.equal(tabs.find("end").changed, true);
+  assert.equal(tabs.activate("end"), page);
+  assert.equal(page.changed, false);
+  assert.deepEqual(page.group, { set: "deck", page: 2, count: 2 });
+});
+
 test("the list refuses more than the maximum number of tabs", () => {
   const list = new TabList();
   for (let index = 0; index < MAX_TABS; index++) list.open(`p${index}`, () => ({}));

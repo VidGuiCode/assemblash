@@ -624,6 +624,11 @@ Send the next change with `expectedVersion` set to `version`.
 
 ## HTTP notes
 
+- From 1.16.3, `GET /api/projects` includes `width`, `height`, `modifiedMs` and `isTemplate` on each readable project.
+  Use `?sort=name&templatesOnly=true` to find templates in name order.
+  Check `unreadable` for project IDs and error messages.
+- Use `GET /api/projects/{id}/thumbnail.png?view=gallery` for a read-only PNG up to 320 × 320 pixels.
+  Check for the gallery fields first. Older servers can ignore `view` and take a project lock.
 - `GET /api/projects/{id}/preview.png` (1.16.1) takes a region and a fast
   encoding. Send `x`, `y`, `w`, and `h` together, in document units, with
   `scale`. The answer is the PNG of that region only, `round(w × scale)` by

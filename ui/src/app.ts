@@ -60,7 +60,7 @@ import { CHART_TYPE_LABELS, mountGeneratedDialog } from "./generated-mantine.js"
 import { mountSettings, type SettingsGroup } from "./settings-mantine.js";
 import { mountProjectPicker } from "./project-picker-mantine.js";
 import { mountTemplates, type TemplateDraft } from "./templates-mantine.js";
-import { TabList, parseOpenTabs, type TabEntry } from "./tabs.js";
+import { MAX_TABS, TabList, parseOpenTabs, type TabEntry } from "./tabs.js";
 import { planPageSetOpen } from "./page-sets.js";
 import { refusalMessage } from "./refusals.js";
 import { mountProjectTabs } from "./project-tabs-mantine.js";
@@ -74,12 +74,17 @@ import { mountCanvasAnchorPicker, type CanvasAnchor } from "./canvas-anchor-mant
 import { batchMantinePortals, registerLocaleRefresh } from "./mantine-root.js";
 import { mountInspectorField, mountInspectorButton, mountInspectorCheckbox } from "./inspector-controls-mantine.js";
 import { mountContextMenu, type ContextMenuItem } from "./context-menu-mantine.js";
-import { mountRecentProjects, setPanelsHidden as setCanvasPanelsHidden } from "./canvas-surface.js";
+import { HOME_PAGE_SIZE, HomeModel, projectListKey, type ProjectList } from "./home.js";
+import { HomeThumbnails } from "./home-thumbnails.js";
+import { mountStudioHome } from "./studio-home.js";
+import { setPanelsHidden as setCanvasPanelsHidden } from "./canvas-surface.js";
 import {
   mountAgentIndicator,
   mountStatusChrome,
   currentStatusKind,
   setAgentCount,
+  setFontCount,
+  setUpdateStatus,
   setConsentVisible,
   setDocumentDimensions,
   setSaveIndicator,
@@ -92,6 +97,12 @@ import { mountDockSection } from "./dock-section-mantine.js";
 import { allowThumbnails, clearThumbnails, releaseThumbnails, setThumbnailBusy, setThumbnailGate, thumbnailsSettle, THUMBNAIL_LAYER_LIMIT } from "./layer-thumbnails.js";
 import { setAssetUploadHandler } from "./chrome.js";
 import { assetLabel, setAssetInsertHandler, setProjectAssets } from "./project-assets.js";
+
+// Start these independent reads while the editor mounts. All three are
+// shared by startup, the tab restore and Home.
+const firstList = workspaceProjects().catch((error: unknown) => ({ error }));
+const firstTabs = api.openTabs().catch(() => null);
+const firstServerInfo = api.serverInfo();
 
 interface State {
   project: string | null;
@@ -192,6 +203,7 @@ interface TabRecord {
    * Absent until the tab is first hidden: a new tab keeps the panel as it is.
    */
   addSection?: string | null;
+  templateOpen?: boolean;
   templateDraft: TemplateDraft | null;
   /**
    * A blob URL of the engine's small thumbnail of the project, for a tab in
@@ -514,7 +526,6 @@ const dom = {
   deleteProject: el<HTMLButtonElement>("delete-project"),
   reload: el<HTMLButtonElement>("reload"),
   get search(): HTMLInputElement { return el<HTMLInputElement>("project-search"); },
-  recents: el<HTMLDivElement>("recents-mount"),
   canvasEmpty: el<HTMLDivElement>("canvas-empty"),
   canvas: el<HTMLDivElement>("canvas"),
   canvasImage: el<HTMLImageElement>("canvas-image"),
@@ -552,7 +563,6 @@ const dom = {
   redo: el<HTMLButtonElement>("redo"),
   exportButton: el<HTMLButtonElement>("export"),
   shutdown: el<HTMLButtonElement>("shutdown"),
-  emptyCreate: el<HTMLButtonElement>("empty-create"),
   agents: el<HTMLButtonElement>("agents"),
   positionPopover: el<HTMLDivElement>("position-popover"),
   positionClose: el<HTMLButtonElement>("position-close"),
@@ -586,7 +596,7 @@ mountStatusChrome(
   dom.statusChromeRoot,
   (consent) => { void recordConsent(consent); },
   (version) => {
-    window.localStorage.setItem("assemblash-update-banner-v1", version);
+    savePagePreference(BANNER_DISMISSED_KEY, version);
     setUpdateBanner(null);
   },
 );
@@ -594,7 +604,7 @@ mountAgentIndicator(el<HTMLElement>("agents-indicator-root"));
 
 const projectPicker = mountProjectPicker({
   openProject: (projectId) => openFromQueue(projectId),
-  search: () => { void guard("search", async () => { await loadProjects(); }); },
+  search: () => { void guard("search", async () => { await loadProjects(undefined, true); }); },
   openPageSet: (name) => {
     cancelResizeGesture();
     void guard("open page set", () => openPageSet(name));
@@ -654,6 +664,7 @@ function say(message: string, kind: "info" | "error" = "info"): void {
  * import, removal, or install updates every open selector.
  */
 const fontStore: api.FontStoreListing = { families: [], faces: [] };
+let fontRevision: string | null = null;
 
 /**
  * Refusals a Properties control shows beside itself, keyed by control.
@@ -728,6 +739,9 @@ const templates = mountTemplates({
 // Vector. Moving the existing renderer-backed controls here avoids a second
 // floating workspace covering the canvas.
 
+const home = new HomeModel();
+const homeImages = new HomeThumbnails(dom.canvasEmpty);
+
 /**
  * The font manager, which owns the store the renderer draws from.
  *
@@ -742,11 +756,20 @@ const fontsPanel = mountFontsMantine({
   guard,
   refresh: () => refresh(),
   fontsChanged: (listing) => {
+    setFontCount(listing.families.length);
+    // The initial read and a drawer reopen need no second preview. A
+    // replacement font can change every card even at the same family count.
+    const revision = JSON.stringify(listing);
+    if (fontRevision !== null && fontRevision !== revision) homeImages.invalidate();
+    fontRevision = revision;
     fontStore.families = [...listing.families];
     fontStore.faces = [...listing.faces];
     drawInspector();
   },
 }, el<HTMLElement>("fonts-mantine-mount"));
+// Start one font read in parallel with the project list. A missing store
+// does not prevent the workspace from opening.
+const initialFonts = fontsPanel.reload().catch(() => { fontRevision = ""; });
 
 const exporter = mountExport({
   project: () => state.project,
@@ -763,16 +786,35 @@ const projectCreator = mountProjectCreate({
   create: async (id, width, height, background) => {
     let created = false;
     await guard("create", async () => {
+      if (!roomForProject()) return;
       await api.createProject(id, width, height, background, id);
-      await loadProjects(id);
-      say(translate("projects.created", { id }));
       created = true;
+      if (await openCreatedProject(id)) say(translate("projects.created", { id }));
     });
     return created;
   },
 });
 
 const agents = mountAgents({ say });
+mountStudioHome({
+  root: dom.canvasEmpty, model: home, thumbnails: homeImages,
+  host: {
+    create: (preset) => projectCreator.open(preset),
+    open: openFromQueue,
+    duplicate: duplicateProjectFlow,
+    rename: renameProjectFlow,
+    remove: deleteProjectFlow,
+    export: (id) => {
+      void guard("export project", async () => {
+        await openTab(id);
+        if (tabs.active?.id === id && state.project === id && state.document) exporter.open();
+      });
+    },
+    fonts: () => { void guard("fonts", () => openFontManager()); },
+    agents: () => { void agents.open(); },
+    copyConfig: () => { void agents.copyConfig(); },
+  },
+});
 
 // Settings hands control to the agent dialog. Only one modal stays open.
 dom.agents.addEventListener("click", () => {
@@ -782,8 +824,7 @@ dom.agents.addEventListener("click", () => {
 // --- settings -----------------------------------------------------------------
 //
 // One modal collects the preferences that are about this page, not about the
-// document. UI-only preferences persist in localStorage under named keys, in
-// the `assemblash-agent-hint-v1` pattern:
+// document. UI-only preferences persist in localStorage under named keys:
 //
 // - `assemblash-follow-v1` — "on" or "off"; whether the page follows other
 //   clients' edits. Absent means "on", the behaviour the page always had.
@@ -794,12 +835,35 @@ dom.agents.addEventListener("click", () => {
 // that is not page-local: it is recorded in the workspace config through
 // `POST /api/update-consent` (decision D28), like the consent question below.
 
+// Keep Settings and automatic refresh available on Home when a browser
+// blocks storage. A choice the browser cannot store lasts for this page.
+const temporaryPreferences = new Map<string, string>();
+
+function pagePreference(key: string): string | null {
+  const temporary = temporaryPreferences.get(key);
+  if (temporary !== undefined) return temporary;
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function savePagePreference(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value);
+    temporaryPreferences.delete(key);
+  } catch {
+    temporaryPreferences.set(key, value);
+  }
+}
+
 /** The localStorage key of the follow preference. */
 const FOLLOW_STORAGE_KEY = "assemblash-follow-v1";
 
 /** Whether the page follows other clients' edits. Default: yes. */
 function followEnabled(): boolean {
-  return window.localStorage.getItem(FOLLOW_STORAGE_KEY) !== "off";
+  return pagePreference(FOLLOW_STORAGE_KEY) !== "off";
 }
 
 /** Opens Settings at the requested configuration group. */
@@ -851,7 +915,7 @@ registerLocaleRefresh(() => {
 });
 
 dom.settingFollow.addEventListener("change", () => {
-  window.localStorage.setItem(FOLLOW_STORAGE_KEY, dom.settingFollow.checked ? "on" : "off");
+  savePagePreference(FOLLOW_STORAGE_KEY, dom.settingFollow.checked ? "on" : "off");
 });
 
 dom.settingsFontsOpen.addEventListener("click", () => {
@@ -883,11 +947,16 @@ async function loadUpdateStatus(): Promise<void> {
     // stay hidden and nothing else changes.
     return;
   }
+  showUpdateStatus(status);
+}
+
+function showUpdateStatus(status: api.UpdateStatus): void {
+  setUpdateStatus(status);
   dom.settingUpdateCheck.checked = status.consent === "notify";
   // The consent question shows while no answer is recorded. It is answered
   // once; after that the config holds the answer and the bar stays hidden.
   setConsentVisible(status.consent === null);
-  const dismissed = window.localStorage.getItem(BANNER_DISMISSED_KEY);
+  const dismissed = pagePreference(BANNER_DISMISSED_KEY);
   const showBanner = status.newer && Boolean(status.latest) && dismissed !== status.latest;
   setUpdateBanner(showBanner && status.latest
     ? {
@@ -902,8 +971,7 @@ async function loadUpdateStatus(): Promise<void> {
 async function recordConsent(consent: api.UpdateConsent): Promise<void> {
   try {
     const status = await api.setUpdateConsent(consent);
-    setConsentVisible(status.consent === null);
-    dom.settingUpdateCheck.checked = status.consent === "notify";
+    showUpdateStatus(status);
     say(status.consent === "notify"
       ? translate("updates.checkOn")
       : translate("updates.checkOff"));
@@ -4889,9 +4957,9 @@ async function openPageSet(name: string): Promise<void> {
   }
   tabs.arrange(plan.order);
   tabs.setGroup(name, plan.pages);
-  drawTabs();
-  saveOpenTabs();
+  // Opening a set from Home replaces the saved return project with page one.
   await showTab(tabs.find(plan.pages[0]!)!);
+  saveOpenTabs();
   for (const id of plan.pages) {
     const entry = tabs.find(id);
     if (entry) refreshTabThumbnail(entry);
@@ -4932,6 +5000,7 @@ function stashVisibleTab(): void {
   record.activeDock = activeDock;
   record.addSection = dom.addPanel.classList.contains("collapsed") ? null : openAddSection;
   record.templateDraft = templates.draft();
+  record.templateOpen = record.addSection === "add-template-section" && dom.openTemplates.hidden;
   state.drag = null;
   contextMenuController.close();
   togglePositionPopover(false);
@@ -4960,7 +5029,16 @@ function releaseCanvasImage(): void {
 function adoptTab(entry: TabEntry<TabRecord> | null): void {
   tabs.activate(entry?.id ?? null);
   // A project that closed gets thumbnails again when it opens again.
-  if (entry) allowThumbnails(entry.id);
+  if (entry) {
+    allowThumbnails(entry.id);
+    if (home.snapshot().visible) {
+      home.hide();
+      // Only the Fonts drawer can open on Home. Preserve the editor's
+      // default panel and camera geometry on a first project open.
+      if (openAddSection === "add-fonts-section") closeAddPanel();
+    }
+    dom.canvasEmpty.hidden = true;
+  }
   homeReturn = null;
   const record = entry?.record;
   state = record?.state ?? blankState(null);
@@ -4985,6 +5063,8 @@ function adoptTab(entry: TabEntry<TabRecord> | null): void {
  */
 async function openTab(project: string | null): Promise<void> {
   const previous = tabs.active;
+  const previousReturn = homeReturn;
+  if (project && !tabs.has(project) && !roomForProject()) return;
   if (previous && previous.id === project) {
     // Opening the visible project again reads it again, as it always did.
     state.selection = [];
@@ -5014,6 +5094,7 @@ async function openTab(project: string | null): Promise<void> {
     // was visible before comes back.
     tabs.close(entry.id);
     adoptTab(null);
+    homeReturn = previousReturn;
     if (previous && tabs.has(previous.id)) await showTab(previous).catch(() => showNoProject());
     else showNoProject();
     throw error;
@@ -5040,6 +5121,9 @@ async function showTab(entry: TabEntry<TabRecord>): Promise<void> {
     throw error;
   }
   await templates.projectChanged(record.templateDraft);
+  // Home closes the template controls. Reopen them only after the tab's
+  // slots and draft are available, even if the drawer section did not change.
+  if (record.addSection === "add-template-section") setTemplateContent(record.templateOpen);
   syncProjectButtons();
   drawTabs();
   say(translate("projects.opened", { name: tabName(entry) }));
@@ -5056,9 +5140,9 @@ async function closeTab(id: string): Promise<void> {
   const visible = tabs.active === entry;
   if (visible) stashVisibleTab();
   const { next } = tabs.close(id);
+  if (homeReturn === id) homeReturn = tabs.all[0]?.id ?? null;
   releaseTabThumbnail(entry);
   drawTabs();
-  saveOpenTabs();
   // A preview of this project still on its way would open the project
   // again on the server, and take the lock back. It finishes first. The
   // thumbnails use the same route: no new one starts for this project, and
@@ -5074,6 +5158,7 @@ async function closeTab(id: string): Promise<void> {
       showNoProject();
     }
   }
+  saveOpenTabs();
   say(translate("tabs.closed", { name }));
 }
 
@@ -5084,6 +5169,7 @@ async function forgetTab(id: string): Promise<void> {
   const visible = tabs.active === entry;
   if (visible) stashVisibleTab();
   const { next } = tabs.close(id);
+  if (homeReturn === id) homeReturn = tabs.all[0]?.id ?? null;
   releaseTabThumbnail(entry);
   // The project is gone: no thumbnail request starts for it.
   void releaseThumbnails(id);
@@ -5104,16 +5190,11 @@ async function forgetTab(id: string): Promise<void> {
  * only the active one renders. A project that is gone, or will not open, is
  * left out and the next save forgets it.
  */
-async function restoreOpenTabs(available: ReadonlySet<string>): Promise<void> {
-  let saved;
-  try {
-    saved = parseOpenTabs(await api.openTabs());
-  } catch (error) {
-    console.error("could not read the open tabs", error);
-    return;
-  }
+async function restoreOpenTabs(available: ReadonlySet<string> | null, record: unknown): Promise<void> {
+  const saved = parseOpenTabs(record);
   for (const project of saved.projects) {
-    if (!available.has(project) || tabs.has(project)) continue;
+    // A truncated workspace list cannot prove that a saved id is gone.
+    if (tabs.has(project) || (available && available.size <= HOME_PAGE_SIZE && !available.has(project))) continue;
     try {
       const document = await api.getDocument(project);
       const { entry } = tabs.open(project, () => newTabRecord(project));
@@ -5219,16 +5300,19 @@ async function showHome(): Promise<void> {
   adoptTab(null);
   homeReturn = active.id;
   showNoProject();
-  await drawRecents();
 }
 
-dom.home.addEventListener("click", () => {
-  if (!tabs.active) return;
+function requestHome(): void {
+  if (!tabs.active) {
+    dom.canvasEmpty.scrollTop = 0;
+    return;
+  }
   cancelResizeGesture();
   void guard("home", showHome);
-});
+}
 
-dom.emptyCreate.addEventListener("click", () => dom.newProject.click());
+dom.home.addEventListener("click", requestHome);
+el<HTMLButtonElement>("home-logo").addEventListener("click", requestHome);
 dom.agents.addEventListener("click", () => void agents.open());
 
 const addSections = [
@@ -5248,7 +5332,7 @@ function activateEditorTool(active: HTMLButtonElement): void {
 }
 
 /** The Add panel section shown last, kept with a tab when the tab is hidden. */
-let openAddSection: string | null = null;
+let openAddSection: string | null = "add-text-section";
 
 /** Whether the layout is the narrow one: the inspector is a bottom sheet. */
 function compactLayout(): boolean {
@@ -5325,7 +5409,6 @@ function showAddSection(id = "add-text-section", active = dom.addText): void {
   else if (dom.addPanel.classList.contains("collapsed") || !drawerOpener) drawerOpener = active;
   dom.addPanel.classList.remove("collapsed");
   if (compactLayout()) setStructureOpen(false);
-  templates.setOpen(false);
   const panelKey = addSections.find(([sectionId]) => sectionId === id)?.[1] ?? "toolbar.textButton";
   dom.addPanelTitle.dataset["i18n"] = panelKey;
   dom.addPanelTitle.textContent = translate(panelKey);
@@ -5333,11 +5416,15 @@ function showAddSection(id = "add-text-section", active = dom.addText): void {
     const section = document.getElementById(sectionId);
     if (section) section.hidden = sectionId !== id;
   }
-  const templateMode = id === "add-template-section";
-  templates.setOpen(templateMode && templates.isVisible());
-  dom.openTemplates.hidden = templateMode && templates.isVisible();
+  setTemplateContent(id === "add-template-section");
   dom.addPanel.scrollTop = 0;
   activateEditorTool(active);
+}
+
+function setTemplateContent(open = true): void {
+  const visible = open && templates.isVisible();
+  templates.setOpen(visible);
+  dom.openTemplates.hidden = visible;
 }
 
 function closeAddPanel(): void {
@@ -5842,15 +5929,11 @@ dom.openTemplates.addEventListener("click", () => {
     setStructureOpen(true);
     return;
   }
-  templates.setOpen(true);
-  dom.openTemplates.hidden = true;
+  setTemplateContent(true);
   dom.templatesPanel.scrollIntoView({ block: "nearest" });
 });
 
-dom.templatesClose.addEventListener("click", () => {
-  templates.setOpen(false);
-  dom.openTemplates.hidden = false;
-});
+dom.templatesClose.addEventListener("click", () => setTemplateContent(false));
 
 dom.zoomOut.addEventListener("click", () => setZoom(currentZoomScale() / 1.2));
 dom.zoomIn.addEventListener("click", () => setZoom(currentZoomScale() * 1.2));
@@ -6124,6 +6207,7 @@ function typingInAField(target: EventTarget | null): boolean {
 }
 
 window.addEventListener("keydown", (event) => {
+  if (!state.project && event.key !== "Escape") return;
   if (resizeModifierEvent(event)) return;
   if (event.key === "Escape" && pendingResize) {
     event.preventDefault();
@@ -6295,9 +6379,10 @@ function showNoProject(): void {
   forgetCanvasLayout();
   clearCanvasLayout();
   releaseCanvasImage();
+  if (openAddSection === "add-fonts-section") closeAddPanel();
+  templates.setOpen(false);
   dom.canvasEmpty.hidden = false;
-  // The start screen begins at its top, not at the scroll position of a canvas.
-  dom.stageViewport.scrollTo(0, 0);
+  home.show();
   syncProjectButtons();
   dom.undo.disabled = true;
   dom.redo.disabled = true;
@@ -6305,6 +6390,40 @@ function showNoProject(): void {
   drawLayers();
   drawOverlay();
   drawInspector();
+}
+
+function roomForProject(): boolean {
+  if (tabs.size < MAX_TABS) return true;
+  say(translate("home.tabLimit", { max: MAX_TABS }), "error");
+  return false;
+}
+
+/** Never retry a successful creation because its subsequent open failed. */
+async function openCreatedProject(id: string): Promise<boolean> {
+  try {
+    await loadProjects(id);
+    return true;
+  } catch (error) {
+    const message = error instanceof api.ApiError ? apiErrorMessage(error) : String(error);
+    say(translate("home.createdClosed", { id, error: message }), "error");
+    void home.refresh();
+    return false;
+  }
+}
+
+async function changeProjectFiles<T>(id: string, change: () => Promise<T>): Promise<T> {
+  try {
+    await Promise.all([homeImages.pause(id), releaseThumbnails(id), previewsIdle()]);
+    const result = await change();
+    homeImages.forget(id);
+    home.forget(id);
+    listedNames.delete(id);
+    return result;
+  } catch (error) {
+    allowThumbnails(id);
+    homeImages.resume(id);
+    throw error;
+  }
 }
 
 /**
@@ -6320,13 +6439,15 @@ function showNoProject(): void {
 function renameProjectFlow(id: string, currentName: string | null): void {
   requestName("projects.renameTitle", "common.name", "projects.rename", (name) => {
     void guard("rename project", async () => {
-      const result = await api.renameProject(id, name);
+      const result = await changeProjectFiles(id, () => api.renameProject(id, name));
       say(translate("projects.renamed", { oldName: currentName ?? id, newName: name }));
       // A project open in a tab keeps its tab, under the new id. The server
       // closed the project to rename it; the next read opens it again.
       const entry = tabs.find(id);
       if (entry && tabs.rename(id, result.project)) {
         entry.record.state.project = result.project;
+        if (homeReturn === id) homeReturn = result.project;
+        allowThumbnails(result.project);
         saveOpenTabs();
       }
       await loadProjects();
@@ -6348,10 +6469,11 @@ function renameProjectFlow(id: string, currentName: string | null): void {
 function duplicateProjectFlow(id: string, currentName: string | null): void {
   requestName("projects.duplicateTitle", "common.name", "projects.duplicate", (name) => {
     void guard("copy project", async () => {
+      if (!roomForProject()) return;
       const copy = await api.duplicateProject(id, name);
       // Said after the copy opens: opening says "Opened …", and that line
       // would replace this one at once.
-      await loadProjects(copy.id);
+      if (!await openCreatedProject(copy.id)) return;
       say(translate("projects.duplicated", { name: currentName ?? id, newName: copy.id }));
     });
   });
@@ -6366,11 +6488,11 @@ function duplicateProjectFlow(id: string, currentName: string | null): void {
  * longer on disk.
  */
 function deleteProjectFlow(id: string, name: string | null): void {
-  const label = name ?? id;
+  const label = name && name !== id ? `${name} (${id})` : id;
   const question = translate("projects.deleteConfirm", { name: label });
   if (!window.confirm(question)) return;
   void guard("delete project", async () => {
-    await api.deleteProject(id);
+    await changeProjectFiles(id, () => api.deleteProject(id));
     await forgetTab(id);
     say(translate("projects.deleted", { name: label }));
     await loadProjects();
@@ -6396,23 +6518,28 @@ dom.deleteProject.addEventListener("click", () => {
   deleteProjectFlow(current, state.document?.name ?? null);
 });
 
-async function loadProjects(select?: string): Promise<readonly api.ProjectSummary[]> {
-  if (select) dom.search.value = "";
-  const query = dom.search.value.trim();
-  // Filtered by the engine against its cache: a workspace of two hundred
-  // projects should not be sent here in full for this page to look through it.
-  const { projects, unreadable } = await api.listProjectsWithUnreadable(query);
-  fillProjectOptions(projects, query, unreadable);
-  // The page sets are few, so the picker filters them itself. A list that
-  // does not read costs only the page-set rows.
+function workspaceProjects(limit = HOME_PAGE_SIZE + 1): Promise<ProjectList> {
+  return api.listProjectsWithUnreadable("", limit, { sort: "modified" });
+}
+
+async function loadPageSets(): Promise<void> {
   try {
     projectPicker.setPageSets(await api.listPageSets());
   } catch (error) {
     console.error("could not read the page sets", error);
   }
-  if (select) await openTab(select);
-  await drawRecents();
-  return projects;
+}
+
+async function loadProjects(select?: string, pickerOnly = false): Promise<void> {
+  if (select) dom.search.value = "";
+  const query = dom.search.value.trim();
+  const list = await (query ? api.listProjectsWithUnreadable(query) : workspaceProjects());
+  fillProjectOptions(list.projects, query, list.unreadable);
+  if (!pickerOnly) {
+    void loadPageSets();
+    if (select) await openTab(select);
+    else await home.refresh(query ? undefined : list);
+  }
 }
 
 /** Updates the visible project list from the latest API response. */
@@ -6421,7 +6548,7 @@ function fillProjectOptions(
   query: string,
   unreadable: readonly api.UnreadableProject[] = [],
 ): void {
-  listedProjects = projectListKey(projects);
+  listedProjects = projectListKey({ projects: [...projects], unreadable: [...unreadable] });
   for (const project of projects) if (project.name) listedNames.set(project.id, project.name);
   projectPicker.setProjects(projects, query, state.project, unreadable);
 }
@@ -6445,14 +6572,6 @@ const FOLLOW_INTERVAL_MS = 1500;
 
 /** The ids of the listed projects, to notice a project that came or went. */
 let listedProjects = "";
-
-function projectListKey(projects: readonly api.ProjectSummary[]): string {
-  // Everything an option shows: a project whose layer count changed gets a
-  // fresh label, and a project that came or went rebuilds the list.
-  return projects
-    .map((project) => `${project.id}\u0000${project.name ?? ""}\u0000${project.layers}`)
-    .join("\n");
-}
 
 /** Whether this server answers about connected agents at all. */
 let agentsConnectedKnown = true;
@@ -6489,7 +6608,7 @@ function isTextEntry(target: EventTarget | null): boolean {
 document.addEventListener("input", (event) => {
   // The project search is not part of the document: typing there must not
   // stop the page from following another client.
-  if (event.target === dom.search) return;
+  if (event.target === dom.search || (event.target instanceof Node && dom.canvasEmpty.contains(event.target))) return;
   if (isTextEntry(event.target)) typingIn = event.target;
 }, true);
 document.addEventListener("change", (event) => {
@@ -6529,18 +6648,27 @@ async function followOtherClients(): Promise<void> {
   following = true;
   try {
     const query = dom.search.value.trim();
-    const { projects, unreadable } = await api.listProjectsWithUnreadable(query);
-    // The person may have started something while the list was on its way.
+    const workspace = await workspaceProjects();
     if (!followIsQuiet()) return;
     void drawAgentsConnected();
-
-    // Not while the person has the project list open: replacing its options
-    // closes it under their pointer.
-    if (projectListKey(projects) !== listedProjects && document.activeElement !== document.getElementById("project-search")) {
-      fillProjectOptions(projects, query, unreadable);
-      if (!state.project) void drawRecents().catch(() => undefined);
+    void home.refresh(workspace, true);
+    // Picker search must never hide an edit to a tab from the follow cycle.
+    if (!dom.projectMenu.parentElement!.hasAttribute("data-open")) {
+      const picker = query ? await api.listProjectsWithUnreadable(query) : workspace;
+      if (!followIsQuiet() || query !== dom.search.value.trim()) return;
+      if (projectListKey(picker) !== listedProjects) {
+        fillProjectOptions(picker.projects, query, picker.unreadable);
+      }
     }
 
+    // Only expand a truncated list if an open tab falls outside it.
+    let projects = workspace.projects;
+    let limit = HOME_PAGE_SIZE + 1;
+    while (projects.length === limit && tabs.all.some((tab) => !projects.some((row) => row.id === tab.id))) {
+      limit *= 2;
+      projects = (await workspaceProjects(limit)).projects;
+      if (!followIsQuiet()) return;
+    }
     followHiddenTabs(projects);
 
     const project = state.project;
@@ -6601,48 +6729,6 @@ function followHiddenTabs(projects: readonly api.ProjectSummary[]): void {
 
 window.setInterval(() => void followOtherClients(), FOLLOW_INTERVAL_MS);
 
-/** Blob URLs the recents strip is holding, so they can be given back. */
-let recentThumbnails: string[] = [];
-let recentSequence = 0;
-
-/**
- * The most recently modified projects, as thumbnails.
- *
- * Answered from the engine's cache, which is the only reason "most recent"
- * can be answered without opening every document to read a timestamp.
- */
-async function drawRecents(): Promise<void> {
-  const sequence = ++recentSequence;
-  for (const url of recentThumbnails) URL.revokeObjectURL(url);
-  recentThumbnails = [];
-
-  const projects = await api.recentProjects(8);
-  if (sequence !== recentSequence) return;
-  // One project is not a list of recents, it is the project you have open.
-  const cards = await Promise.all(projects.map(async (project) => {
-    // Fetched rather than pointed at: an <img src> cannot carry the access
-    // token, and the token must never go in a URL.
-    try {
-      return { project, thumbnail: await api.imageObjectUrl(api.thumbnailUrl(project.id)) };
-    } catch {
-      // A project that will not render still belongs in the list.
-      return { project, thumbnail: null };
-    }
-  }));
-  if (sequence !== recentSequence) {
-    for (const { thumbnail } of cards) if (thumbnail) URL.revokeObjectURL(thumbnail);
-    return;
-  }
-  recentThumbnails = cards.flatMap(({ thumbnail }) => thumbnail ? [thumbnail] : []);
-  mountRecentProjects(
-    dom.recents,
-    cards,
-    (id) => openFromQueue(id),
-    (id, name) => renameProjectFlow(id, name),
-    (id, name) => deleteProjectFlow(id, name),
-  );
-}
-
 dom.shutdown.addEventListener("click", () => {
   if (!window.confirm(translate("projects.stopConfirm"))) return;
   void guard("stop", async () => {
@@ -6660,7 +6746,9 @@ void guard("start", async () => {
   // The button is offered only by a server that would accept it: one started
   // for a person, with no console to press Ctrl-C in. A server under a service
   // manager or in a container owns its own lifetime.
-  const info = await api.serverInfo();
+  const [info, saved] = await Promise.all([firstServerInfo, firstTabs]);
+  if (parseOpenTabs(saved).projects.length === 0) home.showLoading();
+  const listing = await firstList;
   dom.shutdown.hidden = !info.canShutdown;
   // An older engine ignores the region parameters and renders the whole
   // canvas at the region scale, so only a known engine is asked for a region.
@@ -6669,20 +6757,18 @@ void guard("start", async () => {
   // person can see which one runs (DEF-36).
   el<HTMLElement>("setting-version").textContent = info.version;
   el<HTMLElement>("setting-executable").textContent = info.executable ?? "—";
-  try {
-    await fontsPanel.reload();
-  } catch {
-    // A server with no readable font store still edits documents; only the
-    // suggestion list is poorer for it, and the field still takes any name.
-  }
-  const projects = await loadProjects();
-  await restoreOpenTabs(new Set(projects.map((project) => project.id)));
+  const sets = loadPageSets();
   void drawAgentsConnected();
-  // The update notices load beside the rest of the start-up, not in front
-  // of it: they never block the first paint of the project list.
   void loadUpdateStatus();
+  const list = "error" in listing ? null : listing;
+  if (list) fillProjectOptions(list.projects, "", list.unreadable);
+  await restoreOpenTabs(list ? new Set(list.projects.map((project) => project.id)) : null, saved);
+  if (!tabs.active) {
+    drawTabs();
+    syncProjectButtons();
+    if ("error" in listing) home.showError(listing.error);
+    else home.show(listing);
+  }
+  await Promise.all([sets, initialFonts]);
   say(translate("status.ready", { version: info.version }));
-  // The moment both first users were lost: a new workspace, and nothing that
-  // said an agent could connect.
-  if (!listedProjects && !dom.search.value.trim()) agents.offerOnFirstRun();
 });

@@ -43,9 +43,6 @@ async function copyText(text: string): Promise<void> {
   if (!copied) throw new Error(t("agents.copyRefused"));
 }
 
-/** Where the first-run hint remembers that it was shown. */
-const HINT_KEY = "assemblash-agent-hint-v1";
-
 type OpenController = { current: ((access: AgentAccess) => void) | null };
 
 function AgentsDialog({
@@ -151,7 +148,7 @@ function AgentsDialog({
 
 export function mountAgents(host: AgentsHost): {
   open: () => Promise<void>;
-  offerOnFirstRun: () => void;
+  copyConfig: () => Promise<void>;
 } {
   const container = document.createElement("div");
   container.dataset["island"] = "agents";
@@ -171,17 +168,16 @@ export function mountAgents(host: AgentsHost): {
     }
   }
 
-  /** Opens the dialog once, on the first run of an empty workspace. */
-  function offerOnFirstRun(): void {
-    let shown = false;
+  async function copyConfig(): Promise<void> {
     try {
-      shown = window.localStorage.getItem(HINT_KEY) !== null;
-      window.localStorage.setItem(HINT_KEY, "shown");
-    } catch {
-      // No storage: offer it, and accept that it may be offered again.
+      const blocks = agentConfigBlocks(await api.agentAccess());
+      const json = blocks.find((block) => block.id === "json")!;
+      await copyText(json.text);
+      host.say(t("agents.copied", { title: t("home.mcpConfig") }));
+    } catch (error) {
+      host.say(t("agents.copyError", { error: String(error) }), "error");
     }
-    if (!shown) void open();
   }
 
-  return { open, offerOnFirstRun };
+  return { open, copyConfig };
 }
