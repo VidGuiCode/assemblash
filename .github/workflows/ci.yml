@@ -346,6 +346,7 @@ jobs:
         with:
           node-version: "22"
       - name: Check Studio Home with 200 projects
+        id: studio-home
         if: matrix.target-name == 'linux-x86_64' || matrix.target-name == 'windows-x86_64'
         run: >-
           node scripts/studio_home_browser.mjs
@@ -353,7 +354,7 @@ jobs:
           --workspace "${{ runner.temp }}/assemblash-candidate-home"
           --output "${{ runner.temp }}/assemblash-candidate-home-evidence/result.json"
       - name: Save Studio Home timings and screenshots
-        if: always() && (matrix.target-name == 'linux-x86_64' || matrix.target-name == 'windows-x86_64')
+        if: always() && (steps.studio-home.outcome == 'success' || steps.studio-home.outcome == 'failure')
         uses: actions/upload-artifact@v4
         with:
           name: candidate-home-${{ matrix.target-name }}
@@ -406,6 +407,7 @@ jobs:
           path: ${{ runner.temp }}/assemblash-candidate-justify-editor-evidence/
           if-no-files-found: error
       - name: Verify candidate modifier resizing against the embedded server
+        id: resize-editor
         if: matrix.target-name == 'linux-x86_64'
         run: >-
           node scripts/resize_browser.mjs
@@ -413,13 +415,14 @@ jobs:
           --workspace "${{ runner.temp }}/assemblash-candidate-resize-editor"
           --output "${{ runner.temp }}/assemblash-candidate-resize-editor-evidence/result.json"
       - name: Save resize editor evidence
-        if: always() && matrix.target-name == 'linux-x86_64'
+        if: always() && (steps.resize-editor.outcome == 'success' || steps.resize-editor.outcome == 'failure')
         uses: actions/upload-artifact@v4
         with:
           name: candidate-resize-editor
           path: ${{ runner.temp }}/assemblash-candidate-resize-editor-evidence/
           if-no-files-found: error
       - name: Verify candidate project tabs against the embedded server
+        id: tabs-editor
         if: matrix.target-name == 'linux-x86_64'
         run: >-
           node scripts/project_tabs_browser.mjs
@@ -427,13 +430,14 @@ jobs:
           --workspace "${{ runner.temp }}/assemblash-candidate-tabs-editor"
           --output "${{ runner.temp }}/assemblash-candidate-tabs-editor-evidence/result.json"
       - name: Save project tabs evidence
-        if: always() && matrix.target-name == 'linux-x86_64'
+        if: always() && (steps.tabs-editor.outcome == 'success' || steps.tabs-editor.outcome == 'failure')
         uses: actions/upload-artifact@v4
         with:
           name: candidate-tabs-editor
           path: ${{ runner.temp }}/assemblash-candidate-tabs-editor-evidence/
           if-no-files-found: error
       - name: Verify candidate page sets and export formats against the embedded server
+        id: page-sets-editor
         if: matrix.target-name == 'linux-x86_64'
         run: >-
           node scripts/page_sets_browser.mjs
@@ -441,7 +445,7 @@ jobs:
           --workspace "${{ runner.temp }}/assemblash-candidate-page-sets-editor"
           --output "${{ runner.temp }}/assemblash-candidate-page-sets-editor-evidence/result.json"
       - name: Save page sets evidence
-        if: always() && matrix.target-name == 'linux-x86_64'
+        if: always() && (steps.page-sets-editor.outcome == 'success' || steps.page-sets-editor.outcome == 'failure')
         uses: actions/upload-artifact@v4
         with:
           name: candidate-page-sets-editor

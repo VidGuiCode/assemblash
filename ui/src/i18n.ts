@@ -82,7 +82,6 @@ export function formatCount(key: string, count: number, values: Record<string, s
 const translatedAttributes = new Set(["title", "placeholder", "aria-label", "aria-description", "alt"]);
 
 export function bindTranslations(root: ParentNode = document): void {
-  document.documentElement.lang = locale === "pseudo" ? "en" : locale;
   const elements: Element[] = [];
   if (root instanceof Element) elements.push(root);
   elements.push(...root.querySelectorAll("[data-i18n], [data-i18n-attr], [data-i18n-count]"));

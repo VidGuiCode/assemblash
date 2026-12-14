@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { startBrowser } from "../ui/browser-harness.mjs";
@@ -24,7 +25,35 @@ const result = {
   checks: {},
 };
 
-// Runs before the first navigation. The time includes the bundle and the
+// A DevTools connection can open before Chromium can load a local page.
+// Measure browser startup on a separate port with no application resources.
+// The first navigation to Assemblash still uses a fresh origin and cache.
+async function waitForBrowser(page, base) {
+  const server = createServer((_request, reply) => {
+    reply.writeHead(200, { "Content-Type": "text/html", "Cache-Control": "no-store", Connection: "close" });
+    reply.end('<!doctype html><link rel="icon" href="data:,"><title>Ready</title>');
+  });
+  try {
+    await new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const url = `http://127.0.0.1:${server.address().port}/`;
+    assert.notEqual(new URL(url).origin, new URL(base).origin);
+    await page.send("Page.navigate", { url });
+    await page.waitFor(`location.href === ${JSON.stringify(url)} && document.readyState === "complete" &&
+      document.title === "Ready"`, "browser loopback startup", 30000);
+  } finally {
+    // Chromium can open a second connection without sending a request.
+    // Stop accepting connections before closing that speculative socket.
+    await new Promise(resolve => {
+      server.close(resolve);
+      server.closeAllConnections();
+    });
+  }
+}
+
+// Runs before the first application navigation. The time includes the bundle and the
 // list. The measurement ends one frame after the controls become usable.
 function observeHome() {
   const probe = window.homeProbe = { requests: [], active: 0, maximum: 0, times: [], delayed: false };
@@ -108,8 +137,12 @@ try {
   const tabs = async () => (await fetch(`${base}/api/open-tabs`)).json();
   const locks = () => ids.filter((id) => existsSync(join(directory(id), ".assemblash-lock")));
   const originals = ids.map((id) => hash(source(id)));
-  browser = await startBrowser(base, 1280, 720, (page) =>
-    page.send("Page.addScriptToEvaluateOnNewDocument", { source: `(${observeHome.toString()})()` }));
+  const launch = performance.now();
+  browser = await startBrowser(base, 1280, 720, async (page) => {
+    await waitForBrowser(page, base);
+    result.browserStartupMs = performance.now() - launch;
+    await page.send("Page.addScriptToEvaluateOnNewDocument", { source: `(${observeHome.toString()})()` });
+  });
   assert.ok(browser, "Home requires Chrome or Chromium");
   const { page } = browser;
   result.browser = (await page.send("Browser.getVersion")).product;
@@ -147,16 +180,29 @@ try {
     concurrency: homeProbe.maximum, cards: document.querySelectorAll("[data-home-project]").length,
     pickerRows: document.querySelectorAll("#project-options [role=option]").length,
     timings: {
+      documentBytes: performance.getEntriesByType("navigation")[0].transferSize,
+      requestStart: performance.getEntriesByType("navigation")[0].requestStart,
+      responseStart: performance.getEntriesByType("navigation")[0].responseStart,
       responseEnd: performance.getEntriesByType("navigation")[0].responseEnd,
+      preloads: [...document.querySelectorAll('link[rel="modulepreload"]')].map(link => new URL(link.href).pathname),
       resources: performance.getEntriesByType("resource")
-        .filter(r => r.name.endsWith(".js") || new URL(r.name).pathname === "/api/projects")
-        .map(r => ({ path: new URL(r.name).pathname, start: r.startTime, end: r.responseEnd })),
+        .filter(r => r.name.endsWith(".js") || r.name.endsWith(".css") || new URL(r.name).pathname === "/api/projects")
+        .map(r => ({ path: new URL(r.name).pathname, start: r.startTime, end: r.responseEnd,
+          initiator: r.initiatorType, transferred: r.transferSize })),
       longTasks: homeProbe.tasks, firstFrame: homeProbe.firstFrame
     }
   })`);
   result.cold.locks = locks();
   result.cold.tabs = await tabs();
   await screenshot("home-200");
+  const { documentBytes, resources, preloads } = result.cold.timings;
+  assert.ok(documentBytes > 0, "Home must load a fresh document");
+  assert.ok(preloads.length > 0, "the editor must preload the startup modules");
+  for (const path of preloads) {
+    const matches = resources.filter(r => r.path === path);
+    assert.equal(matches.length, 1, `load ${path} exactly once`);
+    assert.ok(matches[0].transferred > 0, `load ${path} from the server on this navigation`);
+  }
   assert.equal(result.cold.cards, 200);
   assert.equal(result.cold.pickerRows, 0);
   assert.deepEqual(result.cold.locks, []);

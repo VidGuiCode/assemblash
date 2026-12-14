@@ -2236,17 +2236,17 @@ function x() {
     return "en";
   }
 }
-let n = typeof window > "u" ? "en" : x();
+let r = typeof window > "u" ? "en" : x();
 function P() {
-  return n;
+  return r;
 }
 function z(e) {
-  n = v(e);
+  r = v(e);
   try {
-    window.localStorage.setItem(f, n);
+    window.localStorage.setItem(f, r);
   } catch {
   }
-  document.documentElement.lang = n === "pseudo" ? "en" : n, m(), window.dispatchEvent(new Event("assemblash:localechange"));
+  document.documentElement.lang = r === "pseudo" ? "en" : r, m(), window.dispatchEvent(new Event("assemblash:localechange"));
 }
 function j(e) {
   return `⟦${e.replace(
@@ -2255,50 +2255,49 @@ function j(e) {
   )}⟧`;
 }
 function u(e, t = {}) {
-  const o = (n === "pseudo" ? i[e] : y[n][e]) ?? i[e] ?? `[${e}]`;
-  return (n === "pseudo" ? j(o) : o).replace(
+  const o = (r === "pseudo" ? i[e] : y[r][e]) ?? i[e] ?? `[${e}]`;
+  return (r === "pseudo" ? j(o) : o).replace(
     /\{([a-zA-Z][a-zA-Z0-9]*)\}/g,
     (a, s) => Object.hasOwn(t, s) ? String(t[s]) : a
   );
 }
 let p;
 function b() {
-  const e = n === "pseudo" ? "en" : n;
+  const e = r === "pseudo" ? "en" : r;
   return p?.language !== e && (p = { language: e, numbers: new Intl.NumberFormat(e), plurals: new Intl.PluralRules(e) }), p;
 }
 function w(e) {
   return b().numbers.format(e);
 }
-function C(e, t, r = {}) {
+function C(e, t, n = {}) {
   const o = b().plurals.select(t), a = `${e}.${o}`, s = `${e}.other`, l = Object.hasOwn(i, a) ? a : s;
-  return u(l, { ...r, count: w(t) });
+  return u(l, { ...n, count: w(t) });
 }
 const A = /* @__PURE__ */ new Set(["title", "placeholder", "aria-label", "aria-description", "alt"]);
 function m(e = document) {
-  document.documentElement.lang = n === "pseudo" ? "en" : n;
   const t = [];
   e instanceof Element && t.push(e), t.push(...e.querySelectorAll("[data-i18n], [data-i18n-attr], [data-i18n-count]"));
-  for (const r of t) {
-    const o = r.getAttribute("data-i18n");
-    o && Object.hasOwn(i, o) && (r.textContent = u(o));
-    const a = r.getAttribute("data-i18n-count"), s = Number(r.getAttribute("data-count"));
-    a && Number.isFinite(s) && Object.hasOwn(i, `${a}.other`) && (r.textContent = C(a, s));
-    const l = r.getAttribute("data-i18n-attr");
+  for (const n of t) {
+    const o = n.getAttribute("data-i18n");
+    o && Object.hasOwn(i, o) && (n.textContent = u(o));
+    const a = n.getAttribute("data-i18n-count"), s = Number(n.getAttribute("data-count"));
+    a && Number.isFinite(s) && Object.hasOwn(i, `${a}.other`) && (n.textContent = C(a, s));
+    const l = n.getAttribute("data-i18n-attr");
     if (l)
       for (const c of l.split(";")) {
         const d = c.indexOf(":");
         if (d < 0) continue;
         const h = c.slice(0, d).trim(), g = c.slice(d + 1).trim();
-        A.has(h) && Object.hasOwn(i, g) && r.setAttribute(h, u(g));
+        A.has(h) && Object.hasOwn(i, g) && n.setAttribute(h, u(g));
       }
   }
 }
 if (typeof document < "u") {
-  document.documentElement.lang = n === "pseudo" ? "en" : n;
+  document.documentElement.lang = r === "pseudo" ? "en" : r;
   const e = () => {
     m(), new MutationObserver((t) => {
-      for (const r of t)
-        for (const o of r.addedNodes)
+      for (const n of t)
+        for (const o of n.addedNodes)
           o instanceof Element && m(o);
     }).observe(document.body, { childList: !0, subtree: !0 });
   };

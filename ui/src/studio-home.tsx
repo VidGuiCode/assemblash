@@ -185,6 +185,7 @@ function StudioHome({ model, host, thumbnails, root }: ViewProps) {
   useLocaleRevision();
   const state = useSyncExternalStore(model.subscribe, model.snapshot);
   const { visible, query, sort, templatesOnly, list, more, loading, error, legacy } = state;
+  const firstVisit = useRef(true);
   const locale = getLocale();
   const date = useMemo(() => new Intl.DateTimeFormat(locale === "pseudo" ? "en" : locale,
     { dateStyle: "medium", timeStyle: "short" }), [locale]);
@@ -200,7 +201,10 @@ function StudioHome({ model, host, thumbnails, root }: ViewProps) {
   }, [list]);
   useLayoutEffect(() => {
     if (!visible) return;
-    root.scrollTop = model.scrollTop;
+    // The empty mount starts at zero. Assigning scrollTop on the first
+    // render forces layout of the new gallery before the browser paints.
+    if (!firstVisit.current) root.scrollTop = model.scrollTop;
+    firstVisit.current = false;
     const remember = () => { model.scrollTop = root.scrollTop; };
     root.addEventListener("scroll", remember);
     return () => root.removeEventListener("scroll", remember);

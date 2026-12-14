@@ -1485,6 +1485,16 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     await page.click("#home-install-default");
     await page.waitFor(`!document.querySelector("#home-install-default") &&
       document.querySelector("#home-fonts").textContent === "${FONT_CATALOGUE.packs.default.length}"`, "updated font count");
+    assert.equal(fixture.reads.includes("/api/fonts/specimen.png"), false);
+    assert.deepEqual(await page.evaluate(`performance.getEntriesByType("resource")
+      .filter(entry => new URL(entry.name).pathname.startsWith("/catalogue-specimens/")).map(entry => entry.name)`), []);
+    assert.equal(await page.evaluate(`!!document.querySelector("#font-list")`), false);
+    await page.click("#home-manage-fonts");
+    await page.waitFor(`document.querySelector('#font-list img[data-font-specimen]')?.src.startsWith("blob:")`,
+      "installed specimens on first opening Fonts from Home");
+    assert.equal(await page.evaluate(`document.querySelectorAll("#font-file").length`), 1);
+    await page.click("#add-panel-close");
+    await page.waitFor(`!document.querySelector("#font-list")`, "unmounted font list");
     assert.equal(fixture.fontCalls.filter(call => call.method === "POST").length, 2);
     assert.deepEqual(fixture.consentCalls(), []);
     assert.deepEqual(fixture.writes, []);

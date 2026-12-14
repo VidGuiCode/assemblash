@@ -5401,7 +5401,7 @@ function showAddSection(id = "add-text-section", active = dom.addText): void {
   // A drawer that opens must be on the page.
   setPanelsHidden(false, false);
   openAddSection = id;
-  if (id !== "add-fonts-section") fontsPanel.releaseSamples();
+  fontsPanel.setVisible(id === "add-fonts-section");
   // The opener is the button that has the keyboard. With no such button, it
   // is the rail tool of the section.
   const focused = document.activeElement;
@@ -5428,7 +5428,7 @@ function setTemplateContent(open = true): void {
 }
 
 function closeAddPanel(): void {
-  fontsPanel.releaseSamples();
+  fontsPanel.setVisible(false);
   dom.addPanel.classList.add("collapsed");
   activateEditorTool(dom.selectTool);
 }
@@ -5976,7 +5976,7 @@ dom.stageViewport.addEventListener("scroll", () => {
 function syncResponsivePanels(): void {
   dom.structure.classList.remove("mobile-open");
   if (compactLayout()) {
-    fontsPanel.releaseSamples();
+    fontsPanel.setVisible(false);
     dom.addPanel.classList.add("collapsed");
   }
   dom.dockToggle.setAttribute("aria-expanded", String(structureOpen()));
@@ -6747,8 +6747,11 @@ void guard("start", async () => {
   // for a person, with no console to press Ctrl-C in. A server under a service
   // manager or in a container owns its own lifetime.
   const [info, saved] = await Promise.all([firstServerInfo, firstTabs]);
-  if (parseOpenTabs(saved).projects.length === 0) home.showLoading();
+  // Avoid mounting a transient loading view if the list is already ready.
+  const loadingFrame = parseOpenTabs(saved).projects.length === 0
+    ? requestAnimationFrame(() => home.showLoading()) : null;
   const listing = await firstList;
+  if (loadingFrame !== null) cancelAnimationFrame(loadingFrame);
   dom.shutdown.hidden = !info.canShutdown;
   // An older engine ignores the region parameters and renders the whole
   // canvas at the region scale, so only a known engine is asked for a region.
