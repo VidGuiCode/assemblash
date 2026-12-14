@@ -310,7 +310,7 @@ function ProjectPickerView({ host, controller, boundary }: {
         aria-label={t("projects.optionsLabel")}
         hidden={!open}
       >
-        {state.projects.map((project, index) => (
+        {open && state.projects.map((project, index) => (
           <Button
             key={project.id}
             id={`project-option-${index}`}
@@ -333,7 +333,7 @@ function ProjectPickerView({ host, controller, boundary }: {
             </span>
           </Button>
         ))}
-        {unreadable.map((project) => (
+        {open && unreadable.map((project) => (
           <Button
             key={`unreadable:${project.id}`}
             className="project-option project-option-unreadable"
@@ -351,10 +351,10 @@ function ProjectPickerView({ host, controller, boundary }: {
             <span className="project-option-count">{t("projects.unreadable")}</span>
           </Button>
         ))}
-        {sets.length > 0
+        {open && sets.length > 0
           ? <p className="project-options-heading" role="presentation">{t("pageSets.heading")}</p>
           : null}
-        {sets.map((name, index) => (
+        {open && sets.map((name, index) => (
           <Button
             key={`set:${name}`}
             id={`page-set-option-${index}`}
@@ -372,7 +372,7 @@ function ProjectPickerView({ host, controller, boundary }: {
             <span className="project-option-count">{t("pageSets.option")}</span>
           </Button>
         ))}
-        {matched ? <p className="project-options-empty">{matched}</p> : null}
+        {open && matched ? <p className="project-options-empty">{matched}</p> : null}
       </div>
     </>
   );

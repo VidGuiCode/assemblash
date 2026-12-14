@@ -11,7 +11,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.16.2"
+version = "1.16.3"
 edition = "2021"
 rust-version = "1.92"
 license = "Apache-2.0"
@@ -19,12 +19,12 @@ repository = "https://github.com/VidGuiCode/assemblash"
 authors = ["VidGuiCode"]
 
 [workspace.dependencies]
-assemblash-liveness = { path = "crates/assemblash-liveness", version = "1.16.2" }
-assemblash-core = { path = "crates/assemblash-core", version = "1.16.2" }
-assemblash-renderer = { path = "crates/assemblash-renderer", version = "1.16.2" }
-assemblash-export = { path = "crates/assemblash-export", version = "1.16.2" }
-assemblash-server = { path = "crates/assemblash-server", version = "1.16.2" }
-assemblash-mcp = { path = "crates/assemblash-mcp", version = "1.16.2" }
+assemblash-liveness = { path = "crates/assemblash-liveness", version = "1.16.3" }
+assemblash-core = { path = "crates/assemblash-core", version = "1.16.3" }
+assemblash-renderer = { path = "crates/assemblash-renderer", version = "1.16.3" }
+assemblash-export = { path = "crates/assemblash-export", version = "1.16.3" }
+assemblash-server = { path = "crates/assemblash-server", version = "1.16.3" }
+assemblash-mcp = { path = "crates/assemblash-mcp", version = "1.16.3" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

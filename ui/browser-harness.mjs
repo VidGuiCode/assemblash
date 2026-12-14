@@ -1,7 +1,8 @@
 // Shared installed-browser protocol for fixture and embedded-server journeys.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 const WAIT_MS = 5000;
@@ -32,6 +33,18 @@ async function waitFor(condition, what, timeoutMs = WAIT_MS) {
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
   throw new Error(`timed out after ${timeoutMs} ms waiting for ${what}`);
+}
+
+// Chrome can create this file before it writes the first line. Windows
+// also blocks a read while Chrome still holds the file for writing.
+export function readBrowserPort(profile) {
+  try {
+    const text = readFileSync(join(profile, "DevToolsActivePort"), "utf8");
+    return /^(\d+)\r?\n/.exec(text)?.[1];
+  } catch (error) {
+    if (error.code === "ENOENT" || error.code === "EBUSY") return undefined;
+    throw error;
+  }
 }
 
 function browserExecutable() {
@@ -142,7 +155,7 @@ class CdpPage {
   }
 }
 
-export async function startBrowser(url, width = 1400, height = 900) {
+export async function startBrowser(url, width = 1400, height = 900, beforeNavigate) {
   const executable = browserExecutable();
   if (!executable) return null;
   const profile = mkdtempSync(join(tmpdir(), "assemblash-ui-test-"));
@@ -186,22 +199,22 @@ export async function startBrowser(url, width = 1400, height = 900) {
       }
     }
     try {
-      rmSync(profile, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
+      // Chromium helpers can finish writing after the parent exits. Let
+      // the asynchronous remover rescan a directory that changed meanwhile.
+      await rm(profile, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
     } catch (error) {
       console.warn(`could not remove the browser profile ${profile}: ${error.message}`);
     }
   };
 
   try {
-    const portFile = join(profile, "DevToolsActivePort");
-    await waitFor(async () => {
+    const port = await waitFor(async () => {
       if (childError) throw new Error(`browser failed to start: ${childError.message}`);
       if (child.exitCode !== null || child.signalCode !== null) {
         throw new Error(`browser exited with ${child.exitCode ?? child.signalCode}`);
       }
-      return existsSync(portFile);
+      return readBrowserPort(profile);
     }, "the browser to write its DevTools port file", STARTUP_MS);
-    const [port] = readFileSync(portFile, "utf8").trim().split(/\r?\n/);
     const targetController = new AbortController();
     let targets;
     try {
@@ -231,6 +244,7 @@ export async function startBrowser(url, width = 1400, height = 900) {
     await page.send("Runtime.enable");
     await page.send("Page.enable");
     await page.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+    if (beforeNavigate) await beforeNavigate(page);
     await page.send("Page.navigate", { url });
     await page.waitFor(`document.readyState === "complete" && document.querySelector("#status")?.textContent?.toLowerCase().includes("ready")`, "editor startup", STARTUP_MS);
     return { page, child, profile, close: stop };

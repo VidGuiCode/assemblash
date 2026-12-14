@@ -1,4 +1,5 @@
 import { startBrowser } from "./browser-harness.mjs";
+import { checkSelectedContrast } from "./export-contrast.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -268,6 +269,7 @@ async function startFixtureServer() {
   let pendingReclaimedLock = null;
   // Projects another client (an agent over MCP) created, listed after "demo".
   let otherProjects = [];
+  let homeScenario = {};
   // Which upcoming write the engine refuses (1 = the next one), if any.
   let refuseWriteNumber = 0;
   let failPreviews = 0;
@@ -347,11 +349,22 @@ async function startFixtureServer() {
       return;
     }
     if (request.method === "GET" && url.pathname === "/api/projects") {
-      return send(200, { projects: [
+      if (homeScenario.listError) return send(503, { error: { code: "unavailable", message: "workspace unavailable" } });
+      const query = (url.searchParams.get("query") ?? "").toLowerCase();
+      const projects = [
         ...(demoDeleted ? [] : [{ id: demoId, name: demoName, documentId: document.id, version: document.version, layers: document.layers.length }]),
         ...(secondProject ? [{ id: "second", name: "Second project", documentId: "doc_second", version: 1, layers: 0 }] : []),
         ...otherProjects,
-      ] });
+      ].map((project) => ({ ...project, width: document.canvas.width, height: document.canvas.height,
+        modifiedMs: 1710000000000, isTemplate: false }))
+        .filter((project) => [project.id, project.name].some((value) => value?.toLowerCase().includes(query)));
+      return send(200, { projects, unreadable: homeScenario.unreadable ?? [] });
+    }
+    if (request.method === "GET" && segments[3] === "thumbnail.png" && url.searchParams.get("view") === "gallery") {
+      if (homeScenario.missingAsset) return send(422, { error: { code: "missingAsset", message: "missing image" } });
+      response.writeHead(200, { "content-type": "image/png" });
+      response.end(solidPng(160, 90));
+      return;
     }
     if (request.method === "POST" && url.pathname === "/api/projects") {
       let raw = "";
@@ -372,6 +385,7 @@ async function startFixtureServer() {
       return;
     }
     if (request.method === "GET" && url.pathname === "/api/agent-sessions") {
+      if (homeScenario.noAgents) return send(404, {});
       return send(200, { count: agentCount });
     }
     if (request.method === "GET" && url.pathname === "/api/agent-access") {
@@ -430,6 +444,7 @@ async function startFixtureServer() {
       return send(200, summary);
     }
     if (request.method === "GET" && isDemo && segments[3] === "document") {
+      if (homeScenario.locked) return send(409, { error: { code: "projectLocked", message: "in use" } });
       return send(200, structuredClone(document));
     }
     if (request.method === "GET" && isDemo && segments[3] === "history") {
@@ -933,7 +948,10 @@ async function startFixtureServer() {
     createAsAgent(id) {
       otherProjects.push({ id, name: id, documentId: `doc_${id}`, version: 0, layers: 0 });
     },
-    emptyRecentProjects() {
+    configureHome(scenario) {
+      homeScenario = scenario;
+    },
+    emptyWorkspace() {
       demoDeleted = true;
       secondProject = false;
       otherProjects = [];
@@ -947,6 +965,7 @@ async function startFixtureServer() {
       failInstall = null;
       pendingReclaimedLock = null;
       otherProjects = [];
+      homeScenario = {};
       refuseWriteNumber = 0;
       failPreviews = 0;
       previewDelayMs = 0;
@@ -997,6 +1016,13 @@ async function startFixtureServer() {
 async function openProject(page) {
   await chooseProject(page, "demo");
   await page.waitFor(`!document.querySelector("#canvas").hidden && document.querySelector("#status")?.textContent?.includes("Opened")`, "project open");
+}
+
+async function waitForWorkspacePoll(page, fixture) {
+  const count = () => fixture.reads.filter((path) => path === "/api/projects").length;
+  const before = count();
+  await waitFor(() => count() > before, "the workspace follow request", 10000);
+  await page.evaluate(`new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
 }
 
 async function chooseProject(page, projectId) {
@@ -1103,14 +1129,12 @@ async function waitForSettingsClose(page) {
   await page.evaluate(`new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
 }
 
-async function closeFirstRunAgentsDialog(page, expectFirstRunOffer) {
-  if (expectFirstRunOffer) {
-    await page.waitFor(`document.querySelector("#agents-dialog")?.dataset.state === "open"`,
-      "the first-run Agents onboarding dialog", 10000);
-  } else {
-    await page.evaluate(`new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
-  }
-  if (!await page.evaluate(`document.querySelector("#agents-dialog")?.dataset.state === "open"`)) return;
+async function checkFirstRunAgentsDialog(page) {
+  await page.waitFor(`document.querySelector("[data-first-use] #home-connect")`, "inline connection help");
+  assert.equal(await page.evaluate(`document.querySelector("#agents-dialog")?.dataset.state === "open"`), false);
+  await page.click("#home-connect");
+  await page.waitFor(`document.querySelector("#agents-dialog")?.dataset.state === "open"`,
+    "the requested Agents dialog", 10000);
   await page.waitFor(`(() => {
     const dialog = document.querySelector("#agents-dialog");
     const content = dialog?.querySelector(".mantine-Modal-content");
@@ -1295,7 +1319,7 @@ async function layoutGeometry(page) {
       structure: box("#structure-panel"), tablist: box('#structure-panel [role="tablist"]'), activeTab: activeTab?.id ?? null,
       structureMobileOpen: document.querySelector("#structure-panel")?.classList.contains("mobile-open") ?? false,
       activePanel: rect(activePanel),
-      recents: box("#recents"), emptyHome: box("#canvas-empty"), zoomControls: box(".zoom-controls"),
+      gallery: box(".home-grid"), emptyHome: box("#canvas-empty"), zoomControls: box(".zoom-controls"),
       zoomControlsVisible: shown(document.querySelector(".zoom-controls")),
       consentBar: box("#consent-bar"),
       projectOptions: box("#project-options"),
@@ -1330,9 +1354,9 @@ async function layoutGeometry(page) {
       activePanelOverflowY: activePanel ? getComputedStyle(activePanel).overflowY : null,
       activePanelScrollHeight: activePanel?.scrollHeight ?? 0,
       activePanelClientHeight: activePanel?.clientHeight ?? 0,
-      recentButtons: shownButtons("#recents button"),
-      recentsHidden: document.querySelector("#recents")?.hidden ?? true,
-      recentCards: [...document.querySelectorAll("#recents .recent-card")].filter(shown).map(rect),
+      galleryButtons: shownButtons(".home-grid button"),
+      galleryEmpty: !document.querySelector(".home-grid .home-card"),
+      galleryCards: [...document.querySelectorAll(".home-grid .home-card")].filter(shown).map(rect),
       uploadDropzone: box("#add-upload-section .upload-dropzone"),
       uploadTextWrap: getComputedStyle(document.querySelector("#add-upload-section .upload-dropzone") ?? document.body).whiteSpace,
       toolbarControls: shownButtons("#inspector button, #inspector input, #inspector select, #inspector [role=combobox]"),
@@ -1416,9 +1440,157 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
   });
   const { page } = browser;
   if (LAYOUT_ONLY) {
-    await t.test("responsive layout keeps recents, panels, toolbar, and canvas reachable", { only: true }, runResponsiveLayoutJourney);
+    await t.test("responsive layout keeps Home, panels, toolbar, and canvas reachable", { only: true }, runResponsiveLayoutJourney);
     return;
   }
+
+  const navigateHomeFixture = async (label) => {
+    const url = new URL(`?home=${label}`, fixture.url).href;
+    await page.send("Page.navigate", { url });
+    await page.waitFor(`location.href === ${JSON.stringify(url)} && document.readyState === "complete" &&
+      document.querySelector("#status")?.textContent.includes("Ready")`, label);
+  };
+
+  await t.test("Home shares the font store, waits for consent and copies only the MCP configuration", async (journey) => {
+    journey.after(async () => {
+      fixture.reset();
+      await navigateHomeFixture("reset");
+    });
+    fixture.reset();
+    fixture.emptyWorkspace();
+    fixture.setFonts([]);
+    await navigateHomeFixture("first");
+    await page.waitFor(`document.querySelector("[data-first-use] #home-install-default") &&
+      document.querySelector("#home-updates").textContent === "Awaiting choice" &&
+      document.querySelector("#home-agents").textContent === "0"`, "first use status");
+    assert.equal(fixture.fontCalls.filter(call => call.method === "POST").length, 0);
+    assert.equal(fixture.reads.filter(path => path === "/api/fonts").length, 1);
+    assert.equal(fixture.reads.filter(path => path === "/api/fonts/catalogue").length, 1);
+    assert.equal(fixture.reads.includes("/api/agent-access"), false);
+    await page.evaluate(`Object.defineProperty(navigator, "clipboard", { configurable: true,
+      value: { writeText: async text => { window.copied = text; } } }) && true`);
+    await page.click("#home-copy");
+    await page.waitFor("window.copied", "MCP configuration");
+    assert.deepEqual(JSON.parse(await page.evaluate("window.copied")), {
+      mcpServers: { assemblash: { command: AGENT_EXECUTABLE, args: ["mcp", "--workspace", AGENT_WORKSPACE] } },
+    });
+    await page.evaluate(`navigator.clipboard.writeText = async () => { throw new Error("blocked clipboard"); }`);
+    await page.click("#home-copy");
+    await page.waitFor(`document.querySelector("#status").textContent.includes("blocked clipboard")`, "clipboard refusal");
+    fixture.failNextInstall("offline");
+    await page.click("#home-install-default");
+    await page.waitFor(`document.querySelector("#status").textContent.includes("fontInstallFailed") &&
+      !document.querySelector("#home-install-default").disabled`, "retry after a failed font install");
+    assert.equal(await page.evaluate(`document.querySelector("#home-fonts").textContent`), "0");
+    await page.click("#home-install-default");
+    await page.waitFor(`!document.querySelector("#home-install-default") &&
+      document.querySelector("#home-fonts").textContent === "${FONT_CATALOGUE.packs.default.length}"`, "updated font count");
+    assert.equal(fixture.reads.includes("/api/fonts/specimen.png"), false);
+    assert.deepEqual(await page.evaluate(`performance.getEntriesByType("resource")
+      .filter(entry => new URL(entry.name).pathname.startsWith("/catalogue-specimens/")).map(entry => entry.name)`), []);
+    assert.equal(await page.evaluate(`!!document.querySelector("#font-list")`), false);
+    await page.click("#home-manage-fonts");
+    await page.waitFor(`document.querySelector('#font-list img[data-font-specimen]')?.src.startsWith("blob:")`,
+      "installed specimens on first opening Fonts from Home");
+    assert.equal(await page.evaluate(`document.querySelectorAll("#font-file").length`), 1);
+    await page.click("#add-panel-close");
+    await page.waitFor(`!document.querySelector("#font-list")`, "unmounted font list");
+    assert.equal(fixture.fontCalls.filter(call => call.method === "POST").length, 2);
+    assert.deepEqual(fixture.consentCalls(), []);
+    assert.deepEqual(fixture.writes, []);
+  });
+
+  await t.test("Home, Settings and update notices work when the browser blocks storage", async (journey) => {
+    fixture.reset();
+    fixture.setUpdate("notify", "8.0.0");
+    const { identifier } = await page.send("Page.addScriptToEvaluateOnNewDocument", {
+      source: `Object.defineProperty(window, "localStorage", {
+        get() { throw new DOMException("Storage unavailable", "SecurityError"); }
+      })`,
+    });
+    journey.after(async () => {
+      await page.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+      fixture.reset();
+      await navigateHomeFixture("after-blocked-storage");
+    });
+    await navigateHomeFixture("blocked-storage");
+    await page.waitFor(`!document.querySelector("#update-banner").hidden`, "update notice without storage");
+    await page.click("#update-banner-dismiss");
+    assert.equal(await page.evaluate(`document.querySelector("#update-banner").hidden`), true);
+    assert.equal(await page.evaluate(`document.querySelector("#home-sort").value`), "modified");
+    await page.click("#home-templates");
+    await page.waitFor(`document.querySelector('#home-templates[aria-pressed="true"]')`, "temporary filter");
+    await page.click("#settings");
+    await page.waitFor(`document.querySelector("#settings-dialog").open`, "settings without storage");
+    assert.equal(await page.evaluate(`document.querySelector("#setting-follow").checked`), true);
+    await page.click("#setting-follow");
+    await page.key("Escape");
+    await page.waitFor(`!document.querySelector("#settings-dialog").open`, "closed settings");
+    await page.click("#settings");
+    await page.waitFor(`document.querySelector("#settings-dialog").open && !document.querySelector("#setting-follow").checked`,
+      "follow choice on this page");
+    assert.deepEqual(fixture.consentCalls(), []);
+    assert.deepEqual(fixture.writes, []);
+  });
+
+  await t.test("Home distinguishes list errors, unreadable projects and failed previews from first use", async (journey) => {
+    journey.after(async () => {
+      fixture.reset();
+      await navigateHomeFixture("after-refusals");
+    });
+    fixture.reset();
+    fixture.emptyWorkspace();
+    fixture.configureHome({ listError: true, noAgents: true });
+    await navigateHomeFixture("refusals");
+    await page.waitFor(`document.querySelector('.home-gallery [role="alert"]')?.textContent.includes("workspace unavailable")`,
+      "list error with a retry");
+    assert.equal(await page.evaluate(`document.querySelector("#home-agents").textContent`), "Unavailable");
+    assert.equal(await page.evaluate(`!!document.querySelector("[data-first-use]")`), false);
+    const reason = "Invalid <b>document</b>";
+    fixture.configureHome({ unreadable: [{ id: "broken", reason }] });
+    await page.click(".home-gallery [role=alert] button");
+    await page.waitFor(`document.querySelector('[data-home-unreadable="broken"][aria-disabled="true"]')`, "disabled project");
+    assert.equal(await page.evaluate(`document.querySelector(".home-unreadable small").textContent`), reason);
+    assert.equal(await page.evaluate(`!!document.querySelector("[data-first-use], .home-unreadable :is(b, img, button)")`), false);
+    assert.ok(!fixture.reads.some(path => path.includes("/broken/")));
+
+    fixture.reset();
+    fixture.configureHome({ missingAsset: true, locked: true });
+    await navigateHomeFixture("preview-error");
+    await waitFor(() => fixture.reads.includes("/api/projects/demo/thumbnail.png"), "gallery image request");
+    assert.equal(await page.evaluate(`document.querySelector(".home-preview img").hasAttribute("src")`), false);
+    assert.equal(await page.evaluate(`document.querySelector(".home-open").disabled`), false);
+    await page.evaluate(`document.querySelector(".home-menu").focus()`);
+    // Escape returns to the card on both the first and later menu openings.
+    for (const stage of ["first", "second"]) {
+      await page.key("ArrowDown");
+      await page.waitFor(`document.activeElement.closest("[data-menu-dropdown]")`, `${stage} menu opening`);
+      await page.key("Escape");
+      await page.waitFor(`!document.querySelector("[data-menu-dropdown]") && document.activeElement.matches(".home-menu")`,
+        `${stage} menu focus return`);
+    }
+    const action = async (name) => {
+      await page.click(".home-menu");
+      const item = `[data-home-action="${name}"]`;
+      await page.waitFor(`document.querySelector('${item}')?.getClientRects().length > 0`, name);
+      await page.click(item);
+      await page.waitFor(`!document.querySelector('${item}')`, "action menu closed");
+    };
+    fixture.armProjectLock();
+    await action("rename");
+    await page.waitFor(`document.querySelector("#name-dialog").open`, "rename from Home");
+    await page.evaluate(`document.querySelector("#name-dialog-input").value = "refused"`);
+    await page.click("#name-dialog-confirm");
+    await page.waitFor(`document.querySelector("#status").dataset.kind === "error"`, "locked rename");
+    assert.equal(fixture.projectCalls().filter(call => call.kind === "rename").length, 1);
+    assert.ok(await page.evaluate(`!!document.querySelector('[data-home-project="demo"]')`));
+    await action("export");
+    await waitFor(() => fixture.reads.includes("/api/projects/demo/document"), "open before export");
+    await page.waitFor(`document.querySelector('.home-gallery[aria-busy="false"]') && !document.querySelector("[data-tab-id]")`,
+      "Home after failed open");
+    assert.equal(await page.evaluate(`document.querySelector("#export-dialog")?.dataset.state === "open"`), false);
+    assert.deepEqual(fixture.writes, []);
+  });
 
   await t.test("Runs drafts retain raw values through remounts, refusal, row actions and one atomic Apply", async () => {
     fixture.reset();
@@ -1646,39 +1818,16 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     await page.waitFor(`document.querySelector("#project-options").hidden`, "the project menu to close");
   });
 
-  await t.test("side tools keep the empty workspace stable and Select closes creation for a project", async () => {
+  await t.test("Home hides editor tools and Select closes creation in an open project", async () => {
+    await page.click("#home-logo");
+    await page.waitFor(`document.querySelector("#home-search")?.getClientRects().length > 0`, "Home from the logo");
     assert.deepEqual(await page.evaluate(`({
-      title: document.querySelector("#add-panel-title").textContent,
-      textSection: !document.querySelector("#add-text-section").hidden,
-      shownSections: [...document.querySelectorAll(".add-section")].filter((one) => !one.hidden).length,
+      hidden: [".toolrail", ".editor", "#structure-panel", "#add-panel"].every((selector) =>
+        document.querySelector(selector).getClientRects().length === 0),
       projectList: document.querySelector("#project-search").getAttribute("aria-controls"),
       legacyPickerAbsent: document.querySelector("#projects") === null
-    })`), {
-      title: "Text",
-      textSection: true,
-      shownSections: 1,
-      projectList: "project-options",
-      legacyPickerAbsent: true,
-    });
-    const emptyLayout = await page.evaluate(`(() => {
-      const editor = document.querySelector(".editor").getBoundingClientRect();
-      const structure = document.querySelector(".structure").getBoundingClientRect();
-      document.querySelector("#select-tool").click();
-      const nextEditor = document.querySelector(".editor").getBoundingClientRect();
-      const nextStructure = document.querySelector(".structure").getBoundingClientRect();
-      return {
-        addOpen: !document.querySelector("#add-panel").classList.contains("collapsed"),
-        selectPressed: document.querySelector("#select-tool").getAttribute("aria-pressed"),
-        sameEditor: editor.left === nextEditor.left && editor.width === nextEditor.width,
-        sameStructure: structure.left === nextStructure.left && structure.width === nextStructure.width,
-      };
-    })()`);
-    assert.deepEqual(emptyLayout, {
-      addOpen: true,
-      selectPressed: "false",
-      sameEditor: true,
-      sameStructure: true,
-    });
+    })`), { hidden: true, projectList: "project-options", legacyPickerAbsent: true });
+    await openProject(page);
     for (const [tool, title, visible] of [
       ["#add-text", "Text", "#add-text-section"],
       ["#add-image", "Uploads", "#add-upload-section"],
@@ -2030,7 +2179,14 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     await page.click("#export");
     await page.waitFor(`document.querySelector('#export-dialog[data-state="open"]') !== null`, "export dialog");
     await page.waitFor(`document.querySelector('#export-formats [data-format="svg"]') !== null`, "export formats");
+    await checkSelectedContrast(page, "#export-formats", "png");
+    await checkSelectedContrast(page, "#export-options", "8k");
+    await page.click('#export-options [data-resolution="4k"]');
+    await page.waitFor(`document.querySelector('#export-options [data-resolution="4k"][aria-checked="true"]')`, "4K selected");
+    await checkSelectedContrast(page, "#export-options", "4k");
     await page.click('#export-formats [data-format="svg"]');
+    await page.waitFor(`document.querySelector('#export-formats [data-format="svg"][aria-checked="true"]')`, "SVG selected");
+    await checkSelectedContrast(page, "#export-formats", "svg");
     assert.deepEqual(await page.evaluate(`({
       checked: document.querySelector('#export-formats [data-format="svg"]').getAttribute("aria-checked"),
       rowOff: document.querySelector("#export-options").getAttribute("aria-disabled") === "true",
@@ -2110,7 +2266,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
         "editor controls for layout coverage",
         10000,
       );
-      await page.waitFor(`document.querySelector("#recents") && document.querySelector("#consent-bar")`,
+      await page.waitFor(`document.querySelector(".home-grid") && document.querySelector("#consent-bar")`,
         "recent-project and notice mounts", 10000);
     };
     const pointerClick = async (selector) => {
@@ -2330,6 +2486,9 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
         `${viewport.name}: consent buttons overlap`);
     }
 
+    // The rail, document actions and bottom sheet are editor controls.
+    await page.click('[data-home-project="demo"] .home-open');
+    await page.waitFor(`!document.querySelector("#canvas").hidden`, "a project for the mobile editor checks");
     for (const language of ["fr", "de"]) {
       await setLayoutLanguage(page, language);
       for (const width of [390, 720, 800]) {
@@ -2426,26 +2585,25 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
       "mobile Structure close transition");
 
     fixture.reset();
-    fixture.emptyRecentProjects();
+    fixture.emptyWorkspace();
     fixture.setUpdate("off", null);
-    const firstRunHintWasShown = await page.evaluate(`localStorage.getItem("assemblash-agent-hint-v1") !== null`);
     await navigateFixture();
-    await closeFirstRunAgentsDialog(page, !firstRunHintWasShown);
+    await checkFirstRunAgentsDialog(page);
     await setLayoutLanguage(page, "de");
     await setLayoutAppearance(page, "system");
     await setViewport(page, 1440, 900);
-    await page.waitFor(`!document.querySelector("#canvas-empty").hidden && document.querySelector("#recents").hidden`,
+    await page.waitFor(`!document.querySelector("#canvas-empty").hidden && !!document.querySelector("[data-first-use]")`,
       "empty home with no recent projects");
     let homeGeometry = await layoutGeometry(page);
     await writeLayoutEvidence(page, evidenceDirectory, "home-empty-1440", homeGeometry);
     check(homeGeometry.emptyHome && homeGeometry.emptyHome.display !== "none", "empty home is not visible");
-    check(homeGeometry.recentsHidden && homeGeometry.recentButtons.length === 0, "empty recents shows project cards");
+    check(homeGeometry.galleryEmpty && homeGeometry.galleryButtons.length === 0, "empty gallery shows project cards");
     check(!homeGeometry.zoomControlsVisible, "zoom controls show on the empty home page");
     await setViewport(page, 2880, 1520);
     homeGeometry = await layoutGeometry(page);
     await writeLayoutEvidence(page, evidenceDirectory, "home-empty-2880x1520", homeGeometry);
-    check(homeGeometry.recentsHidden && homeGeometry.recentButtons.length === 0,
-      "empty recents at 2880x1520 shows project cards");
+    check(homeGeometry.galleryEmpty && homeGeometry.galleryButtons.length === 0,
+      "empty gallery at 2880x1520 shows project cards");
     check(!homeGeometry.zoomControlsVisible, "zoom controls show on the empty home page at 2880x1520");
 
     fixture.reset();
@@ -2454,21 +2612,21 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     fixture.setUpdate("off", null);
     await navigateFixture();
     await setViewport(page, 1440, 900);
-    await page.waitFor(`!document.querySelector("#recents").hidden && document.querySelectorAll("#recents .recent-card").length >= 3`,
+    await page.waitFor(`!document.querySelector(".home-grid").hidden && document.querySelectorAll(".home-grid .home-card").length >= 3`,
       "multiple recent projects");
-    const recentCards = await page.evaluate(`([...document.querySelectorAll("#recents .recent-card")].map((node) => {
+    const galleryCards = await page.evaluate(`([...document.querySelectorAll(".home-grid .home-card")].map((node) => {
       const rect = node.getBoundingClientRect();
       return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
     }))`);
-    for (let left = 0; left < recentCards.length; left += 1) {
-      for (let right = left + 1; right < recentCards.length; right += 1) {
-        check(!rectanglesOverlap(recentCards[left], recentCards[right]),
+    for (let left = 0; left < galleryCards.length; left += 1) {
+      for (let right = left + 1; right < galleryCards.length; right += 1) {
+        check(!rectanglesOverlap(galleryCards[left], galleryCards[right]),
           `recent project cards ${left} and ${right} overlap`);
       }
     }
-    await page.click("#recents .recent");
+    await page.click('[data-home-project="demo"] .home-open');
     await page.waitFor(`!document.querySelector("#canvas").hidden && document.querySelector("#canvas-empty").hidden`,
-      "opening a project from recents");
+      "opening a project from Home");
     await selectLayer(page, "layer_text");
 
     const viewports = [
@@ -2808,7 +2966,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
 
     assert.deepEqual(problems, [], `layout regressions:\n${problems.join("\n")}`);
   }
-  await t.test("responsive layout keeps recents, panels, toolbar, and canvas reachable", { only: LAYOUT_ONLY }, runResponsiveLayoutJourney);
+  await t.test("responsive layout keeps Home, panels, toolbar, and canvas reachable", { only: LAYOUT_ONLY }, runResponsiveLayoutJourney);
   await t.test("canvas settings in Properties apply one resize", async () => {
     fixture.reset();
     await openProject(page);
@@ -4519,11 +4677,8 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     fixture.setHistoryPosition(2);
     await openProject(page);
     await waitForSaved(page);
-    // The page lists the second project by itself (it follows the list).
-    await page.waitFor(
-      `[...document.querySelectorAll("#project-options [data-project-id]")].some((one) => one.dataset.projectId === "second")`,
-      "the second project to be listed",
-    );
+    await waitForWorkspacePoll(page, fixture);
+    assert.equal(await page.evaluate(`document.querySelectorAll("#project-options [role=option]").length`), 0);
     await page.waitFor(`!document.querySelector("#undo").disabled`, "undo to be available");
     await waitForSaved(page);
 
@@ -4538,6 +4693,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
       document.querySelector("#project-picker-toggle").click();
       return true;
     })()`);
+    await page.waitFor(`document.querySelector('#project-options [data-project-id="second"]')`, "the second project in the open picker");
     await page.click('#project-options [data-project-id="second"]');
     await page.waitFor(
       `document.querySelector("#status").textContent.includes("Second project")`,
@@ -4648,11 +4804,14 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     );
 
     fixture.createAsAgent("from-agent");
+    await waitForWorkspacePoll(page, fixture);
+    await page.click("#project-add");
     await page.waitFor(
       `[...document.querySelectorAll("#project-options [data-project-id]")].some((one) => one.dataset.projectId === "from-agent")`,
       "the project an agent created to be listed",
       10000,
     );
+    await page.click("#project-add");
     assert.equal(await page.evaluate(`document.querySelector("#project-search").dataset.currentProject`), "demo");
   });
 
@@ -4965,10 +5124,11 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
       input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
       return true;
     })()`);
-    await page.waitFor(
-      `[...document.querySelectorAll("#project-options [data-project-id]")].some((one) => one.dataset.projectId === "Renamed project")`,
-      "the picker to list the renamed project",
-    );
+    await page.waitFor(`document.querySelector("#project-search").dataset.currentProject === "Renamed project"`, "the rename to finish");
+    await page.click("#project-add");
+    await page.waitFor(`document.querySelector('#project-options [data-project-id="Renamed project"]')`,
+      "the picker to list the renamed project");
+    await page.click("#project-add");
     await page.waitFor(
       `document.querySelector("#project-search").dataset.currentProject === "Renamed project" && !document.querySelector("#canvas").hidden`,
       "the project to reopen under the new id",
@@ -4993,6 +5153,11 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
       input.dispatchEvent(new Event("input", { bubbles: true }));
       return true;
     })()`);
+    await page.click("#home-logo");
+    await page.waitFor(`document.querySelector('[data-home-project="demo"]')`, "Home with a template draft");
+    await page.click('[data-tab-id="demo"]');
+    await page.waitFor(`document.querySelector('#templates.open [data-slot="headline"] input')?.value === "Launch title" &&
+      document.querySelector("#templates").getClientRects().length > 0`, "template drawer and draft after Home");
     await page.click("#preview-variant");
     await waitFor(() => fixture.variantCalls().length === 1, "template variants request");
     assert.deepEqual(fixture.variantCalls()[0], {
@@ -5053,10 +5218,11 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
       `document.querySelector("#status").textContent.includes("Deleted project UI test project")`,
       "the deletion to be reported",
     );
-    await page.waitFor(
-      `![...document.querySelectorAll("#project-options [data-project-id]")].some((one) => one.dataset.projectId === "demo")`,
-      "the deleted project to leave the picker",
-    );
+    await page.waitFor(`document.querySelector('[data-home-project="second"]')`, "the surviving project to appear on Home");
+    await page.click("#project-add");
+    await page.waitFor(`document.querySelector('#project-options [data-project-id="second"]')
+      && !document.querySelector('#project-options [data-project-id="demo"]')`, "the deleted project to leave the picker");
+    await page.click("#project-add");
     assert.equal(await page.evaluate(`document.querySelector("#canvas-empty").hidden`), false);
     assert.ok(fixture.projectCalls().some((call) => call.kind === "delete" && call.project === "demo"));
     fixture.useSecondProject(false);
@@ -5675,8 +5841,8 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
   await t.test("with no document open, Space presses the focused button on the empty stage", async () => {
     await freshPage(1400, 900, 1);
     assert.equal(await page.evaluate(`document.querySelector("#canvas").hidden`), true);
-    // The pointer is over the stage, and the focus did not come from a key.
-    const point = await viewportPoint(page, 0.5, 0.1);
+    // The pointer is over Home and the focus did not come from a key.
+    const point = await centreOf(page, "#canvas-empty");
     await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: point.x, y: point.y });
     await page.evaluate(`document.querySelector("#empty-create").focus()`);
     assert.equal(await activeId(page), "empty-create");
@@ -6134,7 +6300,9 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     await page.evaluate(`new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
     assert.equal(await page.evaluate(`document.querySelector("#workspace").classList.contains("panels-hidden")`), false,
       "the shortcut hid the panels on the start screen");
-    assert.equal(await shown(".toolrail"), true, "the rail does not show on the start screen");
+    assert.deepEqual([await shown(".toolrail"), await shown("#structure-panel"), await shown("#export")],
+      [false, false, false], "the editor controls stay hidden on Home");
+    assert.equal(await shown("#home-search"), true);
     await page.click('[data-tab-id="demo"]');
     await page.waitFor(`!document.querySelector("#canvas").hidden && document.querySelector('[data-tab-id="demo"]').getAttribute("aria-selected") === "true"`,
       "the tab to bring the project back");

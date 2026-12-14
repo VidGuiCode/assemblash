@@ -342,9 +342,24 @@ jobs:
           --binary "${{ runner.os == 'Windows' && 'target/release/assemblash.exe' || 'target/release/assemblash' }}"
           --workspace "${{ runner.temp }}/assemblash-candidate-justification-smoke"
       - uses: actions/setup-node@v4
-        if: matrix.target-name == 'linux-x86_64'
+        if: matrix.target-name == 'linux-x86_64' || matrix.target-name == 'windows-x86_64'
         with:
           node-version: "22"
+      - name: Check Studio Home with 200 projects
+        id: studio-home
+        if: matrix.target-name == 'linux-x86_64' || matrix.target-name == 'windows-x86_64'
+        run: >-
+          node scripts/studio_home_browser.mjs
+          --binary "${{ runner.os == 'Windows' && 'target/release/assemblash.exe' || 'target/release/assemblash' }}"
+          --workspace "${{ runner.temp }}/assemblash-candidate-home"
+          --output "${{ runner.temp }}/assemblash-candidate-home-evidence/result.json"
+      - name: Save Studio Home timings and screenshots
+        if: always() && (steps.studio-home.outcome == 'success' || steps.studio-home.outcome == 'failure')
+        uses: actions/upload-artifact@v4
+        with:
+          name: candidate-home-${{ matrix.target-name }}
+          path: ${{ runner.temp }}/assemblash-candidate-home-evidence/
+          if-no-files-found: warn
       - name: Verify embedded browser authentication and offline assets
         if: matrix.target-name == 'linux-x86_64'
         run: >-
@@ -392,6 +407,7 @@ jobs:
           path: ${{ runner.temp }}/assemblash-candidate-justify-editor-evidence/
           if-no-files-found: error
       - name: Verify candidate modifier resizing against the embedded server
+        id: resize-editor
         if: matrix.target-name == 'linux-x86_64'
         run: >-
           node scripts/resize_browser.mjs
@@ -399,13 +415,14 @@ jobs:
           --workspace "${{ runner.temp }}/assemblash-candidate-resize-editor"
           --output "${{ runner.temp }}/assemblash-candidate-resize-editor-evidence/result.json"
       - name: Save resize editor evidence
-        if: always() && matrix.target-name == 'linux-x86_64'
+        if: always() && (steps.resize-editor.outcome == 'success' || steps.resize-editor.outcome == 'failure')
         uses: actions/upload-artifact@v4
         with:
           name: candidate-resize-editor
           path: ${{ runner.temp }}/assemblash-candidate-resize-editor-evidence/
           if-no-files-found: error
       - name: Verify candidate project tabs against the embedded server
+        id: tabs-editor
         if: matrix.target-name == 'linux-x86_64'
         run: >-
           node scripts/project_tabs_browser.mjs
@@ -413,13 +430,14 @@ jobs:
           --workspace "${{ runner.temp }}/assemblash-candidate-tabs-editor"
           --output "${{ runner.temp }}/assemblash-candidate-tabs-editor-evidence/result.json"
       - name: Save project tabs evidence
-        if: always() && matrix.target-name == 'linux-x86_64'
+        if: always() && (steps.tabs-editor.outcome == 'success' || steps.tabs-editor.outcome == 'failure')
         uses: actions/upload-artifact@v4
         with:
           name: candidate-tabs-editor
           path: ${{ runner.temp }}/assemblash-candidate-tabs-editor-evidence/
           if-no-files-found: error
       - name: Verify candidate page sets and export formats against the embedded server
+        id: page-sets-editor
         if: matrix.target-name == 'linux-x86_64'
         run: >-
           node scripts/page_sets_browser.mjs
@@ -427,7 +445,7 @@ jobs:
           --workspace "${{ runner.temp }}/assemblash-candidate-page-sets-editor"
           --output "${{ runner.temp }}/assemblash-candidate-page-sets-editor-evidence/result.json"
       - name: Save page sets evidence
-        if: always() && matrix.target-name == 'linux-x86_64'
+        if: always() && (steps.page-sets-editor.outcome == 'success' || steps.page-sets-editor.outcome == 'failure')
         uses: actions/upload-artifact@v4
         with:
           name: candidate-page-sets-editor
@@ -443,7 +461,7 @@ jobs:
         shell: bash
         run: |
           set -eu
-          name="assemblash-v1.16.2-${{ matrix.target-name }}"
+          name="assemblash-v1.16.3-${{ matrix.target-name }}"
           mkdir -p "candidate-dist/$name"
           if [ "${{ runner.os }}" = "Windows" ]; then
             cp target/release/assemblash.exe "candidate-dist/$name/"
@@ -465,7 +483,7 @@ jobs:
         shell: bash
         run: |
           set -eu
-          name="assemblash-v1.16.2-${{ matrix.target-name }}"
+          name="assemblash-v1.16.3-${{ matrix.target-name }}"
           cd candidate-dist
           python -c 'import hashlib,pathlib; digest,name=pathlib.Path("SHA256SUMS").read_text().split(); assert hashlib.sha256(pathlib.Path(name).read_bytes()).hexdigest()==digest, "candidate archive checksum mismatch"'
           mkdir extracted
@@ -481,7 +499,7 @@ jobs:
           python scripts/release_smoke.py \
             --binary "candidate-dist/extracted/$name/$binary" \
             --workspace "${{ runner.temp }}/assemblash-candidate-extracted-smoke" \
-            --expected-version 1.16.2
+            --expected-version 1.16.3
       - name: Install cargo-deb for candidate packaging
         if: runner.os == 'Linux'
         run: cargo install cargo-deb --version 3.8.0 --locked
@@ -495,13 +513,13 @@ jobs:
             linux-aarch64) arch=arm64 ;;
             *) exit 1 ;;
           esac
-          package="target/debian/assemblash_1.16.2-1_$arch.deb"
+          package="target/debian/assemblash_1.16.3-1_$arch.deb"
           test "$(dpkg-deb -f "$package" Package)" = assemblash
-          test "$(dpkg-deb -f "$package" Version)" = 1.16.2-1
+          test "$(dpkg-deb -f "$package" Version)" = 1.16.3-1
           test "$(dpkg-deb -f "$package" Architecture)" = "$arch"
           cp "$package" candidate-dist/
           sudo apt-get install -y "./$package"
-          test "$(/usr/bin/assemblash --version)" = 'assemblash 1.16.2'
+          test "$(/usr/bin/assemblash --version)" = 'assemblash 1.16.3'
           cmp target/release/assemblash /usr/bin/assemblash
           cmp packaging/linux/assemblash.desktop /usr/share/applications/assemblash.desktop
           cmp assets/assemblash-mark.svg /usr/share/icons/hicolor/scalable/apps/assemblash.svg

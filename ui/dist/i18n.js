@@ -675,6 +675,50 @@ const i = {
   "generated.addedVersion": "Generated layer added in version {version}.",
   "generated.regeneratedVersion": "Generated layer made again in version {version}.",
   "generated.needsProject": "Open a project first.",
+  "home.title": "Studio Home",
+  "home.welcome": "Welcome to your studio",
+  "home.welcomeHelp": "Choose a canvas to create your first project.",
+  "home.quickStart": "Start a project",
+  "home.instagram": "Instagram 1:1",
+  "home.slide": "Slide 16:9",
+  "home.a4": "Print A4",
+  "home.poster": "Poster 2:3",
+  "home.custom": "Custom",
+  "home.dimensions": "Set dimensions",
+  "home.projects": "Projects",
+  "home.search": "Search projects",
+  "home.filter": "Templates",
+  "home.sort": "Sort projects",
+  "home.modified": "Last edited",
+  "home.name": "Name A–Z",
+  "home.open": "Open {name}",
+  "home.actions": "Actions for {name}",
+  "home.duplicate": "Duplicate",
+  "home.useTemplate": "Use template",
+  "home.loading": "Loading projects…",
+  "home.failed": "Could not load projects. {reason}",
+  "home.retry": "Try again",
+  "home.noResults": "No matching projects",
+  "home.clear": "Clear search and filters",
+  "home.more": "Show more",
+  "home.empty": "Your projects will appear here.",
+  "home.workspace": "Workspace",
+  "home.agents": "MCP agents",
+  "home.families": "Font families",
+  "home.updates": "Updates",
+  "home.off": "Checks off",
+  "home.ask": "Awaiting choice",
+  "home.unchecked": "Not checked",
+  "home.current": "Up to date",
+  "home.newer": "{version} available",
+  "home.unavailable": "Unavailable",
+  "home.mcpConfig": "MCP configuration",
+  "home.mcpHelp": "Add this configuration to your MCP client to connect an agent to this workspace.",
+  "home.copy": "Copy MCP config",
+  "home.connect": "Connection instructions",
+  "home.manageFonts": "Manage fonts",
+  "home.tabLimit": "Close a tab first. You can open up to {max} projects.",
+  "home.createdClosed": "Created {id}, but could not open it. {error}",
   "home.button": "Home",
   "projects.openMenu": "New or open project",
   "panels.hideAll": "Hide panels",
@@ -695,7 +739,7 @@ const i = {
   "layers.hiddenMark": "Hidden layer",
   "history.empty": "No changes yet.",
   "history.current": "Current"
-}, v = {
+}, k = {
   "app.description": "Assemblash — composition visuelle structurée avec des modifications précises et réversibles.",
   "app.homeLabel": "Accueil Assemblash",
   "projects.searchPlaceholder": "Rechercher ou ouvrir un projet",
@@ -1372,6 +1416,50 @@ const i = {
   "generated.addedVersion": "Calque généré ajouté dans la version {version}.",
   "generated.regeneratedVersion": "Calque généré à nouveau dans la version {version}.",
   "generated.needsProject": "Ouvrez d’abord un projet.",
+  "home.title": "Accueil du studio",
+  "home.welcome": "Bienvenue dans votre studio",
+  "home.welcomeHelp": "Sélectionnez un format pour créer votre premier projet.",
+  "home.quickStart": "Créer un projet",
+  "home.instagram": "Instagram 1:1",
+  "home.slide": "Diapositive 16:9",
+  "home.a4": "Impression A4",
+  "home.poster": "Affiche 2:3",
+  "home.custom": "Personnalisé",
+  "home.dimensions": "Définir les dimensions",
+  "home.projects": "Projets",
+  "home.search": "Rechercher un projet",
+  "home.filter": "Modèles",
+  "home.sort": "Trier les projets",
+  "home.modified": "Dernière modification",
+  "home.name": "Nom A–Z",
+  "home.open": "Ouvrir {name}",
+  "home.actions": "Actions pour {name}",
+  "home.duplicate": "Dupliquer",
+  "home.useTemplate": "Utiliser le modèle",
+  "home.loading": "Chargement des projets…",
+  "home.failed": "Impossible de charger les projets. {reason}",
+  "home.retry": "Réessayer",
+  "home.noResults": "Aucun projet correspondant",
+  "home.clear": "Effacer la recherche et les filtres",
+  "home.more": "Afficher plus",
+  "home.empty": "Vos projets apparaîtront ici.",
+  "home.workspace": "Espace de travail",
+  "home.agents": "Agents MCP",
+  "home.families": "Familles de polices",
+  "home.updates": "Mises à jour",
+  "home.off": "Vérification désactivée",
+  "home.ask": "Choix en attente",
+  "home.unchecked": "Non vérifié",
+  "home.current": "À jour",
+  "home.newer": "{version} disponible",
+  "home.unavailable": "Indisponible",
+  "home.mcpConfig": "Configuration MCP",
+  "home.mcpHelp": "Ajoutez cette configuration à votre client MCP pour connecter un agent à cet espace de travail.",
+  "home.copy": "Copier la configuration MCP",
+  "home.connect": "Instructions de connexion",
+  "home.manageFonts": "Gérer les polices",
+  "home.tabLimit": "Fermez un onglet. Vous pouvez ouvrir {max} projets au maximum.",
+  "home.createdClosed": "Le projet {id} est créé, mais son ouverture a échoué. {error}",
   "home.button": "Accueil",
   "projects.openMenu": "Nouveau projet ou ouvrir un projet",
   "panels.hideAll": "Masquer les panneaux",
@@ -1392,7 +1480,7 @@ const i = {
   "layers.hiddenMark": "Calque masqué",
   "history.empty": "Aucune modification pour le moment.",
   "history.current": "Actuel"
-}, b = {
+}, S = {
   "app.description": "Assemblash — strukturierte visuelle Gestaltung mit präzisen, umkehrbaren Änderungen.",
   "app.homeLabel": "Assemblash-Startseite",
   "projects.searchPlaceholder": "Projekt suchen oder öffnen",
@@ -2069,6 +2157,50 @@ const i = {
   "generated.addedVersion": "Erzeugte Ebene in Version {version} hinzugefügt.",
   "generated.regeneratedVersion": "Ebene in Version {version} neu erzeugt.",
   "generated.needsProject": "Öffnen Sie zuerst ein Projekt.",
+  "home.title": "Studio-Startseite",
+  "home.welcome": "Willkommen im Studio",
+  "home.welcomeHelp": "Wählen Sie ein Format für Ihr erstes Projekt.",
+  "home.quickStart": "Projekt erstellen",
+  "home.instagram": "Instagram 1:1",
+  "home.slide": "Folie 16:9",
+  "home.a4": "Druck A4",
+  "home.poster": "Plakat 2:3",
+  "home.custom": "Eigene Größe",
+  "home.dimensions": "Größe festlegen",
+  "home.projects": "Projekte",
+  "home.search": "Projekte suchen",
+  "home.filter": "Vorlagen",
+  "home.sort": "Projekte sortieren",
+  "home.modified": "Zuletzt bearbeitet",
+  "home.name": "Name A–Z",
+  "home.open": "{name} öffnen",
+  "home.actions": "Aktionen für {name}",
+  "home.duplicate": "Duplizieren",
+  "home.useTemplate": "Vorlage verwenden",
+  "home.loading": "Projekte werden geladen…",
+  "home.failed": "Projekte konnten nicht geladen werden. {reason}",
+  "home.retry": "Erneut versuchen",
+  "home.noResults": "Keine passenden Projekte",
+  "home.clear": "Suche und Filter löschen",
+  "home.more": "Mehr anzeigen",
+  "home.empty": "Ihre Projekte erscheinen hier.",
+  "home.workspace": "Arbeitsbereich",
+  "home.agents": "MCP-Agenten",
+  "home.families": "Schriftfamilien",
+  "home.updates": "Updates",
+  "home.off": "Prüfung aus",
+  "home.ask": "Auswahl ausstehend",
+  "home.unchecked": "Nicht geprüft",
+  "home.current": "Aktuell",
+  "home.newer": "{version} verfügbar",
+  "home.unavailable": "Nicht verfügbar",
+  "home.mcpConfig": "MCP-Konfiguration",
+  "home.mcpHelp": "Fügen Sie diese Konfiguration im MCP-Client ein, um einen Agenten mit diesem Arbeitsbereich zu verbinden.",
+  "home.copy": "MCP-Konfiguration kopieren",
+  "home.connect": "Verbindungsanleitung",
+  "home.manageFonts": "Schriften verwalten",
+  "home.tabLimit": "Schließen Sie zuerst einen Tab. Sie können bis zu {max} Projekte öffnen.",
+  "home.createdClosed": "Projekt {id} wurde erstellt, konnte aber nicht geöffnet werden. {error}",
   "home.button": "Start",
   "projects.openMenu": "Neues Projekt oder Projekt öffnen",
   "panels.hideAll": "Bereiche ausblenden",
@@ -2089,89 +2221,93 @@ const i = {
   "layers.hiddenMark": "Ausgeblendete Ebene",
   "history.empty": "Noch keine Änderungen.",
   "history.current": "Aktuell"
-}, h = "assemblash.language", k = {
+}, f = "assemblash.language", y = {
   en: i,
-  fr: v,
-  de: b
+  fr: k,
+  de: S
 };
-function f(e) {
+function v(e) {
   return e === "fr" || e === "de" || e === "pseudo" ? e : "en";
 }
-function S() {
+function x() {
   try {
-    return f(window.localStorage.getItem(h));
+    return v(window.localStorage.getItem(f));
   } catch {
     return "en";
   }
 }
-let n = typeof window > "u" ? "en" : S();
-function C() {
-  return n;
+let r = typeof window > "u" ? "en" : x();
+function P() {
+  return r;
 }
-function A(e) {
-  n = f(e);
+function z(e) {
+  r = v(e);
   try {
-    window.localStorage.setItem(h, n);
+    window.localStorage.setItem(f, r);
   } catch {
   }
-  document.documentElement.lang = n === "pseudo" ? "en" : n, u(), window.dispatchEvent(new Event("assemblash:localechange"));
+  document.documentElement.lang = r === "pseudo" ? "en" : r, m(), window.dispatchEvent(new Event("assemblash:localechange"));
 }
-function y(e) {
+function j(e) {
   return `⟦${e.replace(
     /\{[a-zA-Z][a-zA-Z0-9]*\}|[A-Za-z]/g,
     (t) => t.startsWith("{") ? t : `${t}${"aeiouAEIOU".includes(t) ? t : ""}`
   )}⟧`;
 }
-function p(e, t = {}) {
-  const a = (n === "pseudo" ? i[e] : k[n][e]) ?? i[e] ?? `[${e}]`;
-  return (n === "pseudo" ? y(a) : a).replace(
+function u(e, t = {}) {
+  const o = (r === "pseudo" ? i[e] : y[r][e]) ?? i[e] ?? `[${e}]`;
+  return (r === "pseudo" ? j(o) : o).replace(
     /\{([a-zA-Z][a-zA-Z0-9]*)\}/g,
-    (o, s) => Object.hasOwn(t, s) ? String(t[s]) : o
+    (a, s) => Object.hasOwn(t, s) ? String(t[s]) : a
   );
 }
-function x(e) {
-  return new Intl.NumberFormat(n === "pseudo" ? "en" : n).format(e);
+let p;
+function b() {
+  const e = r === "pseudo" ? "en" : r;
+  return p?.language !== e && (p = { language: e, numbers: new Intl.NumberFormat(e), plurals: new Intl.PluralRules(e) }), p;
 }
-function j(e, t, r = {}) {
-  const a = new Intl.PluralRules(n === "pseudo" ? "en" : n).select(t), o = `${e}.${a}`, s = `${e}.other`, l = Object.hasOwn(i, o) ? o : s;
-  return p(l, { ...r, count: x(t) });
+function w(e) {
+  return b().numbers.format(e);
 }
-const w = /* @__PURE__ */ new Set(["title", "placeholder", "aria-label", "aria-description", "alt"]);
-function u(e = document) {
-  document.documentElement.lang = n === "pseudo" ? "en" : n;
+function C(e, t, n = {}) {
+  const o = b().plurals.select(t), a = `${e}.${o}`, s = `${e}.other`, l = Object.hasOwn(i, a) ? a : s;
+  return u(l, { ...n, count: w(t) });
+}
+const A = /* @__PURE__ */ new Set(["title", "placeholder", "aria-label", "aria-description", "alt"]);
+function m(e = document) {
   const t = [];
   e instanceof Element && t.push(e), t.push(...e.querySelectorAll("[data-i18n], [data-i18n-attr], [data-i18n-count]"));
-  for (const r of t) {
-    const a = r.getAttribute("data-i18n");
-    a && Object.hasOwn(i, a) && (r.textContent = p(a));
-    const o = r.getAttribute("data-i18n-count"), s = Number(r.getAttribute("data-count"));
-    o && Number.isFinite(s) && Object.hasOwn(i, `${o}.other`) && (r.textContent = j(o, s));
-    const l = r.getAttribute("data-i18n-attr");
+  for (const n of t) {
+    const o = n.getAttribute("data-i18n");
+    o && Object.hasOwn(i, o) && (n.textContent = u(o));
+    const a = n.getAttribute("data-i18n-count"), s = Number(n.getAttribute("data-count"));
+    a && Number.isFinite(s) && Object.hasOwn(i, `${a}.other`) && (n.textContent = C(a, s));
+    const l = n.getAttribute("data-i18n-attr");
     if (l)
       for (const c of l.split(";")) {
         const d = c.indexOf(":");
         if (d < 0) continue;
-        const m = c.slice(0, d).trim(), g = c.slice(d + 1).trim();
-        w.has(m) && Object.hasOwn(i, g) && r.setAttribute(m, p(g));
+        const h = c.slice(0, d).trim(), g = c.slice(d + 1).trim();
+        A.has(h) && Object.hasOwn(i, g) && n.setAttribute(h, u(g));
       }
   }
 }
 if (typeof document < "u") {
-  document.documentElement.lang = n === "pseudo" ? "en" : n;
+  document.documentElement.lang = r === "pseudo" ? "en" : r;
   const e = () => {
-    u(), new MutationObserver((t) => {
-      for (const r of t)
-        for (const a of r.addedNodes)
-          a instanceof Element && u(a);
+    m(), new MutationObserver((t) => {
+      for (const n of t)
+        for (const o of n.addedNodes)
+          o instanceof Element && m(o);
     }).observe(document.body, { childList: !0, subtree: !0 });
   };
   document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", e, { once: !0 }) : e();
 }
 export {
-  u as bindTranslations,
-  j as formatCount,
-  x as formatNumber,
-  C as getLocale,
-  A as setLocale,
-  p as t
+  m as bindTranslations,
+  C as formatCount,
+  w as formatNumber,
+  P as getLocale,
+  z as setLocale,
+  u as t
 };

@@ -1,4 +1,4 @@
-import { ActionIcon, Button, Text } from "@mantine/core";
+import { ActionIcon, Button, Text, UnstyledButton } from "@mantine/core";
 import { Dropzone } from "@mantine/dropzone";
 import "@mantine/dropzone/styles.css";
 import { t } from "./i18n.js";
@@ -67,7 +67,8 @@ const uploadButtonStyles = {
 
 function Brand() {
   return <>
-    <span className="brand">
+    <UnstyledButton type="button" className="brand" id="home-logo"
+      aria-label="Home" title="Home" data-i18n-attr="title:home.button;aria-label:home.button">
       <svg className="brand-mark" viewBox="0 0 64 64" fill="none" aria-hidden="true" focusable="false">
         <path d="M32 6 57 19 32 32 7 19 32 6Z" fill="#ef3325" opacity=".28" />
         <path d="M32 19 57 32 32 45 7 32l25-13Z" fill="#ef3325" opacity=".58" />
@@ -75,7 +76,7 @@ function Brand() {
         <path d="m32 17 10 5.2-10 5.2-10-5.2L32 17Z" fill="white" opacity=".94" />
       </svg>
       <span className="brand-name">Assemblash</span>
-    </span>
+    </UnstyledButton>
     <ActionIcon id="home-button" className="icon-button" type="button" size={36} variant="subtle" color="gray" title="Home" data-i18n-attr="title:home.button;aria-label:home.button" aria-label="Home">
       {icon("ph-house")}
     </ActionIcon>

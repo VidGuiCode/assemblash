@@ -13,6 +13,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { startBrowser } from "../ui/browser-harness.mjs";
+import { checkSelectedContrast } from "../ui/export-contrast.mjs";
 
 const options = Object.fromEntries(process.argv.slice(2).reduce((all, value, index, args) => {
   if (value.startsWith("--")) all.push([value.slice(2), args[index + 1]]);
@@ -131,7 +132,7 @@ const pageNumbers = () => page.evaluate(`[...document.querySelectorAll(".project
 const status = () => page.evaluate(`({ text: document.querySelector("#status")?.textContent ?? "", kind: document.querySelector("#status")?.dataset.kind ?? "" })`);
 
 async function showPicker(selector, what) {
-  await page.evaluate(`document.querySelector("#project-picker-toggle").click()`);
+  await page.click("#project-add");
   await page.waitFor(`document.querySelector('#project-options ${selector}')`, what);
 }
 async function openProject(id) {
@@ -188,11 +189,19 @@ try {
   // --- a page that is already open joins the run and is not opened twice ------
   await openProject("notes");
   await expectState(tabOrder, ["cover", "middle", "back", "notes"], "notes opens after the deck");
+  await page.click("#home-button");
+  await page.waitFor(`document.querySelector('.home-gallery[aria-busy="false"]')`, "Home before opening a page set");
+  await expectState(pageNumbers, [["cover", "deck", 1], ["middle", "deck", 2], ["back", "deck", 3], ["notes", null, null]],
+    "page numbers on Home");
   await openSet("reprise");
   await page.waitFor(`document.querySelectorAll("[data-tab-id]").length === 5`, "one new tab for the reprise");
   await page.waitFor(`document.querySelector('[role="tab"][aria-selected="true"]')?.dataset.tabId === "extra"`, "reprise page 1 visible");
   await expectState(tabOrder, ["cover", "middle", "back", "extra", "notes"], "the open page moved into the run");
   await expectState(async () => (await pageNumbers()).slice(3), [["extra", "reprise", 1], ["notes", "reprise", 2]], "page numbers of the reprise");
+  await expectState(async () => (await fetch(`${base}/api/open-tabs`)).json(), {
+    projects: ["cover", "middle", "back", "extra", "notes"], active: "extra",
+  }, "the first page replaces the previous project in the saved tabs");
+  result.checks.pageSetFromHome = true;
   result.checks.openPageJoinsRunNotTwice = true;
   await page.waitFor(`[...document.querySelectorAll("[data-tab-thumbnail]")].filter((image) => image.complete && image.naturalWidth > 0).length === 5`, "a thumbnail on each page tab", 15000);
   const strip = await page.send("Page.captureScreenshot", { format: "png" });
@@ -208,8 +217,8 @@ try {
   await page.waitFor(`document.querySelector("#status")?.textContent.includes("do not exist")`, "the missing-page message");
   await expectState(async () => (await status()).text, "Page set holey names pages that do not exist: ghost.", "the missing-page message text");
   assert.deepEqual(await tabOrder(), before, "a missing page opens no tab");
-  // The lock file is no evidence here: the start page's recent-project
-  // thumbnails already open every project on the server.
+  assert.equal(existsSync(join(workspace, "projects", "solo", ".assemblash-lock")), false,
+    "neither the gallery nor a refused page set takes a lock");
   assert.equal(await page.evaluate(`Boolean(document.querySelector('[data-tab-id="solo"]'))`), false, "the page that exists has no tab either");
   result.checks.loopAndMissingPageOpenNothing = true;
   result.messages = { loop: "Page set loopy contains itself: loopy → loopy-inner → loopy.", missing: "Page set holey names pages that do not exist: ghost." };
@@ -224,9 +233,12 @@ try {
   await expectState(dialogState, { quality: false, print: true, pages: true, confirm: "Export PDF" }, "the PDF controls");
   result.checks.controlsFollowTheFormat = true;
 
+  result.singlePageContrast = await checkSelectedContrast(page, "#export-pages", "this");
+
   // --- one PDF of the whole set ----------------------------------------------
   await page.click('#export-pages [data-pages="set"]');
   await page.waitFor(`document.querySelector('#export-pages [data-pages="set"]')?.getAttribute("aria-checked") === "true"`, "the whole set selected");
+  result.wholeSetContrast = await checkSelectedContrast(page, "#export-pages", "set");
   await page.click("#export-print");
   await page.waitFor(`document.querySelector("#export-print").checked`, "print marks on");
   await setName("deck-print");

@@ -1,9 +1,7 @@
 import { useSyncExternalStore } from "react";
-import { ActionIcon, Button, Card, Group, Image, SimpleGrid, Stack, Text, UnstyledButton } from "@mantine/core";
+import { ActionIcon, Button } from "@mantine/core";
 import { mountMantinePortal, useLocaleRevision } from "./mantine-root.js";
 import { t } from "./i18n.js";
-import { formatCount } from "./i18n.js";
-import type { ProjectSummary } from "./api.js";
 import { DocumentDimensions } from "./status-chrome.js";
 import { shortcutHint } from "./shortcuts.js";
 
@@ -16,18 +14,6 @@ const icon = (name: string) => <i className={`ph ${name}`} aria-hidden="true" />
 function CanvasSurface() {
   useLocaleRevision();
   return <>
-    <div id="canvas-empty" className="canvas-empty">
-      <div className="canvas-empty-card">
-        <div className="empty-mark">{icon("ph-sparkle")}</div>
-        <p className="eyebrow">{t("editor.structuredEyebrow")}</p>
-        <h1>{t("editor.emptyTitleFirst")}<br />{t("editor.emptyTitleSecond")}</h1>
-        <p>{t("editor.emptyDescription")}</p>
-        <Button id="empty-create" className="button button-primary" type="button" variant="filled">
-          {icon("ph-plus")} {t("editor.createProject")}
-        </Button>
-      </div>
-      <div id="recents-mount" />
-    </div>
     <div id="canvas" hidden tabIndex={0} aria-label={t("canvas.label")}>
       <img id="canvas-image" alt="" />
       <div id="overlay" />
@@ -79,58 +65,4 @@ export function mountCanvasSurface(target: HTMLElement): void {
 
 export function mountCanvasControls(target: HTMLElement): void {
   mountMantinePortal("canvas-controls", target, <CanvasControls />);
-}
-
-export interface RecentProjectCard {
-  project: ProjectSummary;
-  thumbnail: string | null;
-}
-
-function RecentProjects({
-  projects,
-  onOpen,
-  onRename,
-  onDelete,
-}: {
-  projects: readonly RecentProjectCard[];
-  onOpen(id: string): void;
-  onRename(id: string, name: string | null): void;
-  onDelete(id: string, name: string | null): void;
-}) {
-  useLocaleRevision();
-  return <SimpleGrid id="recents" className="recents" type="container" cols={{ base: 1, "30rem": 2 }} spacing="sm"
-    aria-label={t("projects.recentLabel")} hidden={projects.length < 2}>
-    <h2 className="recents-title">{t("projects.recentLabel")}</h2>
-    {projects.map(({ project, thumbnail }) => {
-      const name = project.name ?? project.id;
-      return <Card component="article" className="recent-card" key={project.id} withBorder radius="md" padding="xs">
-        <UnstyledButton className="recent" type="button" title={`${name} — ${formatCount("projects.layerCount", project.layers)}`}
-          onClick={() => onOpen(project.id)}>
-          <Stack gap="xs">
-            {thumbnail && <Image className="recent-thumbnail" src={thumbnail} alt="" h={64} fit="contain"
-              styles={{ root: { backgroundColor: "var(--color-canvas)" } }} />}
-            <Text size="sm" fw={600} lineClamp={1}>{name}</Text>
-          </Stack>
-        </UnstyledButton>
-        <Group className="recent-controls" gap="xs" grow wrap="nowrap">
-          <Button className="small recent-rename" type="button" size="xs" variant="subtle" title={t("projects.renameNamed", { name })}
-            onClick={() => onRename(project.id, project.name ?? null)}>{t("projects.rename")}</Button>
-          <Button className="small recent-delete" type="button" size="xs" variant="subtle" title={t("projects.deleteNamed", { name })}
-            onClick={() => onDelete(project.id, project.name ?? null)}>{t("common.delete")}</Button>
-        </Group>
-      </Card>;
-    })}
-  </SimpleGrid>;
-}
-
-/** Render recent projects as Mantine controls while retaining the project API boundary. */
-export function mountRecentProjects(
-  target: HTMLElement,
-  projects: readonly RecentProjectCard[],
-  onOpen: (id: string) => void,
-  onRename: (id: string, name: string | null) => void,
-  onDelete: (id: string, name: string | null) => void,
-): void {
-  mountMantinePortal("recent-projects", target,
-    <RecentProjects projects={projects} onOpen={onOpen} onRename={onRename} onDelete={onDelete} />);
 }

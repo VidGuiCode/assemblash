@@ -5,8 +5,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        Assemblash is released at 1.16.2. Please check the current README and
-        changelog first; the PRD also contains product boundaries and future work.
+        This branch contains Assemblash 1.16.3. Check the README and changelog for your version.
+        The PRD describes the scope of the product and future work.
 
         **Do not report security issues here.** See `SECURITY.md`.
 
@@ -68,7 +68,7 @@ body:
     id: environment
     attributes:
       label: Environment
-      placeholder: "e.g. Assemblash 1.16.2, Windows 11 ARM64, release archive"
+      placeholder: "e.g. Assemblash 1.16.3, Windows 11 ARM64, release archive"
     validations:
       required: true
 

@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
-for (const file of ["index.html", "login.html", "studio.css"]) {
+for (const file of ["login.html", "studio.css"]) {
   copyFileSync(join(here, "src", file), join(here, "dist", file));
 }
 copyFileSync(

@@ -13,6 +13,7 @@ import {
   TextInput,
 } from "@mantine/core";
 import * as api from "./api.js";
+import { setDefaultPack } from "./status-chrome.js";
 import { formatCount, formatNumber, getLocale, t } from "./i18n.js";
 import type { FontRecord } from "./api.js";
 import type { FontPanel, Host } from "./fonts.js";
@@ -97,21 +98,21 @@ function Specimen({
   );
 }
 
-function FontManager({ host, controller }: { host: Host; controller: Controller }) {
+function FontManager({ host, controller }: { host: Host; controller: FontPanel }) {
   const [families, setFamilies] = useState<string[]>([]);
   const [faces, setFaces] = useState<FontRecord[]>([]);
   const [sample, setSample] = useState(DEFAULT_FONT_SAMPLE);
   const [sampleDraft, setSampleDraft] = useState(DEFAULT_FONT_SAMPLE);
   const [feedback, setFeedback] = useState<string[]>([]);
   const [catalogue, setCatalogue] = useState<api.FontCatalogue | null>(null);
-  const [catalogueSpecimens, setCatalogueSpecimens] = useState<Record<string, api.CatalogueSpecimen>>({});
+  const [catalogueSpecimens, setCatalogueSpecimens] = useState<Record<string, api.CatalogueSpecimen> | null>(null);
   const [installing, setInstalling] = useState(false);
   const [packDescription, setPackDescription] = useState("");
   const [packDescriptionError, setPackDescriptionError] = useState(false);
   const [generation, setGeneration] = useState(0);
   const [openPackGroup, setOpenPackGroup] = useState<string | null>(null);
   const localeRevision = useLocaleRevision();
-  const [specimensActive, setSpecimensActive] = useState(true);
+  const [visible, setVisible] = useState(false);
   const familiesRef = useRef(families);
   const installRef = useRef<HTMLButtonElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -126,7 +127,6 @@ function FontManager({ host, controller }: { host: Host; controller: Controller 
   }, [host]);
 
   const reload = useCallback(async (): Promise<void> => {
-    setSpecimensActive(true);
     const listing = await api.fontFaces();
     sayFontsChanged([...listing.families], [...listing.faces]);
   }, [sayFontsChanged]);
@@ -135,26 +135,28 @@ function FontManager({ host, controller }: { host: Host; controller: Controller 
     controller.reload = reload;
     controller.focusInstall = () => installRef.current?.focus();
     controller.hasFamilies = () => familiesRef.current.length > 0;
-    controller.releaseSamples = () => {
-      setSpecimensActive(false);
-      setGeneration((value) => value + 1);
-    };
-    void reload();
+    controller.setVisible = setVisible;
     return () => {
       window.clearTimeout(sampleTimer.current);
       controller.reload = async () => {};
       controller.focusInstall = () => {};
       controller.hasFamilies = () => false;
-      controller.releaseSamples = () => {};
+      controller.setVisible = () => {};
     };
   }, [controller, reload]);
 
-  const ensureCatalogue = useCallback(async (): Promise<api.FontCatalogue> => {
-    if (catalogue) return catalogue;
-    const next = await api.fontCatalogue();
-    setCatalogue(next);
-    return next;
-  }, [catalogue]);
+  // Startup and the default pack description can ask in the same frame.
+  const catalogueRequest = useRef<Promise<api.FontCatalogue> | null>(null);
+  const ensureCatalogue = useCallback((): Promise<api.FontCatalogue> => {
+    catalogueRequest.current ??= api.fontCatalogue().then((result) => {
+      setCatalogue(result);
+      return result;
+    }).catch((error) => {
+      catalogueRequest.current = null;
+      throw error;
+    });
+    return catalogueRequest.current;
+  }, []);
 
   useEffect(() => {
     void ensureCatalogue().catch(() => setCatalogue(null));
@@ -181,9 +183,10 @@ function FontManager({ host, controller }: { host: Host; controller: Controller 
 
   useEffect(() => {
     if (!families.length) void describeDefaultPack();
-  }, [families.length, describeDefaultPack]);
+  }, [families.length, describeDefaultPack, localeRevision]);
 
   useEffect(() => {
+    if (!visible || catalogueSpecimens) return;
     let active = true;
     void api.catalogueSpecimens().then((manifest) => {
       if (active) setCatalogueSpecimens(manifest);
@@ -191,13 +194,13 @@ function FontManager({ host, controller }: { host: Host; controller: Controller 
       if (active) setCatalogueSpecimens({});
     });
     return () => { active = false; };
-  }, []);
+  }, [visible, catalogueSpecimens]);
 
   const refreshProject = useCallback(async (): Promise<void> => {
     if (host.project()) await host.refresh();
   }, [host]);
 
-  const installDefault = async (): Promise<void> => {
+  const installDefault = useCallback(async (): Promise<void> => {
     await host.guard(t("fonts.installFonts"), async () => {
       setInstalling(true);
       host.say(t("fonts.downloadingDefault"));
@@ -210,7 +213,19 @@ function FontManager({ host, controller }: { host: Host; controller: Controller 
         setInstalling(false);
       }
     });
-  };
+  }, [host, refreshProject, reload]);
+
+  const installDisabled = installing || (catalogue !== null && (catalogue.packs.default ?? []).length === 0);
+  useEffect(() => {
+    setDefaultPack({
+      description: packDescription, error: packDescriptionError, disabled: installDisabled,
+      installing, install: installDefault,
+    });
+  }, [packDescription, packDescriptionError, installDisabled, installing, installDefault]);
+
+  // Home uses the count and the default pack above. Only an open Fonts
+  // drawer needs the family controls and the installed and bundled samples.
+  if (!visible) return null;
 
   const installNamedPack = (pack: string): void => {
     void host.guard(t("fonts.installNamedPack", { pack }), async () => {
@@ -302,7 +317,7 @@ function FontManager({ host, controller }: { host: Host; controller: Controller 
             id="install-default"
             data-testid="install-default"
             ref={installRef}
-            disabled={installing || (catalogue !== null && (catalogue.packs.default ?? []).length === 0)}
+            disabled={installDisabled}
             onClick={() => void installDefault()}
           >
             <Stack gap={2}>
@@ -360,15 +375,15 @@ function FontManager({ host, controller }: { host: Host; controller: Controller 
                   {t("fonts.removeButton")}
                 </Button>
               </Group>
-              {specimensActive && preferred ? (
+              {preferred ? (
                 <Specimen
                   url={api.fontSpecimenUrl(preferred, sample)}
                   unavailable="fonts.previewUnavailable"
                   generation={generation + localeRevision}
                 />
-              ) : specimensActive ? (
+              ) : (
                 <span className="font-specimen-status">{t("fonts.previewUnavailable")}</span>
-              ) : null}
+              )}
             </li>
           );
         })}
@@ -409,20 +424,20 @@ function FontManager({ host, controller }: { host: Host; controller: Controller 
                         .filter((face) => face.family === family)
                         .find((face) => face.weight === 400 && face.style === "normal")
                         ?? faces.find((face) => face.family === family);
-                      const bundled = catalogueSpecimens[family];
+                      const bundled = catalogueSpecimens?.[family];
                       const url = installed
                         ? api.fontSpecimenUrl(installed)
                         : bundled ? `/catalogue-specimens/${bundled.src.replace(/^\.\//u, "")}` : null;
                       return (
                         <span className="font-pack-family" key={family}>
                           <Text component="span" size="xs" fw={700} className="font-pack-family-name">{family}</Text>
-                          {specimensActive && url ? (
+                          {url ? (
                             <Specimen
                               url={url}
                               unavailable={installed ? "fonts.previewUnavailable" : "fonts.cataloguePreviewUnavailable"}
                               generation={generation + localeRevision}
                             />
-                          ) : !url ? (
+                          ) : catalogueSpecimens ? (
                             <span className="font-specimen-status">{t("fonts.cataloguePreviewUnavailable")}</span>
                           ) : null}
                         </span>
@@ -463,29 +478,15 @@ function FontManager({ host, controller }: { host: Host; controller: Controller 
   );
 }
 
-// A small native wrapper keeps the host's existing #font-empty hidden contract
-// while its contents use Mantine components.
-type Controller = {
-  reload: () => Promise<void>;
-  focusInstall: () => void;
-  hasFamilies: () => boolean;
-  releaseSamples: () => void;
-};
-
 /** Mount the Mantine font manager into the editor's existing font section. */
 export function mountFontsMantine(host: Host, target: HTMLElement): FontPanel {
   target.replaceChildren();
-  const controller: Controller = {
+  const controller: FontPanel = {
     reload: async () => {},
     focusInstall: () => {},
     hasFamilies: () => false,
-    releaseSamples: () => {},
+    setVisible: () => {},
   };
   mountMantinePortal("font-manager", target, <FontManager host={host} controller={controller} />);
-  return {
-    reload: () => controller.reload(),
-    focusInstall: () => controller.focusInstall(),
-    hasFamilies: () => controller.hasFamilies(),
-    releaseSamples: () => controller.releaseSamples(),
-  };
+  return controller;
 }

@@ -441,14 +441,6 @@ body.stopped .topbar-actions { opacity: 0.45; pointer-events: none; }
 .stage-viewport.pan-ready, .stage-viewport.pan-ready * { cursor: grab !important; }
 .stage-viewport.panning, .stage-viewport.panning * { cursor: grabbing !important; user-select: none; }
 
-.canvas-empty { width: min(42rem, 100%); text-align: center; }
-.eyebrow { margin: 0 0 var(--space-1); color: var(--color-accent); font-size: var(--text-xs); font-weight: 800; letter-spacing: 0.12em; text-transform: uppercase; }
-.canvas-empty h1 { margin: 0; font: 900 var(--text-display) / 0.98 var(--font-display); letter-spacing: -0.06em; }
-.recent { display: block; width: 100%; min-width: 0; color: inherit; text-align: left; text-decoration: none; }
-.recent-thumbnail { width: 100%; }
-.recent-controls { min-width: 0; }
-.recent-controls > * { min-width: 0; }
-
 /* The zoom pill, at the bottom right of the free area. */
 #canvas-controls-root { position: absolute; z-index: 7; inset: 0; pointer-events: none; }
 .zoom-controls {
@@ -819,32 +811,154 @@ body.stopped .topbar-actions { opacity: 0.45; pointer-events: none; }
 .canvas-hints i { flex: 0 0 auto; color: var(--color-ink-faint); font-size: 0.95rem; }
 .editor:has(> .contextual-toolbar:not([hidden])) .canvas-hints, .workspace.panels-hidden .canvas-hints { display: none; }
 
-/* The start screen: one elevated card for the invitation, then the recent projects. */
-.canvas-empty-card {
-  padding: var(--space-10) var(--space-8); border: 1px solid var(--hairline); border-radius: var(--radius-panel);
-  background: var(--color-surface); box-shadow: var(--elevation-2);
+/* Home scrolls independently of the editor. Its notice and status areas
+   stay outside the scrollport, even when the question wraps on a phone. */
+.workspace:has(> .studio-home:not([hidden])) {
+  --inset-left: var(--float-gap); --inset-right: var(--float-gap);
+  --pill-space: 0px; --rail-bottom-space: 0px; --rail-space: 0px;
 }
-.empty-mark {
-  display: grid; width: 3rem; height: 3rem; margin: 0 auto var(--space-4); place-items: center;
-  border: 1px solid var(--hairline); border-radius: var(--radius-lg);
-  background: var(--color-surface-subtle); color: var(--color-accent); font-size: 1.35rem; box-shadow: var(--elevation-1);
+.workspace:has(> .studio-home:not([hidden])) > :is(.editor, .toolrail, .structure),
+.workspace:has(> .studio-home:not([hidden])) > .add-panel:not(:has(#add-fonts-section:not([hidden]))),
+.app-shell:has(.studio-home:not([hidden])) .topbar-history,
+.app-shell:has(.studio-home:not([hidden])) #export { display: none; }
+.workspace:has(> .studio-home:not([hidden])) .status-line {
+  bottom: var(--space-1); max-width: calc(100% - 2 * var(--float-gap));
 }
-.canvas-empty-card > p:not(.eyebrow) { max-width: 32rem; margin: var(--space-5) auto var(--space-6); color: var(--color-ink-soft); font-size: var(--text-md); }
-.recents { min-width: 0; margin-top: var(--space-6); text-align: left; }
-.recents-title {
-  grid-column: 1 / -1; margin: 0 var(--space-1); color: var(--color-ink-soft);
-  font-size: var(--text-xs); font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
+.workspace:has(> .studio-home:not([hidden])) > .add-panel {
+  left: var(--float-gap); bottom: var(--float-gap); width: min(26rem, calc(100% - 2 * var(--float-gap)));
+  box-shadow: var(--elevation-3);
 }
-.recent-card {
-  display: grid; min-width: 0; align-content: start; gap: var(--space-2);
-  border-color: var(--hairline); background: var(--color-surface); box-shadow: var(--elevation-1);
+.studio-home {
+  position: absolute; inset: var(--notice-space) 0 2.25rem; overflow: auto;
+  overscroll-behavior: contain; scrollbar-gutter: stable; scrollbar-width: thin;
+}
+.home-content {
+  --home-gap: clamp(1rem, 2.25vw, 2.5rem);
+  display: grid; width: min(100%, 100rem); margin: 0 auto; padding: var(--home-gap) clamp(1rem, 4vw, 4rem);
+  grid-template-columns: minmax(0, 1fr); gap: var(--home-gap); color: var(--color-ink);
+}
+.home-content :is(h1, h2, p, dl, dd) { margin: 0; }
+.home-content h1 { font-size: clamp(1.6rem, 2.3vw, 2.5rem); font-weight: 720; letter-spacing: -0.035em; line-height: 1.15; }
+.home-content h2 { font-size: 1.05rem; font-weight: 680; letter-spacing: -0.015em; }
+.home-content p { color: var(--color-ink-soft); overflow-wrap: anywhere; }
+.home-heading, .home-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); }
+.home-heading { justify-content: space-between; }
+.home-heading p { margin-top: var(--space-2); }
+.home-start, .home-gallery { display: grid; align-content: start; gap: var(--space-3); }
+.home-presets { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--space-3); }
+.home-preset, .home-card, .home-workspace {
+  min-width: 0; border-radius: var(--radius-lg); border: 1px solid var(--hairline);
+  background: var(--color-surface); color: var(--color-ink); box-shadow: var(--elevation-1);
+}
+.home-preset, .home-card {
   transition: box-shadow var(--transition-fast), border-color var(--transition-fast);
 }
-.recent-card:hover, .recent-card:focus-within { border-color: color-mix(in srgb, var(--color-ink) 16%, transparent); box-shadow: var(--elevation-2); }
-.recent-thumbnail { border: 1px solid var(--hairline); border-radius: var(--radius-sm); }
-.recent-controls { padding-top: var(--space-1); border-top: 1px solid var(--hairline); }
+.home-preset:is(:hover, :focus-visible), .home-card:not(.home-unreadable):is(:hover, :focus-within) {
+  border-color: color-mix(in srgb, var(--color-ink) 24%, transparent); box-shadow: var(--elevation-2);
+}
+.home-presets .home-preset {
+  display: flex; gap: var(--space-3); align-items: center; padding: 1rem; text-align: left;
+}
+.home-format {
+  display: grid; place-items: center; width: 3rem; height: 3rem; flex-shrink: 0;
+  background: var(--color-surface-subtle); border-radius: var(--radius-md);
+  color: var(--color-ink-soft); font-size: var(--text-lg);
+}
+.home-format > span {
+  display: block; height: 1.65rem; border: 1.5px solid currentColor; border-radius: 0.18rem;
+  background: var(--color-surface); box-shadow: 0 2px 0 var(--hairline);
+}
+.home-preset[data-preset="slide"] .home-format > span { width: 2rem; height: auto; }
+.home-preset:is(:hover, :focus-visible) .home-format { background: var(--color-accent-soft); color: var(--color-accent); }
+.home-preset :is(strong, small) { display: block; overflow-wrap: anywhere; }
+.home-preset strong, .home-caption strong { font-size: var(--text-base); font-weight: 640; }
+.home-preset small, .home-caption time, .home-workspace small {
+  color: var(--color-ink-soft); font-size: 0.75rem;
+}
+.home-columns { display: grid; grid-template-columns: minmax(0, 1fr) clamp(17rem, 22vw, 21rem); gap: var(--home-gap); align-items: start; }
+.home-gallery { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.home-toolbar { gap: var(--space-2); }
+.home-toolbar h2 { margin-right: auto; }
+.home-toolbar .mantine-TextInput-root { flex: 0 1 17rem; min-width: 10rem; }
+.home-toolbar .mantine-NativeSelect-root { min-width: 0; max-width: 100%; }
+.home-toolbar select { width: auto; max-width: 100%; }
+.home-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 14.5rem), 1fr)); gap: var(--space-4); }
+.home-card { position: relative; content-visibility: auto; contain-intrinsic-block-size: auto 16rem; }
+.home-card .home-open { display: block; width: 100%; overflow: hidden; border-radius: inherit; text-align: left; }
+.home-preview {
+  position: relative; display: grid; aspect-ratio: 16 / 9; place-items: center;
+  background: var(--color-surface-subtle); border-bottom: 1px solid var(--hairline);
+  color: var(--color-ink-faint); font-size: 1.6rem;
+}
+.home-preview img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; padding: var(--space-3); }
+.home-preview img:not([src]) { opacity: 0; }
+.home-preview:has(img[src]) i { visibility: hidden; }
+.home-quick {
+  position: absolute; inset: 0 0 auto; aspect-ratio: 16 / 9; pointer-events: none;
+  display: flex; justify-content: center; align-items: end; padding-bottom: var(--space-2);
+}
+.home-quick > div { pointer-events: auto; box-shadow: var(--elevation-2); border-radius: var(--radius-md); }
+.home-quick [data-home-quick="delete"] { color: var(--color-danger); }
+.home-actions { position: absolute; top: var(--space-2); right: var(--space-2); }
+.home-actions .home-menu { font-size: 1.3rem; box-shadow: var(--elevation-1); }
+.home-card .home-use-template { position: absolute; left: var(--space-2); top: var(--space-2); max-width: calc(100% - 4rem); }
+.home-caption { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-1); padding: var(--space-3) var(--space-4); }
+.home-caption strong { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+.home-meta { display: flex; flex-wrap: wrap; gap: 0 0.75rem; font-size: 0.75rem; color: var(--color-ink-soft); }
+.home-unreadable, .home-message {
+  display: grid; place-content: center; justify-items: center; text-align: center; gap: var(--space-2);
+  padding: var(--space-5); min-height: 14rem; overflow-wrap: anywhere; color: var(--color-ink-soft);
+}
+.home-unreadable i, .home-message i { font-size: 1.75rem; color: var(--color-ink-faint); }
+.home-unreadable strong, .home-unreadable small { overflow-wrap: anywhere; max-width: 100%; }
+.home-message { border: 1px dashed var(--color-line-strong); border-radius: var(--radius-lg); }
+.home-content .home-error, .home-error p, .home-unreadable i { color: var(--color-danger); }
+.home-loading { font-size: var(--text-sm); }
+#home-more { justify-self: center; }
+.home-workspace { display: grid; padding: var(--space-5); gap: var(--space-4); font-size: var(--text-sm); }
+.home-workspace dl, .home-connect, .home-font-actions { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
+.home-workspace dl > div, .home-workspace dt {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); color: var(--color-ink-soft);
+}
+.home-workspace dd { margin-left: auto; font-weight: 600; color: var(--color-ink); }
+.home-workspace dt i { font-size: 1.05rem; }
+.home-workspace :is(dd, small) { overflow-wrap: anywhere; }
+.home-connect, .home-font-actions { padding-top: var(--space-3); border-top: 1px solid var(--hairline); }
+.home-workspace .mantine-Button-root { height: auto; min-height: 2.25rem; padding: 0.45rem 0.5rem; }
+.home-workspace .mantine-Button-label { white-space: normal; overflow-wrap: anywhere; }
+@media (min-width: 1001px) {
+  .home-workspace { position: sticky; top: var(--space-4); }
+}
+@media (max-width: 1180px) {
+  .home-presets .home-preset { gap: var(--space-2); padding: 0.75rem; }
+  .home-format { width: 2.4rem; }
+  .home-toolbar h2 { flex-basis: 100%; }
+  .home-toolbar .mantine-TextInput-root { flex: 1 1 10rem; }
+}
+@media (max-width: 1000px) {
+  .home-columns { grid-template-columns: minmax(0, 1fr); }
+  [data-first-use] .home-workspace { grid-row: 1; }
+  .home-presets .home-preset { display: grid; align-content: start; }
+  .home-workspace { grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); }
+  .home-workspace h2 { grid-column: 1 / -1; }
+}
 @media (max-width: 720px) {
-  .canvas-empty-card { padding: var(--space-6) var(--space-4); }
+  .home-content { padding-inline: var(--space-4); }
+  .home-presets { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
+  .home-presets .home-preset { display: flex; flex-wrap: wrap; padding: var(--space-3); }
+  .home-presets .home-preset:last-child { grid-column: 1 / -1; }
+  .home-format { width: 2rem; height: 2.25rem; }
+  .home-format > span { height: 1.25rem; }
+  .home-preset[data-preset="slide"] .home-format > span { width: 1.5rem; }
+  .home-preset strong { font-size: var(--text-sm); }
+  .home-preset small { font-size: var(--text-xs); }
+  .home-toolbar .mantine-TextInput-root { flex-basis: 100%; }
+  .home-toolbar .mantine-NativeSelect-root, .home-toolbar select { flex: 1 1 auto; }
+  .home-toolbar select { width: 100%; }
+  .home-workspace { grid-template-columns: minmax(0, 1fr); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .home-preset, .home-card { transition: none; }
 }
 
 /* Inspector and layers. */

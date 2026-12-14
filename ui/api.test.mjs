@@ -3,6 +3,38 @@ import assert from "node:assert/strict";
 
 import { pngUrl } from "./.test-dist/api.js";
 
+test("gallery options stay opt-in and older listings never trigger a locking thumbnail", async () => {
+  const { listProjectsWithUnreadable, galleryThumbnailUrl, thumbnailUrl } = await import("./.test-dist/api.js");
+  const original = globalThis.fetch;
+  const paths = [];
+  const previous = { id: "my project", documentId: "doc_one", layers: 2, version: 3 };
+  const card = { ...previous, width: 420.25, height: 900, isTemplate: true, modifiedMs: null };
+  const unreadable = [{ id: "damaged", reason: "invalid document" }];
+  const controller = new AbortController();
+  globalThis.fetch = async (path, init) => {
+    paths.push(path);
+    if (paths.length === 1) return Response.json({ projects: [previous] });
+    assert.equal(init.signal, controller.signal);
+    return Response.json({ projects: [card], unreadable });
+  };
+  try {
+    assert.deepEqual(await listProjectsWithUnreadable(), { projects: [previous], unreadable: [] });
+    assert.equal(galleryThumbnailUrl(previous), null);
+    assert.equal(thumbnailUrl(previous.id), "/api/projects/my%20project/thumbnail.png");
+    const listing = await listProjectsWithUnreadable("été & mai", 201, {
+      sort: "name", templatesOnly: true, signal: controller.signal,
+    });
+    assert.deepEqual(listing, { projects: [card], unreadable });
+    assert.equal(galleryThumbnailUrl(listing.projects[0]), "/api/projects/my%20project/thumbnail.png?view=gallery");
+    assert.deepEqual(paths, [
+      "/api/projects?limit=200",
+      "/api/projects?limit=201&query=%C3%A9t%C3%A9+%26+mai&sort=name&templatesOnly=true",
+    ]);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
 test("hue rotation starts neutral and exposes degrees", async () => {
   const { newEffect, effectFields } = await import("./.test-dist/api.js");
   assert.deepEqual(newEffect("hueRotate"), { type: "hueRotate", degrees: 0 });

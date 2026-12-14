@@ -34,8 +34,8 @@ export interface FontPanel {
   focusInstall(): void;
   /** Whether the store had a family the last time it was read. */
   hasFamilies(): boolean;
-  /** Releases image URLs when the font manager is hidden. */
-  releaseSamples(): void;
+  /** Mount the lists on open and release their image URLs on close. */
+  setVisible(visible: boolean): void;
 }
 
 /** One short sample is used across families so their shapes can be compared. */

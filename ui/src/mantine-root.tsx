@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { flushSync } from "react-dom";
@@ -39,20 +39,27 @@ export function registerLocaleRefresh(refresh: () => void): () => void {
   return () => localeRefreshers.delete(refresh);
 }
 
+// Keep the provider above the changing list. Rendering the provider for
+// each new portal invalidates the theme context of every existing control.
+let setPortals: ((children: ReactNode[]) => void) | null = null;
+
+function PortalList() {
+  const [children, setChildren] = useState<ReactNode[]>([]);
+  useLayoutEffect(() => {
+    setPortals = setChildren;
+    return () => { setPortals = null; };
+  }, []);
+  return children;
+}
+
 function renderPortals(): void {
-  if (!root) throw new Error("The Mantine root has not started");
+  const update = setPortals;
+  if (!update) throw new Error("The Mantine root has not started");
   const children = [...portals].map(([key, portal]) =>
     createPortal(portal.content, portal.container, key),
   );
-  flushSync(() => root?.render(
-    <MantineProvider
-      theme={theme}
-      defaultColorScheme="auto"
-      getRootElement={() => document.documentElement}
-    >
-      <LocaleProvider>{children}</LocaleProvider>
-    </MantineProvider>,
-  ));
+  // The controller can read a new control by ID as soon as its mount returns.
+  flushSync(() => update(children));
 }
 
 function requestPortalRender(): void {
@@ -77,7 +84,11 @@ export function batchMantinePortals(run: () => void): void {
 export function startMantineRoot(container: HTMLElement): void {
   if (root) throw new Error("The Mantine root already started");
   root = createRoot(container);
-  renderPortals();
+  flushSync(() => root?.render(
+    <MantineProvider theme={theme} defaultColorScheme="auto">
+      <LocaleProvider><PortalList /></LocaleProvider>
+    </MantineProvider>,
+  ));
 }
 
 /** Render a widget into a legacy canvas/controller mount point through the shared root. */

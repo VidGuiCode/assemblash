@@ -9,6 +9,7 @@
 
 use assemblash_core::history::{Actor, ActorKind};
 use assemblash_core::ids::UlidIdSource;
+use assemblash_core::index::ProjectOrder;
 use assemblash_core::ops::{LayerPosition, OpOutcome};
 use assemblash_core::storage;
 use assemblash_core::workspace::ProjectId;
@@ -982,14 +983,38 @@ fn summarise(id: &ProjectId, document: &Document) -> ProjectSummary {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ProjectList {
-    projects: Vec<ProjectSummary>,
+struct ProjectList<T> {
+    projects: Vec<T>,
     /// Projects this build cannot read. Always present; empty when every
     /// project loads (1.16.0).
     unreadable: Vec<crate::state::UnreadableProject>,
 }
 
-#[derive(Debug, Deserialize)]
+/// Only the workspace listing carries gallery metadata. A summary can
+/// deliver a one-time lock recovery notice, which browsing must not drain.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectCard {
+    #[serde(flatten)]
+    summary: ProjectSummary,
+    width: f64,
+    height: f64,
+    modified_ms: Option<i64>,
+    is_template: bool,
+}
+
+impl ProjectCard {
+    fn sort_name(&self) -> String {
+        self.summary
+            .name
+            .as_deref()
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| self.summary.id.as_str())
+            .to_lowercase()
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ProjectQuery {
     /// Substring to match against a project's id or name.
@@ -999,6 +1024,8 @@ struct ProjectQuery {
     /// usable; an unbounded listing would give that back.
     #[serde(default)]
     limit: Option<usize>,
+    sort: Option<String>,
+    templates_only: Option<String>,
 }
 
 /// How many projects a listing returns when the caller does not say.
@@ -1015,31 +1042,24 @@ fn summarise_indexed(project: &assemblash_core::index::IndexedProject) -> Projec
     }
 }
 
-/// The most recently modified projects.
-///
-/// Answered from the cache, which is the only reason it can be answered at all
-/// without opening every document to read a timestamp. Without a cache there
-/// is no order to report, so it falls back to the ordinary listing.
+/// Preserve the original recent-project response, also without an index.
 async fn recent_projects(
     State(state): State<AppState>,
     Query(query): Query<ProjectQuery>,
-) -> Result<Json<ProjectList>, ApiError> {
+) -> Result<Json<ProjectList<ProjectSummary>>, ApiError> {
     let limit = query.limit.unwrap_or(12).min(DEFAULT_LIMIT);
-    let unreadable = state.refresh_index();
-    if let Some(projects) = state.with_index(|index| index.recents(limit)) {
-        return Ok(Json(ProjectList {
-            projects: projects.iter().map(summarise_indexed).collect(),
-            unreadable,
-        }));
-    }
-    list_projects(
+    let Json(list) = list_projects(
         State(state),
         Query(ProjectQuery {
-            query: None,
             limit: Some(limit),
+            ..Default::default()
         }),
     )
-    .await
+    .await?;
+    Ok(Json(ProjectList {
+        projects: list.projects.into_iter().map(|card| card.summary).collect(),
+        unreadable: list.unreadable,
+    }))
 }
 
 #[derive(Debug, Serialize)]
@@ -1077,74 +1097,129 @@ async fn get_page_set(
 async fn list_projects(
     State(state): State<AppState>,
     Query(query): Query<ProjectQuery>,
-) -> Result<Json<ProjectList>, ApiError> {
+) -> Result<Json<ProjectList<ProjectCard>>, ApiError> {
+    let order = match query.sort.as_deref() {
+        None => None,
+        Some("modified") => Some(ProjectOrder::Modified),
+        Some("name") => Some(ProjectOrder::Name),
+        Some(_) => {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "invalidProjectSort",
+                "sort must be modified or name",
+            ))
+        }
+    };
+    let templates_only = match query.templates_only.as_deref() {
+        None | Some("false") => false,
+        Some("true") => true,
+        Some(_) => {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "invalidProjectFilter",
+                "templatesOnly must be true or false",
+            ))
+        }
+    };
     let limit = query.limit.unwrap_or(DEFAULT_LIMIT);
     let wanted = query.query.unwrap_or_default();
+    tokio::task::spawn_blocking(move || {
+        project_cards(&state, &wanted, order, templates_only, limit).map(Json)
+    })
+    .await
+    .map_err(join_error)?
+}
 
-    // Refreshed when the list is asked for rather than after every mutation:
-    // a project whose document.json has not changed costs one `stat` and one
-    // indexed lookup, so this stays cheap, and the alternative would put that
-    // cost on every edit instead of on the one request that needs it.
-    let mut unreadable = state.refresh_index();
+fn project_cards(
+    state: &AppState,
+    wanted: &str,
+    order: Option<ProjectOrder>,
+    templates_only: bool,
+    limit: usize,
+) -> Result<ProjectList<ProjectCard>, ApiError> {
     let needle = wanted.to_lowercase();
-    unreadable.retain(|project| project.id.to_lowercase().contains(&needle));
-
-    // The cache answers a search without opening a single document, which is
-    // the difference between a workspace of two hundred projects being usable
-    // and not.
-    if let Some(projects) = state.with_index(|index| {
-        if wanted.is_empty() {
-            index.recents(limit)
-        } else {
-            index.search(&wanted, limit)
-        }
+    if let Some((rows, mut unreadable)) = state.with_fresh_index(|index| {
+        index.list(
+            wanted,
+            order.unwrap_or(ProjectOrder::Modified),
+            templates_only,
+            limit,
+        )
     }) {
-        if !projects.is_empty() || !wanted.is_empty() {
-            return Ok(Json(ProjectList {
-                projects: projects.iter().map(summarise_indexed).collect(),
-                unreadable,
-            }));
-        }
-        // An empty cache and no query: fall through and scan, so a workspace
-        // whose cache has not been refreshed yet still lists.
+        unreadable.retain(|project| project.id.to_lowercase().contains(&needle));
+        let projects = rows
+            .into_iter()
+            .map(|row| ProjectCard {
+                summary: summarise_indexed(&row.project),
+                width: row.project.width,
+                height: row.project.height,
+                modified_ms: row.modified_ms,
+                is_template: row.is_template,
+            })
+            .collect();
+        return Ok(ProjectList {
+            projects,
+            unreadable,
+        });
     }
 
-    // The scan reads every project, so it finds the unreadable ones itself.
+    // An unavailable cache cannot change the gallery's filters or order.
+    // Read documents directly so listing never creates a writer session.
     let mut unreadable = Vec::new();
     let mut projects = Vec::new();
     for id in state.workspace().projects()? {
-        // Read from disk rather than opening a session: listing must not take
-        // a lock on every project in the workspace.
         let directory = state.workspace().project_dir(&id);
-        match storage::load(&directory) {
-            Ok(document) => projects.push(summarise(&id, &document)),
-            // A directory that no longer reads as a project is left out of the
-            // list rather than failing the whole request; the project's own
-            // endpoint still reports exactly what is wrong with it, and
-            // standard error says that it was left out.
+        let id_matches = id.as_str().to_lowercase().contains(&needle);
+        let document = match storage::load(&directory) {
+            Ok(document) => document,
             Err(error) => {
                 state.report_unlisted(&id, &error);
-                if id.as_str().to_lowercase().contains(&needle) {
+                if id_matches {
                     unreadable.push(crate::state::UnreadableProject::new(&id, &error));
                 }
                 continue;
             }
-        }
-    }
-    if !wanted.is_empty() {
-        projects.retain(|project| {
-            project.id.as_str().to_lowercase().contains(&needle)
-                || project
+        };
+        let is_template = !document.slots.is_empty();
+        if (templates_only && !is_template)
+            || (!id_matches
+                && !document
                     .name
                     .as_deref()
-                    .is_some_and(|name| name.to_lowercase().contains(&needle))
+                    .is_some_and(|name| name.to_lowercase().contains(&needle)))
+        {
+            continue;
+        }
+        let modified_ms = std::fs::metadata(directory.join(storage::DOCUMENT_FILE))
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok());
+        projects.push(ProjectCard {
+            summary: summarise(&id, &document),
+            width: document.canvas.width,
+            height: document.canvas.height,
+            modified_ms,
+            is_template,
         });
     }
+    match order {
+        Some(ProjectOrder::Modified) => projects.sort_by(|a, b| {
+            b.modified_ms
+                .cmp(&a.modified_ms)
+                .then_with(|| a.summary.id.cmp(&b.summary.id))
+        }),
+        Some(ProjectOrder::Name) => {
+            projects.sort_by_cached_key(|row| (row.sort_name(), row.summary.id.clone()))
+        }
+        // Preserve the directory order for older callers without a cache.
+        None => {}
+    }
     projects.truncate(limit);
-    Ok(Json(ProjectList {
+    Ok(ProjectList {
         projects,
         unreadable,
-    }))
+    })
 }
 
 /// Width a thumbnail is rendered at.
@@ -1152,6 +1227,44 @@ async fn list_projects(
 /// Small on purpose: a project browser showing two hundred of these should
 /// move a few hundred kilobytes, not a few hundred megabytes.
 const THUMBNAIL_WIDTH: f64 = 240.0;
+
+#[derive(Debug, Deserialize)]
+struct ThumbnailQuery {
+    view: Option<String>,
+}
+
+/// Gallery requests must never open a writer session. Resolve fonts and
+/// assets on each read and let the normal preview cache check the content.
+async fn gallery_thumbnail(
+    state: AppState,
+    project: ProjectId,
+) -> Result<axum::response::Response, ApiError> {
+    let source = state.clone();
+    let job = tokio::task::spawn_blocking(move || {
+        let generation = source.previews().generation(project.as_str());
+        let (document, directory) = source.current_document(&project)?;
+        let long_edge = document.canvas.width.max(document.canvas.height);
+        let scale = (320.0 / long_edge).min(1.0) as f32;
+        crate::preview::check_canvas(scale, &document)?;
+        let (fonts, fonts_generation) = source.fonts_for_keyed(&document)?;
+        let (hrefs, assets_generation) = source.asset_hrefs_keyed(&document, &directory)?;
+        Ok::<_, ApiError>(crate::preview::PreviewJob {
+            project: project.as_str().to_owned(),
+            document,
+            fonts,
+            fonts_generation,
+            hrefs,
+            assets_generation,
+            scale,
+            region: None,
+            encoding: crate::preview::PngEncoding::Fast,
+            generation,
+        })
+    })
+    .await
+    .map_err(join_error)??;
+    render_preview(state, job).await
+}
 
 /// A small preview of a project, cached against the version it was made from.
 ///
@@ -1161,8 +1274,20 @@ const THUMBNAIL_WIDTH: f64 = 240.0;
 async fn thumbnail(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(query): Query<ThumbnailQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
     let project_id = ProjectId::new(id.clone())?;
+    match query.view.as_deref() {
+        Some("gallery") => return gallery_thumbnail(state, project_id).await,
+        Some(_) => {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "invalidThumbnailView",
+                "view must be gallery or absent",
+            ))
+        }
+        None => {}
+    }
     let (document, directory) = read_for_render(&state, id)?;
     let version = document.version;
 
@@ -1188,7 +1313,7 @@ async fn thumbnail(
     Ok(png_response(bytes))
 }
 
-fn png_response(bytes: Vec<u8>) -> axum::response::Response {
+fn png_response(bytes: impl Into<axum::body::Bytes>) -> axum::response::Response {
     (
         [
             (header::CONTENT_TYPE, "image/png"),
@@ -1196,7 +1321,7 @@ fn png_response(bytes: Vec<u8>) -> axum::response::Response {
             // browser must not hold its own copy.
             (header::CACHE_CONTROL, "no-store"),
         ],
-        bytes,
+        bytes.into(),
     )
         .into_response()
 }
@@ -2300,6 +2425,13 @@ async fn preview(
         generation,
     };
 
+    render_preview(state, job).await
+}
+
+async fn render_preview(
+    state: AppState,
+    job: crate::preview::PreviewJob,
+) -> Result<axum::response::Response, ApiError> {
     // A request that was answered before needs no render and no permit. This
     // also waits for a request that renders the same thing now.
     let lookup = state.clone();
@@ -2343,13 +2475,7 @@ async fn preview(
             .map_err(join_error)??
         }
     };
-    Ok((
-        [
-            (header::CONTENT_TYPE, "image/png"),
-            (header::CACHE_CONTROL, "no-store"),
-        ],
-        bytes,
-    ))
+    Ok(png_response(bytes))
 }
 
 fn filtered_preview(

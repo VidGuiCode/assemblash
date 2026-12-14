@@ -297,6 +297,17 @@ fn two_hundred_projects_list_search_and_show_thumbnails() {
     // Listing.
     let listed = http::get(&url("/api/projects")).json();
     assert_eq!(ids(&listed).len(), PROJECTS, "every project is listed");
+    let card = &listed["projects"][0];
+    assert_eq!(card["width"], 200.0);
+    assert_eq!(card["height"], 100.0);
+    assert_eq!(card["isTemplate"], false);
+    assert!(card["modifiedMs"].as_i64().unwrap() > 0);
+    assert!(card.get("reclaimedLock").is_none());
+    for parameter in ["sort=invalid", "templatesOnly=maybe"] {
+        let response = http::get(&url(&format!("/api/projects?{parameter}")));
+        assert_eq!(response.status, 400);
+        assert!(response.json()["error"]["code"].is_string());
+    }
 
     // Searching, in the engine rather than in the client.
     let posters = http::get(&url("/api/projects?query=poster")).json();
@@ -315,7 +326,9 @@ fn two_hundred_projects_list_search_and_show_thumbnails() {
     );
 
     // Recents: answerable only because the cache holds modification times.
-    let recents = ids(&http::get(&url("/api/projects/recent?limit=5")).json());
+    let recent_list = http::get(&url("/api/projects/recent?limit=5")).json();
+    assert!(recent_list["projects"][0].get("width").is_none());
+    let recents = ids(&recent_list);
     assert_eq!(recents.len(), 5);
 
     // A thumbnail, and the same one again from the cache.
@@ -408,10 +421,111 @@ fn a_project_created_after_the_cache_was_built_is_still_found() {
     // gets wrong if it is trusted rather than refreshed.
     let late = ProjectId::new("zzz-latecomer").unwrap();
     let directory = workspace.create_project_dir(&late).unwrap();
-    let mut document = Document::new(&mut SequentialIdSource::new(), 50.0, 50.0);
-    document.name = Some("Latecomer".to_owned());
+    let mut document = template_document();
+    document.name = Some("Zzz Latecomer".to_owned());
     drop(assemblash_core::Session::create(&directory, document, None).unwrap());
 
     let found = ids(&http::get(&format!("{base}/api/projects?query=latecomer")).json());
     assert_eq!(found, vec!["zzz-latecomer".to_owned()]);
+    let list =
+        |options: &str| http::get(&format!("{base}/api/projects?sort=name&{options}")).json();
+    assert!(!ids(&list("limit=200")).contains(&late.as_str().to_owned()));
+    assert_eq!(ids(&list("limit=201"))[200], late.as_str());
+    assert_eq!(ids(&list("templatesOnly=true&limit=1")), found);
+    stop(&base);
+}
+
+fn template_document() -> Document {
+    use assemblash_core::{
+        Extras, GroupLayer, Layer, LayerId, LayerKind, ShapeKind, ShapeLayer, Slot, SlotKind,
+        Transform,
+    };
+    let mut document = Document::new(&mut SequentialIdSource::new(), 360.5, 720.25);
+    let id = LayerId::new("layer_badge");
+    let badge = Layer::new(
+        id.clone(),
+        Transform::new(0.0, 0.0, 16.0, 16.0),
+        LayerKind::Shape(ShapeLayer {
+            shape: ShapeKind::Ellipse {
+                extra: Extras::new(),
+            },
+            fill: Some(Color::new("#123456")),
+            stroke: None,
+            extra: Extras::new(),
+        }),
+    );
+    document.layers.push(Layer::new(
+        LayerId::new("layer_group"),
+        Transform::new(0.0, 0.0, 16.0, 16.0),
+        LayerKind::Group(GroupLayer {
+            children: vec![badge],
+            extra: Extras::new(),
+        }),
+    ));
+    document.slots.push(Slot {
+        name: "colour".to_owned(),
+        layer: id,
+        kind: SlotKind::Color,
+        description: None,
+        required: false,
+        extra: Extras::new(),
+    });
+    document
+}
+
+#[test]
+fn gallery_filters_and_order_work_with_or_without_the_index() {
+    for indexed in [true, false] {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().join("workspace");
+        let workspace = Workspace::open_or_create(&root).unwrap();
+        if !indexed {
+            // A directory in place of the cache prevents SQLite from opening it.
+            std::fs::create_dir(root.join(assemblash_core::index::INDEX_FILE)).unwrap();
+        }
+        let base = serve(&root);
+        let list = |q: &str| http::get(&format!("{base}/api/projects?{q}")).json();
+        assert!(ids(&list("sort=name")).is_empty());
+        for (id, name) in [("a", "Été"), ("z", "A"), ("b", "A")] {
+            let directory = workspace
+                .create_project_dir(&ProjectId::new(id).unwrap())
+                .unwrap();
+            let mut document = template_document();
+            document.name = Some(name.into());
+            if id != "a" {
+                document.slots.clear();
+            }
+            drop(assemblash_core::Session::create(&directory, document, None).unwrap());
+            let file = std::fs::OpenOptions::new()
+                .write(true)
+                .open(directory.join("document.json"))
+                .unwrap();
+            file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1700000000))
+                .unwrap();
+        }
+        let broken = workspace
+            .create_project_dir(&ProjectId::new("broken").unwrap())
+            .unwrap();
+        std::fs::write(broken.join("document.json"), "invalid").unwrap();
+        assert_eq!(ids(&list("sort=name")), ["b", "z", "a"]);
+        assert_eq!(ids(&list("sort=modified")), ["a", "b", "z"]);
+        assert_eq!(ids(&list("query=%C3%A9t%C3%A9&sort=name")), ["a"]);
+        let filtered = list("templatesOnly=true&sort=name&limit=1");
+        assert_eq!(ids(&filtered), ["a"]);
+        assert_eq!(filtered["unreadable"][0]["id"], "broken");
+        assert!(filtered["unreadable"][0]["reason"].is_string());
+        let card = &filtered["projects"][0];
+        assert_eq!(card["width"], 360.5);
+        assert_eq!(card["height"], 720.25);
+        assert_eq!(card["isTemplate"], true);
+        assert_eq!(card["modifiedMs"], 1_700_000_000_000_i64);
+        assert_eq!(card["layers"], 2);
+        let directory = workspace.project_dir(&ProjectId::new("a").unwrap());
+        let mut document = assemblash_core::storage::load(&directory).unwrap();
+        document.slots.clear();
+        assemblash_core::storage::save(&document, &directory).unwrap();
+        assert!(ids(&list("templatesOnly=true")).is_empty());
+        assert!(!directory.join(assemblash_core::session::LOCK_FILE).exists());
+        stop(&base);
+    }
 }
