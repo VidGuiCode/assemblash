@@ -10,7 +10,7 @@ schema change is always noted explicitly.
 
 ## [Unreleased]
 
-## [1.16.3] — release date open
+## [1.16.3] — 2026-12-14
 
 **Studio Home and the project gallery.** Select Home or the Assemblash logo to see the workspace.
 The open tabs keep their order and state.
