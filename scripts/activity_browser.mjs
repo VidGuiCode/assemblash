@@ -100,7 +100,7 @@ async function api(path, body) {
 // does not infer a latency from a sleep, a CDP round trip or an MCP response.
 function observeActivity() {
   const probe = window.activityProbe = {
-    messages: [], opened: 0, lists: 0, marks: [], loads: [], reads: [], tabsSaved: 0,
+    messages: [], opened: 0, lists: 0, listsRead: 0, marks: [], loads: [], reads: [], tabsSaved: 0,
   };
   const Original = window.EventSource;
   window.EventSource = class extends Original {
@@ -125,6 +125,7 @@ function observeActivity() {
       throw new TypeError("temporary read failure");
     }
     const response = await request(...args);
+    if (url.pathname === "/api/projects" && response.ok) probe.listsRead++;
     if (url.pathname.endsWith("/document")) probe.reads.push({ start, end: Date.now() });
     if (url.pathname === "/api/open-tabs" && args[1]?.method === "PUT" && response.ok) probe.tabsSaved++;
     return response;
@@ -174,6 +175,10 @@ try {
   page = browser.page;
   await wait('activityProbe.messages.some((m) => m.type === "snapshot" && m.cursor)', "authenticated snapshot");
   report.checks.authenticated = true;
+  // Studio reads the list at startup and reconciles it with the first
+  // snapshot. Wait for both responses before opening the tab. Otherwise
+  // opening it can defer the second read into the no-polling measurement.
+  await wait("activityProbe.listsRead >= 2", "startup list and initial snapshot reconciliation");
   await wait(`document.querySelector('[data-home-project="card"] .home-open')`, "card on Home");
   await page.click('[data-home-project="card"] .home-open');
   await version(1);
@@ -186,8 +191,9 @@ try {
   await wait('document.querySelector("#activity-view .activity-feed")', "project activity");
   await page.evaluate("window.sameDocument = true");
   const lists = await page.evaluate("activityProbe.lists");
-  await pause(1750);
+  await pause(3250);
   assert.equal(await page.evaluate("activityProbe.lists"), lists, "no 1.5 s list poll while connected");
+  report.startupLists = lists;
   report.checks.noPolling = true;
 
   let current = 1;
