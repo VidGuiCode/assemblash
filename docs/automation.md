@@ -210,6 +210,7 @@ The main routes:
 | `GET /api/events` | Follow [live workspace events](live-events.md). |
 | `GET /api/activity` | Read the connected agents and up to 50 recent edits. |
 | `GET /api/schema/event` | Read the JSON Schema for a stream message. |
+| `POST /api/workspace-changed` | Send `{}` to notify the editor of a direct write to disk. |
 | `GET /api/projects/{id}/validate` | Validate the document. |
 | `POST /api/projects/{id}/operations` | Apply one operation. |
 | `POST /api/projects/{id}/operation-batches` | Apply a group of operations. |

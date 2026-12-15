@@ -12,6 +12,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use assemblash_core::history::Actor;
@@ -30,6 +31,41 @@ use crate::{now_millis, CliError};
 
 /// Set once from `--no-forward`, before any command runs.
 static NO_FORWARD: AtomicBool = AtomicBool::new(false);
+
+// Each CLI invocation runs one command. Record a local writer so its
+// successful exit can invalidate the gallery *after* releasing the lock.
+static LOCAL_WRITER: OnceLock<PathBuf> = OnceLock::new();
+
+pub(crate) fn local_writer(project: &Path) {
+    let _ = LOCAL_WRITER.set(project.to_owned());
+}
+
+/// A closed project has no editor session to publish the change. Send a
+/// hint only, without project data or operations. Failure cannot turn a
+/// committed local write into a command the caller might retry.
+pub(crate) fn notify_local_write() {
+    if NO_FORWARD.load(Ordering::Relaxed) {
+        return;
+    }
+    let Some(editor) = LOCAL_WRITER
+        .get()
+        .and_then(|path| RemoteProject::lookup(path, false))
+    else {
+        return;
+    };
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .max_redirects(0)
+        .timeout_global(Some(Duration::from_secs(1)))
+        .build()
+        .into();
+    let mut request = agent
+        .post(format!("{}/api/workspace-changed", editor.base))
+        .header("Content-Type", "application/json");
+    if let Some(token) = editor.token {
+        request = request.header("Authorization", format!("Bearer {token}"));
+    }
+    let _ = request.send("{}");
+}
 
 /// Records the `--no-forward` flag.
 pub(crate) fn set_no_forward(no_forward: bool) {
@@ -92,6 +128,7 @@ pub(crate) fn open_target_unless(
             if announce_recovery && session.recovered_from_interrupted_write() {
                 eprintln!("recovered an interrupted write: the document was rebuilt from history");
             }
+            local_writer(project);
             Ok(Target::Local(session))
         }
         Err(error @ SessionError::Locked { .. }) => {
@@ -247,6 +284,10 @@ impl RemoteProject {
     /// record a running editor, and that editor must say it serves this
     /// workspace. The token is the workspace's own, as the MCP relay uses.
     pub(crate) fn find(project: &Path) -> Option<Self> {
+        Self::lookup(project, true)
+    }
+
+    fn lookup(project: &Path, warn: bool) -> Option<Self> {
         let directory = std::fs::canonicalize(project).ok()?;
         let id = directory.file_name()?.to_str()?.to_owned();
         ProjectId::new(id.clone()).ok()?;
@@ -262,8 +303,10 @@ impl RemoteProject {
             .filter(|token| !token.is_empty());
         match instance::verified_editor(&root, token.as_deref()) {
             Ok(Some(editor)) => {
-                if let Some(warning) = instance::version_warning(&root) {
-                    eprintln!("{warning}");
+                if warn {
+                    if let Some(warning) = instance::version_warning(&root) {
+                        eprintln!("{warning}");
+                    }
                 }
                 Some(Self {
                     base: editor.url.trim_end_matches('/').to_owned(),
@@ -275,10 +318,12 @@ impl RemoteProject {
             }
             Ok(None) => None,
             Err((editor, reason)) => {
-                eprintln!(
-                    "assemblash: not using the server at {}: {reason}",
-                    editor.url
-                );
+                if warn {
+                    eprintln!(
+                        "assemblash: not using the server at {}: {reason}",
+                        editor.url
+                    );
+                }
                 None
             }
         }

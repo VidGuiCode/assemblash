@@ -2202,7 +2202,10 @@ fn main() -> ExitCode {
         reclaim_stale_locks: true,
     });
     match run(command) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => {
+            forward::notify_local_write();
+            ExitCode::SUCCESS
+        }
         Err(error) => {
             eprintln!("error: {error}");
             ExitCode::FAILURE
@@ -2396,6 +2399,7 @@ fn run(command: Command) -> Result<(), CliError> {
             if project.join(storage::DOCUMENT_FILE).exists() {
                 return Err(CliError::ProjectExists { path: project });
             }
+            forward::local_writer(&project);
             if let Some(source) = from {
                 let document = assemblash_core::copy::duplicate(
                     &source,

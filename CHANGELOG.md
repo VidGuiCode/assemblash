@@ -36,6 +36,8 @@ The CLI flags and MCP tool names do not change.
 - Studio follows the stream while connected. After three failures it shows **Polling** and checks every 1.5 seconds.
   Studio returns to the stream when the connection recovers.
 - Hosted MCP writes use the client name when the request omits the actor label.
+- After a direct write to a closed project, the CLI notifies the local editor to refresh Home.
+  `--no-forward` suppresses this notification.
 
 ### Fixed
 

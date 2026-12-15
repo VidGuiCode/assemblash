@@ -85,6 +85,7 @@ pub fn router_with_limits(
         .route("/api/schema/event", get(crate::events::schema))
         .route("/api/events", get(crate::events::stream))
         .route("/api/activity", get(crate::events::activity))
+        .route("/api/workspace-changed", post(workspace_changed))
         // A font file is megabytes, well past axum's default 2 MB ceiling, so
         // this one route says how much it will take. The limit is the
         // installer's own (`HttpFetcher`), so what a browser may upload and
@@ -367,10 +368,21 @@ async fn recover_project_lock(
     Ok(Json(RecoverLockResponse { unlocked }))
 }
 
-/// The close route takes no arguments: its body is empty or `{}`.
+/// A CLI write to a closed project does not pass through this server.
+/// Accept only a refresh hint. No path, claimed actor or transaction is
+/// trusted, and no project is opened or locked by this request.
+async fn workspace_changed(
+    State(state): State<AppState>,
+    ApiJson(_): ApiJson<EmptyRequest>,
+) -> StatusCode {
+    state.notify_workspace();
+    StatusCode::NO_CONTENT
+}
+
+/// These routes have no request fields.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CloseProjectRequest {}
+struct EmptyRequest {}
 
 #[derive(Debug, Serialize)]
 struct CloseProjectResponse {
@@ -397,7 +409,7 @@ async fn close_project(
 ) -> Result<Json<CloseProjectResponse>, ApiError> {
     let id = ProjectId::new(id)?;
     if !body.iter().all(u8::is_ascii_whitespace) {
-        serde_json::from_slice::<CloseProjectRequest>(&body)
+        serde_json::from_slice::<EmptyRequest>(&body)
             .map_err(|source| ApiError::bad_request(source.to_string()))?;
     }
     // Closing waits up to five seconds for a running request to let go of

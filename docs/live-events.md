@@ -62,6 +62,12 @@ A valid cursor resumes after the last processed message.
 A restart, an invalid cursor or a replay gap gives a new snapshot.
 A slow client can receive this snapshot on its current connection.
 
+When a project is closed, the CLI can write directly to disk.
+After a successful write, it sends `POST /api/workspace-changed` with `{}` to the verified local editor.
+This request requires the usual credentials. It returns `204` and sends a `workspace` event.
+The request does not open a project or add a journal entry.
+The CLI skips this notification with `--no-forward`. A missing editor does not prevent local writes.
+
 `GET /api/activity` returns the current snapshot as JSON.
 The snapshot contains up to 50 recent edits since server start, oldest first.
 It lists up to 64 connected agents. Each agent has a display `name`.
