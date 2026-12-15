@@ -17,6 +17,10 @@
 
 import * as api from "./api.js";
 import type { Document, Layer, Operation } from "./api.js";
+import type { Activity, Agent, ServerEvent } from "../../schema/event.js";
+import { activityBox, configureActivity, markAgentEdit, setActivity, setActivityAgents, showHomeActivity, type ActivityEntry } from "./activity.js";
+import { mergeActivity, prependActivity, projectActivity, workspaceActivity } from "./activity-feed.js";
+import { listenToEvents } from "./live-events.js";
 import { mountAgents } from "./agents.js";
 import { mountExport } from "./export-mantine.js";
 import {
@@ -196,7 +200,7 @@ let state: State = blankState(null);
 interface TabRecord {
   state: State;
   layerQuery: string;
-  historySnapshot: StructureSnapshot["history"];
+  historySnapshot: api.HistoryResponse | null;
   activeDock: DockView;
   /**
    * The open Add panel section, or `null` when the Add panel is closed.
@@ -276,8 +280,9 @@ function setSaveState(iconName: string, key: "save.working" | "save.allChangesSa
  */
 let queueBusy = false;
 
-queue.onActiveChange = (active: boolean): void => {
+queue.onActiveChange = (active: boolean, background: boolean): void => {
   queueBusy = active;
+  if (background) return;
   if (active) {
     setStatusKind("info");
     setSaveState("ph-circle-notch", "save.working");
@@ -453,7 +458,7 @@ function localizedSpan(key: MessageKey): HTMLSpanElement {
 
 const settings = mountSettings();
 let layerQuery = "";
-let historySnapshot: StructureSnapshot["history"] = null;
+let historySnapshot: api.HistoryResponse | null = null;
 let activeDock: DockView = "layers";
 const structurePanel = mountStructurePanel(el<HTMLElement>("structure-panel"), {
   document: null,
@@ -689,6 +694,7 @@ async function guard(what: string, run: () => Promise<void>): Promise<void> {
 }
 
 const knownApiErrors = {
+  agentStepChanged: "activity.agentStepChanged",
   unauthorized: "errors.unauthorized",
   noSuchProject: "errors.noSuchProject",
   projectExists: "errors.projectExists",
@@ -884,6 +890,7 @@ dom.settingLanguage.addEventListener("change", () => {
 
 // Update parameterized labels in place so an active input keeps its value and focus.
 registerLocaleRefresh(() => {
+  drawActivity();
   for (const element of document.querySelectorAll<HTMLElement>("[data-effect-action]")) {
     const key = element.dataset["effectAction"] as "effects.moveUp" | "effects.moveDown";
     const value = translate(key, { effect: element.dataset["effectType"] ?? "" });
@@ -916,6 +923,7 @@ registerLocaleRefresh(() => {
 
 dom.settingFollow.addEventListener("change", () => {
   savePagePreference(FOLLOW_STORAGE_KEY, dom.settingFollow.checked ? "on" : "off");
+  if (dom.settingFollow.checked) requestFollow(true);
 });
 
 dom.settingsFontsOpen.addEventListener("click", () => {
@@ -1135,7 +1143,12 @@ async function refresh(): Promise<void> {
  * with a write's own response, it is also what removes the second round trip
  * a read-after-write used to need.
  */
-function applyDocument(doc: Document): void {
+function applyDocument(doc: Document, followingEdit = false): void {
+  // With no selection the inspector only uses canvas settings and assets.
+  // Keep the existing controls (and their draft) when an agent moves a layer.
+  const keepCanvasControls = followingEdit && !state.selection.length && state.document?.id === doc.id &&
+    JSON.stringify(state.document.canvas) === JSON.stringify(doc.canvas) &&
+    JSON.stringify(state.document.assets) === JSON.stringify(doc.assets);
   const resize = state.drag?.mode === "resize" ? state.drag : pendingResize;
   if (resize && (doc.id !== state.document?.id || api.versionOf(doc) !== resize.version)) cancelResizeGesture();
   // Every document the page shows gets a number of its own; see
@@ -1184,7 +1197,7 @@ function applyDocument(doc: Document): void {
   else refreshRegion();
   drawLayers();
   drawOverlay();
-  drawInspector();
+  if (!keepCanvasControls) drawInspector();
   void loadPresets().catch((error: unknown) => report("presets", error));
   void drawHistory().catch((error: unknown) => report("history", error));
 }
@@ -3246,7 +3259,8 @@ async function drawHistory(): Promise<void> {
   const sequence = ++historySequence;
   const history = await api.getHistory(state.project);
   if (sequence !== historySequence) return;
-  historySnapshot = { entries: history.entries, position: history.position, head: history.head };
+  historySnapshot = history;
+  drawActivity();
   drawLayers();
   dom.undo.disabled = history.position === 0;
   dom.redo.disabled = history.position >= history.head;
@@ -5046,6 +5060,7 @@ function adoptTab(entry: TabEntry<TabRecord> | null): void {
   layerQuery = record?.layerQuery ?? "";
   historySnapshot = record?.historySnapshot ?? null;
   activeDock = record?.activeDock ?? "layers";
+  drawActivity();
   projectPicker.setCurrentProject(entry?.id ?? null);
   if (record && record.addSection !== undefined) {
     if (record.addSection === null) closeAddPanel();
@@ -5801,7 +5816,7 @@ dom.stageViewport.addEventListener("drop", (event) => {
   addAssetFile(file, file.type === "image/svg+xml" ? "svg" : "image", point);
 });
 
-function showDock(view: "properties" | "layers" | "history"): void {
+function showDock(view: DockView): void {
   activeDock = view;
   drawLayers();
 }
@@ -6552,23 +6567,194 @@ function fillProjectOptions(
   for (const project of projects) if (project.name) listedNames.set(project.id, project.name);
   projectPicker.setProjects(projects, query, state.project, unreadable);
 }
+// --- agent presence and activity ----------------------------------------------
+
+let connectedAgents: readonly Agent[] = [];
+let recentActivity: readonly Activity[] = [];
+let polling = false;
+let activityRevision = 0;
+let hasSnapshot = false;
+
+function activityLayerName(layer: Layer, index: number): string {
+  if (layer.name) return layer.name;
+  const shape = api.shapeKindOf(layer);
+  const key = shape === "rect" ? "shapes.rectangle" : shape === "ellipse" ? "shapes.ellipse"
+    : shape === "path" ? "shapes.path" : shape === "line" ? "shapes.line"
+    : layer.type === "text" ? "toolbar.textButton" : "editor.layerGeneric";
+  return `${translate(key)} ${formatNumber(index + 1)}`;
+}
+
+function activityLayers(doc: Document): Map<string, string> {
+  const layers = new Map<string, string>();
+  for (const [index, { layer }] of api.flatten(api.layersOf(doc)).entries()) {
+    layers.set(layer.id, activityLayerName(layer, index));
+  }
+  return layers;
+}
+
+function drawActivity(): void {
+  const doc = state.document;
+  const open = new Map<Document, Map<string, string>>();
+  function openLayers(edit: Activity) {
+    const held = tabs.find(edit.project)?.record.state.document;
+    if (!held || held.id !== edit.documentId) return undefined;
+    if (!open.has(held)) open.set(held, activityLayers(held));
+    return open.get(held);
+  }
+  setActivity({
+    agents: connectedAgents, polling,
+    workspace: workspaceActivity(recentActivity, listedNames, doc ? undefined : openLayers),
+    project: doc && state.project
+      ? projectActivity(recentActivity, state.project, doc.id, historySnapshot, activityLayers(doc)) : [],
+  });
+}
+
+function updatePresence(agents: readonly Agent[]): void {
+  connectedAgents = agents;
+  setAgentCount(agents.length);
+}
+
+/** A Home action opens the named tab. Never use a different tab or a new
+ * document that reused the same project directory. */
+async function activityTarget(entry: ActivityEntry): Promise<boolean> {
+  if (state.project !== entry.project) await openTab(entry.project);
+  if (state.project !== entry.project) return false;
+  if (!state.document || state.document.id !== entry.documentId) {
+    say(translate("activity.layerMissing"), "error");
+    return false;
+  }
+  return true;
+}
+
+configureActivity({
+  open() {
+    if (!state.project) {
+      showHomeActivity();
+      return;
+    }
+    if (compactLayout()) closeAddPanel();
+    setStructureOpen(true);
+    showDock("activity");
+    document.getElementById("activity-tab")?.focus();
+  },
+  focus(entry) {
+    void guard("focus layer", async () => {
+      if (!entry.canFocus || !entry.layerId || !await activityTarget(entry)) return;
+      const doc = state.document;
+      const bounds = doc && activityBox(doc, entry.layerId);
+      if (!bounds) {
+        say(translate("activity.layerMissing"), "error");
+        return;
+      }
+      state.selection = [entry.layerId];
+      drawOverlay();
+      drawInspector();
+      drawLayers();
+      if (compactLayout()) setStructureOpen(false);
+      settleCamera();
+      const scale = currentZoomScale();
+      const insets = stageInsets();
+      state.pan = {
+        x: (dom.stageViewport.clientWidth + insets.left - insets.right) / 2 - (bounds.x + bounds.width / 2) * scale,
+        y: (dom.stageViewport.clientHeight + insets.top - insets.bottom) / 2 - (bounds.y + bounds.height / 2) * scale,
+      };
+      positionCanvas(state.pan);
+      touchView();
+      dom.canvas.focus({ preventScroll: true });
+    });
+  },
+  undo(entry) {
+    void guard("undo agent step", async () => {
+      if (!entry.canUndo || !await activityTarget(entry)) return;
+      try {
+        const result = await api.undo(entry.project, {
+          agentTransaction: entry.transaction,
+          expectedVersion: entry.version,
+        });
+        say(translate("status.undoDone", { version: result.version }));
+      } catch (error) {
+        if (error instanceof api.ApiError && (error.code === "agentStepChanged" || error.code === "versionConflict")) {
+          await refresh();
+          void readActivity();
+          say(translate("activity.agentStepChanged"), "error");
+          return;
+        }
+        throw error;
+      }
+      await refresh();
+    });
+  },
+});
+
+/** A late HTTP snapshot must not overwrite more recent streamed events. */
+async function readActivity(): Promise<void> {
+  const revision = ++activityRevision;
+  const before = recentActivity;
+  const agents = connectedAgents;
+  try {
+    const snapshot = await api.activity();
+    if (revision !== activityRevision || snapshot.type !== "snapshot") return;
+    if (agents === connectedAgents) updatePresence(snapshot.agents);
+    const previous = recentActivity;
+    recentActivity = mergeActivity(snapshot.activity, before, previous);
+    // Polling can miss undo followed by an edit at the same version. The
+    // journal still has a new transaction, even if the listing is unchanged.
+    for (const { id, record } of tabs.all) {
+      const current = recentActivity.find((edit) => edit.project === id && edit.documentId === record.state.document?.id);
+      if (current && !previous.some((edit) => edit.transaction === current.transaction && edit.project === id)) {
+        requestFollow(false, { project: id, documentId: current.documentId, edit: current });
+      }
+    }
+    drawActivity();
+  } catch {
+    // Older servers only expose the session count.
+    if (revision === activityRevision && polling) void drawAgentsConnected();
+  }
+}
+
+function receiveEvent(event: ServerEvent): void {
+  switch (event.type) {
+    case "agents":
+      updatePresence(event.agents);
+      setActivityAgents(event.agents);
+      return;
+    case "snapshot":
+      activityRevision++;
+      updatePresence(event.agents);
+      recentActivity = event.activity.slice().reverse();
+      // A stale cursor or a new server requires a fresh read, even when
+      // undo followed by an edit has left the version number unchanged.
+      requestFollow(hasSnapshot);
+      hasSnapshot = true;
+      break;
+    case "project": {
+      const edit = event.activity;
+      recentActivity = prependActivity(recentActivity, edit);
+      const updatingCanvas = state.project === edit.project && followIsQuiet();
+      requestFollow(false, { project: edit.project, documentId: edit.documentId, edit });
+      // The document read also requests its journal. Let that response
+      // update the feed once instead of mounting the same rows twice before
+      // the browser can display the new pixels.
+      if (updatingCanvas) return;
+      break;
+    }
+    case "assets":
+      requestFollow(false, event);
+      break;
+    case "workspace":
+      void readActivity();
+      // This also covers a project whose IDs exceed the event size limit.
+      requestFollow(true);
+      return;
+  }
+  drawActivity();
+}
+
 // --- following other clients ----------------------------------------------------
 //
-// An agent connected to this editor's MCP endpoint edits the same projects.
-// The page reads the document after its own actions only, so without this an
-// agent's edit stays invisible until the person's next action — which then
-// meets a version conflict. The page asks for the project list at a slow
-// interval and reads the document again when the open project has moved on.
-//
-// The list, not the project summary: the summary delivers a reclaimed-lock
-// notice once and then drains it, and a poll must never consume a notice that
-// is meant for the person. The list also shows a project an agent created.
-//
-// It never competes with the person. It waits while an action is queued or
-// running, during a drag or an inline text edit, and while the page is hidden;
-// the read itself goes through the queue like every other action.
-
-const FOLLOW_INTERVAL_MS = 1500;
+// The active document gets its own read as soon as the event arrives.
+// Refresh the project list for Home and for fallback, without consuming
+// the reclaimed-lock notice that belongs to a person opening a project.
 
 /** The ids of the listed projects, to notice a project that came or went. */
 let listedProjects = "";
@@ -6581,7 +6767,7 @@ async function drawAgentsConnected(): Promise<void> {
   if (!agentsConnectedKnown) return;
   try {
     const { count } = await api.agentSessions();
-    setAgentCount(count);
+    if (!hasSnapshot || polling) setAgentCount(count);
   } catch (error) {
     // A server without the endpoint (an older one, or one this page was not
     // served by) is not worth asking again.
@@ -6625,114 +6811,187 @@ function stillTyping(): boolean {
   return typingIn !== null;
 }
 
-function followIsQuiet(): boolean {
+function canFollow(): boolean {
   return document.visibilityState === "visible" &&
-    !queueBusy &&
     !state.drag &&
+    !pendingResize &&
+    !cameraGesture &&
     !state.editingText &&
     !stillTyping() &&
+    followEnabled() &&
     !document.body.classList.contains("stopped");
 }
 
-let following = false;
-
-async function followOtherClients(): Promise<void> {
-  if (following || !followIsQuiet()) return;
-  // The person turned following off in Settings: the poll stays off. The
-  // agent count is status about the server, not a document read, so it still
-  // refreshes.
-  if (!followEnabled()) {
-    void drawAgentsConnected();
-    return;
-  }
-  following = true;
-  try {
-    const query = dom.search.value.trim();
-    const workspace = await workspaceProjects();
-    if (!followIsQuiet()) return;
-    void drawAgentsConnected();
-    void home.refresh(workspace, true);
-    // Picker search must never hide an edit to a tab from the follow cycle.
-    if (!dom.projectMenu.parentElement!.hasAttribute("data-open")) {
-      const picker = query ? await api.listProjectsWithUnreadable(query) : workspace;
-      if (!followIsQuiet() || query !== dom.search.value.trim()) return;
-      if (projectListKey(picker) !== listedProjects) {
-        fillProjectOptions(picker.projects, query, picker.unreadable);
-      }
-    }
-
-    // Only expand a truncated list if an open tab falls outside it.
-    let projects = workspace.projects;
-    let limit = HOME_PAGE_SIZE + 1;
-    while (projects.length === limit && tabs.all.some((tab) => !projects.some((row) => row.id === tab.id))) {
-      limit *= 2;
-      projects = (await workspaceProjects(limit)).projects;
-      if (!followIsQuiet()) return;
-    }
-    followHiddenTabs(projects);
-
-    const project = state.project;
-    const listed = projects.find((one) => one.id === project);
-    const current = state.document;
-    if (!project || !listed || !current) return;
-    // Only the document this page has already read for this project: an open
-    // that failed leaves the previous project's document here, and following
-    // it would repeat that failure every interval.
-    if (listed.documentId !== current.id || listed.version === api.versionOf(current)) return;
-    void guard("follow", async () => {
-      // Checked again inside the queue: an action that ran first has already
-      // read the newest document.
-      if (state.project !== project || state.drag || state.editingText) return;
-      await refresh();
-    });
-  } catch {
-    // A missed poll is not worth a message: the next one tries again, and a
-    // stopped server says so through the person's next action.
-  } finally {
-    following = false;
-  }
+function followIsQuiet(): boolean {
+  return !queueBusy && canFollow();
 }
 
-/**
- * Brings hidden tabs up to date with other clients: every open tab follows
- * changes, and a hidden tab that changed shows a marker.
- *
- * The project list already carries each project's version, so finding a
- * changed tab costs no extra request. A changed tab reads its document — not
- * its pixels: only the visible tab renders — and shows the change marker
- * until the person views it.
- */
-function followHiddenTabs(projects: readonly api.ProjectSummary[]): void {
-  for (const entry of tabs.all) {
-    if (entry === tabs.active) continue;
-    const held = entry.record.state.document;
-    const listed = projects.find((one) => one.id === entry.id);
-    if (!held || !listed || listed.documentId !== held.id || listed.version === api.versionOf(held)) continue;
-    void guard("follow tab", async () => {
-      if (tabs.active === entry || !tabs.all.includes(entry)) return;
-      const doc = await api.getDocument(entry.id);
-      if (tabs.active === entry || !tabs.all.includes(entry)) return;
+type Change = { project: string; documentId: string; edit?: Activity };
+// Coalesce bursts while a field is being edited. Only open tabs need a
+// document read. A closed project must never acquire a lock from this code.
+const pendingChanges = new Map<string, Change>();
+let needsList = false;
+let listRevision = 0;
+let followTimer: number | undefined;
+let following = false;
+let retryDelay = 0;
+
+function requestFollow(resync: boolean, change?: Change): void {
+  if (!followEnabled()) return;
+  if (resync) {
+    for (const { id, record } of tabs.all) {
+      const doc = record.state.document;
+      if (doc && !pendingChanges.has(id)) pendingChanges.set(id, { project: id, documentId: doc.id });
+    }
+  }
+  if (change && tabs.has(change.project)) pendingChanges.set(change.project, change);
+  if (!change || change.project !== state.project) {
+    needsList = true;
+    listRevision++;
+  }
+  scheduleFollow();
+}
+
+function scheduleFollow(delay = 0): void {
+  if (following || document.visibilityState !== "visible" || !followEnabled()) return;
+  if (!needsList && !pendingChanges.size) return;
+  window.clearTimeout(followTimer);
+  if (!delay && followIsQuiet()) void followOtherClients();
+  else followTimer = window.setTimeout(() => scheduleFollow(), delay || 100);
+}
+
+document.addEventListener("visibilitychange", () => {
+  // A standalone client can create a project on disk without going through
+  // this server. Refresh Home when the person returns to the browser.
+  if (!state.project && document.visibilityState === "visible") requestFollow(false);
+  else scheduleFollow();
+});
+
+/** Both the active canvas and a hidden tab consume the same invalidation.
+ * A tab may have closed, switched, or changed projects during a request. */
+async function followDocument(change: Change): Promise<void> {
+  const { project, documentId, edit } = change;
+  const entry = tabs.find(project);
+  const held = entry?.record.state.document;
+  if (!entry || !held || documentId !== held.id) return;
+  const active = entry === tabs.active;
+  const history = active ? historySnapshot : entry.record.historySnapshot;
+  if (edit && edit.transaction === history?.entries.at(-1)?.transaction &&
+      edit.version === api.versionOf(held)) return;
+  const result = await queue.outcome(active ? "follow" : "follow tab", async () => {
+    const doc = await api.getDocument(project);
+    if (tabs.find(project) !== entry || doc.id !== documentId) return;
+    if (!canFollow() || queue.size) {
+      if (pendingChanges.get(project) === change) pendingChanges.set(project, { ...change });
+      return;
+    }
+    if (entry === tabs.active) {
+      applyDocument(doc, true);
+      if (edit?.actor.kind === "agent" && edit.version === api.versionOf(doc)) {
+        markAgentEdit([...edit.created, ...edit.changed], edit.actor.detail ?? null, doc);
+      }
+    } else {
+      // A server restart can leave an unchanged hidden document. Avoid a
+      // spurious marker, including when a version number has been reused.
+      if (api.versionOf(held) === api.versionOf(doc) && JSON.stringify(held) === JSON.stringify(doc)) return;
       const record = entry.record;
       record.state.document = doc;
-      record.state.selection = record.state.selection.filter((id) =>
-        api.flatten(api.layersOf(doc)).some(({ layer }) => layer.id === id),
-      );
-      // The journal moved on with the document; the tab reads it again when
-      // it is shown.
+      const ids = new Set(api.flatten(api.layersOf(doc)).map(({ layer }) => layer.id));
+      record.state.selection = record.state.selection.filter((id) => ids.has(id));
       record.historySnapshot = null;
-      tabs.markChanged(entry.id);
+      tabs.markChanged(project);
+      if (!state.project) drawActivity();
       drawTabs();
       refreshTabThumbnail(entry);
-    });
+    }
+  }, { background: true });
+  if (result.status === "refused") {
+    const error = result.error;
+    if (error instanceof api.ApiError && error.code === "noSuchProject") {
+      needsList = true;
+      return;
+    }
+    throw error;
   }
 }
 
-window.setInterval(() => void followOtherClients(), FOLLOW_INTERVAL_MS);
+/** Update listings only on a workspace event, a hidden edit or fallback.
+ * A later interaction can interrupt the list read, so retain the request
+ * until its result reaches the UI. */
+async function followWorkspace(): Promise<void> {
+  const revision = listRevision;
+  const query = dom.search.value.trim();
+  const workspace = await workspaceProjects();
+  if (!followIsQuiet()) return;
+  void home.refresh(workspace, true);
+  if (!dom.projectMenu.parentElement!.hasAttribute("data-open")) {
+    const picker = query ? await api.listProjectsWithUnreadable(query) : workspace;
+    if (!followIsQuiet() || query !== dom.search.value.trim()) return;
+    if (projectListKey(picker) !== listedProjects) {
+      fillProjectOptions(picker.projects, query, picker.unreadable);
+    }
+  }
+  let projects = workspace.projects;
+  let limit = HOME_PAGE_SIZE + 1;
+  while (projects.length === limit && tabs.all.some((tab) => !projects.some((row) => row.id === tab.id))) {
+    limit *= 2;
+    projects = (await workspaceProjects(limit)).projects;
+    if (!followIsQuiet()) return;
+  }
+  for (const { id, record } of tabs.all) {
+    const held = record.state.document;
+    const listed = projects.find((one) => one.id === id);
+    if (held && listed && listed.documentId === held.id && listed.version !== api.versionOf(held)
+        && !pendingChanges.has(id)) {
+      pendingChanges.set(id, { project: id, documentId: held.id });
+    }
+  }
+  if (revision === listRevision) needsList = false;
+}
+
+async function followOtherClients(): Promise<void> {
+  following = true;
+  try {
+    // Remove an item only after a successful read. On a network failure
+    // the stream can stay open and never repeat this particular edit.
+    const active = state.project && pendingChanges.get(state.project);
+    const changes = [...pendingChanges.values()];
+    if (active) changes.sort((a, b) => Number(b === active) - Number(a === active));
+    for (const change of changes) {
+      if (!followIsQuiet()) break;
+      if (pendingChanges.get(change.project) !== change) continue;
+      await followDocument(change);
+      if (pendingChanges.get(change.project) === change && followIsQuiet()) pendingChanges.delete(change.project);
+    }
+    if (needsList && followIsQuiet()) await followWorkspace();
+    retryDelay = 0;
+  } catch {
+    retryDelay = Math.min(5000, retryDelay ? retryDelay * 2 : 300);
+  } finally {
+    following = false;
+    scheduleFollow(retryDelay);
+  }
+}
+
+const stopEvents = listenToEvents({
+  receive: receiveEvent,
+  polling(enabled) {
+    polling = enabled;
+    drawActivity();
+  },
+  poll() {
+    if (document.visibilityState !== "visible") return;
+    void readActivity();
+    requestFollow(false);
+  },
+});
 
 dom.shutdown.addEventListener("click", () => {
   if (!window.confirm(translate("projects.stopConfirm"))) return;
   void guard("stop", async () => {
     await api.shutdown();
+    stopEvents();
+    window.clearTimeout(followTimer);
     // The server finishes this request and then stops, so there is nothing
     // left to talk to. Say so plainly rather than leaving a page that looks
     // alive and answers nothing.

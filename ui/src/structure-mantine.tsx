@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { ActionIcon, Box, Button, Group, Stack, Tabs, Text, TextInput, Tree, useTree, type RenderTreeNodePayload, type TreeNodeData } from "@mantine/core";
 import * as api from "./api.js";
+import { ActivityView } from "./activity-view.js";
 import { t, type MessageKey } from "./i18n.js";
 import { mountMantinePortal, useLocaleRevision } from "./mantine-root.js";
 import { cachedThumbnail, hasThumbnail, requestThumbnail, thumbnailKey, thumbnailUrl, type ThumbnailOffset, type ThumbnailSource } from "./layer-thumbnails.js";
 
-export type DockView = "properties" | "layers" | "history";
+export type DockView = "properties" | "layers" | "history" | "activity";
 export type ReorderPosition = { at: "root"; index?: number } | { at: "in"; parent: string; index?: number };
 export interface StructureSnapshot {
   document: api.Document | null;
@@ -313,13 +314,19 @@ export function StructurePanel({ snapshot, commands }: { snapshot: StructureSnap
     return true;
   });
   const canGroup = editable && selected.length > 1;
-  const open = (value: string | null) => { if (value === "properties" || value === "layers" || value === "history") { setDock(value); commands.showDock(value); } };
+  const open = (value: string | null) => {
+    if (value === "properties" || value === "layers" || value === "history" || value === "activity") {
+      setDock(value);
+      commands.showDock(value);
+    }
+  };
   return <Tabs value={dock} onChange={open} keepMounted keepMountedMode="display-none" className="structure-tabs"
     classNames={{ root: "structure-tabs-root", list: "structure-tab-list", tab: "structure-tab", panel: "structure-tab-panel" }}>
-    <Tabs.List>
+    <Tabs.List aria-label={t("structure.tabsLabel")}>
       <Tabs.Tab id="properties-tab" value="properties">{t("properties.tab")}</Tabs.Tab>
       <Tabs.Tab id="layers-tab" value="layers">{t("layers.tab")}</Tabs.Tab>
       <Tabs.Tab id="history-tab" value="history">{t("history.tab")}</Tabs.Tab>
+      <Tabs.Tab id="activity-tab" value="activity" aria-controls="activity-view">{t("activity.tab")}</Tabs.Tab>
     </Tabs.List>
     <Tabs.Panel value="properties" id="properties-panel" className="dock-view"><div id="advanced-inspector" /></Tabs.Panel>
     <Tabs.Panel value="layers" id="layers-view" className="dock-view">
@@ -339,6 +346,9 @@ export function StructurePanel({ snapshot, commands }: { snapshot: StructureSnap
       </Stack>
     </Tabs.Panel>
     <Tabs.Panel value="history" id="history-view" className="dock-view"><HistoryList snapshot={snapshot} /></Tabs.Panel>
+    <Tabs.Panel value="activity" id="activity-view" aria-labelledby="activity-tab" className="dock-view">
+      {dock === "activity" && <ActivityView scope="project" />}
+    </Tabs.Panel>
   </Tabs>;
 }
 function layersEmpty(document: api.Document | null): boolean {

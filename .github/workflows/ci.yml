@@ -345,6 +345,21 @@ jobs:
         if: matrix.target-name == 'linux-x86_64' || matrix.target-name == 'windows-x86_64'
         with:
           node-version: "22"
+      - name: Check agent edits, guarded undo and event recovery
+        id: activity
+        if: matrix.target-name == 'linux-x86_64' || matrix.target-name == 'windows-x86_64'
+        run: >-
+          node scripts/activity_browser.mjs
+          --binary "${{ runner.os == 'Windows' && 'target/release/assemblash.exe' || 'target/release/assemblash' }}"
+          --workspace "${{ runner.temp }}/assemblash-candidate-activity"
+          --output "${{ runner.temp }}/assemblash-candidate-activity-evidence/result.json"
+      - name: Save activity timings and screenshots
+        if: always() && (steps.activity.outcome == 'success' || steps.activity.outcome == 'failure')
+        uses: actions/upload-artifact@v4
+        with:
+          name: candidate-activity-${{ matrix.target-name }}
+          path: ${{ runner.temp }}/assemblash-candidate-activity-evidence/
+          if-no-files-found: error
       - name: Check Studio Home with 200 projects
         id: studio-home
         if: matrix.target-name == 'linux-x86_64' || matrix.target-name == 'windows-x86_64'
