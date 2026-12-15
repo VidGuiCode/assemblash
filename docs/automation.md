@@ -61,7 +61,7 @@ cargo install --locked --path crates/assemblash-cli
 After publication, you can install the tagged version directly.
 
 ```sh
-cargo install --git https://github.com/VidGuiCode/assemblash --tag v1.16.3 assemblash-cli
+cargo install --git https://github.com/VidGuiCode/assemblash --tag v1.16.4 assemblash-cli
 ```
 
 The main commands:
@@ -207,11 +207,15 @@ The main routes:
 | `GET, DELETE /api/projects/{id}`, `POST /api/projects/{id}/rename` | Read a project summary, delete a project, and rename a project. |
 | `POST /api/projects/{id}/duplicate` | Make a new project as a copy, with fresh IDs and an empty history. The body is `{ "id": "<NEW_ID>", "name": "<NAME>" }`; `name` is optional. The answer is `201` with the new project summary, or `409 projectExists`. |
 | `GET /api/projects/{id}/document` | Read the document. |
+| `GET /api/events` | Follow [live workspace events](live-events.md). |
+| `GET /api/activity` | Read the connected agents and up to 50 recent edits. |
+| `GET /api/schema/event` | Read the JSON Schema for a stream message. |
+| `POST /api/workspace-changed` | Send `{}` to notify the editor of a direct write to disk. |
 | `GET /api/projects/{id}/validate` | Validate the document. |
 | `POST /api/projects/{id}/operations` | Apply one operation. |
 | `POST /api/projects/{id}/operation-batches` | Apply a group of operations. |
-| `POST /api/projects/{id}/undo`, `.../redo` | Undo or redo. |
-| `GET /api/projects/{id}/history` | Read the journal. `?tail=N` reads the newest `N` entries, up to 1000. |
+| `POST /api/projects/{id}/undo`, `.../redo` | Undo or redo. See [Undo the newest agent edit](live-events.md#undo-the-newest-agent-edit). |
+| `GET /api/projects/{id}/history` | Read the journal. `?tail=N` reads the newest `N` entries, up to 1000. `sequence` counts all entries. |
 | `POST /api/projects/{id}/assets` | Import an asset. |
 | `GET /api/projects/{id}/preview.png`, `.../preview.svg`, `.../thumbnail.png` | Render a preview or thumbnail. See [Preview parameters](#preview-parameters). |
 | `GET /api/projects/{id}/text-layout`, `.../overlaps` | Measure one text layer and list overlapping layer pairs. |
@@ -478,7 +482,11 @@ In the `insert_layer_tree` input schema, the `children` of a group is an untyped
 
 A change to a text layer reports the same warnings immediately, in the `warnings` field of the result. An agent cannot see its own render. Thus the agent learns three things at once: the text does not fit its layer box, a word was split, or another layer covers the text.
 
-While an agent is connected, the top bar of the editor shows an agent icon and the number of connected agents. The tooltip reads "1 AI agent connected". The MCP server provides 63 tools.
+The top bar shows the connected agents and the active tool.
+Select the agent indicator to open **Activity**.
+The editor uses the MCP client name when a hosted write has no explicit actor label.
+MCP undo and redo check `expectedVersion` when you supply it. This check also applies to a dry run.
+The MCP server provides 63 tools.
 
 For agents that work in a checkout of this repository, the skill is `skills/assemblash/SKILL.md`. It explains the document-first workflow and the guarantees that an integration must keep.
 

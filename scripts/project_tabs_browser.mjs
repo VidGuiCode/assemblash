@@ -11,6 +11,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { dirname, join, resolve } from "node:path";
+import { Mcp } from "./browser_mcp.mjs";
 import { startBrowser } from "../ui/browser-harness.mjs";
 
 const options = Object.fromEntries(process.argv.slice(2).reduce((all, value, index, args) => {
@@ -51,61 +52,6 @@ async function freePort() {
   const port = probe.address().port;
   await new Promise((done) => probe.close(done));
   return port;
-}
-
-/** A minimal MCP client over the stdio relay, which moves to the running server. */
-class Mcp {
-  constructor() {
-    this.process = spawn(binary, ["mcp", "--workspace", workspace], { env, stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
-    this.buffer = "";
-    this.waiting = new Map();
-    this.nextId = 1;
-    this.process.stdout.setEncoding("utf8");
-    this.process.stdout.on("data", (chunk) => {
-      this.buffer += chunk;
-      let newline;
-      while ((newline = this.buffer.indexOf("\n")) >= 0) {
-        const line = this.buffer.slice(0, newline).trim();
-        this.buffer = this.buffer.slice(newline + 1);
-        if (!line) continue;
-        const message = JSON.parse(line);
-        const entry = this.waiting.get(message.id);
-        if (!entry) continue;
-        this.waiting.delete(message.id);
-        message.error ? entry.reject(new Error(JSON.stringify(message.error))) : entry.resolve(message.result);
-      }
-    });
-  }
-  send(message) {
-    this.process.stdin.write(JSON.stringify(message) + "\n");
-  }
-  call(method, params) {
-    const id = this.nextId++;
-    const answer = new Promise((done, fail) => {
-      this.waiting.set(id, { resolve: done, reject: fail });
-      setTimeout(() => fail(new Error(`MCP ${method} timed out`)), 30000);
-    });
-    this.send({ jsonrpc: "2.0", id, method, params });
-    return answer;
-  }
-  async start() {
-    const answer = await this.call("initialize", {
-      protocolVersion: "2025-06-18",
-      capabilities: {},
-      clientInfo: { name: "project-tabs-journey", version: "1" },
-    });
-    assert.equal(answer.serverInfo?.name, "assemblash");
-    this.send({ jsonrpc: "2.0", method: "notifications/initialized", params: {} });
-  }
-  async tool(name, args) {
-    const result = await this.call("tools/call", { name, arguments: args });
-    assert.ok(!result.isError, `MCP ${name} refused: ${JSON.stringify(result)}`);
-    return result.structuredContent ?? {};
-  }
-  close() {
-    this.process.stdin.end();
-    this.process.kill();
-  }
 }
 
 const binaryVersion = cliOk("--version");
@@ -214,8 +160,8 @@ try {
   // --- exit test 9: background change over MCP -------------------------------
   const alphaBefore = await version("alpha");
   const betaBefore = await version("beta");
-  mcp = new Mcp();
-  await mcp.start();
+  mcp = new Mcp(binary, workspace, env);
+  await mcp.start("project-tabs-journey");
   await mcp.tool("add_shape_layer", { project: "alpha", shape: "ellipse", x: 200, y: 150, width: 80, height: 60 });
   assert.equal(await version("alpha"), alphaBefore + 1);
   await page.waitFor(`document.querySelector('[data-tab-marker="alpha"]')`, "the change marker on the hidden alpha tab", 10000);

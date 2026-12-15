@@ -2202,7 +2202,10 @@ fn main() -> ExitCode {
         reclaim_stale_locks: true,
     });
     match run(command) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => {
+            forward::notify_local_write();
+            ExitCode::SUCCESS
+        }
         Err(error) => {
             eprintln!("error: {error}");
             ExitCode::FAILURE
@@ -2396,6 +2399,7 @@ fn run(command: Command) -> Result<(), CliError> {
             if project.join(storage::DOCUMENT_FILE).exists() {
                 return Err(CliError::ProjectExists { path: project });
             }
+            forward::local_writer(&project);
             if let Some(source) = from {
                 let document = assemblash_core::copy::duplicate(
                     &source,
@@ -2929,7 +2933,7 @@ fn run(command: Command) -> Result<(), CliError> {
             let session = Session::open_read_only(&project)?;
             for entry in session.history().entries() {
                 let what = match &entry.kind {
-                    EntryKind::Applied { operation, .. } => operation_name(operation).to_owned(),
+                    EntryKind::Applied { operation, .. } => operation.name().to_owned(),
                     EntryKind::BatchApplied { label, .. } => label.clone(),
                     EntryKind::Undone { target } => format!("undo {target}"),
                     EntryKind::Redone { target } => format!("redo {target}"),
@@ -3763,39 +3767,6 @@ fn chosen_or_all(document: &Document, raw: &[String]) -> Vec<assemblash_core::La
         layout::all_layer_ids(document)
     } else {
         layer_ids(raw)
-    }
-}
-
-fn operation_name(operation: &Operation) -> &'static str {
-    match operation {
-        Operation::Create(_) => "create",
-        Operation::Update(_) => "update",
-        Operation::UpdateCanvas(_) => "updateCanvas",
-        Operation::Delete { .. } => "delete",
-        Operation::Duplicate { .. } => "duplicate",
-        Operation::Move { .. } => "move",
-        Operation::Resize { .. } => "resize",
-        Operation::Rotate { .. } => "rotate",
-        Operation::Reorder { .. } => "reorder",
-        Operation::Group { .. } => "group",
-        Operation::Ungroup { .. } => "ungroup",
-        Operation::SetVisible { .. } => "setVisible",
-        Operation::SetLocked { .. } => "setLocked",
-        Operation::Rename { .. } => "rename",
-        Operation::Align { .. } => "align",
-        Operation::CenterOnCanvas { .. } => "centerOnCanvas",
-        Operation::Distribute { .. } => "distribute",
-        Operation::SnapTo { .. } => "snapTo",
-        Operation::DefineSlot { .. } => "defineSlot",
-        Operation::UpdateSlot { .. } => "updateSlot",
-        Operation::RemoveSlot { .. } => "removeSlot",
-        Operation::DefinePreset { .. } => "definePreset",
-        Operation::DeletePreset { .. } => "deletePreset",
-        Operation::ApplyPreset { .. } => "applyPreset",
-        Operation::SetLayerMeta { .. } => "setLayerMeta",
-        // Operation is non-exhaustive, so history written by a newer build
-        // still lists rather than refusing to print.
-        _ => "operation",
     }
 }
 

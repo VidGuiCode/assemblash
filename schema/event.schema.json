@@ -1,0 +1,271 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ServerEvent",
+  "description": "One server-sent event. Ignore unknown types and fields.",
+  "oneOf": [
+    {
+      "description": "Replace local activity and presence. Read open documents again.",
+      "type": "object",
+      "properties": {
+        "agents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Agent"
+          }
+        },
+        "activity": {
+          "description": "Recent edits since startup, oldest first.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Activity"
+          }
+        },
+        "type": {
+          "type": "string",
+          "const": "snapshot"
+        }
+      },
+      "required": [
+        "type",
+        "agents",
+        "activity"
+      ]
+    },
+    {
+      "description": "A successful journal write, including undo and redo.",
+      "type": "object",
+      "properties": {
+        "activity": {
+          "$ref": "#/$defs/Activity"
+        },
+        "type": {
+          "type": "string",
+          "const": "project"
+        }
+      },
+      "required": [
+        "type",
+        "activity"
+      ]
+    },
+    {
+      "description": "Replace the list of connected agents and their active tools.",
+      "type": "object",
+      "properties": {
+        "agents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Agent"
+          }
+        },
+        "type": {
+          "type": "string",
+          "const": "agents"
+        }
+      },
+      "required": [
+        "type",
+        "agents"
+      ]
+    },
+    {
+      "description": "An asset import can change the document without changing its version.",
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "documentId": {
+          "type": "string"
+        },
+        "version": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "type": {
+          "type": "string",
+          "const": "assets"
+        }
+      },
+      "required": [
+        "type",
+        "project",
+        "documentId",
+        "version"
+      ]
+    },
+    {
+      "description": "Refresh the project list, activity and font information.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "workspace"
+        }
+      },
+      "required": [
+        "type"
+      ]
+    }
+  ],
+  "$defs": {
+    "Agent": {
+      "description": "A connected MCP client. Use names for display only.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "tool": {
+          "description": "The most recent tool that is still running.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name"
+      ]
+    },
+    "Activity": {
+      "description": "A journal summary. It omits operation arguments and document contents.",
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "documentId": {
+          "type": "string"
+        },
+        "version": {
+          "description": "The document version after the write. Undo can decrease it.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "sequence": {
+          "description": "The number of journal entries after the write, including undo and redo.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "transaction": {
+          "type": "string"
+        },
+        "actor": {
+          "$ref": "#/$defs/Actor"
+        },
+        "source": {
+          "$ref": "#/$defs/Source"
+        },
+        "operation": {
+          "description": "The operation name, batch, undo or redo.",
+          "type": "string"
+        },
+        "created": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "changed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "removed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "committedAt": {
+          "description": "Time after the commit in Unix milliseconds. Zero means the clock was unavailable.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "recordedAt": {
+          "description": "Milliseconds since the Unix epoch.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "project",
+        "documentId",
+        "version",
+        "sequence",
+        "transaction",
+        "actor",
+        "source",
+        "operation",
+        "created",
+        "changed",
+        "removed",
+        "committedAt"
+      ]
+    },
+    "Actor": {
+      "description": "Who performed a mutation, and optionally which one.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "description": "The kind of actor.",
+          "$ref": "#/$defs/ActorKind"
+        },
+        "detail": {
+          "description": "Which one, when the caller knows: a client name, a script name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind"
+      ]
+    },
+    "ActorKind": {
+      "description": "Who performed a mutation (PRD §10.5).",
+      "oneOf": [
+        {
+          "description": "A person, working directly.",
+          "type": "string",
+          "const": "human"
+        },
+        {
+          "description": "An AI agent, usually over MCP.",
+          "type": "string",
+          "const": "agent"
+        },
+        {
+          "description": "An automated script or batch job.",
+          "type": "string",
+          "const": "script"
+        },
+        {
+          "description": "A provider or downstream adapter.",
+          "type": "string",
+          "const": "adapter"
+        }
+      ]
+    },
+    "Source": {
+      "description": "A transport label. It does not grant permissions.",
+      "type": "string",
+      "enum": [
+        "http",
+        "cli",
+        "mcp"
+      ]
+    }
+  }
+}

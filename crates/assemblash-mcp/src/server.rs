@@ -12,11 +12,17 @@
 //! crate writes to stdout; diagnostics go to stderr. There is a test that
 //! runs the real binary and checks the whole conversation parses.
 
+use std::sync::{Arc, OnceLock};
+
+use assemblash_server::events::AgentConnection;
+use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::model::{
-    CallToolResult, ContentBlock, ErrorData, ProtocolVersion, ServerCapabilities, ServerConfig,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorData,
+    InitializeRequestParams, InitializeResult, ProtocolVersion, ServerCapabilities, ServerConfig,
 };
-use rmcp::{tool, tool_handler, tool_router, ServerHandler};
+use rmcp::service::RequestContext;
+use rmcp::{tool, tool_handler, tool_router, RoleServer, ServerHandler};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -96,12 +102,13 @@ pub struct OverlapArgs {
 #[derive(Debug, Clone)]
 pub struct AssemblashMcp {
     backend: Backend,
+    /// One registration per hosted session. The last handler releases it on
+    /// disconnect, idle expiry or shutdown. No transport session id is public.
+    connection: Arc<OnceLock<AgentConnection>>,
     /// The project `open_project` selected, if any.
     ///
-    /// The one piece of state this server keeps. It exists so a conversation
-    /// does not have to repeat the project name on every call; every tool
-    /// still accepts an explicit `project`, which wins.
-    current: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    /// An explicit `project` argument still takes priority.
+    current: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl AssemblashMcp {
@@ -135,8 +142,8 @@ impl AssemblashMcp {
         }
     }
 
-    /// An envelope with the project filled in from `open_project` when the
-    /// caller did not name one.
+    /// Fill missing fields from the session. Preserve an explicit project
+    /// or actor label. The actor kind is always `Agent` on this transport.
     ///
     /// Every mutating tool goes through this, including undo and redo. A tool
     /// that took the envelope raw would work in a workspace only if the client
@@ -148,6 +155,9 @@ impl AssemblashMcp {
     ) -> crate::writes::WriteEnvelope {
         let mut envelope = envelope.clone();
         envelope.project = self.resolve_project(envelope.project);
+        if envelope.actor.is_none() {
+            envelope.actor = self.connection.get().map(|agent| agent.name().to_owned());
+        }
         envelope
     }
 
@@ -295,7 +305,8 @@ impl AssemblashMcp {
     pub fn new(backend: Backend) -> Self {
         Self {
             backend,
-            current: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            connection: Arc::default(),
+            current: Arc::default(),
         }
     }
 
@@ -493,6 +504,39 @@ impl AssemblashMcp {
 
 #[tool_handler(router = self.all_tools())]
 impl ServerHandler for AssemblashMcp {
+    async fn initialize(
+        &self,
+        request: InitializeRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<InitializeResult, ErrorData> {
+        let response = self.negotiate_initialize(&request)?;
+        if let Some(editor) = self.backend.editor() {
+            self.connection
+                .get_or_init(|| editor.connect_agent(&request.client_info.name));
+        }
+        context.peer.set_peer_info(request);
+        Ok(response)
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let router = self.all_tools();
+        // Only a registered tool name reaches Studio. Never forward a
+        // client-supplied unknown name, arguments, errors or tool results.
+        // Dropping the guard ends activity even on refusal or cancellation.
+        let _tool = self.connection.get().and_then(|agent| {
+            router
+                .get(&request.name)
+                .map(|tool| agent.start_tool(&tool.name))
+        });
+        router
+            .call(ToolCallContext::new(self, request, context))
+            .await
+    }
+
     fn get_info(&self) -> ServerConfig {
         let scope = if self.backend.needs_project_argument() {
             "This server holds a workspace of projects. Call list_projects first, then pass \

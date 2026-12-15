@@ -384,6 +384,13 @@ fn an_agent_that_started_first_makes_way_for_the_editor_and_back() {
     assert_eq!(lock_pid(&root, "poster"), Some(editor_pid));
     let (_, document) = editor.api("GET", "/api/projects/poster/document", None);
     assert_eq!(document["version"], 2, "the editor sees the agent's edit");
+    let (status, snapshot) = editor.api("GET", "/api/activity", None);
+    assert_eq!(status, 200);
+    assert_eq!(snapshot["agents"], json!([{ "name": "relay-test" }]));
+    let edit = snapshot["activity"].as_array().unwrap().last().unwrap();
+    assert_eq!(edit["source"], "mcp");
+    assert_eq!(edit["actor"]["detail"], "relay-test");
+    assert_eq!(edit["transaction"], moved["transaction"]);
 
     // The person stops the editor. The agent's next call is served locally.
     editor.stop();
@@ -625,12 +632,16 @@ fn a_session_the_editor_ended_for_idleness_is_renewed() {
 
     let mut relay = Relay::start(&root);
     relay.call("list_projects", json!({})).unwrap();
+    let agents = || editor.api("GET", "/api/activity", None).1["agents"].clone();
+    assert_eq!(agents(), json!([{ "name": "relay-test" }]));
     std::thread::sleep(Duration::from_secs(5));
     for round in 0..2 {
+        assert_eq!(agents(), json!([]), "idle sessions must leave the feed");
         let state = relay
             .call("get_document_state", json!({ "project": "idle" }))
             .unwrap_or_else(|error| panic!("round {round} after idling: {error}"));
         assert_eq!(state["version"], 0);
+        assert_eq!(agents(), json!([{ "name": "relay-test" }]));
         std::thread::sleep(Duration::from_secs(3));
     }
     assert_eq!(
@@ -680,6 +691,14 @@ fn an_editor_that_requires_the_token_is_found() {
         lock_pid(&root, "guarded"),
         Some(u64::from(editor.child.id()))
     );
+    let (status, snapshot) = editor.api("GET", "/api/activity", None);
+    assert_eq!(status, 200);
+    assert_eq!(snapshot["agents"], json!([{ "name": "relay-test" }]));
+    assert_eq!(snapshot["activity"][0]["actor"]["detail"], "relay-test");
+    assert!(!snapshot.to_string().contains(token));
     relay.finish();
+    wait_until("the relay to disconnect", || {
+        editor.api("GET", "/api/activity", None).1["agents"] == json!([])
+    });
     drop(editor);
 }

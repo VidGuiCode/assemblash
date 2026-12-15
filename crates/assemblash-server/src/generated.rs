@@ -96,6 +96,24 @@ pub fn families_for(spec: &GeneratedSpec) -> Vec<String> {
     spec.font_family().map(str::to_owned).into_iter().collect()
 }
 
+/// Run a generated edit under the project lock. An import can persist
+/// before a layer operation fails. Only that case needs an asset event.
+/// A successful edit already sends a project event through its caller.
+pub fn with_asset_notice(
+    session: &mut Session,
+    editor: Option<(&crate::AppState, &str)>,
+    edit: impl FnOnce(&mut Session) -> Result<GeneratedOutcome, ApiError>,
+) -> Result<GeneratedOutcome, ApiError> {
+    let before = session.document().assets.len();
+    let outcome = edit(session);
+    if outcome.is_err() && session.document().assets.len() > before {
+        if let Some((state, project)) = editor {
+            state.notify_assets(project, session);
+        }
+    }
+    outcome
+}
+
 /// Generates the asset, imports it, and adds the layer with its spec, as
 /// one transaction.
 pub fn add(

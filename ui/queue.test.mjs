@@ -192,3 +192,17 @@ test("a throwing observer cannot break dispatch", async () => {
   await queue.enqueue({ label: "still runs", coalesceKey: null, run: async () => { ran.push(1); } });
   assert.deepEqual(ran, [1]);
 });
+
+test("a background refresh preserves the refusal indicator until a user action starts", async () => {
+  const queue = new ActionQueue();
+  const states = [];
+  queue.onActiveChange = (active, background) => states.push({ active, background });
+  const read = queue.outcome("follow", async () => {}, { background: true });
+  const action = queue.outcome("edit", async () => {});
+  await Promise.all([read, action]);
+  assert.deepEqual(states, [
+    { active: true, background: true },
+    { active: true, background: false },
+    { active: false, background: false },
+  ]);
+});

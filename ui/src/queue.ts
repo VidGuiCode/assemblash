@@ -20,6 +20,8 @@
 export interface QueuedAction {
   /** What this action is called in status and error messages. */
   label: string;
+  /** A read that must not clear a refusal or claim a save is in progress. */
+  background?: boolean;
   /**
    * Latest-wins coalescing key. Two actions that are queued but not yet
    * dispatched and share a key do not both run: the newer replaces the
@@ -78,7 +80,7 @@ export class ActionQueue {
    * Observers for page chrome: busy indicators, instrumentation. Called on
    * every state change and every settlement; must not throw.
    */
-  onActiveChange: ((active: boolean) => void) | null = null;
+  onActiveChange: ((active: boolean, background: boolean) => void) | null = null;
   onSettled: ((settlement: QueueSettlement) => void) | null = null;
 
   /** Whether an action is running or waiting, i.e. work is outstanding. */
@@ -92,10 +94,10 @@ export class ActionQueue {
   }
 
   /** Use the same queue without coalescing or treating refusal as success. */
-  async outcome<T>(label: string, run: () => Promise<T>): Promise<ActionOutcome<T>> {
+  async outcome<T>(label: string, run: () => Promise<T>, options: { background?: boolean } = {}): Promise<ActionOutcome<T>> {
     let outcome: ActionOutcome<T> | undefined;
     await this.enqueue({
-      label, coalesceKey: null,
+      label, coalesceKey: null, background: options.background ?? false,
       run: async () => { outcome = { status: "applied", value: await run() }; },
       onError: (error) => { outcome = { status: "refused", error }; },
     });
@@ -172,7 +174,9 @@ export class ActionQueue {
 
   private emitActive(): void {
     try {
-      this.onActiveChange?.(this.active);
+      // The newest entry starts the pump or joins the active queue. A
+      // user action arriving during a background read still shows as busy.
+      this.onActiveChange?.(this.active, this.pending.at(-1)?.action.background ?? false);
     } catch {
       // Observers must not be able to break dispatch.
     }

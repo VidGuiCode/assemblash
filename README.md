@@ -44,12 +44,13 @@ You do not need an account or an AI model.
 
 ## Quick start
 
-This guide covers **1.16.3**. See the [changelog](CHANGELOG.md) for other versions.
+This guide covers **1.16.4**. See the [changelog](CHANGELOG.md) for other versions.
 
 ### Download and start Assemblash
 
 Open [GitHub Releases](https://github.com/VidGuiCode/assemblash/releases/latest).
-Find the file whose name ends with the text in the table.
+Find the file for your system and processor.
+For example, the Windows x64 file is `assemblash-v1.16.4-windows-x86_64.exe`.
 
 | System | Intel or AMD (x86_64) | ARM64 |
 | --- | --- | --- |
@@ -63,21 +64,18 @@ Find the file whose name ends with the text in the table.
 - **Debian or Ubuntu** — Install the `.deb` package. Open Assemblash from the application menu.
 
 The editor opens in your browser. Keep the console window open while you work.
-A second start opens the editor that already runs.
+If you start Assemblash again with the same workspace, it opens the running editor.
 
 <details>
 <summary>Startup warnings and installation help</summary>
 
-Only continue if you trust the file and its source.
+If Windows or macOS blocks the program, check the source before you continue.
+Compare the SHA-256 digest of the downloaded file with the entry in `SHA256SUMS` on the same release page.
+If the digests differ, do not open the file.
 
-- On Windows, select **More info** in the “Windows protected your PC” message.
-  Then select **Run anyway**.
-- On macOS, select **Done** if the system blocks the unsigned program.
-  Open **System Settings → Privacy & Security**.
-  Find `assemblash` and select **Open Anyway**.
-  Start `assemblash` again and confirm.
-- On Debian or Ubuntu, open a terminal in the download folder.
-  Run `sudo apt install ./filename.deb`. Replace `filename.deb` with the package name.
+On Debian or Ubuntu, open a terminal in the download folder.
+Replace `filename.deb` with the package name.
+Run `sudo apt install ./filename.deb`.
 
 </details>
 
@@ -177,7 +175,7 @@ Use `assemblash history ./poster` to inspect the changes.
 An agent can inspect and edit your open project through the Model Context Protocol (MCP).
 Assemblash does not include an AI model. Your MCP client supplies the agent.
 
-1. Start Assemblash and select **Home**.
+1. Open **Home** in Assemblash.
 2. Select **Copy MCP config** for JSON.
    For Codex or a server URL, open **Connection instructions** and select **Copy** for your client.
 3. Paste the configuration into your client's MCP settings.
@@ -191,6 +189,21 @@ Assemblash does not include an AI model. Your MCP client supplies the agent.
 Keep the full program and workspace paths in the copied configuration.
 Keep the editor open to see changes. A dot on a hidden tab indicates a change.
 Open the tab to review it. See the [MCP guide](docs/automation.md#mcp) for tool details.
+
+### Review agent activity
+
+The top bar shows connected agents and the active tool.
+Select the agent indicator or **Activity** to see recent changes to the open project.
+On **Home**, select **Activity** to see changes across the workspace.
+
+- Select a layer in the list to focus it on the canvas.
+- A brief outline identifies a layer that an agent creates or changes.
+- Select **Undo agent step** to undo the newest agent edit.
+  A later journal entry disables this control. Check **History** before you undo other changes.
+
+Studio uses the [live event stream](docs/live-events.md).
+If the stream fails three times, Studio shows **Polling** and checks for changes every 1.5 seconds.
+Studio returns to live updates when the connection recovers.
 
 ## How edits work
 
@@ -261,6 +274,7 @@ A breaking change requires a major version and a documented migration.
 | [Text and fonts](docs/text-and-fonts.md) | Font files, text styles, alignment and warnings |
 | [Paint and rendering](docs/paint-and-rendering.md) | Gradients, blend modes, effects and exports |
 | [Automation](docs/automation.md) | CLI, HTTP, MCP, history and locks |
+| [Live events](docs/live-events.md) | Agent activity, reconnection and undo checks |
 | [Charts, tables and QR codes](docs/charts-tables-and-qr.md) | Input data and examples |
 | [Product requirements](PRD.md) | Scope, requirements and design decisions |
 | [Dependencies](DEPENDENCIES.md) | Packages and licences |
@@ -272,6 +286,12 @@ Run this command from the repository root.
 
 ```sh
 cargo install --locked --path crates/assemblash-cli
+```
+
+To install the published 1.16.4 source, use the release tag.
+
+```sh
+cargo install --git https://github.com/VidGuiCode/assemblash --tag v1.16.4 assemblash-cli
 ```
 
 <details>

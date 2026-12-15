@@ -7,6 +7,7 @@
 
 import type { Asset, BackgroundImage, Color, Document, ImageFit, Slot } from "../../schema/document.js";
 import type { Operation } from "../../schema/operation.js";
+import type { ServerEvent } from "../../schema/event.js";
 import { goToLogin } from "./token.js";
 
 export type { Asset, BackgroundImage, Color, Document, ImageFit, Operation, Slot };
@@ -85,6 +86,16 @@ export interface HistoryEntry {
   actor: { kind: string; detail?: string | null };
   recordedAt?: number | null;
   kind: string;
+  operation?: { op: string };
+  outcome?: { created?: string[]; changed?: string[]; removed?: string[] };
+}
+
+export interface HistoryResponse {
+  position: number;
+  head: number;
+  /** Total entry count before the tail limit. Absent on older servers. */
+  sequence?: number;
+  entries: HistoryEntry[];
 }
 
 /** The engine's answer when something is refused. */
@@ -351,7 +362,7 @@ export async function closeProject(project: string): Promise<boolean> {
 export async function getHistory(
   project: string,
   tail = 100,
-): Promise<{ position: number; head: number; entries: HistoryEntry[] }> {
+): Promise<HistoryResponse> {
   const query = new URLSearchParams({ tail: String(tail) });
   return request(`/api/projects/${encodeURIComponent(project)}/history?${query.toString()}`);
 }
@@ -508,11 +519,14 @@ export function generatedRecordOf(
   return null;
 }
 
-export async function undo(project: string): Promise<OperationResult> {
+export async function undo(
+  project: string,
+  guard?: { agentTransaction: string; expectedVersion: number },
+): Promise<OperationResult> {
   return request<OperationResult>(`/api/projects/${encodeURIComponent(project)}/undo`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ actor: { kind: "human", name: "reference UI" } }),
+    body: JSON.stringify({ actor: { kind: "human", name: "reference UI" }, ...guard }),
   });
 }
 
@@ -650,6 +664,11 @@ export async function agentAccess(): Promise<AgentAccess> {
 /** How many AI agents are connected to this editor's MCP endpoint. */
 export async function agentSessions(): Promise<{ count: number }> {
   return request<{ count: number }>("/api/agent-sessions");
+}
+
+/** Same bounded state as a new event subscription, for polling fallback. */
+export async function activity(): Promise<Extract<ServerEvent, { type: "snapshot" }>> {
+  return request("/api/activity", { cache: "no-store" });
 }
 
 /** The recorded update-check consent. `null` means the question is unanswered. */

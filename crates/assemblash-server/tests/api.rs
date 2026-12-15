@@ -2606,6 +2606,7 @@ fn a_history_tail_serves_the_newest_entries_and_keeps_the_whole_journal_counts()
         "position still counts the whole journal"
     );
     assert_eq!(history["head"], 3, "head still counts the whole journal");
+    assert_eq!(history["sequence"], 3);
     let entries = history["entries"].as_array().expect("entries is an array");
     assert_eq!(entries.len(), 2, "a tail of two serves two entries");
     assert_eq!(entries[0]["position"], 2);
@@ -2615,6 +2616,119 @@ fn a_history_tail_serves_the_newest_entries_and_keeps_the_whole_journal_counts()
     // a tail gets one.
     let full = http::get(&harness.url("/api/projects/poster/history")).json();
     assert_eq!(full["entries"].as_array().expect("entries").len(), 3);
+}
+
+#[test]
+fn agent_undo_is_atomic_and_refuses_a_reused_version_or_a_later_human_step() {
+    let harness = Harness::start();
+    create_project(&harness, "poster");
+    let undo = harness.url("/api/projects/poster/undo");
+    let redo = harness.url("/api/projects/poster/redo");
+    let activity = harness.url("/api/activity");
+    let first = add_text(&harness, "poster", "Test");
+    let target = json!({
+        "expectedVersion":1, "agentTransaction":first["transaction"], "actor":{"kind":"human"}
+    });
+    let before = document_and_history_bytes(&harness, "poster");
+    for bad in [
+        json!({"expectedVersion":1}),
+        json!({"agentTransaction":first["transaction"]}),
+        json!({"expectedVersion":null, "agentTransaction":null}),
+        json!({"expectedVersion":1, "agentTransaction":false}),
+    ] {
+        assert_eq!(http::post_json(&undo, &bad).status, 400, "{bad}");
+    }
+    assert_eq!(http::post_json(&redo, &target).status, 400);
+    let stale = json!({"expectedVersion":0, "agentTransaction":first["transaction"]});
+    let refused = http::post_json(&undo, &stale);
+    assert_eq!(refused.status, 409);
+    assert_eq!(error_code(&refused), "agentStepChanged");
+    let different = json!({"expectedVersion":1, "agentTransaction":"txn_other"});
+    assert_eq!(http::post_json(&undo, &different).status, 409);
+    assert_eq!(document_and_history_bytes(&harness, "poster"), before);
+
+    // Two clients see the same agent step. Only one undo can succeed.
+    let mut statuses = std::thread::scope(|scope| {
+        let task = || http::post_json(&undo, &target).status;
+        let first = scope.spawn(task);
+        let second = scope.spawn(task);
+        [first.join().unwrap(), second.join().unwrap()]
+    });
+    statuses.sort_unstable();
+    assert_eq!(statuses, [200, 409]);
+    let snapshot = http::get(&activity).json();
+    let rows = snapshot["activity"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["transaction"], first["transaction"]);
+    assert_eq!(
+        rows[0]["actor"],
+        json!({"kind":"agent","detail":"the test"})
+    );
+    assert_eq!(rows[0]["source"], "http");
+    assert_eq!(rows[0]["operation"], "create");
+    assert_eq!(rows[0]["created"], first["created"]);
+    assert_eq!(rows[1]["operation"], "undo");
+    assert_eq!(rows[1]["actor"]["kind"], "human");
+    assert_eq!(rows[1]["version"], 0);
+    assert_eq!(rows[1]["sequence"], 2);
+    assert_ne!(rows[1]["transaction"], rows[0]["transaction"]);
+    assert!(!snapshot.to_string().contains("over http"));
+
+    // Redo restores the same version. The old transaction is still stale.
+    assert_eq!(http::post_json(&redo, &json!({})).status, 200);
+    assert_eq!(http::post_json(&undo, &target).status, 409);
+    let human = http::post_json(
+        &harness.url("/api/projects/poster/operations"),
+        &json!({"operation":{"op":"updateCanvas","width":123}, "actor":{"kind":"human"}}),
+    )
+    .json();
+    let before = document_and_history_bytes(&harness, "poster");
+    let wrong = json!({"expectedVersion":2, "agentTransaction":human["transaction"]});
+    assert_eq!(http::post_json(&undo, &wrong).status, 409);
+    assert_eq!(http::post_json(&undo, &target).status, 409);
+    assert_eq!(document_and_history_bytes(&harness, "poster"), before);
+    let tail = http::get(&harness.url("/api/projects/poster/history?tail=1")).json();
+    assert_eq!(tail["sequence"], 4);
+    assert_eq!(tail["position"], 2);
+    assert_eq!(tail["entries"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn activity_skips_dry_and_failed_writes_and_undo_treats_a_batch_as_one_edit() {
+    let harness = Harness::start();
+    create_project(&harness, "poster");
+    let operations = harness.url("/api/projects/poster/operations");
+    let activity = harness.url("/api/activity");
+    let operation = json!({"op":"updateCanvas","width":300});
+    let dry = http::post_json(&operations, &json!({"operation":operation,"dryRun":true}));
+    assert_eq!(dry.status, 200);
+    let stale = http::post_json(
+        &operations,
+        &json!({"operation":operation,"expectedVersion":5}),
+    );
+    assert_eq!(stale.status, 409);
+    assert_eq!(http::get(&activity).json()["activity"], json!([]));
+    let batch = http::post_json(
+        &harness.url("/api/projects/poster/operation-batches"),
+        &json!({
+            "expectedVersion":0, "label":"private label", "actor":{"kind":"agent"},
+            "commands":[operation, {"op":"updateCanvas","height":120}]
+        }),
+    );
+    assert_eq!(batch.status, 200, "{}", batch.json());
+    let snapshot = http::get(&activity).json();
+    assert_eq!(snapshot["activity"].as_array().unwrap().len(), 1);
+    assert_eq!(snapshot["activity"][0]["operation"], "batch");
+    assert!(!snapshot.to_string().contains("private label"));
+    let undo = http::post_json(
+        &harness.url("/api/projects/poster/undo"),
+        &json!({"expectedVersion":1, "agentTransaction":batch.json()["transactionId"]}),
+    );
+    assert_eq!(undo.status, 200, "{}", undo.json());
+    assert_eq!(undo.json()["version"], 0);
+    let document = http::get(&harness.url("/api/projects/poster/document")).json();
+    assert_eq!(document["canvas"]["width"], 400.0);
+    assert_eq!(document["canvas"]["height"], 200.0);
 }
 
 // A client that applies every operation does not need a second round trip to
