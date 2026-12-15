@@ -1198,6 +1198,10 @@ function applyDocument(doc: Document, followingEdit = false): void {
   drawLayers();
   drawOverlay();
   if (!keepCanvasControls) drawInspector();
+  refreshDocumentPanels();
+}
+
+function refreshDocumentPanels(): void {
   void loadPresets().catch((error: unknown) => report("presets", error));
   void drawHistory().catch((error: unknown) => report("history", error));
 }
@@ -6885,15 +6889,19 @@ async function followDocument(change: Change): Promise<void> {
       if (pendingChanges.get(project) === change) pendingChanges.set(project, { ...change });
       return;
     }
+    // A resync or a delayed list read can name the document already on
+    // screen. Replacing the toolbar would take keyboard focus away. Compare
+    // the contents too, since undo can reuse a version. The journal can
+    // still have a new head even when the document is identical.
+    const unchanged = api.versionOf(held) === api.versionOf(doc) && JSON.stringify(held) === JSON.stringify(doc);
     if (entry === tabs.active) {
-      applyDocument(doc, true);
+      if (unchanged) refreshDocumentPanels();
+      else applyDocument(doc, true);
       if (edit?.actor.kind === "agent" && edit.version === api.versionOf(doc)) {
-        markAgentEdit([...edit.created, ...edit.changed], edit.actor.detail ?? null, doc);
+        markAgentEdit([...edit.created, ...edit.changed], edit.actor.detail ?? null, unchanged ? held : doc);
       }
     } else {
-      // A server restart can leave an unchanged hidden document. Avoid a
-      // spurious marker, including when a version number has been reused.
-      if (api.versionOf(held) === api.versionOf(doc) && JSON.stringify(held) === JSON.stringify(doc)) return;
+      if (unchanged) return;
       const record = entry.record;
       record.state.document = doc;
       const ids = new Set(api.flatten(api.layersOf(doc)).map(({ layer }) => layer.id));

@@ -231,6 +231,25 @@ try {
   report.checks.namedToolAndFeedback = true;
   await page.click('#activity-view li[data-actor="agent"] .activity-focus');
   await wait(`document.querySelector('#overlay .handle-box[data-ids="${layer}"]')`, "focused rectangle");
+  // A change elsewhere in the workspace can resynchronise this project.
+  // A matching document must keep the actual focused toolbar button.
+  const before = await page.evaluate(`(() => {
+    const button = document.querySelector('#inspector button:enabled');
+    activityProbe.focused = button;
+    button.focus();
+    return { focused: document.activeElement === button,
+      documents: activityProbe.reads.length, lists: activityProbe.listsRead };
+  })()`);
+  assert.ok(before.focused, "the inspector button receives keyboard focus");
+  const notice = await fetch(base + "/api/workspace-changed", {
+    method: "POST", headers: { ...headers, "content-type": "application/json" }, body: "{}",
+  });
+  assert.equal(notice.status, 204);
+  await wait(`activityProbe.reads.length > ${before.documents} && activityProbe.listsRead > ${before.lists}`,
+    "workspace change and open document reconciliation");
+  assert.ok(await page.evaluate("document.activeElement === activityProbe.focused"),
+    "an unchanged document keeps keyboard focus during a workspace refresh");
+  report.checks.unchangedFocus = true;
   await page.click("#activity-tab");
   await wait('document.querySelector("#activity-view .activity-undo:enabled")', "undo enabled after focus");
   await page.click("#activity-view .activity-undo:enabled");
