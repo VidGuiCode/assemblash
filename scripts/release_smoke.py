@@ -138,7 +138,7 @@ class Server:
 
 
 class Mcp:
-    def __init__(self, binary: Path, workspace: Path):
+    def __init__(self, binary: Path, workspace: Path, name: str = "release-smoke"):
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         self.process = subprocess.Popen(
             [str(binary), "mcp", "--workspace", str(workspace)], stdin=subprocess.PIPE,
@@ -149,7 +149,7 @@ class Mcp:
         self.lines: queue.Queue[str | None] = queue.Queue()
         threading.Thread(target=self._read, daemon=True).start()
         self.next_id = 1
-        self.call("initialize", {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "release-smoke", "version": "1"}})
+        self.call("initialize", {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": name, "version": "1"}})
         self.notify("notifications/initialized", {})
 
     def _read(self) -> None:
@@ -198,10 +198,10 @@ class Mcp:
         return result.get("structuredContent", {})
 
     @classmethod
-    def start(cls, binary: Path, workspace: Path) -> 'Mcp':
+    def start(cls, binary: Path, workspace: Path, name: str = "release-smoke") -> 'Mcp':
         mcp = cls.__new__(cls)
         try:
-            cls.__init__(mcp, binary, workspace)
+            cls.__init__(mcp, binary, workspace, name)
         except BaseException:
             try:
                 mcp.close()

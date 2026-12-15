@@ -90,6 +90,8 @@ pub struct AppState {
 
 struct Inner {
     workspace: Workspace,
+    /// One ordered stream for all transports sharing this workspace.
+    events: Arc<crate::events::EventHub>,
     /// The workspace cache, when one could be opened.
     ///
     /// `None` is an ordinary state, not a failure: every caller falls back to
@@ -269,6 +271,7 @@ impl AppState {
         Self {
             inner: Arc::new(Inner {
                 workspace,
+                events: Arc::default(),
                 index,
                 open: Mutex::new(Registry::default()),
                 fonts: Mutex::new(BTreeMap::new()),
@@ -418,6 +421,10 @@ impl AppState {
         &self.inner.workspace
     }
 
+    pub(crate) fn events(&self) -> &Arc<crate::events::EventHub> {
+        &self.inner.events
+    }
+
     /// The font store, over the workspace's `fonts/` directory.
     pub fn font_store(&self) -> Result<FontStore, ApiError> {
         Ok(FontStore::open(self.inner.workspace.fonts_dir())?)
@@ -464,6 +471,7 @@ impl AppState {
         if let Ok(mut cache) = self.inner.fonts.lock() {
             cache.clear();
         }
+        self.notify_workspace();
     }
 
     /// Loads the exact fonts a document names, reusing their parsed database
@@ -918,6 +926,7 @@ impl AppState {
         self.lock_registry()?
             .open
             .insert(id.to_string(), Arc::clone(&session));
+        self.notify_workspace();
         Ok(session)
     }
 
@@ -930,6 +939,7 @@ impl AppState {
     /// checks happen before any bytes are touched.
     pub fn delete_project(&self, id: &ProjectId) -> Result<(), ApiError> {
         let directory = self.closed_project_dir(id)?;
+        let before = self.events().relocation_marker();
         std::fs::remove_dir_all(&directory).map_err(|source| {
             assemblash_core::storage::StorageError::Io {
                 operation: "removing",
@@ -937,7 +947,9 @@ impl AppState {
                 source,
             }
         })?;
+        self.events().relocate(id.as_str(), None, before);
         self.refresh_index();
+        self.notify_workspace();
         Ok(())
     }
 
@@ -974,6 +986,7 @@ impl AppState {
             &mut assemblash_core::ids::UlidIdSource,
         )?;
         let _ = self.refresh_index();
+        self.notify_workspace();
         Ok(document)
     }
 
@@ -994,6 +1007,7 @@ impl AppState {
             )
             .with_details(serde_json::json!({ "id": to.as_str() })));
         }
+        let before = self.events().relocation_marker();
         std::fs::rename(&directory, &target).map_err(|source| {
             assemblash_core::storage::StorageError::Io {
                 operation: "renaming",
@@ -1001,7 +1015,10 @@ impl AppState {
                 source,
             }
         })?;
+        self.events()
+            .relocate(id.as_str(), Some(to.as_str()), before);
         self.refresh_index();
+        self.notify_workspace();
         Ok(())
     }
 

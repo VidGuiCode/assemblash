@@ -624,6 +624,17 @@ Send the next change with `expectedVersion` set to `version`.
 
 ## HTTP notes
 
+- From 1.16.4, use `GET /api/events` to follow the workspace without polling.
+  Read the JSON in each SSE message. Ignore unknown types and fields.
+  Save the last processed ID. Send it in `Last-Event-ID` when you reconnect.
+  On `snapshot`, replace the agent and activity lists. Read open documents again.
+  On `project` or `assets`, check the project and document IDs before you refresh.
+  On `agents`, replace the agent list. On `workspace`, refresh the workspace data.
+  Use `GET /api/schema/event` for the JSON Schema.
+  See the [event contract](../../docs/live-events.md).
+- To undo a specific agent edit, send both `expectedVersion` and `agentTransaction` to `POST /api/projects/{id}/undo`.
+  Only the newest journal entry can qualify. On `409 agentStepChanged`, read the journal again.
+  Never remove the checks to repeat a refused request.
 - From 1.16.3, `GET /api/projects` includes `width`, `height`, `modifiedMs` and `isTemplate` on each readable project.
   Use `?sort=name&templatesOnly=true` to find templates in name order.
   Check `unreadable` for project IDs and error messages.

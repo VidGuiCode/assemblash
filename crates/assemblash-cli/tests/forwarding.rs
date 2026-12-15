@@ -159,6 +159,72 @@ fn layer<'a>(document: &'a Value, id: &str) -> &'a Value {
 }
 
 #[test]
+fn a_local_write_notifies_home_without_opening_a_closed_project() {
+    let scratch = tempfile::tempdir().unwrap();
+    let (workspace, project) = workspace(scratch.path());
+    let token = "closed-project-gallery-test-token";
+    std::fs::write(
+        workspace.join(assemblash_core::workspace::CONFIG_FILE),
+        format!("open-browser = false\ntoken = \"{token}\"\n"),
+    )
+    .unwrap();
+    let editor = Editor::start(&workspace);
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(10)))
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let event = |after: Option<&str>| {
+        let mut request = agent
+            .get(format!("{}/api/events", editor.url))
+            .header("Authorization", format!("Bearer {token}"));
+        if let Some(after) = after {
+            request = request.header("Last-Event-ID", after);
+        }
+        let mut response = request.call().unwrap();
+        assert_eq!(response.status(), 200);
+        let reader = std::io::BufReader::new(response.body_mut().as_reader());
+        let mut cursor = String::new();
+        for line in reader.lines() {
+            let line = line.unwrap();
+            if let Some(id) = line.strip_prefix("id:") {
+                cursor = id.trim().to_owned();
+            }
+            if let Some(data) = line.strip_prefix("data:") {
+                assert!(!cursor.is_empty());
+                return (cursor, serde_json::from_str::<Value>(data).unwrap());
+            }
+        }
+        panic!("no event")
+    };
+    let (start, snapshot) = event(None);
+    assert_eq!(snapshot["type"], "snapshot");
+    let hint = format!("{}/api/workspace-changed", editor.url);
+    assert_eq!(
+        agent
+            .post(&hint)
+            .header("Content-Type", "application/json")
+            .send("{}")
+            .unwrap()
+            .status(),
+        401
+    );
+    let path = project.to_str().unwrap();
+    succeeds(&["--no-forward", "add-rect", path]);
+    fails(&["new", path]);
+    assert_eq!(event(None).0, start, "no hint for an opt-out or a refusal");
+    succeeds(&["add-rect", path]);
+    let (after, change) = event(Some(&start));
+    assert_eq!(change, serde_json::json!({"type": "workspace"}));
+    assert!(!project.join(".assemblash-lock").exists());
+    let other = workspace.join("projects/other");
+    succeeds(&["new", other.to_str().unwrap()]);
+    assert_eq!(event(Some(&after)).1, change);
+    assert!(!other.join(".assemblash-lock").exists());
+    assert_eq!(event(None).1["activity"], serde_json::json!([]));
+}
+
+#[test]
 fn a_change_to_a_project_open_in_the_editor_is_made_there() {
     let scratch = tempfile::tempdir().unwrap();
     let (workspace, project) = workspace(scratch.path());
@@ -217,6 +283,16 @@ fn a_change_to_a_project_open_in_the_editor_is_made_there() {
     assert!(layer_ids(&editor.document("demo")).is_empty());
     succeeds(&["redo", path]);
     assert_eq!(layer_ids(&editor.document("demo")), [id.as_str()]);
+    let activity = get(&format!("{}/api/activity", editor.url));
+    let edits = activity["activity"].as_array().unwrap();
+    assert_eq!(edits.len(), 5, "a refused change adds no activity");
+    assert!(edits.iter().all(|entry| {
+        entry["source"] == "cli" && entry["actor"]["kind"] == "human" && entry["project"] == "demo"
+    }));
+    assert_eq!(edits[0]["operation"], "create");
+    assert_eq!(edits[0]["created"][0], id);
+    assert_eq!(edits[2]["operation"], "undo");
+    assert_eq!(edits[4]["operation"], "redo");
 
     // A slot, and a slot update that reads the document first.
     let (stdout, _) = succeeds(&[
@@ -473,6 +549,10 @@ fn the_other_forwarded_commands_change_the_project_in_the_editor() {
     assert_ne!(line_hash, chart_hash, "a line chart is another picture");
     let document = editor.document("demo");
     assert_eq!(layer(&document, table)["type"], "svg");
+    let snapshot = get(&format!("{}/api/activity", editor.url));
+    let last = snapshot["activity"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["source"], "cli");
+    assert_eq!(last["changed"][0], chart);
     let ids = layer_ids(&document);
     assert!(ids.contains(&chart.to_owned()) && ids.contains(&table.to_owned()));
 
@@ -552,7 +632,19 @@ fn a_change_goes_to_an_editor_that_requires_the_token() {
     get_with_token(&url, token);
     assert!(project.join(".assemblash-lock").is_file());
 
-    let (stdout, stderr) = succeeds(&["add-rect", project.to_str().unwrap()]);
+    let (stdout, stderr) = succeeds(&[
+        "add-rect",
+        project.to_str().unwrap(),
+        "--actor",
+        "script",
+        "--actor-name",
+        "build card",
+    ]);
     assert!(stderr.contains("the change is sent there"), "{stderr}");
     assert_eq!(layer_ids(&get_with_token(&url, token)), [stdout.trim()]);
+    let snapshot = get_with_token(&format!("{}/api/activity", editor.url), token);
+    assert_eq!(snapshot["activity"][0]["source"], "cli");
+    assert_eq!(snapshot["activity"][0]["actor"]["kind"], "script");
+    assert_eq!(snapshot["activity"][0]["actor"]["detail"], "build card");
+    assert!(!snapshot.to_string().contains(token));
 }

@@ -1,6 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ActionIcon, Button, Menu, NativeSelect, TextInput, UnstyledButton } from "@mantine/core";
 import { galleryThumbnailUrl, type ProjectSummary, type UpdateStatus } from "./api.js";
+import { HomeActivity } from "./activity-view.js";
 import { formatCount, formatNumber, getLocale, t } from "./i18n.js";
 import { mountMantinePortal, useLocaleRevision } from "./mantine-root.js";
 import { homePresets, type CanvasPreset } from "./project-create-mantine.js";
@@ -219,8 +220,11 @@ function StudioHome({ model, host, thumbnails, root }: ViewProps) {
         <h1>{first ? t("home.welcome") : t("home.title")}</h1>
         {first && <p>{t("home.welcomeHelp")}</p>}
       </div>
-      <Button id="empty-create" type="button" className="button button-primary" variant="filled" leftSection={icon("plus")}
-        onClick={() => host.create(null)}>{t("editor.createProject")}</Button>
+      <div className="home-heading-actions">
+        <HomeActivity />
+        <Button id="empty-create" type="button" className="button button-primary" variant="filled" leftSection={icon("plus")}
+          onClick={() => host.create(null)}>{t("editor.createProject")}</Button>
+      </div>
     </header>
     <QuickStart host={host} />
     <div className="home-columns">

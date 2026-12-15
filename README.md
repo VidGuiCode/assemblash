@@ -44,7 +44,7 @@ appearance, open **Settings** → **Application** and select Light, Dark, or
 System. The browser stores this choice locally. It does not change document
 colours.
 
-**This guide covers version 1.16.3.** The document schema and the operation API are stable since 1.0.
+**This guide covers version 1.16.4.** The document schema and the operation API are stable since 1.0.
 See the [latest published release](https://github.com/VidGuiCode/assemblash/releases/latest)
 or the [changelog](CHANGELOG.md).
 
@@ -87,8 +87,8 @@ do not install anything else.
 | Mac with an Intel processor | `assemblash-<version>-macos-x86_64.tar.gz` |
 | Debian or Ubuntu | `assemblash_<version>_amd64.deb` (on ARM: `arm64`) |
 
-For version 1.16.3, the Windows x86_64 file name is
-`assemblash-v1.16.3-windows-x86_64.exe`.
+For version 1.16.4, the Windows x86_64 file name is
+`assemblash-v1.16.4-windows-x86_64.exe`.
 
 ### 2. Start Assemblash
 
@@ -208,6 +208,19 @@ Keep the editor open while the agent works. If the agent starts before the
 editor, it works alone. When you start the editor, the agent moves to it
 automatically.
 
+The top bar shows connected agents and the active tool.
+Select the agent indicator or **Activity** to see recent changes to the open project.
+On **Home**, select **Activity** to see recent changes across the workspace.
+
+- Select a layer in the list to focus it on the canvas.
+- A short outline identifies a layer that an agent creates or changes.
+- Select **Undo agent step** to undo the newest agent edit.
+  A later journal entry disables this control. Check **History** before you undo other changes.
+
+Studio uses the [live event stream](docs/live-events.md).
+If the stream fails three times, Studio shows **Polling** and checks for changes every 1.5 seconds.
+It returns to live updates when the connection recovers.
+
 ### 5. Stop Assemblash
 
 Click the power button at the top right of the editor: **Stop Assemblash**.
@@ -306,7 +319,7 @@ cargo install --locked --path crates/assemblash-cli
 After publication, you can install the tagged version directly.
 
 ```sh
-cargo install --git https://github.com/VidGuiCode/assemblash --tag v1.16.3 assemblash-cli
+cargo install --git https://github.com/VidGuiCode/assemblash --tag v1.16.4 assemblash-cli
 ```
 
 ## Why Assemblash
@@ -396,6 +409,7 @@ The important limits:
 | [docs/text-and-fonts.md](docs/text-and-fonts.md) | Font store, styled runs, justification, and warnings |
 | [docs/paint-and-rendering.md](docs/paint-and-rendering.md) | Gradients, blend modes, effects, and the renderer |
 | [docs/automation.md](docs/automation.md) | CLI, HTTP, MCP, history, locks, and self-hosting |
+| [docs/live-events.md](docs/live-events.md) | Live events, agent activity, reconnects and undo checks |
 | [docs/charts-tables-and-qr.md](docs/charts-tables-and-qr.md) | Generated charts, tables, and QR codes, their specs, and regenerate |
 | [PRD.md](PRD.md) | Scope, requirements, invariants, and product decisions |
 | [DEPLOYMENT.md](DEPLOYMENT.md) | Tokens, Docker, TLS, and reverse proxies |

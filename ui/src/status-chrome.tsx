@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { ActionIcon, Anchor, Button, Group, Text } from "@mantine/core";
+import { ActionIcon, Anchor, Button, Group, Text, UnstyledButton } from "@mantine/core";
+import { activityCommands, useActivity } from "./activity.js";
 import { formatCount, t } from "./i18n.js";
 import { mountMantinePortal, useLocaleRevision } from "./mantine-root.js";
 import type { UpdateConsent, UpdateStatus } from "./api.js";
@@ -79,6 +80,7 @@ function StatusChrome({ onConsent, onDismiss }: {
   useLocaleRevision();
   const state = useWorkspaceStatus();
   const banner = state.banner;
+  const polling = useActivity("polling");
   return <>
     <div className="notice-stack">
       <section id="consent-bar" className="notice-bar float-surface" hidden={!state.consentVisible}
@@ -107,19 +109,34 @@ function StatusChrome({ onConsent, onDismiss }: {
         </ActionIcon>
       </section>
     </div>
-    <Text id="status" className="status-line" component="div" data-kind={state.kind} aria-live="polite"
-      title={state.message}>{state.message}</Text>
+    <div className="status-line" hidden={!state.message && !polling}>
+      {polling && <span id="activity-polling" role="status" title={t("activity.fallback")}>
+        <i className="ph ph-arrows-clockwise" aria-hidden="true" />{t("activity.polling")}
+      </span>}
+      <div id="status" data-kind={state.kind} aria-live="polite" title={state.message}>{state.message}</div>
+    </div>
   </>;
 }
 
-/** The count of connected agents. It shows only while an agent is connected. */
+/** Keep the count for servers without named sessions. Prefer an active tool. */
 function AgentIndicator() {
   useLocaleRevision();
   const count = useWorkspaceStatus().agents;
+  const agents = useActivity("agents");
+  const lead = agents.find((agent) => agent.tool) ?? agents[0];
   const label = count ? formatCount("agents.connected", count) : "";
-  return <span id="agents-connected" className="agents-connected" hidden={!count} title={label}>
-    {count ? <><i className="ph ph-robot" aria-hidden="true" /><span className="agents-count" aria-hidden="true">{count}</span><span className="sr-only">{label}</span></> : null}
-  </span>;
+  const title = [t("activity.tab"), label, ...agents.map(({ name, tool }) => tool ? `${name} · ${tool}` : name)]
+    .filter(Boolean).join(" · ");
+  return <UnstyledButton type="button" id="agents-connected" className="agents-connected" hidden={!count}
+    title={title} aria-label={title} onClick={() => activityCommands().open()}>
+    {count ? <>
+      <i className={`ph ${lead?.tool ? "ph-pulse" : "ph-robot"}`} aria-hidden="true" />
+      <span className="agents-count" aria-hidden="true">{count}</span>
+      {lead && <bdi className="agent-name">{lead.name}</bdi>}
+      {lead?.tool && <bdi className="agent-tool">{lead.tool}</bdi>}
+      <span className="sr-only">{label}</span>
+    </> : null}
+  </UnstyledButton>;
 }
 
 /** The size of the open document, for the zoom pill. */

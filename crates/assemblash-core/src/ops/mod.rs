@@ -267,6 +267,39 @@ pub enum Operation {
     },
 }
 
+impl Operation {
+    /// Returns the JSON `op` value without serializing the operation payload.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Create(_) => "create",
+            Self::Update(_) => "update",
+            Self::UpdateCanvas(_) => "updateCanvas",
+            Self::Delete { .. } => "delete",
+            Self::Duplicate { .. } => "duplicate",
+            Self::Move { .. } => "move",
+            Self::Resize { .. } => "resize",
+            Self::Rotate { .. } => "rotate",
+            Self::Reorder { .. } => "reorder",
+            Self::Group { .. } => "group",
+            Self::Ungroup { .. } => "ungroup",
+            Self::SetVisible { .. } => "setVisible",
+            Self::SetLocked { .. } => "setLocked",
+            Self::Rename { .. } => "rename",
+            Self::Align { .. } => "align",
+            Self::CenterOnCanvas { .. } => "centerOnCanvas",
+            Self::Distribute { .. } => "distribute",
+            Self::SnapTo { .. } => "snapTo",
+            Self::DefineSlot { .. } => "defineSlot",
+            Self::UpdateSlot { .. } => "updateSlot",
+            Self::RemoveSlot { .. } => "removeSlot",
+            Self::DefinePreset { .. } => "definePreset",
+            Self::DeletePreset { .. } => "deletePreset",
+            Self::ApplyPreset { .. } => "applyPreset",
+            Self::SetLayerMeta { .. } => "setLayerMeta",
+        }
+    }
+}
+
 /// The prefix every key that [`Operation::SetLayerMeta`] writes starts with.
 pub const LAYER_META_PREFIX: &str = "assemblash.";
 
@@ -2323,6 +2356,7 @@ mod tests {
     fn check_properties_accepts_every_operation_the_schema_describes() {
         for operation in one_of_every_operation() {
             let value = serde_json::to_value(&operation).unwrap();
+            assert_eq!(operation.name(), value["op"]);
             assert_eq!(
                 check_properties(&value),
                 Ok(()),

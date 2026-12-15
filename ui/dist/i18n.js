@@ -1,4 +1,4 @@
-const i = {
+const s = {
   "app.description": "Assemblash — structured visual composition with precise, reversible edits.",
   "app.homeLabel": "Assemblash home",
   "projects.searchPlaceholder": "Search or open a project",
@@ -153,7 +153,7 @@ const i = {
   "settings.aiAgents": "AI agents",
   "agents.connectButton": "Connect an AI agent",
   "agents.followChanges": "Follow changes from other clients",
-  "agents.followHint": "When this is on, edits from a connected agent appear within about two seconds.",
+  "agents.followHint": "Show edits from other clients as they happen. Studio waits while you type or drag a layer.",
   "settings.project": "Project",
   "settings.projectActions": "Project actions",
   "projects.renameButton": "Rename project",
@@ -394,6 +394,54 @@ const i = {
   "editor.selectionCount.other": "{count} layers selected",
   "agents.connected.one": "{count} AI agent connected",
   "agents.connected.other": "{count} AI agents connected",
+  "activity.tab": "Activity",
+  "activity.workspace": "Workspace activity",
+  "activity.emptyWorkspace": "No recent changes in this workspace.",
+  "activity.emptyProject": "No recent changes in this project.",
+  "activity.agent": "AI",
+  "activity.you": "You",
+  "activity.cli": "CLI",
+  "activity.script": "Script",
+  "activity.adapter": "Adapter",
+  "activity.otherClient": "Client",
+  "activity.polling": "Polling",
+  "activity.fallback": "Live updates are unavailable. Studio checks for changes periodically.",
+  "activity.focus": "Select layer {layer}",
+  "activity.undo": "Undo agent step",
+  "activity.laterChanges": "There are later changes.",
+  "activity.unsupported": "This server cannot verify the latest agent step.",
+  "activity.agentStepChanged": "The latest change is different. Studio did not undo any changes.",
+  "activity.layerMissing": "This layer is no longer available.",
+  "activity.failed": "Studio could not complete this action.",
+  "activity.undone": "Undid a change",
+  "activity.redone": "Redid a change",
+  "activity.batch": "Applied a group of changes",
+  "activity.changed": "Changed the document",
+  "activity.canvas": "Changed the canvas",
+  "activity.created": "Created a layer",
+  "activity.updated": "Edited a layer",
+  "activity.deleted": "Deleted a layer",
+  "activity.duplicated": "Duplicated a layer",
+  "activity.moved": "Moved a layer",
+  "activity.resized": "Resized a layer",
+  "activity.rotated": "Rotated a layer",
+  "activity.reordered": "Changed the layer order",
+  "activity.grouped": "Grouped layers",
+  "activity.ungrouped": "Ungrouped layers",
+  "activity.visibility": "Changed layer visibility",
+  "activity.lock": "Changed the layer lock",
+  "activity.renamed": "Renamed a layer",
+  "activity.aligned": "Aligned layers",
+  "activity.centered": "Centred on the canvas",
+  "activity.distributed": "Distributed layers",
+  "activity.snapped": "Snapped a layer into place",
+  "activity.definePreset": "Saved a preset",
+  "activity.deletePreset": "Deleted a preset",
+  "activity.defineSlot": "Added a slot",
+  "activity.updateSlot": "Changed a slot",
+  "activity.removeSlot": "Removed a slot",
+  "activity.applyPreset": "Applied a preset",
+  "activity.metadata": "Changed layer metadata",
   "canvas.settingsLabel": "Canvas settings",
   "canvas.widthPx": "Width (px)",
   "canvas.heightPx": "Height (px)",
@@ -739,7 +787,7 @@ const i = {
   "layers.hiddenMark": "Hidden layer",
   "history.empty": "No changes yet.",
   "history.current": "Current"
-}, k = {
+}, y = {
   "app.description": "Assemblash — composition visuelle structurée avec des modifications précises et réversibles.",
   "app.homeLabel": "Accueil Assemblash",
   "projects.searchPlaceholder": "Rechercher ou ouvrir un projet",
@@ -894,7 +942,7 @@ const i = {
   "settings.aiAgents": "Agents IA",
   "agents.connectButton": "Connecter un agent IA",
   "agents.followChanges": "Suivre les modifications des autres clients",
-  "agents.followHint": "Lorsque cette option est active, les modifications d’un agent connecté apparaissent en deux secondes environ.",
+  "agents.followHint": "Afficher les modifications des autres clients en direct. Studio attend la fin de la saisie ou du déplacement d’un calque.",
   "settings.project": "Projet",
   "settings.projectActions": "Actions du projet",
   "projects.renameButton": "Renommer le projet",
@@ -1135,6 +1183,54 @@ const i = {
   "editor.selectionCount.other": "{count} calques sélectionnés",
   "agents.connected.one": "{count} agent IA connecté",
   "agents.connected.other": "{count} agents IA connectés",
+  "activity.tab": "Activité",
+  "activity.workspace": "Activité de l’espace de travail",
+  "activity.emptyWorkspace": "Aucune modification récente dans cet espace de travail.",
+  "activity.emptyProject": "Aucune modification récente dans ce projet.",
+  "activity.agent": "IA",
+  "activity.you": "Vous",
+  "activity.cli": "CLI",
+  "activity.script": "Script",
+  "activity.adapter": "Adaptateur",
+  "activity.otherClient": "Client",
+  "activity.polling": "Interrogation",
+  "activity.fallback": "Les mises à jour en direct sont indisponibles. Studio recherche régulièrement les modifications.",
+  "activity.focus": "Sélectionner le calque {layer}",
+  "activity.undo": "Annuler l’action de l’agent",
+  "activity.laterChanges": "Des modifications ont suivi cette action.",
+  "activity.unsupported": "Ce serveur ne peut pas vérifier la dernière action de l’agent.",
+  "activity.agentStepChanged": "La dernière modification a changé. Studio n’a rien annulé.",
+  "activity.layerMissing": "Ce calque n’est plus disponible.",
+  "activity.failed": "Studio n’a pas pu effectuer cette action.",
+  "activity.undone": "Modification annulée",
+  "activity.redone": "Modification rétablie",
+  "activity.batch": "Modifications groupées appliquées",
+  "activity.changed": "Document modifié",
+  "activity.canvas": "Canevas modifié",
+  "activity.created": "Calque créé",
+  "activity.updated": "Calque modifié",
+  "activity.deleted": "Calque supprimé",
+  "activity.duplicated": "Calque dupliqué",
+  "activity.moved": "Calque déplacé",
+  "activity.resized": "Calque redimensionné",
+  "activity.rotated": "Rotation du calque",
+  "activity.reordered": "Ordre des calques modifié",
+  "activity.grouped": "Calques groupés",
+  "activity.ungrouped": "Calques dissociés",
+  "activity.visibility": "Visibilité du calque modifiée",
+  "activity.lock": "Verrouillage du calque modifié",
+  "activity.renamed": "Calque renommé",
+  "activity.aligned": "Calques alignés",
+  "activity.centered": "Centrage sur le canevas",
+  "activity.distributed": "Calques répartis",
+  "activity.snapped": "Calque aimanté",
+  "activity.definePreset": "Préréglage enregistré",
+  "activity.deletePreset": "Préréglage supprimé",
+  "activity.defineSlot": "Champ ajouté",
+  "activity.updateSlot": "Champ modifié",
+  "activity.removeSlot": "Champ supprimé",
+  "activity.applyPreset": "Préréglage appliqué",
+  "activity.metadata": "Métadonnées du calque modifiées",
   "canvas.widthPx": "Largeur (px)",
   "canvas.heightPx": "Hauteur (px)",
   "canvas.chooseBackground": "Choisir la couleur d’arrière-plan du canevas",
@@ -1480,7 +1576,7 @@ const i = {
   "layers.hiddenMark": "Calque masqué",
   "history.empty": "Aucune modification pour le moment.",
   "history.current": "Actuel"
-}, S = {
+}, k = {
   "app.description": "Assemblash — strukturierte visuelle Gestaltung mit präzisen, umkehrbaren Änderungen.",
   "app.homeLabel": "Assemblash-Startseite",
   "projects.searchPlaceholder": "Projekt suchen oder öffnen",
@@ -1635,7 +1731,7 @@ const i = {
   "settings.aiAgents": "KI-Agenten",
   "agents.connectButton": "KI-Agent verbinden",
   "agents.followChanges": "Änderungen anderer Clients übernehmen",
-  "agents.followHint": "Wenn diese Option aktiv ist, werden Änderungen eines verbundenen Agenten nach etwa zwei Sekunden angezeigt.",
+  "agents.followHint": "Änderungen anderer Clients direkt anzeigen. Studio wartet, bis Sie mit der Eingabe oder dem Verschieben einer Ebene fertig sind.",
   "settings.project": "Projekt",
   "settings.projectActions": "Projektaktionen",
   "projects.renameButton": "Projekt umbenennen",
@@ -1876,6 +1972,54 @@ const i = {
   "editor.selectionCount.other": "{count} Ebenen ausgewählt",
   "agents.connected.one": "{count} KI-Agent verbunden",
   "agents.connected.other": "{count} KI-Agenten verbunden.",
+  "activity.tab": "Aktivität",
+  "activity.workspace": "Aktivität im Arbeitsbereich",
+  "activity.emptyWorkspace": "Keine aktuellen Änderungen in diesem Arbeitsbereich.",
+  "activity.emptyProject": "Keine aktuellen Änderungen in diesem Projekt.",
+  "activity.agent": "KI",
+  "activity.you": "Sie",
+  "activity.cli": "CLI",
+  "activity.script": "Skript",
+  "activity.adapter": "Adapter",
+  "activity.otherClient": "Client",
+  "activity.polling": "Abfragemodus",
+  "activity.fallback": "Live-Updates sind nicht verfügbar. Studio prüft regelmäßig auf Änderungen.",
+  "activity.focus": "Ebene {layer} auswählen",
+  "activity.undo": "Agentenschritt rückgängig machen",
+  "activity.laterChanges": "Es gibt spätere Änderungen.",
+  "activity.unsupported": "Dieser Server kann den letzten Agentenschritt nicht prüfen.",
+  "activity.agentStepChanged": "Die letzte Änderung stimmt nicht mehr überein. Studio hat nichts rückgängig gemacht.",
+  "activity.layerMissing": "Diese Ebene ist nicht mehr verfügbar.",
+  "activity.failed": "Studio konnte diese Aktion nicht ausführen.",
+  "activity.undone": "Änderung rückgängig gemacht",
+  "activity.redone": "Änderung wiederhergestellt",
+  "activity.batch": "Mehrere Änderungen angewendet",
+  "activity.changed": "Dokument geändert",
+  "activity.canvas": "Leinwand geändert",
+  "activity.created": "Ebene erstellt",
+  "activity.updated": "Ebene bearbeitet",
+  "activity.deleted": "Ebene gelöscht",
+  "activity.duplicated": "Ebene dupliziert",
+  "activity.moved": "Ebene verschoben",
+  "activity.resized": "Ebenengröße geändert",
+  "activity.rotated": "Ebene gedreht",
+  "activity.reordered": "Ebenenreihenfolge geändert",
+  "activity.grouped": "Ebenen gruppiert",
+  "activity.ungrouped": "Gruppierung aufgehoben",
+  "activity.visibility": "Sichtbarkeit der Ebene geändert",
+  "activity.lock": "Ebenensperre geändert",
+  "activity.renamed": "Ebene umbenannt",
+  "activity.aligned": "Ebenen ausgerichtet",
+  "activity.centered": "Auf der Leinwand zentriert",
+  "activity.distributed": "Ebenen verteilt",
+  "activity.snapped": "Ebene eingerastet",
+  "activity.definePreset": "Voreinstellung gespeichert",
+  "activity.deletePreset": "Voreinstellung gelöscht",
+  "activity.defineSlot": "Feld hinzugefügt",
+  "activity.updateSlot": "Feld geändert",
+  "activity.removeSlot": "Feld entfernt",
+  "activity.applyPreset": "Voreinstellung angewendet",
+  "activity.metadata": "Metadaten der Ebene geändert",
   "canvas.settingsLabel": "Leinwandgröße und Hintergrund",
   "canvas.widthPx": "Breite (px)",
   "canvas.heightPx": "Höhe (px)",
@@ -2221,10 +2365,10 @@ const i = {
   "layers.hiddenMark": "Ausgeblendete Ebene",
   "history.empty": "Noch keine Änderungen.",
   "history.current": "Aktuell"
-}, f = "assemblash.language", y = {
-  en: i,
-  fr: k,
-  de: S
+}, f = "assemblash.language", S = {
+  en: s,
+  fr: y,
+  de: k
 };
 function v(e) {
   return e === "fr" || e === "de" || e === "pseudo" ? e : "en";
@@ -2248,17 +2392,17 @@ function z(e) {
   }
   document.documentElement.lang = r === "pseudo" ? "en" : r, m(), window.dispatchEvent(new Event("assemblash:localechange"));
 }
-function j(e) {
+function C(e) {
   return `⟦${e.replace(
     /\{[a-zA-Z][a-zA-Z0-9]*\}|[A-Za-z]/g,
     (t) => t.startsWith("{") ? t : `${t}${"aeiouAEIOU".includes(t) ? t : ""}`
   )}⟧`;
 }
 function u(e, t = {}) {
-  const o = (r === "pseudo" ? i[e] : y[r][e]) ?? i[e] ?? `[${e}]`;
-  return (r === "pseudo" ? j(o) : o).replace(
+  const a = (r === "pseudo" ? s[e] : S[r][e]) ?? s[e] ?? `[${e}]`;
+  return (r === "pseudo" ? C(a) : a).replace(
     /\{([a-zA-Z][a-zA-Z0-9]*)\}/g,
-    (a, s) => Object.hasOwn(t, s) ? String(t[s]) : a
+    (o, i) => Object.hasOwn(t, i) ? String(t[i]) : o
   );
 }
 let p;
@@ -2266,29 +2410,29 @@ function b() {
   const e = r === "pseudo" ? "en" : r;
   return p?.language !== e && (p = { language: e, numbers: new Intl.NumberFormat(e), plurals: new Intl.PluralRules(e) }), p;
 }
-function w(e) {
+function j(e) {
   return b().numbers.format(e);
 }
-function C(e, t, n = {}) {
-  const o = b().plurals.select(t), a = `${e}.${o}`, s = `${e}.other`, l = Object.hasOwn(i, a) ? a : s;
-  return u(l, { ...n, count: w(t) });
+function w(e, t, n = {}) {
+  const a = b().plurals.select(t), o = `${e}.${a}`, i = `${e}.other`, l = Object.hasOwn(s, o) ? o : i;
+  return u(l, { ...n, count: j(t) });
 }
 const A = /* @__PURE__ */ new Set(["title", "placeholder", "aria-label", "aria-description", "alt"]);
 function m(e = document) {
   const t = [];
   e instanceof Element && t.push(e), t.push(...e.querySelectorAll("[data-i18n], [data-i18n-attr], [data-i18n-count]"));
   for (const n of t) {
-    const o = n.getAttribute("data-i18n");
-    o && Object.hasOwn(i, o) && (n.textContent = u(o));
-    const a = n.getAttribute("data-i18n-count"), s = Number(n.getAttribute("data-count"));
-    a && Number.isFinite(s) && Object.hasOwn(i, `${a}.other`) && (n.textContent = C(a, s));
+    const a = n.getAttribute("data-i18n");
+    a && Object.hasOwn(s, a) && (n.textContent = u(a));
+    const o = n.getAttribute("data-i18n-count"), i = Number(n.getAttribute("data-count"));
+    o && Number.isFinite(i) && Object.hasOwn(s, `${o}.other`) && (n.textContent = w(o, i));
     const l = n.getAttribute("data-i18n-attr");
     if (l)
       for (const c of l.split(";")) {
         const d = c.indexOf(":");
         if (d < 0) continue;
         const h = c.slice(0, d).trim(), g = c.slice(d + 1).trim();
-        A.has(h) && Object.hasOwn(i, g) && n.setAttribute(h, u(g));
+        A.has(h) && Object.hasOwn(s, g) && n.setAttribute(h, u(g));
       }
   }
 }
@@ -2297,16 +2441,16 @@ if (typeof document < "u") {
   const e = () => {
     m(), new MutationObserver((t) => {
       for (const n of t)
-        for (const o of n.addedNodes)
-          o instanceof Element && m(o);
+        for (const a of n.addedNodes)
+          a instanceof Element && m(a);
     }).observe(document.body, { childList: !0, subtree: !0 });
   };
   document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", e, { once: !0 }) : e();
 }
 export {
   m as bindTranslations,
-  C as formatCount,
-  w as formatNumber,
+  w as formatCount,
+  j as formatNumber,
   P as getLocale,
   z as setLocale,
   u as t

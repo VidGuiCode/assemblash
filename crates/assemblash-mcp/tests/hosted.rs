@@ -205,12 +205,16 @@ impl Client {
     }
 
     fn initialize(&mut self) {
+        self.initialize_as("hosted-test");
+    }
+
+    fn initialize_as(&mut self, name: &str) {
         let response = self.request(
             "initialize",
             json!({
                 "protocolVersion": PROTOCOL,
                 "capabilities": {},
-                "clientInfo": { "name": "hosted-test", "version": "0" }
+                "clientInfo": { "name": name, "version": "0" }
             }),
         );
         assert_eq!(response["result"]["serverInfo"]["name"], "assemblash");
@@ -371,6 +375,19 @@ fn an_agent_edits_the_project_the_editor_has_open() {
         .map(|entry| entry["actor"]["kind"].as_str().unwrap())
         .collect();
     assert_eq!(kinds, ["agent", "human", "agent"], "{history}");
+    assert_eq!(entries[0]["actor"]["detail"], "hosted-test");
+    let (_, snapshot) = api("GET", &editor.url("/api/activity"), None);
+    let activity = snapshot["activity"].as_array().unwrap();
+    assert_eq!(activity.len(), 3, "the stale write adds no activity");
+    for (entry, notice) in entries.iter().zip(activity) {
+        assert_eq!(notice["transaction"], entry["transaction"]);
+        assert_eq!(notice["actor"], entry["actor"]);
+    }
+    assert_eq!(activity[0]["source"], "mcp");
+    assert_eq!(activity[0]["created"][0], layer);
+    assert_eq!(activity[1]["source"], "http");
+    assert_eq!(activity[2]["source"], "mcp");
+    assert_eq!(activity[2]["changed"][0], layer);
     let positions: Vec<u64> = entries
         .iter()
         .map(|entry| entry["position"].as_u64().unwrap())
@@ -504,6 +521,17 @@ fn stopping_the_editor_ends_open_streams() {
     let mut client = Client::new(&editor);
     client.initialize();
 
+    // Keep Studio's activity stream open alongside the MCP stream.
+    let response = agent().get(editor.url("/api/events")).call().unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    let mut browser = BufReader::new(response.into_body().into_reader());
+    let mut line = String::new();
+    while !line.starts_with("data:") {
+        line.clear();
+        assert!(browser.read_line(&mut line).unwrap() > 0);
+    }
+    assert!(line.contains("hosted-test"));
+
     // A standalone event stream, held open the way a client holds one.
     let session = client.session.clone().unwrap();
     let endpoint = editor.url(MCP_PATH);
@@ -527,7 +555,8 @@ fn stopping_the_editor_ends_open_streams() {
     editor
         .stopped
         .recv_timeout(Duration::from_secs(20))
-        .expect("the server stopped although an event stream was open");
+        .expect("the server stopped with both streams open");
+    browser.read_to_end(&mut Vec::new()).unwrap();
 }
 
 /// The trap the plan names first: a hosted backend closing the editor's
@@ -675,4 +704,271 @@ fn the_editor_counts_the_agents_that_are_connected() {
     assert_eq!(count(), json!(1), "a session that ended is not counted");
     second.end();
     assert_eq!(count(), json!(0));
+}
+
+fn workspace_events(editor: &Editor) -> impl Iterator<Item = Value> {
+    let response = agent().get(editor.url("/api/events")).call().unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    BufReader::new(response.into_body().into_reader())
+        .lines()
+        .filter_map(|line| {
+            let line = line.unwrap();
+            let data = line.strip_prefix("data:")?;
+            Some(serde_json::from_str::<Value>(data.trim()).unwrap())
+        })
+}
+
+#[test]
+fn live_sessions_report_only_client_and_registered_tool_names() {
+    let editor = Editor::start(None, Shutdown::Refused);
+    let mut frames = workspace_events(&editor);
+    let snapshot = frames.next().unwrap();
+    assert_eq!(snapshot["type"], "snapshot");
+    assert_eq!(snapshot["agents"], json!([]));
+
+    let mut first = Client::new(&editor);
+    let mut second = Client::new(&editor);
+    first.initialize_as("First");
+    second.initialize_as("Second");
+    assert_eq!(
+        frames.next().unwrap()["agents"],
+        json!([{ "name": "First" }])
+    );
+    let both = frames.next().unwrap();
+    let agents = both["agents"].as_array().unwrap();
+    assert_eq!(agents.len(), 2);
+    assert!(agents.contains(&json!({ "name": "First" })));
+    assert!(agents.contains(&json!({ "name": "Second" })));
+    assert!(!both.to_string().contains(first.session.as_ref().unwrap()));
+    assert!(!both.to_string().contains(second.session.as_ref().unwrap()));
+
+    // Unknown names stay private. A known tool that fails must still go idle.
+    let _ = second.call("unknown-private-tool", json!({})).unwrap_err();
+    let _ = second
+        .call(
+            "get_document_state",
+            json!({ "project": "private-argument" }),
+        )
+        .unwrap_err();
+    let busy = frames.next().unwrap();
+    assert_eq!(busy["type"], "agents");
+    assert!(!busy.to_string().contains("private"));
+    let active = busy["agents"].as_array().unwrap();
+    assert!(active.contains(&json!({ "name": "First" })));
+    assert!(active.contains(&json!({ "name": "Second", "tool": "get_document_state" })));
+    assert_eq!(frames.next().unwrap()["agents"], both["agents"]);
+
+    second.end();
+    assert_eq!(
+        frames.next().unwrap()["agents"],
+        json!([{ "name": "First" }])
+    );
+    first.end();
+    assert_eq!(frames.next().unwrap()["agents"], json!([]));
+}
+
+#[test]
+fn asset_imports_and_generated_layers_send_distinct_events() {
+    let editor = Editor::start(None, Shutdown::Refused);
+    let mut client = Client::new(&editor);
+    client.initialize();
+    let mut changes = workspace_events(&editor).filter(|frame| frame["type"] != "agents");
+    assert_eq!(changes.next().unwrap()["type"], "snapshot");
+    client
+        .call(
+            "create_project",
+            json!({ "project": "mark", "width": 256, "height": 256 }),
+        )
+        .unwrap();
+    assert_eq!(changes.next().unwrap()["type"], "workspace");
+    // Import a 10 by 10 SVG rectangle. Imports do not advance the version.
+    client
+        .call(
+            "import_asset",
+            json!({
+                "filename": "private.svg",
+                "dataBase64": concat!(
+                    "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMCIg",
+                    "aGVpZ2h0PSIxMCI+PHJlY3Qgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIi8+PC9zdmc+"
+                ),
+            }),
+        )
+        .unwrap();
+    let asset = changes.next().unwrap();
+    assert_eq!(asset["type"], "assets");
+    assert_eq!(asset["project"], "mark");
+    assert_eq!(asset["version"], 0);
+    assert!(!asset.to_string().contains("private"));
+
+    let qr = client
+        .call("add_qr_layer", json!({ "data": "private data" }))
+        .unwrap();
+    let created = changes.next().unwrap();
+    assert_eq!(created["type"], "project");
+    assert_eq!(created["activity"]["created"][0], qr["layerId"]);
+    assert_eq!(created["activity"]["transaction"], qr["transaction"]);
+    assert!(!created.to_string().contains("private"));
+    let changed = client
+        .call(
+            "regenerate_layer",
+            json!({
+                "layerId": qr["layerId"], "spec": { "kind": "qr", "data": "updated" }
+            }),
+        )
+        .unwrap();
+    let updated = changes.next().unwrap();
+    assert_eq!(updated["activity"]["changed"][0], qr["layerId"]);
+    assert_eq!(updated["activity"]["transaction"], changed["transaction"]);
+    client
+        .call(
+            "rename_project",
+            json!({ "project": "mark", "name": "code" }),
+        )
+        .unwrap();
+    assert_eq!(changes.next().unwrap()["type"], "workspace");
+    let activity = || api("GET", &editor.url("/api/activity"), None).1["activity"].clone();
+    assert_eq!(activity()[0]["project"], "code");
+    client
+        .call("delete_project", json!({ "project": "code" }))
+        .unwrap();
+    assert_eq!(changes.next().unwrap()["type"], "workspace");
+    assert_eq!(activity(), json!([]));
+    client.end();
+}
+
+#[test]
+fn refused_generated_edits_only_report_newly_registered_assets() {
+    let editor = Editor::start(None, Shutdown::Refused);
+    let mut client = Client::new(&editor);
+    client.initialize();
+    client
+        .call(
+            "create_project",
+            json!({ "project": "mark", "width": 256, "height": 256 }),
+        )
+        .unwrap();
+    let mut changes = workspace_events(&editor).filter(|frame| frame["type"] != "agents");
+    assert_eq!(changes.next().unwrap()["type"], "snapshot");
+
+    // The first refusal imports an asset. The second reuses it.
+    for _ in 0..2 {
+        let (status, error) = api(
+            "POST",
+            &editor.url("/api/projects/mark/generated-layers"),
+            Some(json!({
+                "spec": { "kind": "qr", "data": "bad placement" },
+                "position": { "at": "root", "index": 10 }
+            })),
+        );
+        assert_eq!(status, 422, "{error}");
+        assert_eq!(error["error"]["code"], "operationRefused");
+    }
+    let qr = client
+        .call("add_qr_layer", json!({ "data": "original" }))
+        .unwrap();
+    let lock = |value| json!({ "layerId": qr["layerId"], "value": value });
+    client.call("set_layer_locked", lock(true)).unwrap();
+    for _ in 0..2 {
+        let error = client
+            .call(
+                "regenerate_layer",
+                json!({
+                    "layerId": qr["layerId"], "spec": { "kind": "qr", "data": "locked" }
+                }),
+            )
+            .unwrap_err();
+        assert_eq!(error["data"]["code"], "operationRefused");
+    }
+    client.call("set_layer_locked", lock(false)).unwrap();
+
+    // Each successful write also bounds the preceding event count.
+    for (kind, version) in [
+        ("assets", 0),
+        ("project", 1),
+        ("project", 2),
+        ("assets", 2),
+        ("project", 3),
+    ] {
+        let event = changes.next().unwrap();
+        assert_eq!(event["type"], kind, "{event}");
+        let notice = if kind == "assets" {
+            &event
+        } else {
+            &event["activity"]
+        };
+        assert_eq!(notice["project"], "mark");
+        assert_eq!(notice["version"], version);
+    }
+    let (_, doc) = api("GET", &editor.url("/api/projects/mark/document"), None);
+    assert_eq!(doc["assets"].as_array().unwrap().len(), 3);
+    let (_, history) = api("GET", &editor.url("/api/projects/mark/history"), None);
+    assert_eq!(history["sequence"], 3);
+    client.end();
+}
+
+#[test]
+fn a_batch_and_history_steps_report_only_committed_changes() {
+    let editor = Editor::start(None, Shutdown::Refused);
+    let mut client = Client::new(&editor);
+    client.initialize();
+    client
+        .call(
+            "create_project",
+            json!({ "project": "card", "width": 100.0, "height": 100.0 }),
+        )
+        .unwrap();
+    client
+        .call("open_project", json!({ "project": "card" }))
+        .unwrap();
+    let added = client
+        .call(
+            "add_shape_layer",
+            json!({ "shape": "rect", "x": 1.0, "y": 2.0, "width": 8.0, "height": 9.0 }),
+        )
+        .unwrap();
+    let layer = &added["created"][0];
+    let mut args = json!({
+        "actor": "Named task",
+        "expectedVersion": 1,
+        "label": "Nudge",
+        "operations": [
+            { "op": "move", "id": layer, "dx": 2.0, "dy": 1.0 },
+            { "op": "move", "id": layer, "dx": 1.0, "dy": 2.0 }
+        ],
+        "dryRun": true
+    });
+    client.call("apply_operations", args.clone()).unwrap();
+    args["dryRun"] = json!(false);
+    let batch = client.call("apply_operations", args).unwrap();
+    assert_eq!(batch["version"], 2);
+
+    for (tool, current, stale) in [("undo", 2, 1), ("redo", 1, 2)] {
+        for dry_run in [true, false] {
+            let refusal = client
+                .call(tool, json!({ "expectedVersion": stale, "dryRun": dry_run }))
+                .unwrap_err();
+            assert_eq!(refusal["data"]["code"], "versionConflict");
+        }
+        let dry = client
+            .call(tool, json!({ "expectedVersion": current, "dryRun": true }))
+            .unwrap();
+        assert_eq!(dry["version"], current);
+        let committed = client
+            .call(tool, json!({ "expectedVersion": current }))
+            .unwrap();
+        assert_eq!(committed["version"], stale);
+    }
+    let (_, snapshot) = api("GET", &editor.url("/api/activity"), None);
+    let activity = snapshot["activity"].as_array().unwrap();
+    assert_eq!(activity.len(), 4, "{snapshot}");
+    assert!(activity
+        .iter()
+        .all(|edit| edit["project"] == "card" && edit["source"] == "mcp"));
+    assert_eq!(activity[0]["actor"]["detail"], "hosted-test");
+    assert_eq!(activity[1]["actor"]["detail"], "Named task");
+    assert_eq!(activity[1]["transaction"], batch["transaction"]);
+    assert_eq!(activity[1]["changed"], json!([layer]));
+    assert_eq!(activity[2]["operation"], "undo");
+    assert_eq!(activity[3]["operation"], "redo");
+    client.end();
 }
