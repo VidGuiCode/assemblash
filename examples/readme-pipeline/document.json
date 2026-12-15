@@ -1,23 +1,23 @@
 {
   "schemaVersion": 1,
-  "id": "doc_01M61BWQDTY1P7A5T5930FEVHS",
-  "version": 34,
-  "name": "Assemblash pipeline",
+  "id": "doc_01M9VWTHTBS8BRKSSMKTBZ6KY3",
+  "version": 6,
+  "name": "From edit to export",
   "canvas": {
-    "width": 1000.0,
-    "height": 300.0,
-    "background": "#F6F4EF"
+    "width": 1200.0,
+    "height": 309.0,
+    "background": "#FFF9EB"
   },
   "assets": [],
   "layers": [
     {
-      "id": "layer_01M61BWQFJ12G9BV5Y2YAD6ETM",
-      "name": "Chip EDITOR",
+      "id": "layer_01M9VWTHV76GGPF96T04K2C43H",
+      "name": "Interfaces",
       "transform": {
-        "x": 46.0,
-        "y": 66.0,
-        "width": 130.0,
-        "height": 36.0,
+        "x": 36.0,
+        "y": 27.0,
+        "width": 321.0,
+        "height": 255.0,
         "rotation": 0.0
       },
       "opacity": 1.0,
@@ -27,25 +27,839 @@
       "readOnly": false,
       "blendMode": "normal",
       "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "rect",
-        "cornerRadius": 9.0
-      },
-      "fill": "#FFFFFF",
-      "stroke": {
-        "color": "#E2DDD3",
-        "width": 1.0
-      }
+      "type": "group",
+      "children": [
+        {
+          "id": "layer_01M9VWTHV7TD5EBEPA97ZMPY0T",
+          "name": "Editor",
+          "transform": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 180.0,
+            "height": 54.0,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "group",
+          "children": [
+            {
+              "id": "layer_01M9VWTHV7426GB5B9FK1N4F9D",
+              "name": "Label",
+              "transform": {
+                "x": 0.0,
+                "y": 0.0,
+                "width": 180.0,
+                "height": 54.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "rect",
+                "cornerRadius": 14.0
+              },
+              "fill": "#FFD99A"
+            },
+            {
+              "id": "layer_01M9VWTHV7B6714M7A2KX7HB5V",
+              "name": "Cursor",
+              "transform": {
+                "x": 25.0,
+                "y": 10.0,
+                "width": 26.0,
+                "height": 33.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "path",
+                "d": "M0 0 L26 16 L15 18 L21 30 L15 33 L9 21 L0 29 Z"
+              },
+              "fill": "#122F40"
+            },
+            {
+              "id": "layer_01M9VWTHV74FA3FK3KMRJ841G1",
+              "name": "Interface",
+              "transform": {
+                "x": 68.0,
+                "y": 13.0,
+                "width": 110.0,
+                "height": 32.400000000000006,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "text",
+              "text": "Editor",
+              "fontFamily": "Montserrat",
+              "fontSize": 24.0,
+              "color": "#122F40",
+              "align": "left",
+              "lineHeight": 1.15,
+              "fontWeight": 800,
+              "letterSpacing": -0.5,
+              "runs": []
+            }
+          ]
+        },
+        {
+          "id": "layer_01M9VWTHV76T33VWCGY9ZRB59E",
+          "name": "Connection",
+          "transform": {
+            "x": 180.0,
+            "y": 25.4,
+            "width": 93.0,
+            "height": 103.6,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "shape",
+          "shape": {
+            "kind": "path",
+            "d": "M0 0 C55 0 37 100.6 93 100.6 L93 103.6 C37 103.6 55 3.2 0 3.2 Z"
+          },
+          "fill": "#43717A",
+          "stroke": {
+            "color": "#43717A",
+            "width": 1.0,
+            "lineCap": "round",
+            "lineJoin": "round"
+          }
+        },
+        {
+          "id": "layer_01M9VWTHV78AVHHCS31165TQYK",
+          "name": "CLI",
+          "transform": {
+            "x": 0.0,
+            "y": 67.0,
+            "width": 180.0,
+            "height": 54.0,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "group",
+          "children": [
+            {
+              "id": "layer_01M9VWTHV7F0F84FERTAV3CK8W",
+              "name": "Label",
+              "transform": {
+                "x": 0.0,
+                "y": 0.0,
+                "width": 180.0,
+                "height": 54.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "rect",
+                "cornerRadius": 14.0
+              },
+              "fill": "#B1E3D0"
+            },
+            {
+              "id": "layer_01M9VWTHV7MG32QEG62D807D51",
+              "name": "Prompt",
+              "transform": {
+                "x": 23.0,
+                "y": 13.0,
+                "width": 17.0,
+                "height": 26.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "path",
+                "d": "M0 4 L4 0 L17 13 L4 26 L0 22 L9 13 Z"
+              },
+              "fill": "#122F40"
+            },
+            {
+              "id": "layer_01M9VWTHV7H53DXH6P4FD2TSFY",
+              "name": "Caret",
+              "transform": {
+                "x": 38.0,
+                "y": 35.0,
+                "width": 14.0,
+                "height": 4.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "rect",
+                "cornerRadius": 1.0
+              },
+              "fill": "#122F40"
+            },
+            {
+              "id": "layer_01M9VWTHV7N9QNH1H33Z4QFNPD",
+              "name": "Interface",
+              "transform": {
+                "x": 68.0,
+                "y": 13.0,
+                "width": 110.0,
+                "height": 32.400000000000006,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "text",
+              "text": "CLI",
+              "fontFamily": "Montserrat",
+              "fontSize": 24.0,
+              "color": "#122F40",
+              "align": "left",
+              "lineHeight": 1.15,
+              "fontWeight": 800,
+              "letterSpacing": -0.5,
+              "runs": []
+            }
+          ]
+        },
+        {
+          "id": "layer_01M9VWTHV7RPRX4GPAHEZ0JRTT",
+          "name": "Connection",
+          "transform": {
+            "x": 180.0,
+            "y": 92.4,
+            "width": 93.0,
+            "height": 36.599999999999994,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "shape",
+          "shape": {
+            "kind": "path",
+            "d": "M0 0 C55 0 37 33.6 93 33.6 L93 36.6 C37 36.6 55 3.2 0 3.2 Z"
+          },
+          "fill": "#43717A",
+          "stroke": {
+            "color": "#43717A",
+            "width": 1.0,
+            "lineCap": "round",
+            "lineJoin": "round"
+          }
+        },
+        {
+          "id": "layer_01M9VWTHV788SXD38PYG032Z7H",
+          "name": "HTTP",
+          "transform": {
+            "x": 0.0,
+            "y": 134.0,
+            "width": 180.0,
+            "height": 54.0,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "group",
+          "children": [
+            {
+              "id": "layer_01M9VWTHV7PVD2BE49CHWKB8NT",
+              "name": "Label",
+              "transform": {
+                "x": 0.0,
+                "y": 0.0,
+                "width": 180.0,
+                "height": 54.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "rect",
+                "cornerRadius": 14.0
+              },
+              "fill": "#FFC1A7"
+            },
+            {
+              "id": "layer_01M9VWTHV7GSYTTAZ5DE8QXZH8",
+              "name": "Globe",
+              "transform": {
+                "x": 22.0,
+                "y": 12.0,
+                "width": 30.0,
+                "height": 30.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "ellipse"
+              },
+              "stroke": {
+                "color": "#122F40",
+                "width": 2.7,
+                "lineCap": "round",
+                "lineJoin": "round"
+              }
+            },
+            {
+              "id": "layer_01M9VWTHV7P361BZDPEZ2EE5YP",
+              "name": "Meridian",
+              "transform": {
+                "x": 30.0,
+                "y": 12.0,
+                "width": 14.0,
+                "height": 30.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "ellipse"
+              },
+              "stroke": {
+                "color": "#122F40",
+                "width": 2.4,
+                "lineCap": "round",
+                "lineJoin": "round"
+              }
+            },
+            {
+              "id": "layer_01M9VWTHV7JPAH5M994E02VCEK",
+              "name": "Equator",
+              "transform": {
+                "x": 22.0,
+                "y": 26.0,
+                "width": 30.0,
+                "height": 2.6,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "rect",
+                "cornerRadius": 1.0
+              },
+              "fill": "#122F40"
+            },
+            {
+              "id": "layer_01M9VWTHV7Z8TWSET7Y8NR1VV2",
+              "name": "Interface",
+              "transform": {
+                "x": 68.0,
+                "y": 13.0,
+                "width": 110.0,
+                "height": 32.400000000000006,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "text",
+              "text": "HTTP",
+              "fontFamily": "Montserrat",
+              "fontSize": 24.0,
+              "color": "#122F40",
+              "align": "left",
+              "lineHeight": 1.15,
+              "fontWeight": 800,
+              "letterSpacing": -0.5,
+              "runs": []
+            }
+          ]
+        },
+        {
+          "id": "layer_01M9VWTHV7VP6VVKT8RDZF2DMA",
+          "name": "Connection",
+          "transform": {
+            "x": 180.0,
+            "y": 126.0,
+            "width": 93.0,
+            "height": 36.599999999999994,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "shape",
+          "shape": {
+            "kind": "path",
+            "d": "M0 33.4 C55 33.4 37 0 93 0 L93 3 C37 3 55 36.6 0 36.6 Z"
+          },
+          "fill": "#43717A",
+          "stroke": {
+            "color": "#43717A",
+            "width": 1.0,
+            "lineCap": "round",
+            "lineJoin": "round"
+          }
+        },
+        {
+          "id": "layer_01M9VWTHV72RA4R0PFWHYN4VE3",
+          "name": "MCP",
+          "transform": {
+            "x": 0.0,
+            "y": 201.0,
+            "width": 180.0,
+            "height": 54.0,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "group",
+          "children": [
+            {
+              "id": "layer_01M9VWTHV78J6AWQQKBMDK9KWD",
+              "name": "Label",
+              "transform": {
+                "x": 0.0,
+                "y": 0.0,
+                "width": 180.0,
+                "height": 54.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "rect",
+                "cornerRadius": 14.0
+              },
+              "fill": "#C3DFEC"
+            },
+            {
+              "id": "layer_01M9VWTHV737BVJVMD3PE46ATW",
+              "name": "Head",
+              "transform": {
+                "x": 21.0,
+                "y": 16.0,
+                "width": 32.0,
+                "height": 23.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "rect",
+                "cornerRadius": 7.0
+              },
+              "fill": "#122F40"
+            },
+            {
+              "id": "layer_01M9VWTHV7FRSFPBD3EFV8V3E3",
+              "name": "Antenna",
+              "transform": {
+                "x": 35.0,
+                "y": 10.0,
+                "width": 4.0,
+                "height": 9.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "rect",
+                "cornerRadius": 0.0
+              },
+              "fill": "#122F40"
+            },
+            {
+              "id": "layer_01M9VWTHV8EGFKX8V4SGY5EY3Z",
+              "name": "Tip",
+              "transform": {
+                "x": 33.5,
+                "y": 6.5,
+                "width": 7.0,
+                "height": 7.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "ellipse"
+              },
+              "fill": "#122F40"
+            },
+            {
+              "id": "layer_01M9VWTHV83NDPFGD9RX8Z9ZZ5",
+              "name": "Eye",
+              "transform": {
+                "x": 28.0,
+                "y": 24.0,
+                "width": 6.0,
+                "height": 6.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "ellipse"
+              },
+              "fill": "#FFF7DF"
+            },
+            {
+              "id": "layer_01M9VWTHV8G8ER5RCW3N2VYWGA",
+              "name": "Eye",
+              "transform": {
+                "x": 40.0,
+                "y": 24.0,
+                "width": 6.0,
+                "height": 6.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "ellipse"
+              },
+              "fill": "#FFF7DF"
+            },
+            {
+              "id": "layer_01M9VWTHV8X9ZE7HWSD2EHR8FJ",
+              "name": "Ear",
+              "transform": {
+                "x": 16.0,
+                "y": 23.0,
+                "width": 3.0,
+                "height": 10.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "rect",
+                "cornerRadius": 1.5
+              },
+              "fill": "#122F40"
+            },
+            {
+              "id": "layer_01M9VWTHV80ZJSM6J1D2KQDQN5",
+              "name": "Ear",
+              "transform": {
+                "x": 55.0,
+                "y": 23.0,
+                "width": 3.0,
+                "height": 10.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "rect",
+                "cornerRadius": 1.5
+              },
+              "fill": "#122F40"
+            },
+            {
+              "id": "layer_01M9VWTHV8SVJHPVH1XWR18Q80",
+              "name": "Interface",
+              "transform": {
+                "x": 68.0,
+                "y": 13.0,
+                "width": 110.0,
+                "height": 32.400000000000006,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "text",
+              "text": "MCP",
+              "fontFamily": "Montserrat",
+              "fontSize": 24.0,
+              "color": "#122F40",
+              "align": "left",
+              "lineHeight": 1.15,
+              "fontWeight": 800,
+              "letterSpacing": -0.5,
+              "runs": []
+            }
+          ]
+        },
+        {
+          "id": "layer_01M9VWTHV85TF60A9R8R20V2TV",
+          "name": "Connection",
+          "transform": {
+            "x": 180.0,
+            "y": 126.0,
+            "width": 93.0,
+            "height": 103.60000000000002,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "shape",
+          "shape": {
+            "kind": "path",
+            "d": "M0 100.4 C55 100.4 37 0 93 0 L93 3 C37 3 55 103.6 0 103.6 Z"
+          },
+          "fill": "#43717A",
+          "stroke": {
+            "color": "#43717A",
+            "width": 1.0,
+            "lineCap": "round",
+            "lineJoin": "round"
+          }
+        },
+        {
+          "id": "layer_01M9VWTHV8J4RRHSF00YGAD9AT",
+          "name": "Join",
+          "transform": {
+            "x": 265.0,
+            "y": 120.0,
+            "width": 14.0,
+            "height": 14.0,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "shape",
+          "shape": {
+            "kind": "ellipse"
+          },
+          "fill": "#122F40"
+        },
+        {
+          "id": "layer_01M9VWTHV8NV2D1VH39AS9EXPH",
+          "name": "Flow",
+          "transform": {
+            "x": 271.0,
+            "y": 117.0,
+            "width": 50.0,
+            "height": 20.0,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "group",
+          "children": [
+            {
+              "id": "layer_01M9VWTHV8ETZW2W2F1JNSYR7T",
+              "name": "Line",
+              "transform": {
+                "x": 0.0,
+                "y": 8.0,
+                "width": 45.0,
+                "height": 4.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "rect",
+                "cornerRadius": 2.0
+              },
+              "fill": "#122F40"
+            },
+            {
+              "id": "layer_01M9VWTHV8370A9PNDA0FQ3AF7",
+              "name": "Arrow",
+              "transform": {
+                "x": 33.0,
+                "y": 0.0,
+                "width": 17.0,
+                "height": 20.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "path",
+                "d": "M0 0 L17 10 L0 20 L3 10 Z"
+              },
+              "fill": "#122F40"
+            }
+          ]
+        }
+      ]
     },
     {
-      "id": "layer_01M61BWQGPZKDE8F8WFQGQC25K",
-      "name": "Chip label EDITOR",
+      "id": "layer_01M9VWTHW3NYEHKSKNDFA6S0F3",
+      "name": "Validation",
       "transform": {
-        "x": 46.0,
-        "y": 66.0,
-        "width": 130.0,
-        "height": 36.0,
+        "x": 322.0,
+        "y": 68.0,
+        "width": 258.0,
+        "height": 208.10000000000002,
         "rotation": 0.0
       },
       "opacity": 1.0,
@@ -55,25 +869,160 @@
       "readOnly": false,
       "blendMode": "normal",
       "effects": [],
-      "type": "text",
-      "text": "EDITOR",
-      "fontFamily": "JetBrains Mono",
-      "fontSize": 14.0,
-      "color": "#1D1D1F",
-      "align": "center",
-      "lineHeight": 1.2,
-      "letterSpacing": 1.4,
-      "verticalAlign": "middle",
-      "runs": []
+      "type": "group",
+      "children": [
+        {
+          "id": "layer_01M9VWTHW3SND10MV6510ZR5MJ",
+          "name": "Shield",
+          "transform": {
+            "x": 47.0,
+            "y": 0.0,
+            "width": 164.0,
+            "height": 156.0,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "group",
+          "children": [
+            {
+              "id": "layer_01M9VWTHW344K4TKS5Q3QY4X1G",
+              "name": "Shield",
+              "transform": {
+                "x": 15.0,
+                "y": 2.0,
+                "width": 134.0,
+                "height": 153.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "path",
+                "d": "M0 22 C31 22 46 12 67 0 C88 13 104 21 134 22 L134 64 C134 106 109 134 67 153 C28 136 0 107 0 64 Z"
+              },
+              "fill": {
+                "kind": "linear",
+                "angle": 90.0,
+                "stops": [
+                  {
+                    "offset": 0.0,
+                    "color": "#37B9A1",
+                    "alpha": 1.0
+                  },
+                  {
+                    "offset": 1.0,
+                    "color": "#087376",
+                    "alpha": 1.0
+                  }
+                ]
+              }
+            },
+            {
+              "id": "layer_01M9VWTHW34QDBJ765D8HG27WV",
+              "name": "Highlight",
+              "transform": {
+                "x": 82.0,
+                "y": 15.0,
+                "width": 54.0,
+                "height": 126.0,
+                "rotation": 0.0
+              },
+              "opacity": 0.47,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "path",
+                "d": "M0 0 C22 13 38 18 54 19 L54 51 C54 82 38 106 0 126 C23 106 35 80 35 51 L35 24 C25 21 14 14 0 0 Z"
+              },
+              "fill": "#93E3BB"
+            },
+            {
+              "id": "layer_01M9VWTHW49VZTV4TXEYKFMCQ5",
+              "name": "Check mark",
+              "transform": {
+                "x": 41.0,
+                "y": 43.0,
+                "width": 84.0,
+                "height": 65.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "path",
+                "d": "M0 33 L13 20 L33 40 L71 0 L84 13 L33 65 Z"
+              },
+              "fill": "#FFF7DF",
+              "stroke": {
+                "color": "#FFF7DF",
+                "width": 3.0,
+                "lineCap": "round",
+                "lineJoin": "round"
+              }
+            }
+          ]
+        },
+        {
+          "id": "layer_01M9VWTHW49KHHSKN5RMGMBGBT",
+          "name": "Action",
+          "transform": {
+            "x": 0.0,
+            "y": 173.0,
+            "width": 258.0,
+            "height": 35.1,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "text",
+          "text": "Check the edit",
+          "fontFamily": "Montserrat",
+          "fontSize": 26.0,
+          "color": "#122F40",
+          "align": "center",
+          "lineHeight": 1.15,
+          "fontWeight": 800,
+          "letterSpacing": -0.8,
+          "runs": []
+        }
+      ]
     },
     {
-      "id": "layer_01M61BWQHHHW3APBY992F7CDN0",
-      "name": "Chip CLI",
+      "id": "layer_01M9VWTHWHT9NM9FQCJ7BSRQW4",
+      "name": "Flow",
       "transform": {
-        "x": 46.0,
-        "y": 110.0,
-        "width": 130.0,
-        "height": 36.0,
+        "x": 556.0,
+        "y": 144.0,
+        "width": 77.0,
+        "height": 20.0,
         "rotation": 0.0
       },
       "opacity": 1.0,
@@ -83,25 +1032,66 @@
       "readOnly": false,
       "blendMode": "normal",
       "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "rect",
-        "cornerRadius": 9.0
-      },
-      "fill": "#FFFFFF",
-      "stroke": {
-        "color": "#E2DDD3",
-        "width": 1.0
-      }
+      "type": "group",
+      "children": [
+        {
+          "id": "layer_01M9VWTHWH9ZA8QF7QKQECRW32",
+          "name": "Line",
+          "transform": {
+            "x": 0.0,
+            "y": 8.0,
+            "width": 72.0,
+            "height": 4.0,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "shape",
+          "shape": {
+            "kind": "rect",
+            "cornerRadius": 2.0
+          },
+          "fill": "#122F40"
+        },
+        {
+          "id": "layer_01M9VWTHWHB70AYK16ETD67G3F",
+          "name": "Arrow",
+          "transform": {
+            "x": 60.0,
+            "y": 0.0,
+            "width": 17.0,
+            "height": 20.0,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "shape",
+          "shape": {
+            "kind": "path",
+            "d": "M0 0 L17 10 L0 20 L3 10 Z"
+          },
+          "fill": "#122F40"
+        }
+      ]
     },
     {
-      "id": "layer_01M61BWQJDG8DM67FHS1MJDMCF",
-      "name": "Chip label CLI",
+      "id": "layer_01M9VWTHWT4BBQJ80WYB12Z4X9",
+      "name": "Document",
       "transform": {
-        "x": 46.0,
-        "y": 110.0,
-        "width": 130.0,
-        "height": 36.0,
+        "x": 605.0,
+        "y": 81.0,
+        "width": 270.0,
+        "height": 195.10000000000002,
         "rotation": 0.0
       },
       "opacity": 1.0,
@@ -111,25 +1101,487 @@
       "readOnly": false,
       "blendMode": "normal",
       "effects": [],
-      "type": "text",
-      "text": "CLI",
-      "fontFamily": "JetBrains Mono",
-      "fontSize": 14.0,
-      "color": "#1D1D1F",
-      "align": "center",
-      "lineHeight": 1.2,
-      "letterSpacing": 1.4,
-      "verticalAlign": "middle",
-      "runs": []
+      "type": "group",
+      "children": [
+        {
+          "id": "layer_01M9VWTHWTK1G7RKM0VHN338WG",
+          "name": "Layers",
+          "transform": {
+            "x": 79.0,
+            "y": 0.0,
+            "width": 126.0,
+            "height": 133.0,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "group",
+          "children": [
+            {
+              "id": "layer_01M9VWTHWT00S6N71MAXCSKTY1",
+              "name": "Bottom layer",
+              "transform": {
+                "x": -14.0,
+                "y": 13.0,
+                "width": 126.0,
+                "height": 133.0,
+                "rotation": -12.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "rect",
+                "cornerRadius": 5.0
+              },
+              "fill": "#EE653D"
+            },
+            {
+              "id": "layer_01M9VWTHWTR2YYT4WM0N8X7F0C",
+              "name": "Middle layer",
+              "transform": {
+                "x": -7.0,
+                "y": 7.0,
+                "width": 126.0,
+                "height": 133.0,
+                "rotation": -6.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "rect",
+                "cornerRadius": 5.0
+              },
+              "fill": "#FFB63C"
+            },
+            {
+              "id": "layer_01M9VWTHWTMJHE8S8T3T4C1WCA",
+              "name": "Postcard",
+              "transform": {
+                "x": 0.0,
+                "y": 0.0,
+                "width": 126.0,
+                "height": 133.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [
+                {
+                  "type": "dropShadow",
+                  "dx": 0.0,
+                  "dy": 5.0,
+                  "blur": 5.0,
+                  "color": "#152D4533"
+                }
+              ],
+              "type": "group",
+              "children": [
+                {
+                  "id": "layer_01M9VWTHWTX9AV996SEWZASYHV",
+                  "name": "Border",
+                  "transform": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "width": 126.0,
+                    "height": 133.0,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "rect",
+                    "cornerRadius": 3.0
+                  },
+                  "fill": "#FFF9EB"
+                },
+                {
+                  "id": "layer_01M9VWTHWTD60NNXHXF5684JRZ",
+                  "name": "Sky",
+                  "transform": {
+                    "x": 8.0,
+                    "y": 8.0,
+                    "width": 110.0,
+                    "height": 105.0,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "rect",
+                    "cornerRadius": 0.0
+                  },
+                  "fill": {
+                    "kind": "linear",
+                    "angle": 90.0,
+                    "stops": [
+                      {
+                        "offset": 0.0,
+                        "color": "#FFC274",
+                        "alpha": 1.0
+                      },
+                      {
+                        "offset": 1.0,
+                        "color": "#FFEAB5",
+                        "alpha": 1.0
+                      }
+                    ]
+                  }
+                },
+                {
+                  "id": "layer_01M9VWTHWTM1ZTAY4XKK5E2KJE",
+                  "name": "Sun",
+                  "transform": {
+                    "x": 45.0,
+                    "y": 26.0,
+                    "width": 48.0,
+                    "height": 48.0,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "ellipse"
+                  },
+                  "fill": {
+                    "kind": "linear",
+                    "angle": 90.0,
+                    "stops": [
+                      {
+                        "offset": 0.0,
+                        "color": "#FF9C48",
+                        "alpha": 1.0
+                      },
+                      {
+                        "offset": 0.5,
+                        "color": "#FF6635",
+                        "alpha": 1.0
+                      },
+                      {
+                        "offset": 1.0,
+                        "color": "#EE3A2D",
+                        "alpha": 1.0
+                      }
+                    ]
+                  }
+                },
+                {
+                  "id": "layer_01M9VWTHWTB0JG8Y7A7244SZPP",
+                  "name": "Gull",
+                  "transform": {
+                    "x": 24.0,
+                    "y": 28.0,
+                    "width": 18.56,
+                    "height": 6.4,
+                    "rotation": -15.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "group",
+                  "children": [
+                    {
+                      "id": "layer_01M9VWTHWTFA7S2SE88PTB5DRN",
+                      "name": "Wings",
+                      "transform": {
+                        "x": 0.0,
+                        "y": 0.0,
+                        "width": 18.56,
+                        "height": 6.4,
+                        "rotation": 0.0
+                      },
+                      "opacity": 1.0,
+                      "visible": true,
+                      "locked": false,
+                      "protected": false,
+                      "readOnly": false,
+                      "blendMode": "normal",
+                      "effects": [],
+                      "type": "shape",
+                      "shape": {
+                        "kind": "path",
+                        "d": "M0 1.28 C3.84 0 7.36 1.92 8.96 4.16 C10.24 1.6 14.08 0 18.56 0.96 C13.76 1.6 11.52 3.2 8.96 6.4 C6.72 3.2 3.84 1.92 0 1.28 Z"
+                      },
+                      "fill": "#122F40"
+                    }
+                  ]
+                },
+                {
+                  "id": "layer_01M9VWTHWTJAFWWMZ2RJ7JCPZN",
+                  "name": "Water",
+                  "transform": {
+                    "x": 8.0,
+                    "y": 76.0,
+                    "width": 110.0,
+                    "height": 37.0,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "rect",
+                    "cornerRadius": 0.0
+                  },
+                  "fill": "#64C6B3"
+                },
+                {
+                  "id": "layer_01M9VWTHWTEW62PYGJD68SC6NW",
+                  "name": "Bay",
+                  "transform": {
+                    "x": 8.0,
+                    "y": 52.0,
+                    "width": 72.0,
+                    "height": 34.0,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "path",
+                    "d": "M0 0 C35 13 13 27 72 30 L0 34 Z"
+                  },
+                  "fill": "#128788"
+                },
+                {
+                  "id": "layer_01M9VWTHWTXH83PRXBJ3DEE6DA",
+                  "name": "Shore",
+                  "transform": {
+                    "x": 64.0,
+                    "y": 70.0,
+                    "width": 54.0,
+                    "height": 24.0,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "path",
+                    "d": "M54 0 C27 9 42 18 0 22 L54 24 Z"
+                  },
+                  "fill": "#216078"
+                },
+                {
+                  "id": "layer_01M9VWTHWTVRKHGEFNYEEE36Z4",
+                  "name": "Inlet",
+                  "transform": {
+                    "x": 8.0,
+                    "y": 88.0,
+                    "width": 70.0,
+                    "height": 25.0,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "path",
+                    "d": "M0 0 C38 3 35 20 70 25 L0 25 Z"
+                  },
+                  "fill": "#122F40"
+                },
+                {
+                  "id": "layer_01M9VWTHWTGF1J5RA4GYY970RE",
+                  "name": "Cove",
+                  "transform": {
+                    "x": 45.0,
+                    "y": 91.0,
+                    "width": 73.0,
+                    "height": 22.0,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "path",
+                    "d": "M73 0 C59 7 23 17 0 22 L73 22 Z"
+                  },
+                  "fill": "#225565"
+                },
+                {
+                  "id": "layer_01M9VWTHWVQCQYDXFAN3K1YY6X",
+                  "name": "Reflection",
+                  "transform": {
+                    "x": 59.0,
+                    "y": 79.0,
+                    "width": 20.0,
+                    "height": 2.0,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "rect",
+                    "cornerRadius": 1.0
+                  },
+                  "fill": "#FFF7DF"
+                },
+                {
+                  "id": "layer_01M9VWTHWV3D8HDZH7349JB3KE",
+                  "name": "Reflection",
+                  "transform": {
+                    "x": 63.0,
+                    "y": 84.0,
+                    "width": 11.0,
+                    "height": 2.0,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "rect",
+                    "cornerRadius": 1.0
+                  },
+                  "fill": "#FFF7DF"
+                },
+                {
+                  "id": "layer_01M9VWTHWVXAC8M3905F1DS0KT",
+                  "name": "Reflection",
+                  "transform": {
+                    "x": 51.0,
+                    "y": 95.0,
+                    "width": 21.0,
+                    "height": 2.0,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "rect",
+                    "cornerRadius": 1.0
+                  },
+                  "fill": "#FFF7DF"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "layer_01M9VWTHWVHJ69CFQJAB96MFNJ",
+          "name": "Action",
+          "transform": {
+            "x": 0.0,
+            "y": 160.0,
+            "width": 270.0,
+            "height": 35.1,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "text",
+          "text": "Save the change",
+          "fontFamily": "Montserrat",
+          "fontSize": 26.0,
+          "color": "#122F40",
+          "align": "center",
+          "lineHeight": 1.15,
+          "fontWeight": 800,
+          "letterSpacing": -0.8,
+          "runs": []
+        }
+      ]
     },
     {
-      "id": "layer_01M61BWQK9AJG95JADD8J89RW1",
-      "name": "Chip HTTP",
+      "id": "layer_01M9VWTHX8S5KA7TD5NQNBPM02",
+      "name": "Flow",
       "transform": {
-        "x": 46.0,
-        "y": 154.0,
-        "width": 130.0,
-        "height": 36.0,
+        "x": 840.0,
+        "y": 144.0,
+        "width": 77.0,
+        "height": 20.0,
         "rotation": 0.0
       },
       "opacity": 1.0,
@@ -139,25 +1591,66 @@
       "readOnly": false,
       "blendMode": "normal",
       "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "rect",
-        "cornerRadius": 9.0
-      },
-      "fill": "#FFFFFF",
-      "stroke": {
-        "color": "#E2DDD3",
-        "width": 1.0
-      }
+      "type": "group",
+      "children": [
+        {
+          "id": "layer_01M9VWTHX8DN4SJVN36K65ZK4F",
+          "name": "Line",
+          "transform": {
+            "x": 0.0,
+            "y": 8.0,
+            "width": 72.0,
+            "height": 4.0,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "shape",
+          "shape": {
+            "kind": "rect",
+            "cornerRadius": 2.0
+          },
+          "fill": "#122F40"
+        },
+        {
+          "id": "layer_01M9VWTHX9WZ62V3P0KPYNY48C",
+          "name": "Arrow",
+          "transform": {
+            "x": 60.0,
+            "y": 0.0,
+            "width": 17.0,
+            "height": 20.0,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "shape",
+          "shape": {
+            "kind": "path",
+            "d": "M0 0 L17 10 L0 20 L3 10 Z"
+          },
+          "fill": "#122F40"
+        }
+      ]
     },
     {
-      "id": "layer_01M61BWQM63FRASVKFQHSDMQ93",
-      "name": "Chip label HTTP",
+      "id": "layer_01M9VWTHXEYBMX3CJXCYT7APQ1",
+      "name": "Export",
       "transform": {
-        "x": 46.0,
-        "y": 154.0,
-        "width": 130.0,
-        "height": 36.0,
+        "x": 932.0,
+        "y": 62.0,
+        "width": 228.0,
+        "height": 214.10000000000002,
         "rotation": 0.0
       },
       "opacity": 1.0,
@@ -167,665 +1660,306 @@
       "readOnly": false,
       "blendMode": "normal",
       "effects": [],
-      "type": "text",
-      "text": "HTTP",
-      "fontFamily": "JetBrains Mono",
-      "fontSize": 14.0,
-      "color": "#1D1D1F",
-      "align": "center",
-      "lineHeight": 1.2,
-      "letterSpacing": 1.4,
-      "verticalAlign": "middle",
-      "runs": []
-    },
-    {
-      "id": "layer_01M61BWQN4MHGR8VMVR7SH42XE",
-      "name": "Chip MCP",
-      "transform": {
-        "x": 46.0,
-        "y": 198.0,
-        "width": 130.0,
-        "height": 36.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "rect",
-        "cornerRadius": 9.0
-      },
-      "fill": "#FFFFFF",
-      "stroke": {
-        "color": "#E2DDD3",
-        "width": 1.0
-      }
-    },
-    {
-      "id": "layer_01M61BWQP9F8R2S5X799QF7SAK",
-      "name": "Chip label MCP",
-      "transform": {
-        "x": 46.0,
-        "y": 198.0,
-        "width": 130.0,
-        "height": 36.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "text",
-      "text": "MCP",
-      "fontFamily": "JetBrains Mono",
-      "fontSize": 14.0,
-      "color": "#1D1D1F",
-      "align": "center",
-      "lineHeight": 1.2,
-      "letterSpacing": 1.4,
-      "verticalAlign": "middle",
-      "runs": []
-    },
-    {
-      "id": "layer_01M61BWQRFMAYD8ZEARQX3ZGBK",
-      "name": "Connector EDITOR",
-      "transform": {
-        "x": 153.531704298064,
-        "y": 116.5,
-        "width": 70.9365914038728,
-        "height": 1.0,
-        "rotation": 68.4985656759521
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "line"
-      },
-      "stroke": {
-        "color": "#CDC6BA",
-        "width": 1.5
-      }
-    },
-    {
-      "id": "layer_01M61BWQSJ4TZK3HFVTFW7WP60",
-      "name": "Connector CLI",
-      "transform": {
-        "x": 171.970613634074,
-        "y": 138.5,
-        "width": 34.0587727318528,
-        "height": 1.0,
-        "rotation": 40.2363583092738
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "line"
-      },
-      "stroke": {
-        "color": "#CDC6BA",
-        "width": 1.5
-      }
-    },
-    {
-      "id": "layer_01M61BWQTM1BT8MV3XMBZDV7PP",
-      "name": "Connector HTTP",
-      "transform": {
-        "x": 171.970613634074,
-        "y": 160.5,
-        "width": 34.0587727318528,
-        "height": 1.0,
-        "rotation": -40.2363583092738
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "line"
-      },
-      "stroke": {
-        "color": "#CDC6BA",
-        "width": 1.5
-      }
-    },
-    {
-      "id": "layer_01M61BWQVH9ARCA1XRW0KD7G0T",
-      "name": "Connector MCP",
-      "transform": {
-        "x": 153.531704298064,
-        "y": 182.5,
-        "width": 70.9365914038728,
-        "height": 1.0,
-        "rotation": -68.4985656759521
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "line"
-      },
-      "stroke": {
-        "color": "#CDC6BA",
-        "width": 1.5
-      }
-    },
-    {
-      "id": "layer_01M61BWQWGJARM3KAH6Y34XQFV",
-      "name": "Junction",
-      "transform": {
-        "x": 199.5,
-        "y": 147.5,
-        "width": 5.0,
-        "height": 5.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "ellipse"
-      },
-      "fill": "#CDC6BA"
-    },
-    {
-      "id": "layer_01M61BWQXF5H63M9S8N0TFVJ7Z",
-      "name": "Arrow into operations",
-      "transform": {
-        "x": 204.0,
-        "y": 149.5,
-        "width": 22.0,
-        "height": 1.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "line",
-        "markerEnd": "arrow"
-      },
-      "stroke": {
-        "color": "#1D1D1F",
-        "width": 1.75
-      }
-    },
-    {
-      "id": "layer_01M61BWQZPW1R8G0DJ5Q4EW7R4",
-      "name": "Card OPERATIONS",
-      "transform": {
-        "x": 226.0,
-        "y": 96.0,
-        "width": 200.0,
-        "height": 108.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "rect",
-        "cornerRadius": 12.0
-      },
-      "fill": "#FFFFFF",
-      "stroke": {
-        "color": "#EF3325",
-        "width": 1.5
-      }
-    },
-    {
-      "id": "layer_01M61BWR0MV80G7R31NZRMMNED",
-      "name": "Title OPERATIONS",
-      "transform": {
-        "x": 246.0,
-        "y": 120.0,
-        "width": 160.0,
-        "height": 28.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "text",
-      "text": "OPERATIONS",
-      "fontFamily": "JetBrains Mono",
-      "fontSize": 15.0,
-      "color": "#EF3325",
-      "align": "left",
-      "lineHeight": 1.2,
-      "letterSpacing": 1.0,
-      "runs": []
-    },
-    {
-      "id": "layer_01M61BWR1H787GZYS61Q38GHKJ",
-      "name": "Sub OPERATIONS",
-      "transform": {
-        "x": 246.0,
-        "y": 152.0,
-        "width": 160.0,
-        "height": 28.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "text",
-      "text": "typed, checked, undone",
-      "fontFamily": "JetBrains Mono",
-      "fontSize": 11.5,
-      "color": "#6A6560",
-      "align": "left",
-      "lineHeight": 1.2,
-      "letterSpacing": 0.3,
-      "runs": []
-    },
-    {
-      "id": "layer_01M61BWR2EGCT6D84KTTQ7YZ69",
-      "name": "Arrow to document",
-      "transform": {
-        "x": 426.0,
-        "y": 149.5,
-        "width": 36.0,
-        "height": 1.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "line",
-        "markerEnd": "arrow"
-      },
-      "stroke": {
-        "color": "#1D1D1F",
-        "width": 1.75
-      }
-    },
-    {
-      "id": "layer_01M61BWR4G1B3P660DVPPQEJWY",
-      "name": "Card DOCUMENT",
-      "transform": {
-        "x": 462.0,
-        "y": 96.0,
-        "width": 210.0,
-        "height": 108.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "rect",
-        "cornerRadius": 12.0
-      },
-      "fill": "#FFFFFF",
-      "stroke": {
-        "color": "#E2DDD3",
-        "width": 1.0
-      }
-    },
-    {
-      "id": "layer_01M61BWR5D8YM9XYER0T71QKHZ",
-      "name": "Title DOCUMENT",
-      "transform": {
-        "x": 482.0,
-        "y": 120.0,
-        "width": 170.0,
-        "height": 28.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "text",
-      "text": "DOCUMENT",
-      "fontFamily": "JetBrains Mono",
-      "fontSize": 15.0,
-      "color": "#1D1D1F",
-      "align": "left",
-      "lineHeight": 1.2,
-      "letterSpacing": 1.0,
-      "runs": []
-    },
-    {
-      "id": "layer_01M61BWR6A4WQGNAN4PCZA91D8",
-      "name": "Sub DOCUMENT",
-      "transform": {
-        "x": 482.0,
-        "y": 152.0,
-        "width": 170.0,
-        "height": 28.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "text",
-      "text": "layers, assets, history",
-      "fontFamily": "JetBrains Mono",
-      "fontSize": 11.5,
-      "color": "#6A6560",
-      "align": "left",
-      "lineHeight": 1.2,
-      "letterSpacing": 0.3,
-      "runs": []
-    },
-    {
-      "id": "layer_01M61BWR7BHHZTC67XSDZ9D96X",
-      "name": "Arrow to renderer",
-      "transform": {
-        "x": 672.0,
-        "y": 149.5,
-        "width": 36.0,
-        "height": 1.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "line",
-        "markerEnd": "arrow"
-      },
-      "stroke": {
-        "color": "#1D1D1F",
-        "width": 1.75
-      }
-    },
-    {
-      "id": "layer_01M61BWR99SYV4QY812MVQ3E3F",
-      "name": "Card RENDERER",
-      "transform": {
-        "x": 708.0,
-        "y": 96.0,
-        "width": 160.0,
-        "height": 108.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "rect",
-        "cornerRadius": 12.0
-      },
-      "fill": "#FFFFFF",
-      "stroke": {
-        "color": "#E2DDD3",
-        "width": 1.0
-      }
-    },
-    {
-      "id": "layer_01M61BWRA746NRXYXZJGWMVN2W",
-      "name": "Title RENDERER",
-      "transform": {
-        "x": 728.0,
-        "y": 120.0,
-        "width": 120.0,
-        "height": 28.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "text",
-      "text": "RENDERER",
-      "fontFamily": "JetBrains Mono",
-      "fontSize": 15.0,
-      "color": "#1D1D1F",
-      "align": "left",
-      "lineHeight": 1.2,
-      "letterSpacing": 1.0,
-      "runs": []
-    },
-    {
-      "id": "layer_01M61BWRB875D9GQXR32PMPS62",
-      "name": "Sub RENDERER",
-      "transform": {
-        "x": 728.0,
-        "y": 152.0,
-        "width": 120.0,
-        "height": 28.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "text",
-      "text": "SVG then pixels",
-      "fontFamily": "JetBrains Mono",
-      "fontSize": 11.5,
-      "color": "#6A6560",
-      "align": "left",
-      "lineHeight": 1.2,
-      "letterSpacing": 0.3,
-      "runs": []
-    },
-    {
-      "id": "layer_01M61BWRC794ATZQ50V1PDAD6V",
-      "name": "Arrow to outputs",
-      "transform": {
-        "x": 868.0,
-        "y": 149.5,
-        "width": 26.0,
-        "height": 1.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "line",
-        "markerEnd": "arrow"
-      },
-      "stroke": {
-        "color": "#1D1D1F",
-        "width": 1.75
-      }
-    },
-    {
-      "id": "layer_01M61BWRF9CYS3DSF203PYE2KB",
-      "name": "Chip PNG",
-      "transform": {
-        "x": 898.0,
-        "y": 111.0,
-        "width": 60.0,
-        "height": 36.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "rect",
-        "cornerRadius": 9.0
-      },
-      "fill": "#FFFFFF",
-      "stroke": {
-        "color": "#E2DDD3",
-        "width": 1.0
-      }
-    },
-    {
-      "id": "layer_01M61BWRGD8PENPA4AWEE8ZME2",
-      "name": "Chip label PNG",
-      "transform": {
-        "x": 898.0,
-        "y": 111.0,
-        "width": 60.0,
-        "height": 36.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "text",
-      "text": "PNG",
-      "fontFamily": "JetBrains Mono",
-      "fontSize": 13.0,
-      "color": "#1D1D1F",
-      "align": "center",
-      "lineHeight": 1.2,
-      "letterSpacing": 1.4,
-      "verticalAlign": "middle",
-      "runs": []
-    },
-    {
-      "id": "layer_01M61BWRHP357YM9ZVSTQNWP5D",
-      "name": "Chip SVG",
-      "transform": {
-        "x": 898.0,
-        "y": 153.0,
-        "width": 60.0,
-        "height": 36.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "rect",
-        "cornerRadius": 9.0
-      },
-      "fill": "#FFFFFF",
-      "stroke": {
-        "color": "#E2DDD3",
-        "width": 1.0
-      }
-    },
-    {
-      "id": "layer_01M61BWRJXKWD1Q013R5WNFSEM",
-      "name": "Chip label SVG",
-      "transform": {
-        "x": 898.0,
-        "y": 153.0,
-        "width": 60.0,
-        "height": 36.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "text",
-      "text": "SVG",
-      "fontFamily": "JetBrains Mono",
-      "fontSize": 13.0,
-      "color": "#1D1D1F",
-      "align": "center",
-      "lineHeight": 1.2,
-      "letterSpacing": 1.4,
-      "verticalAlign": "middle",
-      "runs": []
+      "type": "group",
+      "children": [
+        {
+          "id": "layer_01M9VWTHXEE9S2BJW6JDXFG7ZC",
+          "name": "Formats",
+          "transform": {
+            "x": 37.0,
+            "y": 0.0,
+            "width": 154.0,
+            "height": 161.0,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "group",
+          "children": [
+            {
+              "id": "layer_01M9VWTHXF9YBB88A24EBTV5Q6",
+              "name": "SVG file",
+              "transform": {
+                "x": -20.0,
+                "y": 2.0,
+                "width": 100.0,
+                "height": 122.0,
+                "rotation": -15.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "group",
+              "children": [
+                {
+                  "id": "layer_01M9VWTHXFAXQ60VBE208TPVQS",
+                  "name": "Sheet",
+                  "transform": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "width": 100.0,
+                    "height": 122.0,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "rect",
+                    "cornerRadius": 10.0
+                  },
+                  "fill": "#F68D62"
+                },
+                {
+                  "id": "layer_01M9VWTHXFWJ2JJR2GB83ATFFF",
+                  "name": "Format",
+                  "transform": {
+                    "x": 0.0,
+                    "y": 6.0,
+                    "width": 100.0,
+                    "height": 31.05,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "text",
+                  "text": "SVG",
+                  "fontFamily": "Montserrat",
+                  "fontSize": 23.0,
+                  "color": "#122F40",
+                  "align": "center",
+                  "lineHeight": 1.15,
+                  "fontWeight": 800,
+                  "runs": []
+                }
+              ]
+            },
+            {
+              "id": "layer_01M9VWTHXF8Y9AV8KFGMZBGYAQ",
+              "name": "PDF file",
+              "transform": {
+                "x": 74.0,
+                "y": 2.0,
+                "width": 100.0,
+                "height": 122.0,
+                "rotation": 15.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "group",
+              "children": [
+                {
+                  "id": "layer_01M9VWTHXF7T4T6VD3RCHTR7AM",
+                  "name": "Sheet",
+                  "transform": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "width": 100.0,
+                    "height": 122.0,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "rect",
+                    "cornerRadius": 10.0
+                  },
+                  "fill": "#F7C450"
+                },
+                {
+                  "id": "layer_01M9VWTHXFJC3ZZMQN6KTRA3T8",
+                  "name": "Format",
+                  "transform": {
+                    "x": 0.0,
+                    "y": 6.0,
+                    "width": 100.0,
+                    "height": 31.05,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "text",
+                  "text": "PDF",
+                  "fontFamily": "Montserrat",
+                  "fontSize": 23.0,
+                  "color": "#122F40",
+                  "align": "center",
+                  "lineHeight": 1.15,
+                  "fontWeight": 800,
+                  "runs": []
+                }
+              ]
+            },
+            {
+              "id": "layer_01M9VWTHXF06MXPAX20B0V9NNM",
+              "name": "PNG file",
+              "transform": {
+                "x": 25.0,
+                "y": 45.0,
+                "width": 103.0,
+                "height": 124.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [
+                {
+                  "type": "dropShadow",
+                  "dx": 0.0,
+                  "dy": 5.0,
+                  "blur": 5.0,
+                  "color": "#152D4533"
+                }
+              ],
+              "type": "group",
+              "children": [
+                {
+                  "id": "layer_01M9VWTHXFZ0D2VXA151EK297E",
+                  "name": "Sheet",
+                  "transform": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "width": 103.0,
+                    "height": 124.0,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "path",
+                    "d": "M0 0 L71 0 L103 32 L103 124 L0 124 Z"
+                  },
+                  "fill": "#122F40"
+                },
+                {
+                  "id": "layer_01M9VWTHXF1XV0PJMDXBX61WV7",
+                  "name": "Fold",
+                  "transform": {
+                    "x": 71.0,
+                    "y": 0.0,
+                    "width": 32.0,
+                    "height": 32.0,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "path",
+                    "d": "M0 0 L0 32 L32 32 Z"
+                  },
+                  "fill": "#6C9AAA"
+                },
+                {
+                  "id": "layer_01M9VWTHXFT5A41P118Q7KM5WP",
+                  "name": "Format",
+                  "transform": {
+                    "x": 0.0,
+                    "y": 62.0,
+                    "width": 103.0,
+                    "height": 40.5,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "text",
+                  "text": "PNG",
+                  "fontFamily": "Montserrat",
+                  "fontSize": 30.0,
+                  "color": "#FFF7DF",
+                  "align": "center",
+                  "lineHeight": 1.15,
+                  "fontWeight": 800,
+                  "runs": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "layer_01M9VWTHXFHMYKKAC2BCRS4VV7",
+          "name": "Action",
+          "transform": {
+            "x": 0.0,
+            "y": 179.0,
+            "width": 228.0,
+            "height": 35.1,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "text",
+          "text": "Export a file",
+          "fontFamily": "Montserrat",
+          "fontSize": 26.0,
+          "color": "#122F40",
+          "align": "center",
+          "lineHeight": 1.15,
+          "fontWeight": 800,
+          "letterSpacing": -0.8,
+          "runs": []
+        }
+      ]
     }
   ]
 }
