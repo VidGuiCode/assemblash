@@ -10,6 +10,37 @@ schema change is always noted explicitly.
 
 ## [Unreleased]
 
+## [1.16.4] — 2026-12-15
+
+**Live agent activity in Studio.** Follow changes from people, MCP agents and forwarded CLI commands.
+
+`schemaVersion` stays 1. The document format and operation API do not change.
+The oldest build that opens a document is the same as for 1.16.3.
+The CLI flags and MCP tool names do not change.
+
+### Added
+
+- The top bar shows connected MCP agents and the active tool.
+  Open **Activity** in a project or on **Home**. Select a layer to focus it on the canvas.
+- Studio briefly marks a layer that an agent creates or changes. The mark respects the reduced motion setting.
+- **Undo agent step** applies only to the newest journal entry.
+  The server checks `expectedVersion` and `agentTransaction` together. A later entry prevents the undo.
+- `GET /api/events` sends live workspace events. Use `Last-Event-ID` to resume after an interruption.
+  `GET /api/activity` returns connected agents and recent edits.
+  `GET /api/schema/event` returns the public JSON Schema.
+  See the [event contract](docs/live-events.md).
+- `GET /api/projects/{id}/history` includes `sequence`, the total journal entry count before the `tail` limit.
+
+### Changed
+
+- Studio follows the stream while connected. After three failures it shows **Polling** and checks every 1.5 seconds.
+  Studio returns to the stream when the connection recovers.
+- Hosted MCP writes use the client name when the request omits the actor label.
+
+### Fixed
+
+- MCP undo and redo now check a supplied `expectedVersion`, including for a dry run.
+
 ## [1.16.3] — 2026-12-14
 
 **Studio Home and the project gallery.** Select Home or the Assemblash logo to see the workspace.
