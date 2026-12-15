@@ -30,6 +30,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::batch::{apply_compiled, insert_layer_tree, RecordingIds, ReplayThenUlid};
 use crate::error::{ApiError, ApiJson};
+use crate::events::Source;
 use crate::render;
 use crate::state::{lock_project, AppState};
 
@@ -81,6 +82,9 @@ pub fn router_with_limits(
         .route("/api/browser-session", post(browser_session))
         .route("/api/schema/document", get(document_schema))
         .route("/api/schema/operation", get(operation_schema))
+        .route("/api/schema/event", get(crate::events::schema))
+        .route("/api/events", get(crate::events::stream))
+        .route("/api/activity", get(crate::events::activity))
         // A font file is megabytes, well past axum's default 2 MB ceiling, so
         // this one route says how much it will take. The limit is the
         // installer's own (`HttpFetcher`), so what a browser may upload and
@@ -1488,6 +1492,8 @@ async fn get_document(
 struct HistoryResponse {
     position: u64,
     head: u64,
+    /// Full journal length before any tail limit. Undo also appends an entry.
+    sequence: usize,
     entries: Vec<assemblash_core::history::JournalEntry>,
 }
 
@@ -1516,20 +1522,17 @@ async fn get_history(
     let id = ProjectId::new(id)?;
     let project = state.project(&id, now_millis())?;
     let session = lock_project(&project)?;
-    let mut entries: Vec<assemblash_core::history::JournalEntry> =
-        session.history().entries().to_vec();
-    if let Some(tail) = query.tail {
-        // One read does not grow with the journal: the newest `tail` entries
-        // are the ones a history panel shows, and the oldest are history.
-        let skip = entries
+    let entries = session.history().entries();
+    let skip = query.tail.map_or(0, |tail| {
+        entries
             .len()
-            .saturating_sub(tail.clamp(1, HISTORY_TAIL_MAX));
-        entries.drain(..skip);
-    }
+            .saturating_sub(tail.clamp(1, HISTORY_TAIL_MAX))
+    });
     Ok(Json(HistoryResponse {
         position: session.history().position(),
         head: session.history().head(),
-        entries,
+        sequence: entries.len(),
+        entries: entries[skip..].to_vec(),
     }))
 }
 
@@ -1685,6 +1688,7 @@ fn join_error(error: tokio::task::JoinError) -> ApiError {
 async fn apply_operation(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    source: Source,
     Query(write): Query<WriteQuery>,
     ApiJson(request): ApiJson<OperationRequest>,
 ) -> Result<Json<OperationResponse>, ApiError> {
@@ -1722,11 +1726,14 @@ async fn apply_operation(
             expected_version,
             &mut UlidIdSource,
         )?;
+        state.notify_write(id.as_str(), &session, source);
         let touched = [outcome.created.clone(), outcome.changed.clone()].concat();
+        let version = session.version();
         let document = session.document().clone();
+        drop(session);
         let warnings = write_warnings(&state, &document, &touched);
         Ok(OperationResponse {
-            version: session.version(),
+            version,
             dry_run: false,
             transaction: Some(transaction.to_string()),
             outcome,
@@ -1836,6 +1843,7 @@ struct OperationBatchResponse {
 async fn apply_operation_batch(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    source: Source,
     Query(write): Query<WriteQuery>,
     ApiJson(request): ApiJson<OperationBatchRequest>,
 ) -> Result<Json<OperationBatchResponse>, ApiError> {
@@ -1933,6 +1941,7 @@ async fn apply_operation_batch(
                 Some(expected_version),
                 &mut replay,
             )?;
+            state.notify_write(id.as_str(), &session, source);
             Ok(OperationBatchResponse {
                 version: session.version(),
                 transaction_id: transaction.to_string(),
@@ -2087,6 +2096,7 @@ pub(crate) fn generator_fonts(
 async fn add_generated_layer(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    source: Source,
     ApiJson(request): ApiJson<AddGeneratedRequest>,
 ) -> Result<(StatusCode, Json<crate::generated::GeneratedOutcome>), ApiError> {
     let id = ProjectId::new(id)?;
@@ -2096,20 +2106,28 @@ async fn add_generated_layer(
         let fonts = generator_fonts(&state, &spec)?;
         let project = state.project(&id, now_millis())?;
         let mut session = lock_project(&project)?;
-        crate::generated::add(
+        let outcome = crate::generated::with_asset_notice(
             &mut session,
-            &spec,
-            fonts.font_set(),
-            crate::generated::Placement {
-                position: request.position,
-                transform: request.transform,
-                origin: (0.0, 0.0),
-                centered: request.centered,
-                name: request.name,
+            Some((&state, id.as_str())),
+            |session| {
+                crate::generated::add(
+                    session,
+                    &spec,
+                    fonts.font_set(),
+                    crate::generated::Placement {
+                        position: request.position,
+                        transform: request.transform,
+                        origin: (0.0, 0.0),
+                        centered: request.centered,
+                        name: request.name,
+                    },
+                    &actor,
+                    request.expected_version,
+                )
             },
-            &actor,
-            request.expected_version,
-        )
+        )?;
+        state.notify_write(id.as_str(), &session, source);
+        Ok::<_, ApiError>(outcome)
     })
     .await
     .map_err(join_error)??;
@@ -2119,6 +2137,7 @@ async fn add_generated_layer(
 async fn regenerate_layer(
     State(state): State<AppState>,
     Path((id, layer)): Path<(String, String)>,
+    source: Source,
     ApiJson(request): ApiJson<RegenerateRequest>,
 ) -> Result<Json<crate::generated::GeneratedOutcome>, ApiError> {
     let id = ProjectId::new(id)?;
@@ -2134,28 +2153,46 @@ async fn regenerate_layer(
             None => crate::generated::recorded_spec(session.document(), &layer)?,
         };
         let fonts = generator_fonts(&state, &spec)?;
-        crate::generated::regenerate(
+        let outcome = crate::generated::with_asset_notice(
             &mut session,
-            &layer,
-            crate::generated::Regenerate {
-                spec: request.spec,
-                chart_type: request.chart_type,
+            Some((&state, id.as_str())),
+            |session| {
+                crate::generated::regenerate(
+                    session,
+                    &layer,
+                    crate::generated::Regenerate {
+                        spec: request.spec,
+                        chart_type: request.chart_type,
+                    },
+                    fonts.font_set(),
+                    &actor,
+                    request.expected_version,
+                )
             },
-            fonts.font_set(),
-            &actor,
-            request.expected_version,
-        )
+        )?;
+        state.notify_write(id.as_str(), &session, source);
+        Ok::<_, ApiError>(outcome)
     })
     .await
     .map_err(join_error)??;
     Ok(Json(response))
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct HistoryStepRequest {
-    #[serde(default)]
-    actor: ActorRequest,
+// Reject incomplete or null guards. A malformed agent undo must never
+// fall through to an unconditional undo.
+#[derive(Debug, Deserialize)]
+#[serde(untagged, rename_all_fields = "camelCase", deny_unknown_fields)]
+enum HistoryStepRequest {
+    Plain {
+        #[serde(default)]
+        actor: ActorRequest,
+    },
+    Agent {
+        #[serde(default)]
+        actor: ActorRequest,
+        expected_version: u64,
+        agent_transaction: String,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -2168,34 +2205,50 @@ struct HistoryStepResponse {
 async fn undo(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    source: Source,
     body: axum::body::Bytes,
 ) -> Result<Json<HistoryStepResponse>, ApiError> {
-    history_step(state, id, &body, true).await
+    history_step(state, id, source, &body, true).await
 }
 
 async fn redo(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    source: Source,
     body: axum::body::Bytes,
 ) -> Result<Json<HistoryStepResponse>, ApiError> {
-    history_step(state, id, &body, false).await
+    history_step(state, id, source, &body, false).await
 }
 
 async fn history_step(
     state: AppState,
     id: String,
+    source: Source,
     body: &[u8],
     undoing: bool,
 ) -> Result<Json<HistoryStepResponse>, ApiError> {
     let id = ProjectId::new(id)?;
-    // Undo takes no arguments beyond who is asking, so an empty body is the
-    // ordinary case rather than a malformed request.
+    // An empty body still requests an ordinary history step.
     let request: HistoryStepRequest = if body.iter().all(u8::is_ascii_whitespace) {
-        HistoryStepRequest::default()
+        HistoryStepRequest::Plain {
+            actor: ActorRequest::default(),
+        }
     } else {
         serde_json::from_slice(body).map_err(|source| ApiError::bad_request(source.to_string()))?
     };
-    let actor = request.actor.actor()?;
+    let (actor, guard) = match request {
+        HistoryStepRequest::Plain { actor } => (actor.actor()?, None),
+        HistoryStepRequest::Agent {
+            actor,
+            expected_version,
+            agent_transaction,
+        } if undoing => (actor.actor()?, Some((expected_version, agent_transaction))),
+        HistoryStepRequest::Agent { .. } => {
+            return Err(ApiError::bad_request(
+                "agentTransaction applies only to undo",
+            ));
+        }
+    };
 
     // An undo or a redo journals with an fsync and rewrites the document —
     // the same disk work a write does, on the blocking pool for the same
@@ -2204,11 +2257,30 @@ async fn history_step(
         let project = state.project(&id, now_millis())?;
         let mut session = lock_project(&project)?;
 
+        // Check the journal and undo under the same lock. Versions can be
+        // reused after an undo. A version match alone is insufficient.
+        if let Some((version, target)) = guard {
+            let latest = session.history().entries().last();
+            if session.version() != version
+                || !latest.is_some_and(|entry| {
+                    entry.actor.kind == ActorKind::Agent
+                        && entry.transaction.as_str() == target
+                        && !entry.operations().is_empty()
+                })
+            {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "agentStepChanged",
+                    "the selected agent edit is not the latest journal entry at this version",
+                ));
+            }
+        }
         let transaction = if undoing {
             session.undo(&actor, now_millis(), &mut UlidIdSource)?
         } else {
             session.redo(&actor, now_millis(), &mut UlidIdSource)?
         };
+        state.notify_write(id.as_str(), &session, source);
         Ok(HistoryStepResponse {
             transaction: transaction.to_string(),
             version: session.version(),
@@ -2286,6 +2358,7 @@ async fn upload_asset(
 
     let asset = import?;
     session.register_asset(asset.clone())?;
+    state.notify_assets(id.as_str(), &session);
     Ok((
         StatusCode::CREATED,
         Json(AssetResponse {

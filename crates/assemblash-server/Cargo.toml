@@ -14,6 +14,8 @@ assemblash-renderer.workspace = true
 assemblash-export.workspace = true
 # Randomness for access tokens, from the operating system.
 getrandom = "0.3.4"
+# Build the SSE stream directly from a cursor. Already used by axum.
+futures-util = { version = "0.3.33", default-features = false }
 schemars = "1.2.2"
 axum = { version = "0.8.9", default-features = false, features = [
     "http1",

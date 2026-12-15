@@ -600,6 +600,15 @@ impl Backend {
         self.hosted
     }
 
+    /// The editor that receives live activity. A standalone server has no
+    /// subscribers and does not keep a second copy of recent edits.
+    pub(crate) fn editor(&self) -> Option<&AppState> {
+        match &self.root {
+            Root::Workspace(state) if self.hosted => Some(state),
+            _ => None,
+        }
+    }
+
     /// The flag that asks in-flight work to give up; see [`CancelToken`].
     pub(crate) fn cancel_token(&self) -> &CancelToken {
         &self.cancel

@@ -217,6 +217,16 @@ fn a_change_to_a_project_open_in_the_editor_is_made_there() {
     assert!(layer_ids(&editor.document("demo")).is_empty());
     succeeds(&["redo", path]);
     assert_eq!(layer_ids(&editor.document("demo")), [id.as_str()]);
+    let activity = get(&format!("{}/api/activity", editor.url));
+    let edits = activity["activity"].as_array().unwrap();
+    assert_eq!(edits.len(), 5, "a refused change adds no activity");
+    assert!(edits.iter().all(|entry| {
+        entry["source"] == "cli" && entry["actor"]["kind"] == "human" && entry["project"] == "demo"
+    }));
+    assert_eq!(edits[0]["operation"], "create");
+    assert_eq!(edits[0]["created"][0], id);
+    assert_eq!(edits[2]["operation"], "undo");
+    assert_eq!(edits[4]["operation"], "redo");
 
     // A slot, and a slot update that reads the document first.
     let (stdout, _) = succeeds(&[
@@ -473,6 +483,10 @@ fn the_other_forwarded_commands_change_the_project_in_the_editor() {
     assert_ne!(line_hash, chart_hash, "a line chart is another picture");
     let document = editor.document("demo");
     assert_eq!(layer(&document, table)["type"], "svg");
+    let snapshot = get(&format!("{}/api/activity", editor.url));
+    let last = snapshot["activity"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["source"], "cli");
+    assert_eq!(last["changed"][0], chart);
     let ids = layer_ids(&document);
     assert!(ids.contains(&chart.to_owned()) && ids.contains(&table.to_owned()));
 
@@ -552,7 +566,19 @@ fn a_change_goes_to_an_editor_that_requires_the_token() {
     get_with_token(&url, token);
     assert!(project.join(".assemblash-lock").is_file());
 
-    let (stdout, stderr) = succeeds(&["add-rect", project.to_str().unwrap()]);
+    let (stdout, stderr) = succeeds(&[
+        "add-rect",
+        project.to_str().unwrap(),
+        "--actor",
+        "script",
+        "--actor-name",
+        "build card",
+    ]);
     assert!(stderr.contains("the change is sent there"), "{stderr}");
     assert_eq!(layer_ids(&get_with_token(&url, token)), [stdout.trim()]);
+    let snapshot = get_with_token(&format!("{}/api/activity", editor.url), token);
+    assert_eq!(snapshot["activity"][0]["source"], "cli");
+    assert_eq!(snapshot["activity"][0]["actor"]["kind"], "script");
+    assert_eq!(snapshot["activity"][0]["actor"]["detail"], "build card");
+    assert!(!snapshot.to_string().contains(token));
 }

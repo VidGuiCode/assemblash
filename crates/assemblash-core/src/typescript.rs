@@ -26,6 +26,21 @@ pub const OPERATION_TYPES_PATH: &str = "schema/operation.d.ts";
 ///
 /// `root` names the type the schema's own root becomes.
 pub fn declarations(schema_json: &str, root: &str, banner: &str) -> String {
+    declarations_with_command(
+        schema_json,
+        root,
+        banner,
+        "cargo run -p assemblash-core --example generate-schema",
+    )
+}
+
+/// Render declarations with the regeneration command for the source crate.
+pub fn declarations_with_command(
+    schema_json: &str,
+    root: &str,
+    banner: &str,
+    command: &str,
+) -> String {
     let schema: Value = match serde_json::from_str(schema_json) {
         Ok(schema) => schema,
         Err(_) => return String::new(),
@@ -37,10 +52,7 @@ pub fn declarations(schema_json: &str, root: &str, banner: &str) -> String {
         out,
         "// Generated from the Rust types — do not edit. Regenerate with:"
     );
-    let _ = writeln!(
-        out,
-        "//   cargo run -p assemblash-core --example generate-schema"
-    );
+    let _ = writeln!(out, "//   {command}");
     out.push('\n');
 
     if let Some(definitions) = schema.get("$defs").and_then(Value::as_object) {

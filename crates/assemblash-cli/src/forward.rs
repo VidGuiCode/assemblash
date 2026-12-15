@@ -309,6 +309,8 @@ impl RemoteProject {
             message: error.to_string(),
         };
         let authorization = self.token.as_ref().map(|token| format!("Bearer {token}"));
+        // The extra header labels forwarded writes in the live activity
+        // feed. The journal keeps the actor requested on the command line.
         let mut response = match (method, body) {
             ("GET", _) => {
                 let mut request = agent.get(url);
@@ -319,7 +321,10 @@ impl RemoteProject {
             }
             ("PUT", body) => {
                 let (content_type, bytes) = body.unwrap_or(("application/json", Vec::new()));
-                let mut request = agent.put(url).header("Content-Type", content_type);
+                let mut request = agent
+                    .put(url)
+                    .header("Content-Type", content_type)
+                    .header("X-Assemblash-Client", "cli");
                 if let Some(value) = &authorization {
                     request = request.header("Authorization", value);
                 }
@@ -327,7 +332,10 @@ impl RemoteProject {
             }
             (_, body) => {
                 let (content_type, bytes) = body.unwrap_or(("application/json", Vec::new()));
-                let mut request = agent.post(url).header("Content-Type", content_type);
+                let mut request = agent
+                    .post(url)
+                    .header("Content-Type", content_type)
+                    .header("X-Assemblash-Client", "cli");
                 if let Some(value) = &authorization {
                     request = request.header("Authorization", value);
                 }

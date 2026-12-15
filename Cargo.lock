@@ -196,6 +196,7 @@ dependencies = [
  "assemblash-export",
  "assemblash-renderer",
  "axum",
+ "futures-util",
  "getrandom 0.3.4",
  "png",
  "schemars",

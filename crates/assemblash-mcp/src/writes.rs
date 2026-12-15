@@ -12,7 +12,7 @@
 
 use assemblash_core::history::{Actor, ActorKind};
 use assemblash_core::ids::UlidIdSource;
-use assemblash_core::{LayerId, Operation};
+use assemblash_core::{LayerId, Operation, Session};
 use assemblash_server::state::lock_project;
 use assemblash_server::ApiError;
 use schemars::JsonSchema;
@@ -43,6 +43,17 @@ pub struct WriteEnvelope {
     /// Who to record in the audit trail. Recorded as an agent either way.
     #[serde(default)]
     pub actor: Option<String>,
+}
+
+impl WriteEnvelope {
+    /// Check the version under the same lock as the history change or batch.
+    fn check_version(&self, session: &Session) -> Result<(), ApiError> {
+        let actual = session.version();
+        if let Some(expected) = self.expected_version.filter(|value| *value != actual) {
+            return Err(assemblash_core::SessionError::VersionConflict { expected, actual }.into());
+        }
+        Ok(())
+    }
 }
 
 /// What every mutating tool reports.
@@ -211,6 +222,14 @@ impl Compiler {
 pub const MAX_BATCH_OPERATIONS: usize = 500;
 
 impl Backend {
+    /// The caller still holds the session lock. A later write cannot overtake
+    /// this notification or replace the journal entry it reports.
+    fn notify_project(&self, envelope: &WriteEnvelope, session: &Session) {
+        if let (Some(editor), Some(project)) = (self.editor(), &envelope.project) {
+            editor.notify_project(project, session);
+        }
+    }
+
     /// Applies operations that [`Compiler`] builds, as one transaction.
     ///
     /// One version check, one journal entry, one undo step. A dry run
@@ -224,15 +243,7 @@ impl Backend {
     ) -> Result<WriteOutcome, ApiError> {
         let opened = self.open(envelope.project.as_deref())?;
         let mut session = lock_project(&opened)?;
-        if let Some(expected) = envelope.expected_version {
-            if expected != session.version() {
-                return Err(assemblash_core::SessionError::VersionConflict {
-                    expected,
-                    actual: session.version(),
-                }
-                .into());
-            }
-        }
+        envelope.check_version(&session)?;
         let mut compiler = Compiler {
             candidate: session.document().clone(),
             compiled: Vec::new(),
@@ -272,6 +283,7 @@ impl Backend {
             envelope.expected_version,
             &mut replay,
         )?;
+        self.notify_project(envelope, &session);
         let touched = [outcome.created.clone(), outcome.changed.clone()].concat();
         let document = session.document().clone();
         let directory = session.project_dir().to_path_buf();
@@ -382,6 +394,9 @@ impl Backend {
             &mut UlidIdSource,
         )?;
         session.register_asset(asset.clone())?;
+        if let (Some(editor), Some(project)) = (self.editor(), project) {
+            editor.notify_assets(project, &session);
+        }
         Ok(ImportedAsset {
             asset: asset.id.to_string(),
             path: asset.path,
@@ -427,6 +442,7 @@ impl Backend {
             envelope.expected_version,
             &mut UlidIdSource,
         )?;
+        self.notify_project(envelope, &session);
         let touched = [outcome.created.clone(), outcome.changed.clone()].concat();
         let document = session.document().clone();
         let directory = session.project_dir().to_path_buf();
@@ -490,6 +506,7 @@ impl Backend {
             envelope.expected_version,
             &mut UlidIdSource,
         )?;
+        self.notify_project(envelope, &session);
         let touched = [outcome.created.clone(), outcome.changed.clone()].concat();
         let document = session.document().clone();
         let directory = session.project_dir().to_path_buf();
@@ -589,6 +606,7 @@ impl Backend {
             envelope.expected_version,
             &mut replay,
         )?;
+        self.notify_project(envelope, &session);
         let touched = [outcome.created.clone(), outcome.changed.clone()].concat();
         let document = session.document().clone();
         let directory = session.project_dir().to_path_buf();
@@ -621,6 +639,7 @@ impl Backend {
     ) -> Result<WriteOutcome, ApiError> {
         let opened = self.open(envelope.project.as_deref())?;
         let mut session = lock_project(&opened)?;
+        envelope.check_version(&session)?;
 
         if envelope.dry_run {
             // Where it would land is all there is to say, and working out the
@@ -641,6 +660,7 @@ impl Backend {
         } else {
             session.redo(&actor_of(envelope), now_millis(), &mut UlidIdSource)?
         };
+        self.notify_project(envelope, &session);
         Ok(WriteOutcome {
             version: session.version(),
             dry_run: false,
@@ -887,15 +907,22 @@ impl Backend {
         let fonts = self.generator_fonts(spec)?;
         let opened = self.open(envelope.project.as_deref())?;
         let mut session = lock_project(&opened)?;
-        assemblash_server::generated::add(
+        let outcome = assemblash_server::generated::with_asset_notice(
             &mut session,
-            spec,
-            fonts.font_set(),
-            placement,
-            &actor_of(envelope),
-            envelope.expected_version,
-        )
-        .map(Into::into)
+            self.editor().zip(envelope.project.as_deref()),
+            |session| {
+                assemblash_server::generated::add(
+                    session,
+                    spec,
+                    fonts.font_set(),
+                    placement,
+                    &actor_of(envelope),
+                    envelope.expected_version,
+                )
+            },
+        )?;
+        self.notify_project(envelope, &session);
+        Ok(outcome.into())
     }
 
     /// Makes a generated layer again from its recorded spec, changed as
@@ -914,15 +941,22 @@ impl Backend {
             None => assemblash_server::generated::recorded_spec(session.document(), layer)?,
         };
         let fonts = self.generator_fonts(&spec)?;
-        assemblash_server::generated::regenerate(
+        let outcome = assemblash_server::generated::with_asset_notice(
             &mut session,
-            layer,
-            change,
-            fonts.font_set(),
-            &actor_of(envelope),
-            envelope.expected_version,
-        )
-        .map(Into::into)
+            self.editor().zip(envelope.project.as_deref()),
+            |session| {
+                assemblash_server::generated::regenerate(
+                    session,
+                    layer,
+                    change,
+                    fonts.font_set(),
+                    &actor_of(envelope),
+                    envelope.expected_version,
+                )
+            },
+        )?;
+        self.notify_project(envelope, &session);
+        Ok(outcome.into())
     }
 
     fn generator_fonts(
