@@ -192,7 +192,19 @@ fn run(
     for (key, value) in extra_env {
         command.env(key, value);
     }
-    command.output().unwrap()
+    // Linux can briefly report ETXTBSY for a freshly copied executable
+    // while a concurrent fork still holds the destination open for writing.
+    // Retry only a refused spawn, never an upgrade that actually started.
+    let mut retries = 10;
+    loop {
+        match command.output() {
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy && retries > 0 => {
+                retries -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            result => return result.unwrap(),
+        }
+    }
 }
 
 #[test]
