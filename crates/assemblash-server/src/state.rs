@@ -293,6 +293,25 @@ impl AppState {
         self.inner.reclaim_stale_locks
     }
 
+    /// Refuse a restart while a project is closing, another operation has
+    /// its session, or a saved tab is no longer owned by this editor.
+    pub(crate) fn ready_for_restart(&self) -> bool {
+        let tabs = crate::tabs::read_open_tabs(self.workspace().root());
+        let Ok(registry) = self.inner.open.try_lock() else {
+            return false;
+        };
+        registry.closing.is_empty()
+            && tabs
+                .projects
+                .iter()
+                .all(|id| registry.open.contains_key(id))
+            && registry
+                .open
+                .values()
+                .all(|session| session.try_lock().is_ok())
+            && self.inner.font_writes.try_lock().is_ok()
+    }
+
     /// Every lock cleared so far and not yet reported, leaving the record
     /// where it is.
     ///

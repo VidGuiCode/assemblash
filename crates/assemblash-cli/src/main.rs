@@ -31,6 +31,7 @@ use assemblash_renderer::{doc_to_svg, svg_to_pixmap, ExportWarning};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
 mod forward;
+mod restart;
 use forward::{open_target, Target};
 
 #[derive(Debug, Parser)]
@@ -2319,6 +2320,8 @@ enum CliError {
     Mcp(#[from] assemblash_mcp::McpError),
     #[error("starting the server: {source}")]
     Runtime { source: std::io::Error },
+    #[error("could not restart Studio: {0}")]
+    Restart(&'static str),
     #[error(transparent)]
     Update(#[from] assemblash_renderer::update::UpdateError),
     #[error(
@@ -2326,8 +2329,6 @@ enum CliError {
          (for example `winget upgrade assemblash` or `brew upgrade assemblash`)"
     )]
     ManagedInstall { manager: &'static str },
-    #[error("locating the running binary: {source}")]
-    Exe { source: std::io::Error },
 }
 
 /// The release feed endpoint, or the test override of it.
@@ -2351,9 +2352,8 @@ fn download_base() -> String {
 /// Without it, a swappable install is replaced in place after the download
 /// verifies; a managed install is refused with advice, never swapped.
 fn run_upgrade(check: bool, workspace: Option<PathBuf>) -> Result<(), CliError> {
-    use assemblash_renderer::update::{self, HttpReleaseFetcher, InstallKind};
-    let workspace = open_workspace(workspace)?;
-    let root = workspace.root().to_path_buf();
+    use assemblash_renderer::update::{self, HttpReleaseFetcher, Installation};
+    let _workspace = open_workspace(workspace)?;
     let local = env!("CARGO_PKG_VERSION");
     let release = update::check(&feed_endpoint(), local, &HttpReleaseFetcher)?;
     if check {
@@ -2361,8 +2361,8 @@ fn run_upgrade(check: bool, workspace: Option<PathBuf>) -> Result<(), CliError> 
         println!("latest: {}", release.version);
         return Ok(());
     }
-    let exe = std::env::current_exe().map_err(|source| CliError::Exe { source })?;
-    if let InstallKind::Managed { manager } = update::classify_install(&exe) {
+    let install = Installation::current()?;
+    if let Some(manager) = install.manager() {
         return Err(CliError::ManagedInstall { manager });
     }
     if !update::is_newer(local, &release.version) {
@@ -2372,13 +2372,17 @@ fn run_upgrade(check: bool, workspace: Option<PathBuf>) -> Result<(), CliError> 
         );
         return Ok(());
     }
-    let verified = update::download_verified(
+    let verified = install.prepare(
         &download_base(),
         &update::tag_of(&release.version),
-        &root,
         &HttpReleaseFetcher,
     )?;
-    update::swap(&verified)?;
+    let mut replacement = verified.replace()?;
+    if let Err(error) = restart::verify_installation(&replacement, &release.version) {
+        replacement.rollback()?;
+        return Err(error);
+    }
+    replacement.confirm();
     println!(
         "updated to {}; restart Assemblash to run the new version",
         release.version
@@ -3179,44 +3183,64 @@ fn run(command: Command) -> Result<(), CliError> {
                     .unwrap_or_else(|_| "unknown path".to_owned())
             );
 
+            let receipt = if friendly { restart::receipt()? } else { None };
+            let launched = std::env::var_os(restart::LAUNCHER).is_some();
+            #[cfg(windows)]
+            if launched
+                && (assemblash_desktop::has_console()
+                    || std::env::var(restart::LAUNCHER).as_deref() != Ok(env!("CARGO_PKG_VERSION")))
+            {
+                return Err(CliError::Restart(
+                    "the graphical launcher and engine do not match",
+                ));
+            }
+            let open_browser =
+                friendly && !launched && receipt.is_none() && workspace.config().open_browser;
+            // The supervisor owns this lock through an update. A normal
+            // launch holds it until its instance record is visible.
+            let launch_lock = if friendly && receipt.is_none() {
+                let lock = restart::launch_lock(&root)?;
+                if let Ok(Some(editor)) = assemblash_server::instance::verified_editor(
+                    &root,
+                    workspace.config().token.as_deref(),
+                ) {
+                    println!("{}", editor.url);
+                    if let Some(warning) = assemblash_server::instance::version_warning(&root) {
+                        eprintln!("{warning}");
+                    }
+                    eprintln!("Assemblash is already running.");
+                    if open_browser {
+                        assemblash_server::instance::open_browser(&editor.url);
+                    }
+                    return Ok(());
+                }
+                Some(lock)
+            } else {
+                None
+            };
+
             // The one passive check of the whole program (decision D28, U1 +
             // U2): consented by `updateCheck = "notify"`, at most once every
             // 24 hours, exactly one attempt. A failure is one typed line on
             // standard error and serve continues; there is no retry loop.
-            match assemblash_server::update::startup_check(
-                &root,
-                &feed_endpoint(),
-                env!("CARGO_PKG_VERSION"),
-                &assemblash_renderer::update::HttpReleaseFetcher,
-                now_millis().unwrap_or(0),
-            ) {
-                Ok(Some(info)) if info.newer => eprintln!(
-                    "update available: version {} is out (you have {}). Release notes: {}",
-                    info.remote,
-                    info.local,
-                    info.notes_url
-                        .as_deref()
-                        .unwrap_or("the release page on GitHub")
-                ),
-                Ok(_) => {}
-                Err(error) => eprintln!("the update check failed: {error}"),
-            }
-
-            // A second double-click must not start a rival server on another
-            // port, leaving two windows editing the same projects. If one is
-            // already running and answering, open that instead.
-            if friendly {
-                if let Some(url) = assemblash_server::instance::running_url_with_token(
+            if receipt.is_none() {
+                match assemblash_server::update::startup_check(
                     &root,
-                    workspace.config().token.as_deref(),
+                    &feed_endpoint(),
+                    env!("CARGO_PKG_VERSION"),
+                    &assemblash_renderer::update::HttpReleaseFetcher,
+                    now_millis().unwrap_or(0),
                 ) {
-                    println!("{url}");
-                    if let Some(warning) = assemblash_server::instance::version_warning(&root) {
-                        eprintln!("{warning}");
-                    }
-                    eprintln!("Assemblash is already running; opening it.");
-                    assemblash_server::instance::open_browser(&url);
-                    return Ok(());
+                    Ok(Some(info)) if info.newer => eprintln!(
+                        "update available: version {} is out (you have {}). Release notes: {}",
+                        info.remote,
+                        info.local,
+                        info.notes_url
+                            .as_deref()
+                            .unwrap_or("the release page on GitHub")
+                    ),
+                    Ok(_) => {}
+                    Err(error) => eprintln!("the update check failed: {error}"),
                 }
             }
 
@@ -3240,7 +3264,11 @@ fn run(command: Command) -> Result<(), CliError> {
                 assemblash_server::Shutdown::Refused
             };
             let needs_token = !assemblash_server::auth::is_loopback(address);
-            let open_browser = friendly && workspace.config().open_browser;
+            if launched && !address.is_loopback() {
+                return Err(CliError::Restart(
+                    "the graphical launcher requires a local workspace",
+                ));
+            }
             // A friendly launch is the crash-recovery case by definition: the
             // person is starting their editor again, most often because the
             // last one went away without releasing what it had open.
@@ -3252,8 +3280,8 @@ fn run(command: Command) -> Result<(), CliError> {
                 .enable_all()
                 .build()
                 .map_err(|source| CliError::Runtime { source })?;
-            runtime.block_on(async move {
-                let server = assemblash_server::Server::bind_to_reclaiming(
+            let restart = runtime.block_on(async move {
+                let mut server = assemblash_server::Server::bind_to_reclaiming(
                     workspace,
                     address,
                     port,
@@ -3263,6 +3291,19 @@ fn run(command: Command) -> Result<(), CliError> {
                 )
                 .await?;
                 let url = server.url();
+                let bound = server.address();
+                if receipt.is_some() && (bound.port() != port || bound.ip() != address) {
+                    return Err(CliError::Restart(
+                        "the original local address is no longer available",
+                    ));
+                }
+                let updates =
+                    server.enable_studio_updates(feed_endpoint(), download_base(), receipt.clone());
+                if receipt.is_some() && updates.is_none() {
+                    return Err(CliError::Restart(
+                        "the replacement is not a local Studio instance",
+                    ));
+                }
                 // MCP from the same process, over the same open projects: an
                 // agent connected here never locks the person out of a
                 // project, and never needs a second process. Mounted after
@@ -3304,9 +3345,6 @@ fn run(command: Command) -> Result<(), CliError> {
                         let _ = stop.send(true);
                     }
                 });
-                // The URL goes to stdout whatever else happens, so a person on
-                // a machine with no browser — or a script — still has it.
-                println!("{url}");
                 eprintln!("MCP for AI agents: {url}{}", assemblash_mcp::MCP_PATH);
                 if needs_token {
                     // Never the token itself: it would land in whatever
@@ -3324,22 +3362,49 @@ fn run(command: Command) -> Result<(), CliError> {
                 // uses this server's MCP endpoint instead of opening the
                 // projects a second time. A wider bind is not recorded — it
                 // answers the check only with a token.
-                let recorded = friendly || server.is_loopback();
+                let recorded = server.is_loopback();
                 if recorded {
-                    let _ = assemblash_server::instance::record(&root, &url);
+                    if let Err(source) = assemblash_server::instance::record(&root, &url) {
+                        if friendly {
+                            return Err(CliError::Runtime { source });
+                        }
+                        eprintln!("Could not record this server: {source}");
+                    }
                 }
+                drop(launch_lock);
+                println!("{url}");
+                let server = match receipt {
+                    Some(receipt) => restart::supervise_start(server, receipt.request_id),
+                    None => server,
+                };
                 if friendly {
                     eprintln!("Assemblash is running. Close it from the page, or press Ctrl-C.");
                     if open_browser {
                         assemblash_server::instance::open_browser(&url);
                     }
                 }
+                let sessions = server.state();
                 let result = server.serve().await;
+                let plan = updates.and_then(|updates| updates.take_restart());
                 if recorded {
                     assemblash_server::instance::clear(&root);
                 }
-                result
+                result?;
+                if let Some(plan) = plan {
+                    let released = sessions.close_all_and_wait(std::time::Duration::from_secs(10));
+                    return Ok(Some(restart::Restart {
+                        root,
+                        address: bound,
+                        plan,
+                        released,
+                    }));
+                }
+                Ok(None)
             })?;
+            drop(runtime);
+            if let Some(restart) = restart {
+                restart.run()?;
+            }
             Ok(())
         }
 

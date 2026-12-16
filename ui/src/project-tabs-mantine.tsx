@@ -6,6 +6,8 @@ import { CloseButton, UnstyledButton } from "@mantine/core";
 import { mountMantinePortal, useLocaleRevision } from "./mantine-root.js";
 import { t } from "./i18n.js";
 import type { TabGroup } from "./tabs.js";
+import { thumbnailUrl } from "./api.js";
+import type { HomeThumbnails } from "./home-thumbnails.js";
 
 export interface ProjectTabView {
   id: string;
@@ -14,8 +16,7 @@ export interface ProjectTabView {
   changed: boolean;
   /** The page set of the tab and its page number, or `null`. */
   group: TabGroup | null;
-  /** A blob URL of the engine's small thumbnail, for a tab in a page set. */
-  thumbnail: string | null;
+  revision: number | null;
 }
 
 /** Whether two neighbouring tabs are in the same run of one page set. */
@@ -24,6 +25,7 @@ function sameRun(one: ProjectTabView | undefined, two: ProjectTabView | undefine
 }
 
 export interface ProjectTabsHost {
+  images: HomeThumbnails;
   activate(id: string): void;
   close(id: string): void;
   move(id: string, to: number): void;
@@ -34,6 +36,18 @@ export interface ProjectTabsController {
 }
 
 const DRAG_TYPE = "application/x-assemblash-tab";
+
+function TabImage({ images, id, revision }: Pick<ProjectTabView, "id" | "revision"> & { images: HomeThumbnails }) {
+  const image = useRef<HTMLImageElement>(null);
+  useEffect(() => {
+    if (revision !== null && image.current) {
+      return images.watch(image.current, id, `${thumbnailUrl(id)}?view=tab`);
+    }
+  }, [images, id, revision]);
+  return <span className="project-tab-thumb" aria-hidden="true">
+    <img ref={image} alt="" data-tab-thumbnail={id} draggable={false} />
+  </span>;
+}
 
 function ProjectTabs({ host, bind }: { host: ProjectTabsHost; bind: (set: (tabs: readonly ProjectTabView[]) => void) => void }) {
   useLocaleRevision();
@@ -173,14 +187,8 @@ function ProjectTabs({ host, bind }: { host: ProjectTabsHost; bind: (set: (tabs:
             onMouseDown={(event) => { if (event.button === 1) event.preventDefault(); }}
             onKeyDown={(event) => onKeyDown(event, index, tab)}
           >
-            {group
-              ? <>
-                  <span className="project-tab-page" data-tab-page={group.page} aria-hidden="true">{group.page}</span>
-                  <span className="project-tab-thumb" aria-hidden="true">
-                    {tab.thumbnail ? <img src={tab.thumbnail} alt="" data-tab-thumbnail={tab.id} draggable={false} /> : null}
-                  </span>
-                </>
-              : null}
+            {group && <span className="project-tab-page" data-tab-page={group.page} aria-hidden="true">{group.page}</span>}
+            <TabImage id={tab.id} revision={tab.revision} images={host.images} />
             <span className="project-tab-name">{tab.name}</span>
             {pageLabel ? <span className="sr-only">{`, ${pageLabel}`}</span> : null}
             {tab.changed

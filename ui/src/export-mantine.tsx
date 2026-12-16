@@ -227,6 +227,20 @@ function ExportView({ host, controller }: { host: ExportHost; controller: { curr
           <Button type="button" variant="subtle" aria-label={t("common.close")} onClick={close}>×</Button>
         </Group>
         <Stack gap="xs">
+          <Group gap="xs" role="group" aria-label={t("export.presets")} id="export-presets">
+            <Text size="xs" c="dimmed">{t("export.presets")}</Text>
+            {([["png", "original", t("export.original")], ["jpeg", "2k", "2K"], ["png", "4k", "4K"],
+              ["pdf", "original", t("export.original")]] as const).map(([type, size, label]) =>
+              <Button key={type + size} data-preset={type + "-" + size} type="button" size="compact-xs"
+                disabled={busy} variant="light" onClick={() => {
+                  chooseFormat(type);
+                  setResolution(size);
+                  setQuality(DEFAULT_JPEG_QUALITY);
+                  setPrint(false);
+                  setWholeSet(false);
+                  releaseDownload();
+                }}>{labelOf(type)} · {label}</Button>)}
+          </Group>
           <Text fw={600}>{t("export.format")}</Text>
           <SimpleGrid id="export-formats" role="radiogroup" aria-label={t("export.format")} cols={{ base: 2, xs: 3 }} spacing="xs">
             {FORMATS.map((one) => <Paper component="button" type="button" key={one.id} data-format={one.id} role="radio" aria-checked={format === one.id} withBorder p="sm" style={choiceStyle(format === one.id)} onClick={() => chooseFormat(one.id)}>

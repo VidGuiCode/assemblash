@@ -77,7 +77,10 @@ pub fn router_with_limits(
         // everything else is one of a fixed list of files (see `crate::ui`).
         .route("/", get(serve_ui_root))
         .route("/{*path}", get(serve_ui))
-        .route("/api/shutdown", post(shutdown_server))
+        .route(
+            "/api/shutdown",
+            post(shutdown_server).layer(DefaultBodyLimit::max(SHUTDOWN_BODY_LIMIT)),
+        )
         .route("/api/version", get(version))
         .route("/api/browser-session", post(browser_session))
         .route("/api/schema/document", get(document_schema))
@@ -113,6 +116,10 @@ pub fn router_with_limits(
         .route("/api/fonts/{family}", delete(remove_font_family))
         .route("/api/capabilities", get(get_capabilities))
         .route("/api/update-status", get(crate::update::get_update_status))
+        .route("/api/update-check", post(crate::update::check_now))
+        .route("/api/update-install", post(crate::update::prepare))
+        .route("/api/update-restart", post(crate::update::restart))
+        .route("/api/update-cancel", post(crate::update::cancel))
         .route(
             "/api/update-consent",
             post(crate::update::post_update_consent),
@@ -305,6 +312,9 @@ struct ShutdownResponse {
     stopping: bool,
 }
 
+// Match the normal axum limit for clients that post a body.
+const SHUTDOWN_BODY_LIMIT: usize = 2 * 1024 * 1024;
+
 /// Stops the server, when this one is a server a person started.
 ///
 /// The whole point of the no-terminal promise's second half: there is no
@@ -315,6 +325,7 @@ struct ShutdownResponse {
 async fn shutdown_server(
     axum::Extension(policy): axum::Extension<crate::Shutdown>,
     axum::Extension(stop): axum::Extension<std::sync::Arc<tokio::sync::watch::Sender<bool>>>,
+    body: Result<axum::body::Bytes, BytesRejection>,
 ) -> Result<Json<ShutdownResponse>, ApiError> {
     if policy != crate::Shutdown::Allowed {
         return Err(ApiError::new(
@@ -323,9 +334,9 @@ async fn shutdown_server(
             "this server is managed by whoever started it; stop it there",
         ));
     }
-    // Sending is what `serve` is waiting on. In-flight requests — including
-    // this one — finish first, and every open session is dropped, which
-    // releases its lock file.
+    // Some clients send {} after the headers. Closing a socket with unread
+    // bytes can reset it before the client receives this response.
+    uploaded(body, SHUTDOWN_BODY_LIMIT)?;
     let _ = stop.send(true);
     Ok(Json(ShutdownResponse { stopping: true }))
 }
@@ -1249,18 +1260,19 @@ struct ThumbnailQuery {
     view: Option<String>,
 }
 
-/// Gallery requests must never open a writer session. Resolve fonts and
+/// Gallery and tab requests must never open a writer session. Resolve fonts and
 /// assets on each read and let the normal preview cache check the content.
-async fn gallery_thumbnail(
+async fn project_thumbnail(
     state: AppState,
     project: ProjectId,
+    max_edge: f64,
 ) -> Result<axum::response::Response, ApiError> {
     let source = state.clone();
     let job = tokio::task::spawn_blocking(move || {
         let generation = source.previews().generation(project.as_str());
         let (document, directory) = source.current_document(&project)?;
         let long_edge = document.canvas.width.max(document.canvas.height);
-        let scale = (320.0 / long_edge).min(1.0) as f32;
+        let scale = (max_edge / long_edge).min(1.0) as f32;
         crate::preview::check_canvas(scale, &document)?;
         let (fonts, fonts_generation) = source.fonts_for_keyed(&document)?;
         let (hrefs, assets_generation) = source.asset_hrefs_keyed(&document, &directory)?;
@@ -1294,12 +1306,13 @@ async fn thumbnail(
 ) -> Result<impl IntoResponse, ApiError> {
     let project_id = ProjectId::new(id.clone())?;
     match query.view.as_deref() {
-        Some("gallery") => return gallery_thumbnail(state, project_id).await,
+        Some("gallery") => return project_thumbnail(state, project_id, 320.0).await,
+        Some("tab") => return project_thumbnail(state, project_id, 96.0).await,
         Some(_) => {
             return Err(ApiError::new(
                 StatusCode::BAD_REQUEST,
                 "invalidThumbnailView",
-                "view must be gallery or absent",
+                "view must be gallery, tab or absent",
             ))
         }
         None => {}

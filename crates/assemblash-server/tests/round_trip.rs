@@ -124,11 +124,7 @@ mod http {
     /// pending read then fails with `ConnectionReset` — having already been
     /// handed a perfectly good response.
     ///
-    /// That is what made `a_managed_server_refuses_to_be_shut_down` flake on
-    /// macOS: it posts a body to `/api/shutdown`, whose handler takes no body
-    /// extractor and so never reads it, and the close that follows the 403
-    /// therefore has unread bytes to discard. Every other test here posts to a
-    /// handler that consumes its body, which is why only that one failed.
+    /// An early refusal can leave unread bytes in the receive queue.
     ///
     /// So: read until the message is complete — headers, then `Content-Length`
     /// bytes of body, or the terminating zero-length chunk — and return

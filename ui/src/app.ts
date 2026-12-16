@@ -34,6 +34,8 @@ import {
 } from "./geometry.js";
 import { resizePreviewLayers, resizePreviewMatrix } from "./resize-preview.js";
 import { LatestRequest } from "./latest-request.js";
+import { trackStageSelection } from "./stage-selection.js";
+import { selectionTools } from "./selection-tools.js";
 import {
   basePreviewScale,
   canvasLayout,
@@ -62,21 +64,26 @@ import { mountProjectCreate } from "./project-create-mantine.js";
 import { mountNamePrompt } from "./name-prompt-mantine.js";
 import { CHART_TYPE_LABELS, mountGeneratedDialog } from "./generated-mantine.js";
 import { mountSettings, type SettingsGroup } from "./settings-mantine.js";
+import { updates } from "./studio-update.js";
+import { saveView, returnedView, forgetView, type CanvasDraft, type SavedView } from "./update-view.js";
 import { mountProjectPicker } from "./project-picker-mantine.js";
 import { mountTemplates, type TemplateDraft } from "./templates-mantine.js";
 import { MAX_TABS, TabList, parseOpenTabs, type TabEntry } from "./tabs.js";
 import { planPageSetOpen } from "./page-sets.js";
 import { refusalMessage } from "./refusals.js";
 import { mountProjectTabs } from "./project-tabs-mantine.js";
-import { shortcutHint, shortcutScopes } from "./shortcuts.js";
+import { SHORTCUTS, shortcutHint, shortcutScopes, type ShortcutId } from "./shortcuts.js";
+import { pagePreference, savePagePreference, panelPreference, savePanelPreference } from "./preferences.js";
+import { mountCommandPalette, type StudioCommand } from "./command-palette.js";
 import { mountStructurePanel, type DockView, type ReorderPosition, type StructureSnapshot } from "./structure-mantine.js";
-import { mountPaintInput } from "./paint-input.js";
+import { mountPaintInput, setPaintDocument } from "./paint-input.js";
 import { mountRunsEditor, type RunsSubmit } from "./text-runs-mantine.js";
-import { runsKey, runsOperation, startRuns, type RunsCapture, type RunsDraft } from "./text-runs.js";
+import { newRun, runsKey, runsOperation, startRuns, type RunsCapture, type RunsDraft } from "./text-runs.js";
 import { mountCanvasImageInput } from "./canvas-image-input.js";
 import { mountCanvasAnchorPicker, type CanvasAnchor } from "./canvas-anchor-mantine.js";
 import { batchMantinePortals, registerLocaleRefresh } from "./mantine-root.js";
 import { mountInspectorField, mountInspectorButton, mountInspectorCheckbox } from "./inspector-controls-mantine.js";
+import { mountAppearancePicker } from "./appearance-picker.js";
 import { mountContextMenu, type ContextMenuItem } from "./context-menu-mantine.js";
 import { HOME_PAGE_SIZE, HomeModel, projectListKey, type ProjectList } from "./home.js";
 import { HomeThumbnails } from "./home-thumbnails.js";
@@ -209,11 +216,9 @@ interface TabRecord {
   addSection?: string | null;
   templateOpen?: boolean;
   templateDraft: TemplateDraft | null;
-  /**
-   * A blob URL of the engine's small thumbnail of the project, for a tab in
-   * a page set. It is not a rendered preview: the engine caches it.
-   */
-  thumbnail: string | null;
+  canvasDraft?: CanvasDraft;
+  /** Versions can repeat after undo. Count actual changes instead. */
+  thumbnailRevision: number;
 }
 
 function newTabRecord(project: string): TabRecord {
@@ -223,7 +228,7 @@ function newTabRecord(project: string): TabRecord {
     historySnapshot: null,
     activeDock: "layers",
     templateDraft: null,
-    thumbnail: null,
+    thumbnailRevision: 0,
   };
 }
 
@@ -255,8 +260,10 @@ interface PerfRecord {
 }
 
 const perf: PerfRecord[] = [];
+let failures = 0;
 
 queue.onSettled = (settlement: QueueSettlement): void => {
+  if (!settlement.ok && !settlement.superseded) failures++;
   perf.push({
     label: settlement.label,
     ok: settlement.ok,
@@ -457,6 +464,7 @@ function localizedSpan(key: MessageKey): HTMLSpanElement {
 }
 
 const settings = mountSettings();
+const palette = mountCommandPalette(el("command-palette-root"));
 let layerQuery = "";
 let historySnapshot: api.HistoryResponse | null = null;
 let activeDock: DockView = "layers";
@@ -514,8 +522,11 @@ const structurePanel = mountStructurePanel(el<HTMLElement>("structure-panel"), {
   },
 });
 // No thumbnail request starts while a gesture or a text edit runs.
-setThumbnailGate(() => dom.canvas.dataset["view"] !== "moving" && dom.canvas.dataset["view"] !== "loading" && !state.drag && !pendingResize && !state.editingText
-  && !dom.overlay.querySelector(".selection-marquee"));
+function readyForImages(): boolean {
+  return dom.canvas.dataset["view"] !== "moving" && dom.canvas.dataset["view"] !== "loading" &&
+    !state.drag && !pendingResize && !state.editingText && !dom.overlay.querySelector(".selection-marquee");
+}
+setThumbnailGate(readyForImages);
 // The engine renders its own document. While an action is on its way, that
 // document can be newer than the layer that a thumbnail is stored for.
 setThumbnailBusy(() => queue.active);
@@ -597,6 +608,7 @@ const dom = {
   canvasHints: el<HTMLParagraphElement>("canvas-hints"),
 };
 
+const floatingTools = selectionTools(el<HTMLElement>("selection-tools-root"), dom.stageViewport, stageInsets);
 mountStatusChrome(
   dom.statusChromeRoot,
   (consent) => { void recordConsent(consent); },
@@ -766,7 +778,10 @@ const fontsPanel = mountFontsMantine({
     // The initial read and a drawer reopen need no second preview. A
     // replacement font can change every card even at the same family count.
     const revision = JSON.stringify(listing);
-    if (fontRevision !== null && fontRevision !== revision) homeImages.invalidate();
+    if (fontRevision !== null && fontRevision !== revision) {
+      homeImages.invalidate();
+      tabImages.invalidate();
+    }
     fontRevision = revision;
     fontStore.families = [...listing.families];
     fontStore.faces = [...listing.faces];
@@ -841,29 +856,6 @@ dom.agents.addEventListener("click", () => {
 // that is not page-local: it is recorded in the workspace config through
 // `POST /api/update-consent` (decision D28), like the consent question below.
 
-// Keep Settings and automatic refresh available on Home when a browser
-// blocks storage. A choice the browser cannot store lasts for this page.
-const temporaryPreferences = new Map<string, string>();
-
-function pagePreference(key: string): string | null {
-  const temporary = temporaryPreferences.get(key);
-  if (temporary !== undefined) return temporary;
-  try {
-    return window.localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-function savePagePreference(key: string, value: string): void {
-  try {
-    window.localStorage.setItem(key, value);
-    temporaryPreferences.delete(key);
-  } catch {
-    temporaryPreferences.set(key, value);
-  }
-}
-
 /** The localStorage key of the follow preference. */
 const FOLLOW_STORAGE_KEY = "assemblash-follow-v1";
 
@@ -933,9 +925,8 @@ dom.settingsFontsOpen.addEventListener("click", () => {
 
 // --- update notices (decision D28) ---------------------------------------------
 //
-// The server fetches only when the workspace config says `updateCheck =
-// "notify"`, at most once every 24 hours, once at serve start. This page only
-// reads the answer and records the consent:
+// Scheduled checks require consent. Manual actions in Settings use
+// separate routes and never change that preference.
 //
 // - `GET /api/update-status` — read-only; the server makes no request for it.
 // - `POST /api/update-consent` — the one-time answer, asked once.
@@ -959,6 +950,7 @@ async function loadUpdateStatus(): Promise<void> {
 }
 
 function showUpdateStatus(status: api.UpdateStatus): void {
+  updates.status(status);
   setUpdateStatus(status);
   dom.settingUpdateCheck.checked = status.consent === "notify";
   // The consent question shows while no answer is recorded. It is answered
@@ -1159,7 +1151,14 @@ function applyDocument(doc: Document, followingEdit = false): void {
     // A thumbnail on its way shows a document that is not this one.
     thumbnailsSettle();
   }
+  const previous = state.document;
   state.document = doc;
+  setPaintDocument(doc);
+  if (tabs.active && previous !== doc && (!previous || api.versionOf(previous) !== api.versionOf(doc) ||
+      JSON.stringify(previous) !== JSON.stringify(doc))) {
+    tabs.active.record.thumbnailRevision++;
+    drawTabs();
+  }
   setProjectAssets(state.project, doc);
   state.selection = state.selection.filter((id) =>
     api.flatten(api.layersOf(doc)).some(({ layer }) => layer.id === id),
@@ -1168,6 +1167,10 @@ function applyDocument(doc: Document, followingEdit = false): void {
   dom.canvasEmpty.hidden = true;
   dom.canvas.hidden = false;
   dom.canvasControlsRoot.hidden = false;
+  if (restoreHiddenPanels) {
+    restoreHiddenPanels = false;
+    setPanelsHidden(true, false);
+  }
   showCanvasHint();
   setDocumentDimensions(
     `${formatNumber(Math.round(doc.canvas.width))} × ${formatNumber(Math.round(doc.canvas.height))}`,
@@ -1680,6 +1683,7 @@ function canvasAncestorOffset(
  * scaled to fit the window, without anything having to recompute on resize.
  */
 function drawOverlay(): void {
+  floatingTools.reposition();
   dom.overlay.replaceChildren();
   if (!state.document) return;
 
@@ -1817,13 +1821,13 @@ function drawOverlay(): void {
   dom.overlay.append(box);
 }
 
-/** Canvas edits stay in one operation, so dimensions and placement undo together.
- *
- * The form lives in the Settings modal (the approved inventory's home for
- * document setup); `target` is the container inside it. */
+let readCanvasDraft: (() => CanvasDraft | undefined) | null = null;
+
+/** Canvas edits stay in one operation, so dimensions and placement undo together. */
 function drawCanvasInspector(target: HTMLElement): void {
   if (!state.document) return;
   const canvas = state.document.canvas;
+  const saved = tabs.active?.record.canvasDraft;
   const form = document.createElement("form");
   form.id = "canvas-settings";
   form.className = "canvas-settings";
@@ -1845,21 +1849,24 @@ function drawCanvasInspector(target: HTMLElement): void {
   let height: HTMLInputElement | null = null;
   let apply: HTMLButtonElement | null = null;
   mountedInspectorWidgets.push(mountInspectorField(widthTarget, {
-    id: "canvas-width", label: () => translate("canvas.widthPx"), value: String(canvas.width),
+    id: "canvas-width", label: () => translate("canvas.widthPx"), value: saved?.width ?? String(canvas.width),
     type: "number", min: 0, step: "any", onMount: (element) => { width = element as HTMLInputElement; update(); }, onCommit: () => {},
   }));
   mountedInspectorWidgets.push(mountInspectorField(heightTarget, {
-    id: "canvas-height", label: () => translate("canvas.heightPx"), value: String(canvas.height),
+    id: "canvas-height", label: () => translate("canvas.heightPx"), value: saved?.height ?? String(canvas.height),
     type: "number", min: 0, step: "any", onMount: (element) => { height = element as HTMLInputElement; update(); }, onCommit: () => {},
   }));
   const transparentTarget = form.querySelector<HTMLElement>("#canvas-transparent-mount")!;
   const anchorTarget = form.querySelector<HTMLElement>("#canvas-size-anchor-grid")!;
   const anchorFieldset = form.querySelector<HTMLFieldSetElement>(".canvas-anchor-fieldset")!;
   const applyTarget = form.querySelector<HTMLElement>("#canvas-apply-mount")!;
-  let backgroundDraft: api.Color = canvas.background ?? "#ffffff";
+  let backgroundDraft: api.Color = saved?.background ?? canvas.background ?? "#ffffff";
   let backgroundImage: api.BackgroundImage | null = canvas.backgroundImage ?? null;
-  let transparentDraft = canvas.background == null;
-  let anchorDraft: CanvasAnchor = "top-left";
+  let transparentDraft = saved?.transparent ?? (canvas.background == null);
+  let anchorDraft: CanvasAnchor = saved?.anchor ?? "top-left";
+  readCanvasDraft = () => width && height && apply && !apply.disabled
+    ? { width: width.value, height: height.value, background: backgroundDraft, transparent: transparentDraft, anchor: anchorDraft }
+    : undefined;
   mountPaint(form.querySelector<HTMLElement>("#canvas-background-paint")!, "canvas-background",
     translate("common.background"), backgroundDraft, false, (value) => {
       backgroundDraft = value;
@@ -1939,6 +1946,7 @@ function drawCanvasInspector(target: HTMLElement): void {
       ...(!samePaint(nextBackground, canvas.background ?? null) ? { background: nextBackground } : {}),
     };
     apply.disabled = true;
+    if (tabs.active) tabs.active.record.canvasDraft = undefined;
     void send("update canvas", operation);
   });
   update();
@@ -2013,6 +2021,7 @@ function drawInspector(): void {
 }
 
 function drawInspectorContent(): void {
+  readCanvasDraft = null;
   for (const selector of mountedFontSelectors.splice(0)) selector.destroy();
   for (const destroy of mountedInspectorWidgets.splice(0)) destroy();
   for (const destroy of mountedInspectorSections.splice(0)) destroy();
@@ -2043,6 +2052,7 @@ function drawInspectorContent(): void {
   renderPositionFields(layers);
   // The contextual pill shows only while a layer is selected.
   dom.inspector.hidden = layers.length === 0;
+  floatingTools.set(layers.length ? selectionCommands(layers) : [], layers.some((one) => Boolean(one.protected)));
 
   if (layers.length === 0) {
     const note = document.createElement("p");
@@ -2219,6 +2229,8 @@ function drawInspectorContent(): void {
       className,
       disabled: why !== null || disabled,
       list,
+      scrub: labelKey === "properties.fontSize" ? { min: 1 }
+        : labelKey === "properties.cornerRadius" || labelKey === "properties.clipRadius" ? { min: 0 } : undefined,
       onCommit(next) {
         if (next === value) return;
         const operation = apply(next);
@@ -2231,7 +2243,7 @@ function drawInspectorContent(): void {
     labelKey: MessageKey,
     id: string,
     value: string,
-    options: readonly { value: string; label: string }[],
+    options: readonly { value: string; label: string | (() => string) }[],
     apply: (next: string) => void,
     disabled = false,
   ): void => {
@@ -2410,6 +2422,8 @@ function drawInspectorContent(): void {
       label: () => translate(labelKey),
       value,
       type: "number",
+      scrub: labelKey === "properties.opacity" ? { min: 0, max: 1, step: 0.01 }
+        : labelKey === "properties.width" || labelKey === "properties.height" ? { min: 1 } : {},
       className,
       disabled: why !== null,
       onCommit(next) {
@@ -2833,8 +2847,13 @@ function drawInspectorContent(): void {
   pane.append(mirror);
 
   pane = beginSection("Appearance");
-  choiceField("properties.blendMode", "blend-mode", layer.blendMode ?? "normal", api.BLEND_MODES.map((mode) => ({ value: mode, label: mode })),
-    (next) => void send("change blend mode", { op: "update", id: layer.id, blendMode: next } as Operation));
+  const blend = layer.blendMode ?? "normal";
+  const changeBlend = (next: string) => void send("change blend mode", { op: "update", id: layer.id, blendMode: next } as Operation);
+  choiceField("properties.blendMode", "blend-mode", blend,
+    api.BLEND_MODES.map((mode) => ({ value: mode, label: () => translate(`blend.${mode}`) })), changeBlend);
+  mountedInspectorWidgets.push(mountAppearancePicker(pane, {
+    kind: "blend", current: blend, disabled: why !== null, choose: changeBlend,
+  }));
 
   drawEffects(dom.advancedInspector, layer, why !== null);
   drawPresets(dom.advancedInspector, layer, why !== null);
@@ -2865,8 +2884,8 @@ function drawInspectorContent(): void {
 }
 
 function effectLabel(type: string): string {
-  if (type === "hueRotate") return translate("effects.hueRotate");
-  if (type === "invert") return translate("effects.invert");
+  const known = api.EFFECT_TYPES.find((value) => value === type);
+  if (known) return translate(`effects.${known}`);
   return type.replace(/([A-Z])/g, " $1").replace(/^./, (one) => one.toUpperCase());
 }
 
@@ -2896,7 +2915,7 @@ function drawEffects(target: HTMLElement, layer: Layer, guarded: boolean): void 
     const label = document.createElement("span");
     label.className = "effect-name";
     label.textContent = effectLabel(effect.type);
-    if (effect.type === "hueRotate" || effect.type === "invert") label.dataset["i18n"] = `effects.${effect.type}`;
+    if (api.EFFECT_TYPES.some((value) => value === effect.type)) label.dataset["i18n"] = `effects.${effect.type}`;
     row.append(label);
 
     // Most effects have one number worth editing; grain's seed is deliberately
@@ -2980,6 +2999,7 @@ function drawEffects(target: HTMLElement, layer: Layer, guarded: boolean): void 
 
   const add = document.createElement("div");
   add.className = "effect-add-row";
+  const addEffect = (type: string) => setStack([...effects, api.newEffect(type)]);
   let chosenEffect = api.EFFECT_TYPES[0] ?? "brightness";
   const chooser = document.createElement("span");
   mountedInspectorWidgets.push(mountInspectorField(chooser, {
@@ -3002,11 +3022,12 @@ function drawEffects(target: HTMLElement, layer: Layer, guarded: boolean): void 
     onClick: () => {
       const current = dom.advancedInspector.querySelector<HTMLSelectElement>(`.effect-chooser`);
       if (current) chosenEffect = current.value as typeof chosenEffect;
-      setStack([...effects, api.newEffect(chosenEffect)]);
+      addEffect(chosenEffect);
     },
   }));
   add.append(chooser, addButton);
   body.append(add);
+  mountedInspectorWidgets.push(mountAppearancePicker(body, { kind: "effects", disabled: guarded, choose: addEffect }));
 }
 
 /**
@@ -4200,6 +4221,7 @@ function viewportCentre(): { x: number; y: number } {
  */
 function layoutCanvas(): void {
   if (!state.document) return;
+  floatingTools.reposition();
   // At a zoom the person chose, both scroll bars are always there on the
   // pasteboard. At Fit there is nothing to scroll to, so they do not show
   // and Fit has the whole viewport. Asked for before the viewport is
@@ -4611,6 +4633,7 @@ function renderPositionFieldsContent(layers: Layer[]): void {
       id: `position-${property}`,
       label,
       type: "number",
+      scrub: property === "width" || property === "height" ? { min: 1 } : {},
       value: String(Math.round(value * 10) / 10),
       className: "position-field-input",
       disabled: layers.some((layer) => !editableLayer(layer)) || (property === "rotation" && layers.length > 1),
@@ -4766,7 +4789,11 @@ function moveLayerOrder(where: "front" | "forward" | "backward" | "back"): void 
 }
 
 function openContextMenu(x: number, y: number): void {
-  const layers = selectedLayers();
+  contextMenuController.open(selectionCommands(selectedLayers()), x, y);
+}
+
+/** The context menu, selection toolbar and palette share the same guards and actions. */
+function selectionCommands(layers: Layer[]): ContextMenuItem[] {
   const editable = layers.length > 0 && layers.every(editableLayer);
   const one = layers.length === 1 ? layers[0] : null;
   const items: ContextMenuItem[] = [];
@@ -4782,7 +4809,7 @@ function openContextMenu(x: number, y: number): void {
   add("context.copy", "ph-copy", () => { copySelection(); }, layers.length === 0);
   add("context.paste", "ph-clipboard-text", pasteClipboard, !clipboardLayers());
   add("context.duplicate", "ph-copy-simple", () => void sendBatch("duplicate", layers.map((layer) => ({ op: "duplicate", id: layer.id } as Operation))), !editable);
-  add("context.delete", "ph-trash", deleteSelection, !editable);
+  add("context.delete", "ph-trash", () => deleteSelection(), !editable);
   divider();
   add("context.bringFront", "ph-arrow-line-up", () => moveLayerOrder("front"), !one || !editable);
   add("context.bringForward", "ph-arrow-up", () => moveLayerOrder("forward"), !one || !editable);
@@ -4791,9 +4818,13 @@ function openContextMenu(x: number, y: number): void {
   divider();
   add("context.group", "ph-stack", () => void send("group", { op: "group", ids: layers.map((layer) => layer.id) } as Operation), layers.length < 2 || !editable);
   add("context.ungroup", "ph-stack-minus", () => { if (one) void send("ungroup", { op: "ungroup", id: one.id } as Operation); }, one?.type !== "group" || !editable);
-  add(one?.locked ? "context.unlock" : "context.lock", one?.locked ? "ph-lock-open" : "ph-lock", () => {
-    if (one) void send(one.locked ? "unlock layer" : "lock layer", { op: "setLocked", id: one.id, locked: !one.locked } as Operation);
-  }, !one || layerGuardReason(one, true) !== null);
+  const unlock = layers.length > 0 && layers.every((layer) => layer.locked);
+  add(unlock ? "context.unlock" : "context.lock", unlock ? "ph-lock-open" : "ph-lock", () => {
+    const changes = layers.filter((layer) => Boolean(layer.locked) === unlock)
+      .map((layer) => ({ op: "setLocked", id: layer.id, locked: !unlock } as Operation));
+    if (one && changes[0]) void send(unlock ? "unlock layer" : "lock layer", changes[0]);
+    else if (changes.length) void sendBatch(unlock ? "unlock layers" : "lock layers", changes);
+  }, !layers.length || layers.some((layer) => layerGuardReason(layer, true) !== null));
   add(one?.visible === false ? "context.show" : "context.hide", one?.visible === false ? "ph-eye" : "ph-eye-slash", () => {
     if (one) void send(one.visible === false ? "show layer" : "hide layer", { op: "setVisible", id: one.id, visible: one.visible === false } as Operation);
   }, !one || !editable);
@@ -4815,7 +4846,7 @@ function openContextMenu(x: number, y: number): void {
   add("context.alignBottom", "ph-align-bottom-simple", () => alignFromContextMenu("bottom"), !editable);
   add("context.distributeHorizontally", "ph-columns", () => void send("distribute horizontally", { op: "distribute", ids: layers.map((layer) => layer.id), axis: "horizontal" } as Operation), !editable || layers.length < 3);
   add("context.distributeVertically", "ph-rows", () => void send("distribute vertically", { op: "distribute", ids: layers.map((layer) => layer.id), axis: "vertical" } as Operation), !editable || layers.length < 3);
-  contextMenuController.open(items, x, y);
+  return items;
 }
 
 function alignFromContextMenu(
@@ -4872,12 +4903,16 @@ function openFromQueue(project: string | null): void {
 
 /** Project names from the last project list, for tabs whose document is not read yet. */
 const listedNames = new Map<string, string>();
+let paletteProjects: readonly api.ProjectSummary[] = [];
 
 function tabName(entry: TabEntry<TabRecord>): string {
   return entry.record.state.document?.name ?? listedNames.get(entry.id) ?? entry.id;
 }
 
+const tabStrip = el<HTMLElement>("project-tabs-root");
+const tabImages = new HomeThumbnails(tabStrip, () => !queue.active && readyForImages());
 const projectTabs = mountProjectTabs({
+  images: tabImages,
   activate: (id) => {
     if (tabs.active?.id === id) return;
     cancelResizeGesture();
@@ -4892,7 +4927,7 @@ const projectTabs = mountProjectTabs({
     drawTabs();
     saveOpenTabs();
   },
-}, el<HTMLElement>("project-tabs-root"));
+}, tabStrip);
 
 function drawTabs(): void {
   projectTabs.setTabs(tabs.all.map((entry) => ({
@@ -4901,41 +4936,9 @@ function drawTabs(): void {
     active: entry === tabs.active,
     changed: entry.changed,
     group: entry.group,
-    thumbnail: entry.group ? entry.record.thumbnail : null,
+    revision: entry.record.state.document ? entry.record.thumbnailRevision : null,
   })));
   dom.home.setAttribute("aria-pressed", String(tabs.active === null));
-}
-
-/** Gives back the thumbnail pixels of a tab. */
-function releaseTabThumbnail(entry: TabEntry<TabRecord>): void {
-  if (entry.record.thumbnail) URL.revokeObjectURL(entry.record.thumbnail);
-  entry.record.thumbnail = null;
-}
-
-/**
- * Reads the engine's thumbnail of a page-set tab again.
- *
- * Queued like every other read: the thumbnail route opens the project on the
- * server, so it must never run after the tab closed and gave the lock back.
- * A failed read keeps the old thumbnail; it is not worth a message.
- */
-function refreshTabThumbnail(entry: TabEntry<TabRecord>): void {
-  if (!entry.group) return;
-  void guard("tab thumbnail", async () => {
-    if (!entry.group || !tabs.all.includes(entry)) return;
-    try {
-      const url = await api.imageObjectUrl(api.thumbnailUrl(entry.id));
-      if (!entry.group || !tabs.all.includes(entry)) {
-        URL.revokeObjectURL(url);
-        return;
-      }
-      releaseTabThumbnail(entry);
-      entry.record.thumbnail = url;
-      drawTabs();
-    } catch (error) {
-      console.error(`could not read the thumbnail of ${entry.id}`, error);
-    }
-  });
 }
 
 /**
@@ -4972,26 +4975,81 @@ async function openPageSet(name: string): Promise<void> {
   for (const [id, document] of read) {
     const { entry } = tabs.open(id, () => newTabRecord(id));
     entry.record.state.document = document;
+    entry.record.thumbnailRevision++;
   }
   tabs.arrange(plan.order);
   tabs.setGroup(name, plan.pages);
   // Opening a set from Home replaces the saved return project with page one.
   await showTab(tabs.find(plan.pages[0]!)!);
   saveOpenTabs();
-  for (const id of plan.pages) {
-    const entry = tabs.find(id);
-    if (entry) refreshTabThumbnail(entry);
-  }
   say(translate("pageSets.opened", { set: name, count: plan.pages.length }));
 }
 
-/** Writes the open tabs and their order to the workspace. A failure costs only the restore. */
+let lastTabWrite = Promise.resolve();
+
+function captureTab(record: TabRecord): void {
+  record.layerQuery = layerQuery;
+  record.historySnapshot = historySnapshot;
+  record.activeDock = activeDock;
+  record.addSection = dom.addPanel.classList.contains("collapsed") ? null : openAddSection;
+  record.templateDraft = templates.draft();
+  record.templateOpen = record.addSection === "add-template-section" && dom.openTemplates.hidden;
+  record.canvasDraft = readCanvasDraft?.();
+}
+
+updates.configure({
+  status: showUpdateStatus,
+  discard: forgetView,
+  failedWrites: () => failures,
+  async save(identity, before) {
+    // Exports and edits use this queue. Capture the view only after all of
+    // them have settled and the editor has the authoritative document.
+    const result = await queue.outcome("save tabs", async () => {
+      if (failures !== before || state.drag || pendingResize || state.editingText ||
+          document.querySelector("[data-scrubbing], [data-unapplied-paint]") || [...runsDrafts.values()].some((draft) => draft.pending)) {
+        throw new Error("unfinished edit");
+      }
+      settleCamera();
+      notePan();
+      if (tabs.active) captureTab(tabs.active.record);
+      const list = openTabList();
+      await lastTabWrite;
+      await api.saveOpenTabs(list);
+      const saved = parseOpenTabs(await api.openTabs());
+      if (saved.active !== list.active || JSON.stringify(saved.projects) !== JSON.stringify(list.projects)) {
+        throw new Error("the workspace did not confirm the open tabs");
+      }
+      saveView({
+        identity, active: list.active, home: !tabs.active, runs: [...runsDrafts.values()],
+        tabs: tabs.all.map(({ id, changed, group, record }) => {
+          if (!record.state.document) throw new Error("tab still loading");
+          const { selection, zoom, pan } = record.state;
+          const draft = record.templateDraft;
+          return {
+            id, document: record.state.document.id, changed, group, selection, zoom, pan,
+            layerQuery: record.layerQuery, activeDock: record.activeDock, addSection: record.addSection,
+            templateOpen: record.templateOpen, canvas: record.canvasDraft,
+            template: draft ? { ...draft, values: [...draft.values] } : undefined,
+          };
+        }),
+      });
+    }, { background: true });
+    if (result.status !== "applied") throw result.error;
+  },
+});
+
+function openTabList() {
+  const record = tabs.serialize();
+  if (record.active === null && homeReturn !== null && tabs.has(homeReturn)) record.active = homeReturn;
+  return record;
+}
+
+/** Serialize writes so a slow earlier save cannot overwrite a later tab order. */
 function saveOpenTabs(): void {
   // While the start screen shows, the record keeps the project that was
   // visible before it.
-  const record = tabs.serialize();
-  if (record.active === null && homeReturn !== null && tabs.has(homeReturn)) record.active = homeReturn;
-  void api.saveOpenTabs(record).catch((error: unknown) => {
+  const record = openTabList();
+  lastTabWrite = lastTabWrite.then(() => api.saveOpenTabs(record)).catch((error: unknown) => {
     console.error("could not save the open tabs", error);
   });
 }
@@ -5004,21 +5062,15 @@ function saveOpenTabs(): void {
  * because from here they would land in another tab's state.
  */
 function stashVisibleTab(): void {
+  cancelStageSelection();
   const entry = tabs.active;
   if (!entry) return;
   const record = entry.record;
   cancelResizeGesture();
-  // The tab keeps where its canvas is. Its pixels and its pending view
-  // refresh go; previews already on their way finish and are dropped.
   settleCamera();
   notePan();
   forgetCanvasLayout();
-  record.layerQuery = layerQuery;
-  record.historySnapshot = historySnapshot;
-  record.activeDock = activeDock;
-  record.addSection = dom.addPanel.classList.contains("collapsed") ? null : openAddSection;
-  record.templateDraft = templates.draft();
-  record.templateOpen = record.addSection === "add-template-section" && dom.openTemplates.hidden;
+  captureTab(record);
   state.drag = null;
   contextMenuController.close();
   togglePositionPopover(false);
@@ -5028,8 +5080,6 @@ function stashVisibleTab(): void {
   presetsSequence++;
   historySequence++;
   shapeControlErrors.clear();
-  // The person may have changed the page while it was visible.
-  if (entry.group) refreshTabThumbnail(entry);
 }
 
 /** Gives back the pixels of the canvas image. */
@@ -5060,10 +5110,26 @@ function adoptTab(entry: TabEntry<TabRecord> | null): void {
   homeReturn = null;
   const record = entry?.record;
   state = record?.state ?? blankState(null);
+  setPaintDocument(state.document);
   setProjectAssets(state.project, state.document);
   layerQuery = record?.layerQuery ?? "";
   historySnapshot = record?.historySnapshot ?? null;
   activeDock = record?.activeDock ?? "layers";
+  if (record && !restoredPanelLayout) {
+    restoredPanelLayout = true;
+    const dock = panelPreference("view");
+    if (dock === "history" || dock === "activity" || dock === "properties") activeDock = dock;
+    // A compact sheet covers the canvas. Start it closed and preserve the
+    // desktop choices until the browser has room for both panels.
+    if (!compactLayout()) {
+      const drawer = panelPreference("drawer");
+      if (drawer === "closed") record.addSection = null;
+      else if (drawer && addSections.some(([id]) => id === drawer)) record.addSection = drawer;
+    }
+    dom.structure.classList.toggle("dock-closed", panelPreference("dock") === "closed");
+    dom.dockToggle.setAttribute("aria-expanded", String(structureOpen()));
+    restoreHiddenPanels = panelPreference("panels") === "hidden";
+  }
   drawActivity();
   projectPicker.setCurrentProject(entry?.id ?? null);
   if (record && record.addSection !== undefined) {
@@ -5160,7 +5226,7 @@ async function closeTab(id: string): Promise<void> {
   if (visible) stashVisibleTab();
   const { next } = tabs.close(id);
   if (homeReturn === id) homeReturn = tabs.all[0]?.id ?? null;
-  releaseTabThumbnail(entry);
+  tabImages.forget(id);
   drawTabs();
   // A preview of this project still on its way would open the project
   // again on the server, and take the lock back. It finishes first. The
@@ -5189,7 +5255,7 @@ async function forgetTab(id: string): Promise<void> {
   if (visible) stashVisibleTab();
   const { next } = tabs.close(id);
   if (homeReturn === id) homeReturn = tabs.all[0]?.id ?? null;
-  releaseTabThumbnail(entry);
+  tabImages.forget(id);
   // The project is gone: no thumbnail request starts for it.
   void releaseThumbnails(id);
   if (visible) {
@@ -5209,8 +5275,8 @@ async function forgetTab(id: string): Promise<void> {
  * only the active one renders. A project that is gone, or will not open, is
  * left out and the next save forgets it.
  */
-async function restoreOpenTabs(available: ReadonlySet<string> | null, record: unknown): Promise<void> {
-  const saved = parseOpenTabs(record);
+async function restoreOpenTabs(available: ReadonlySet<string> | null, record: unknown, view?: SavedView): Promise<void> {
+  const saved = view ? { projects: view.tabs.map((tab) => tab.id), active: view.active } : parseOpenTabs(record);
   for (const project of saved.projects) {
     // A truncated workspace list cannot prove that a saved id is gone.
     if (tabs.has(project) || (available && available.size <= HOME_PAGE_SIZE && !available.has(project))) continue;
@@ -5218,6 +5284,25 @@ async function restoreOpenTabs(available: ReadonlySet<string> | null, record: un
       const document = await api.getDocument(project);
       const { entry } = tabs.open(project, () => newTabRecord(project));
       entry.record.state.document = document;
+      const tab = view?.tabs.find((item) => item.id === project && item.document === document.id);
+      if (tab && view) {
+        entry.changed = tab.changed;
+        entry.group = tab.group;
+        entry.record.state.selection = tab.selection;
+        entry.record.state.pan = tab.pan;
+        entry.record.state.zoom = tab.zoom === null ? null : clampZoom(tab.zoom);
+        entry.record.layerQuery = tab.layerQuery;
+        entry.record.activeDock = tab.activeDock;
+        entry.record.addSection = tab.addSection;
+        entry.record.templateOpen = tab.templateOpen;
+        entry.record.canvasDraft = tab.canvas;
+        if (tab.template) entry.record.templateDraft = { ...tab.template, values: new Map(tab.template.values) };
+        for (const draft of view.runs) {
+          if (draft.capture?.project !== project || draft.capture.document !== document.id || !Array.isArray(draft.rows)) continue;
+          draft.rows = draft.rows.map((row) => ({ ...row, key: newRun().key }));
+          runsDrafts.set(runsKey(draft.capture), draft);
+        }
+      }
     } catch (error) {
       console.error(`could not restore the tab of ${project}`, error);
     }
@@ -5242,8 +5327,6 @@ function syncProjectButtons(): void {
 
 /** Reads a newly opened project, and asks the template panel what it offers. */
 async function openProject(templateDraft: TemplateDraft | null = null): Promise<void> {
-  // A project that opens shows its panels.
-  setPanelsHidden(false, false);
   try {
     await refresh();
   } catch (error) {
@@ -5352,6 +5435,8 @@ function activateEditorTool(active: HTMLButtonElement): void {
 
 /** The Add panel section shown last, kept with a tab when the tab is hidden. */
 let openAddSection: string | null = "add-text-section";
+let restoredPanelLayout = false;
+let restoreHiddenPanels = false;
 
 /** Whether the layout is the narrow one: the inspector is a bottom sheet. */
 function compactLayout(): boolean {
@@ -5370,7 +5455,10 @@ function setStructureOpen(open: boolean): void {
   // An inspector that opens must be on the page.
   if (open) setPanelsHidden(false, false);
   if (compactLayout()) dom.structure.classList.toggle("mobile-open", open);
-  else dom.structure.classList.toggle("dock-closed", !open);
+  else {
+    dom.structure.classList.toggle("dock-closed", !open);
+    if (state.project) savePanelPreference("dock", open ? "open" : "closed");
+  }
   dom.dockToggle.setAttribute("aria-expanded", String(structureOpen()));
 }
 
@@ -5389,9 +5477,10 @@ function setPanelsHidden(hidden: boolean, announce = true): void {
   const focused = document.activeElement;
   const templateTools = dom.templatesPanel;
   const inPanel = focused instanceof HTMLElement
-    && [dom.addPanel, dom.structure, dom.inspector, dom.selectTool.closest(".toolrail"), dom.positionPopover, templateTools]
+    && [dom.addPanel, dom.structure, dom.inspector, document.getElementById("selection-tools-root"), dom.selectTool.closest(".toolrail"), dom.positionPopover, templateTools]
       .some((panel) => panel?.contains(focused));
   dom.workspace.classList.toggle("panels-hidden", hidden);
+  if (state.project) savePanelPreference("panels", hidden ? "hidden" : "shown");
   setCanvasPanelsHidden(hidden);
   if (hidden) {
     // These two are not in the workspace, so they would stay on the screen.
@@ -5420,6 +5509,7 @@ function showAddSection(id = "add-text-section", active = dom.addText): void {
   // A drawer that opens must be on the page.
   setPanelsHidden(false, false);
   openAddSection = id;
+  if (state.project && !compactLayout()) savePanelPreference("drawer", id);
   fontsPanel.setVisible(id === "add-fonts-section");
   // The opener is the button that has the keyboard. With no such button, it
   // is the rail tool of the section.
@@ -5447,6 +5537,7 @@ function setTemplateContent(open = true): void {
 }
 
 function closeAddPanel(): void {
+  if (state.project && !compactLayout()) savePanelPreference("drawer", "closed");
   fontsPanel.setVisible(false);
   dom.addPanel.classList.add("collapsed");
   activateEditorTool(dom.selectTool);
@@ -5822,6 +5913,7 @@ dom.stageViewport.addEventListener("drop", (event) => {
 
 function showDock(view: DockView): void {
   activeDock = view;
+  if (state.project) savePanelPreference("view", view);
   drawLayers();
 }
 
@@ -6128,54 +6220,16 @@ dom.stageViewport.addEventListener("pointerdown", (event) => {
   window.addEventListener("blur", finish, { once: true });
 }, { capture: true });
 
-dom.overlay.addEventListener("pointerdown", (event) => {
-  if (spacePressed || event.target !== dom.overlay || event.button !== 0 || !state.document) return;
-  event.preventDefault();
-  const canvasRect = dom.canvas.getBoundingClientRect();
-  const clampX = (value: number): number => Math.min(canvasRect.right, Math.max(canvasRect.left, value));
-  const clampY = (value: number): number => Math.min(canvasRect.bottom, Math.max(canvasRect.top, value));
-  const start = { x: clampX(event.clientX), y: clampY(event.clientY) };
-  const marquee = document.createElement("div");
-  marquee.className = "selection-marquee";
-  dom.overlay.append(marquee);
-  const move = (next: PointerEvent): void => {
-    const x = clampX(next.clientX);
-    const y = clampY(next.clientY);
-    const left = Math.min(start.x, x);
-    const top = Math.min(start.y, y);
-    const right = Math.max(start.x, x);
-    const bottom = Math.max(start.y, y);
-    marquee.style.left = `${((left - canvasRect.left) / canvasRect.width) * 100}%`;
-    marquee.style.top = `${((top - canvasRect.top) / canvasRect.height) * 100}%`;
-    marquee.style.width = `${((right - left) / canvasRect.width) * 100}%`;
-    marquee.style.height = `${((bottom - top) / canvasRect.height) * 100}%`;
-  };
-  const finish = (next: PointerEvent): void => {
-    window.removeEventListener("pointermove", move);
-    window.removeEventListener("pointerup", finish);
-    const x = clampX(next.clientX);
-    const y = clampY(next.clientY);
-    const selectionRect = {
-      left: Math.min(start.x, x),
-      top: Math.min(start.y, y),
-      right: Math.max(start.x, x),
-      bottom: Math.max(start.y, y),
-    };
-    const hits = [...dom.overlay.querySelectorAll<HTMLElement>(".layer-hitbox")]
-      .filter((hit) => {
-        const rect = hit.getBoundingClientRect();
-        return rect.right >= selectionRect.left && rect.left <= selectionRect.right && rect.bottom >= selectionRect.top && rect.top <= selectionRect.bottom;
-      })
-      .map((hit) => hit.dataset["id"])
-      .filter((id): id is string => Boolean(id));
-    state.selection = event.shiftKey ? [...new Set([...state.selection, ...hits])] : hits;
+const cancelStageSelection = trackStageSelection(dom.stage, dom.overlay,
+  () => Boolean(state.document && !state.drag && !pendingResize && !state.editingText &&
+    !spacePressed && !finishActivePan && !contextMenuController.isOpen() && !positionPopoverIsOpen()),
+  (ids, additive) => {
+    if (!ids.length && !state.selection.length) return;
+    state.selection = additive ? [...new Set([...state.selection, ...ids])] : ids;
     drawLayers();
     drawInspector();
     drawOverlay();
-  };
-  window.addEventListener("pointermove", move);
-  window.addEventListener("pointerup", finish);
-});
+  });
 
 /** The controls that Space activates when they have the focus. */
 const SPACE_CONTROLS = 'button, a[href], summary, [role="button"], [role="link"], [role="menuitem"], [role="option"], [role="tab"], [role="treeitem"]';
@@ -6225,8 +6279,104 @@ function typingInAField(target: EventTarget | null): boolean {
   );
 }
 
+function showCommands(): void {
+  if (state.drag || pendingResize || state.editingText || settings.isOpen() || palette.isOpen()) return;
+  const commands: StudioCommand[] = [];
+  const action = (key: MessageKey, icon: string, run: () => void, group: MessageKey = "commands.actions") => {
+    const shortcut = SHORTCUTS.find((item) => item.label === key);
+    commands.push({ id: key, label: translate(key), group: translate(group), icon, run,
+      hint: shortcut ? shortcutHint(shortcut.id) : undefined });
+  };
+  action("projects.newButton", "ph-plus", () => dom.newProject.click());
+  action("settings.openButton", "ph-gear-six", () => dom.settings.click());
+  action("shortcuts.title", "ph-keyboard", palette.shortcuts);
+  action("agents.dialogTitle", "ph-plugs-connected", () => dom.agents.click());
+  action("fonts.openTools", "ph-text-aa", () => { void guard("fonts", () => openFontManager()); });
+  const doc = state.document;
+  if (doc) {
+    action("home.button", "ph-house", requestHome);
+    action("export.openButton", "ph-export", () => dom.exportButton.click());
+    action("projects.reloadButton", "ph-arrows-clockwise", () => dom.reload.click());
+    if (!dom.undo.disabled) action("history.undo", "ph-arrow-counter-clockwise", () => dom.undo.click());
+    if (!dom.redo.disabled) action("history.redo", "ph-arrow-clockwise", () => dom.redo.click());
+    action("shortcuts.panelsToggle", "ph-sidebar", () => dom.panelsToggle.click());
+    action("editor.canvasSizeBackground", "ph-frame-corners", () => dom.editCanvas.click());
+    for (const [view, key] of [["properties", "properties.tab"], ["layers", "layers.tab"],
+      ["history", "history.tab"], ["activity", "activity.tab"]] as const) {
+      action(key, "ph-sidebar-simple", () => {
+        if (compactLayout()) closeAddPanel();
+        setStructureOpen(true);
+        showDock(view);
+      });
+    }
+    for (const [, key, button] of addSections) {
+      if (button !== dom.addFonts) action(key, "ph-plus", () => button.click());
+    }
+    for (const item of selectionCommands(selectedLayers())) {
+      if (item.kind === "item" && !item.disabled) action(item.key, item.icon, item.run, "editor.selectionTools");
+    }
+    action("canvas.zoomFitButton", "ph-corners-out", () => dom.zoomFit.click(), "canvas.zoomLabel");
+    for (const percent of [25, 50, 100, 200, 400, 800]) {
+      commands.push({ id: `zoom-${percent}`, group: translate("canvas.zoomLabel"), label: `${percent}%`,
+        icon: "ph-magnifying-glass", run: () => setZoom(percent / 100) });
+    }
+  }
+  for (const entry of tabs.all) {
+    commands.push({ id: `tab-${entry.id}`, group: translate("commands.open"), label: tabName(entry),
+      icon: "ph-tabs", keywords: entry.id, run: () => { if (entry !== tabs.active) openFromQueue(entry.id); } });
+  }
+  for (const project of paletteProjects) {
+    const label = project.name || project.id;
+    if (!tabs.has(project.id)) commands.push({
+      id: `project-${project.id}`, group: translate("projects.recentLabel"), label,
+      keywords: project.id, icon: "ph-folder-open", run: () => openFromQueue(project.id),
+    });
+    if (project.isTemplate) commands.push({ id: `template-${project.id}`, group: translate("home.useTemplate"),
+      label, keywords: project.id, icon: "ph-copy", run: () => duplicateProjectFlow(project.id, label) });
+  }
+  if (doc) {
+    for (const [index, { layer }] of api.flatten(api.layersOf(doc)).entries()) {
+      commands.push({ id: `layer-${layer.id}`, group: translate("layers.tab"), icon: "ph-stack",
+        label: activityLayerName(layer, index), keywords: layer.type === "text" ? layer.text.slice(0, 160) : layer.type,
+        run: () => { if (state.document?.id === doc.id) focusLayer(layer.id); } });
+    }
+  }
+  const layer = selectedLayer();
+  const apply = layer?.type === "text" && editableLayer(layer);
+  for (const family of fontStore.families) {
+    commands.push({ id: `font-${family}`, group: translate(apply ? "commands.font" : "commands.browseFont"),
+      label: family, icon: "ph-text-aa", run: () => {
+        if (apply && layer === selectedLayer() && editableLayer(layer)) {
+          if (layer.fontFamily !== family) void send("change font", { op: "update", id: layer.id, fontFamily: family } as Operation);
+        } else {
+          void guard("fonts", async () => {
+            await openFontManager();
+            const row = document.querySelector<HTMLElement>(`#font-list [data-family="${CSS.escape(family)}"]`);
+            if (row) { row.tabIndex = -1; row.focus(); }
+          });
+        }
+      } });
+  }
+  contextMenuController.close();
+  togglePositionPopover(false);
+  palette.open(commands);
+}
+
+el("command-palette").addEventListener("click", showCommands);
 window.addEventListener("keydown", (event) => {
+  if (palette.isOpen() || updates.busy() || event.isComposing || event.defaultPrevented) return;
+  const matches = (id: ShortcutId) => shortcutScopes(id, event).length > 0;
+  const inDialog = event.target instanceof Element && event.target.closest(KEYBOARD_OWNERS);
+  if (!inDialog && !settings.isOpen() && !state.editingText && !state.drag && !pendingResize &&
+      (matches("commands") || (matches("shortcuts") && !typingInAField(event.target)))) {
+    event.preventDefault();
+    if (matches("commands")) showCommands();
+    else palette.shortcuts();
+    return;
+  }
   if (!state.project && event.key !== "Escape") return;
+  // Mantine dialogs and menus own navigation, deletion and dismissal.
+  if (inDialog && !settings.isOpen() && !contextMenuController.isOpen()) return;
   if (resizeModifierEvent(event)) return;
   if (event.key === "Escape" && pendingResize) {
     event.preventDefault();
@@ -6264,7 +6414,6 @@ window.addEventListener("keydown", (event) => {
     (event.key === "Enter" || event.code === "Space")
   ) return;
 
-  const control = event.ctrlKey || event.metaKey;
   if (event.code === "Space") {
     // Space belongs to the focused control unless the canvas has the keyboard.
     if (!canvasOwnsSpace(event.target)) return;
@@ -6273,29 +6422,28 @@ window.addEventListener("keydown", (event) => {
     event.preventDefault();
     return;
   }
-  if (control && event.key.toLowerCase() === "z") {
+  if (matches("undo") || matches("redo")) {
     event.preventDefault();
     (event.shiftKey ? dom.redo : dom.undo).click();
     return;
   }
 
-  const key = event.key.toLowerCase();
-  if (control && key === "c") {
+  if (matches("copy")) {
     event.preventDefault();
     copySelection();
     return;
   }
-  if (control && key === "x") {
+  if (matches("cut")) {
     event.preventDefault();
     if (selectedLayers().every(editableLayer) && copySelection()) deleteSelection("cut layers");
     return;
   }
-  if (control && key === "v") {
+  if (matches("paste")) {
     event.preventDefault();
     pasteClipboard();
     return;
   }
-  if (control && key === "d") {
+  if (matches("duplicate")) {
     event.preventDefault();
     const layers = selectedLayers();
     if (layers.length && layers.every(editableLayer)) {
@@ -6303,7 +6451,7 @@ window.addEventListener("keydown", (event) => {
     }
     return;
   }
-  if (control && key === "g") {
+  if (matches("group") || matches("ungroup")) {
     event.preventDefault();
     const layers = selectedLayers();
     if (event.shiftKey) {
@@ -6314,7 +6462,7 @@ window.addEventListener("keydown", (event) => {
     }
     return;
   }
-  if (event.key === "F10" && event.shiftKey) {
+  if (matches("context")) {
     event.preventDefault();
     const rect = dom.canvas.getBoundingClientRect();
     openContextMenu(rect.left + rect.width / 2, rect.top + rect.height / 2);
@@ -6348,14 +6496,14 @@ window.addEventListener("keydown", (event) => {
 
   const layer = selectedLayer();
   const layers = selectedLayers();
-  if ((event.key === "Enter" || event.key === "F2") && layer?.type === "text" && editableLayer(layer)) {
+  if (matches("edit") && layer?.type === "text" && editableLayer(layer)) {
     event.preventDefault();
     beginInlineTextEdit(layer);
     return;
   }
   if (layers.length === 0 || layers.some((one) => !editableLayer(one))) return;
 
-  if (event.key === "Delete" || event.key === "Backspace") {
+  if (matches("delete")) {
     event.preventDefault();
     deleteSelection();
     return;
@@ -6371,7 +6519,7 @@ window.addEventListener("keydown", (event) => {
     ArrowDown: [0, step],
   };
   const nudge = nudges[event.key];
-  if (nudge) {
+  if (nudge && (matches("nudge") || matches("nudgeLarge"))) {
     event.preventDefault();
     void sendBatch("nudge selection", layers.map((one) => ({
       op: "move",
@@ -6432,15 +6580,17 @@ async function openCreatedProject(id: string): Promise<boolean> {
 
 async function changeProjectFiles<T>(id: string, change: () => Promise<T>): Promise<T> {
   try {
-    await Promise.all([homeImages.pause(id), releaseThumbnails(id), previewsIdle()]);
+    await Promise.all([homeImages.pause(id), tabImages.pause(id), releaseThumbnails(id), previewsIdle()]);
     const result = await change();
     homeImages.forget(id);
+    tabImages.forget(id);
     home.forget(id);
     listedNames.delete(id);
     return result;
   } catch (error) {
     allowThumbnails(id);
     homeImages.resume(id);
+    tabImages.resume(id);
     throw error;
   }
 }
@@ -6568,6 +6718,7 @@ function fillProjectOptions(
   unreadable: readonly api.UnreadableProject[] = [],
 ): void {
   listedProjects = projectListKey({ projects: [...projects], unreadable: [...unreadable] });
+  if (!query) paletteProjects = projects;
   for (const project of projects) if (project.name) listedNames.set(project.id, project.name);
   projectPicker.setProjects(projects, query, state.project, unreadable);
 }
@@ -6630,6 +6781,29 @@ async function activityTarget(entry: ActivityEntry): Promise<boolean> {
   return true;
 }
 
+function focusLayer(id: string): void {
+  const bounds = state.document && activityBox(state.document, id);
+  if (!bounds) {
+    say(translate("activity.layerMissing"), "error");
+    return;
+  }
+  state.selection = [id];
+  drawOverlay();
+  drawInspector();
+  drawLayers();
+  if (compactLayout()) setStructureOpen(false);
+  settleCamera();
+  const scale = currentZoomScale();
+  const insets = stageInsets();
+  state.pan = {
+    x: (dom.stageViewport.clientWidth + insets.left - insets.right) / 2 - (bounds.x + bounds.width / 2) * scale,
+    y: (dom.stageViewport.clientHeight + insets.top - insets.bottom) / 2 - (bounds.y + bounds.height / 2) * scale,
+  };
+  positionCanvas(state.pan);
+  touchView();
+  dom.canvas.focus({ preventScroll: true });
+}
+
 configureActivity({
   open() {
     if (!state.project) {
@@ -6644,27 +6818,7 @@ configureActivity({
   focus(entry) {
     void guard("focus layer", async () => {
       if (!entry.canFocus || !entry.layerId || !await activityTarget(entry)) return;
-      const doc = state.document;
-      const bounds = doc && activityBox(doc, entry.layerId);
-      if (!bounds) {
-        say(translate("activity.layerMissing"), "error");
-        return;
-      }
-      state.selection = [entry.layerId];
-      drawOverlay();
-      drawInspector();
-      drawLayers();
-      if (compactLayout()) setStructureOpen(false);
-      settleCamera();
-      const scale = currentZoomScale();
-      const insets = stageInsets();
-      state.pan = {
-        x: (dom.stageViewport.clientWidth + insets.left - insets.right) / 2 - (bounds.x + bounds.width / 2) * scale,
-        y: (dom.stageViewport.clientHeight + insets.top - insets.bottom) / 2 - (bounds.y + bounds.height / 2) * scale,
-      };
-      positionCanvas(state.pan);
-      touchView();
-      dom.canvas.focus({ preventScroll: true });
+      focusLayer(entry.layerId);
     });
   },
   undo(entry) {
@@ -6817,6 +6971,9 @@ function stillTyping(): boolean {
 
 function canFollow(): boolean {
   return document.visibilityState === "visible" &&
+    !updates.busy() &&
+    !palette.isOpen() &&
+    !document.querySelector("[data-scrubbing]") &&
     !state.drag &&
     !pendingResize &&
     !cameraGesture &&
@@ -6904,13 +7061,13 @@ async function followDocument(change: Change): Promise<void> {
       if (unchanged) return;
       const record = entry.record;
       record.state.document = doc;
+      record.thumbnailRevision++;
       const ids = new Set(api.flatten(api.layersOf(doc)).map(({ layer }) => layer.id));
       record.state.selection = record.state.selection.filter((id) => ids.has(id));
       record.historySnapshot = null;
       tabs.markChanged(project);
       if (!state.project) drawActivity();
       drawTabs();
-      refreshTabThumbnail(entry);
     }
   }, { background: true });
   if (result.status === "refused") {
@@ -7032,7 +7189,9 @@ void guard("start", async () => {
   void loadUpdateStatus();
   const list = "error" in listing ? null : listing;
   if (list) fillProjectOptions(list.projects, "", list.unreadable);
-  await restoreOpenTabs(list ? new Set(list.projects.map((project) => project.id)) : null, saved);
+  const returned = await returnedView();
+  await restoreOpenTabs(list ? new Set(list.projects.map((project) => project.id)) : null, saved, returned?.view);
+  if (returned?.view.home && tabs.active) await showHome();
   if (!tabs.active) {
     drawTabs();
     syncProjectButtons();
@@ -7040,5 +7199,13 @@ void guard("start", async () => {
     else home.show(listing);
   }
   await Promise.all([sets, initialFonts]);
-  say(translate("status.ready", { version: info.version }));
+  if (returned) {
+    if (returned.view.tabs.some((item) => tabs.find(item.id)?.record.state.document?.id !== item.document)) {
+      say(translate("updates.partial"), "error");
+    } else {
+      forgetView();
+      say(translate(returned.rolledBack ? "updates.restored" : "updates.completed", { version: info.version }),
+        returned.rolledBack ? "error" : "info");
+    }
+  } else say(translate("status.ready", { version: info.version }));
 });

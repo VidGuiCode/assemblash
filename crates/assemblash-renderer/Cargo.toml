@@ -23,9 +23,12 @@ sha2 = "0.11.0"
 # crate measures a face by cannot disagree with the ones the renderer uses.
 skrifa = "0.44.0"
 thiserror = "2.0.19"
-# The font installer, and nothing else, reaches the network. Rendering never
-# does (roadmap guardrail), and everything already installed works offline.
+# Only the font installer and update service reach the network.
 ureq = "3.3.0"
+# Read one regular file from a verified Unix release archive. No unpacking.
+flate2 = "1.1.9"
+tar = { version = "0.4.47", default-features = false }
+tempfile = "3.27.0"
 # WOFF/WOFF2 are decompressed at import, never on the render path.
 wuff = { version = "0.2.8", default-features = false, features = ["brotli", "z"] }
 
@@ -41,4 +44,3 @@ serde_json = "1.0.151"
 # The clip-composition spike inspects rendered pixels directly; pinned to the
 # version resvg itself uses, so tests see the same type the renderer builds.
 tiny-skia = "0.12.0"
-tempfile = "3.27.0"

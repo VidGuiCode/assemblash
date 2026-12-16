@@ -14,7 +14,7 @@ allowlist on every push (PRD R8). Assemblash itself is Apache-2.0.
 
 ## Summary
 
-7 workspace crates, 276 third-party crates in the full dependency graph
+8 workspace crates, 278 third-party crates in the full dependency graph
 (all features, all targets).
 
 | Licence | Crates |
@@ -38,11 +38,11 @@ allowlist on every push (PRD R8). Assemblash itself is Apache-2.0.
 | ISC | 2 |
 | MIT | 49 |
 | MIT AND BSD-3-Clause | 1 |
-| MIT OR Apache-2.0 | 151 |
+| MIT OR Apache-2.0 | 152 |
 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | 2 |
 | MIT OR Apache-2.0 OR Zlib | 3 |
 | MIT OR Zlib OR Apache-2.0 | 1 |
-| MIT/Apache-2.0 | 16 |
+| MIT/Apache-2.0 | 17 |
 | Unlicense OR MIT | 2 |
 | Zlib | 2 |
 | Zlib OR Apache-2.0 OR MIT | 3 |
@@ -51,13 +51,14 @@ allowlist on every push (PRD R8). Assemblash itself is Apache-2.0.
 
 | Crate | Version | Licence |
 | ----- | ------- | ------- |
-| assemblash-cli | 1.16.4 | Apache-2.0 |
-| assemblash-core | 1.16.4 | Apache-2.0 |
-| assemblash-export | 1.16.4 | Apache-2.0 |
-| assemblash-liveness | 1.16.4 | Apache-2.0 |
-| assemblash-mcp | 1.16.4 | Apache-2.0 |
-| assemblash-renderer | 1.16.4 | Apache-2.0 |
-| assemblash-server | 1.16.4 | Apache-2.0 |
+| assemblash-cli | 1.16.5 | Apache-2.0 |
+| assemblash-core | 1.16.5 | Apache-2.0 |
+| assemblash-desktop | 1.16.5 | Apache-2.0 |
+| assemblash-export | 1.16.5 | Apache-2.0 |
+| assemblash-liveness | 1.16.5 | Apache-2.0 |
+| assemblash-mcp | 1.16.5 | Apache-2.0 |
+| assemblash-renderer | 1.16.5 | Apache-2.0 |
+| assemblash-server | 1.16.5 | Apache-2.0 |
 
 ## Dependencies
 
@@ -119,6 +120,7 @@ allowlist on every push (PRD R8). Assemblash itself is Apache-2.0.
 | fallible-streaming-iterator | 0.1.9 | MIT/Apache-2.0 |
 | fastrand | 2.5.0 | Apache-2.0 OR MIT |
 | fdeflate | 0.3.7 | MIT OR Apache-2.0 |
+| filetime | 0.2.30 | MIT/Apache-2.0 |
 | find-msvc-tools | 0.1.9 | MIT OR Apache-2.0 |
 | flate2 | 1.1.9 | MIT OR Apache-2.0 |
 | float-cmp | 0.9.0 | MIT |
@@ -259,6 +261,7 @@ allowlist on every push (PRD R8). Assemblash itself is Apache-2.0.
 | syn | 2.0.119 | MIT OR Apache-2.0 |
 | syn | 3.0.3 | MIT OR Apache-2.0 |
 | sync_wrapper | 1.0.2 | Apache-2.0 |
+| tar | 0.4.47 | MIT OR Apache-2.0 |
 | tempfile | 3.27.0 | MIT OR Apache-2.0 |
 | thiserror | 2.0.19 | MIT OR Apache-2.0 |
 | thiserror-impl | 2.0.19 | MIT OR Apache-2.0 |

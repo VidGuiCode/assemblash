@@ -37,6 +37,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tag", required=True)
     parser.add_argument("--target", required=True)
+    parser.add_argument("--setup", action="store_true", help="Require a Windows setup download")
     parser.add_argument("--repo", required=True)
     parser.add_argument("--canvas", action="store_true", help="Also verify canvas editing (1.4.0 and newer)")
     parser.add_argument("--paint", action="store_true", help="Also verify paints and canvas images (1.11.0 and newer)")
@@ -52,9 +53,11 @@ def main():
     archive_name = f"{name}.{extension}"
     with tempfile.TemporaryDirectory(prefix="assemblash-release-check-") as scratch:
         root = Path(scratch)
+        paired = extension == "zip" and tuple(map(int, args.tag.removeprefix("v").split("-", 1)[0].split("."))) >= (1, 16, 5)
+        patterns = ["--pattern", f"{name}*.exe"] if paired else []
         subprocess.run(
             ["gh", "release", "download", args.tag, "--repo", args.repo,
-             "--pattern", archive_name, "--pattern", "SHA256SUMS", "--dir", str(root)],
+             "--pattern", archive_name, "--pattern", "SHA256SUMS", *patterns, "--dir", str(root)],
             check=True, timeout=180,
         )
         checksums = {}
@@ -74,6 +77,9 @@ def main():
                     if not (extracted / member.filename).resolve().is_relative_to(extracted.resolve()):
                         raise RuntimeError("archive member escapes extraction directory")
                 bundle.extractall(extracted)
+            if paired:
+                from windows_distribution import verify_windows
+                verify_windows(root, extracted, name, args.target, checksums, args.setup)
         else:
             with tarfile.open(archive) as bundle:
                 bundle.extractall(extracted, filter="data")

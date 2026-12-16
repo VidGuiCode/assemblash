@@ -6,9 +6,10 @@
 //!   by the config's `updateCheck` consent, costs at most one `GET` every
 //!   24 hours, caches its answer in the workspace, and never retries: a
 //!   failure is one typed log line and `serve` continues.
-//! - The two routes the interface uses. `GET /api/update-status` is
+//! - The routes the interface uses. `GET /api/update-status` is
 //!   read-only and answers from the workspace like every other `GET`;
-//!   `POST /api/update-consent` records the one-time answer.
+//!   `POST /api/update-consent` records the one-time answer. Only a
+//!   local Studio instance can check, prepare and request a restart.
 //!
 //! MCP never reaches this module: the MCP transport does not call
 //! [`startup_check`] and does not mount the routes, so an agent session
@@ -25,6 +26,10 @@ use assemblash_renderer::update::{self, ReleaseFetcher, UpdateError, UpdateInfo}
 
 use crate::error::ApiError;
 use crate::state::AppState;
+
+mod studio;
+pub(crate) use studio::{cancel, check_now, prepare, restart};
+pub use studio::{RestartPlan, RestartReceipt, StudioStatus, StudioUpdates};
 
 /// What `GET /api/update-status` answers.
 #[derive(Debug, Clone, Serialize)]
@@ -43,6 +48,9 @@ pub struct UpdateStatus {
     /// The recorded consent: `"notify"`, `"off"`, or `null` while the
     /// one-time question has no answer yet.
     pub consent: Option<UpdateCheck>,
+    /// Omitted for services that do not own an interactive installation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub studio: Option<StudioStatus>,
 }
 
 /// The body of `POST /api/update-consent`.
@@ -71,6 +79,7 @@ pub fn status_of(root: &Path, current: &str) -> UpdateStatus {
                 newer: info.newer,
                 notes_url: info.notes_url,
                 consent,
+                studio: None,
             }
         }
         None => UpdateStatus {
@@ -79,21 +88,28 @@ pub fn status_of(root: &Path, current: &str) -> UpdateStatus {
             newer: false,
             notes_url: None,
             consent,
+            studio: None,
         },
     }
 }
 
 /// `GET /api/update-status`. Read-only; behind the same access check as the
 /// other routes.
-pub async fn get_update_status(State(state): State<AppState>) -> Json<UpdateStatus> {
+pub async fn get_update_status(
+    State(state): State<AppState>,
+    studio: Option<axum::Extension<StudioUpdates>>,
+) -> Json<UpdateStatus> {
     let root = state.workspace().root().to_path_buf();
-    Json(status_of(&root, env!("CARGO_PKG_VERSION")))
+    let mut status = status_of(&root, env!("CARGO_PKG_VERSION"));
+    status.studio = studio.map(|handle| handle.status());
+    Json(status)
 }
 
 /// `POST /api/update-consent`. Records the one-time answer in
 /// `config.toml` and answers the new status.
 pub async fn post_update_consent(
     State(state): State<AppState>,
+    studio: Option<axum::Extension<StudioUpdates>>,
     Json(request): Json<ConsentRequest>,
 ) -> Result<Json<UpdateStatus>, ApiError> {
     let root = state.workspace().root().to_path_buf();
@@ -101,7 +117,7 @@ pub async fn post_update_consent(
     let mut config = workspace.config().clone();
     config.update_check = Some(request.update_check);
     workspace.set_config(config)?;
-    Ok(Json(status_of(&root, env!("CARGO_PKG_VERSION"))))
+    Ok(get_update_status(State(state), studio).await)
 }
 
 /// The one passive check `serve` may run (decision D28, U1 + U2).

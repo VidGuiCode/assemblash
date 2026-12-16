@@ -87,9 +87,10 @@ checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
 
 [[package]]
 name = "assemblash-cli"
-version = "1.16.4"
+version = "1.16.5"
 dependencies = [
  "assemblash-core",
+ "assemblash-desktop",
  "assemblash-export",
  "assemblash-mcp",
  "assemblash-renderer",
@@ -106,7 +107,7 @@ dependencies = [
 
 [[package]]
 name = "assemblash-core"
-version = "1.16.4"
+version = "1.16.5"
 dependencies = [
  "assemblash-liveness",
  "proptest",
@@ -123,8 +124,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "assemblash-desktop"
+version = "1.16.5"
+dependencies = [
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "assemblash-export"
-version = "1.16.4"
+version = "1.16.5"
 dependencies = [
  "image",
  "miniz_oxide",
@@ -138,7 +146,7 @@ dependencies = [
 
 [[package]]
 name = "assemblash-liveness"
-version = "1.16.4"
+version = "1.16.5"
 dependencies = [
  "libc",
  "serde",
@@ -148,7 +156,7 @@ dependencies = [
 
 [[package]]
 name = "assemblash-mcp"
-version = "1.16.4"
+version = "1.16.5"
 dependencies = [
  "assemblash-core",
  "assemblash-export",
@@ -168,10 +176,11 @@ dependencies = [
 
 [[package]]
 name = "assemblash-renderer"
-version = "1.16.4"
+version = "1.16.5"
 dependencies = [
  "assemblash-core",
  "assemblash-export",
+ "flate2",
  "harfrust",
  "png",
  "resvg",
@@ -179,6 +188,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "skrifa",
+ "tar",
  "tempfile",
  "thiserror",
  "tiny-skia",
@@ -190,9 +200,10 @@ dependencies = [
 
 [[package]]
 name = "assemblash-server"
-version = "1.16.4"
+version = "1.16.5"
 dependencies = [
  "assemblash-core",
+ "assemblash-desktop",
  "assemblash-export",
  "assemblash-renderer",
  "axum",
@@ -614,6 +625,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e6853b52649d4ac5c0bd02320cddc5ba956bdb407c4b75a2c6b75bf51500f8c"
 dependencies = [
  "simd-adler32",
+]
+
+[[package]]
+name = "filetime"
+version = "0.2.30"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1255e7a9f1902190d4c10a75f2f7f495d3d3ce13e9ba26e6c48683a0f4dbed7"
+dependencies = [
+ "cfg-if",
+ "libc",
 ]
 
 [[package]]
@@ -1959,6 +1980,16 @@ name = "sync_wrapper"
 version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0bf256ce5efdfa370213c1dabab5935a12e49f2c58d15e9eac2870d3b4f27263"
+
+[[package]]
+name = "tar"
+version = "0.4.47"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "371538b942cd836601a670383ddda29bd103594ebfeec5b0aa66e3de8365287c"
+dependencies = [
+ "filetime",
+ "libc",
+]
 
 [[package]]
 name = "tempfile"

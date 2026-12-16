@@ -2,6 +2,7 @@ import { Accordion, Group, Text } from "@mantine/core";
 import { useState } from "react";
 import { mountMantinePortal, useLocaleRevision } from "./mantine-root.js";
 import { t, type MessageKey } from "./i18n.js";
+import { panelPreference, savePanelPreference } from "./preferences.js";
 
 const sectionKeys: Record<string, MessageKey> = {
   Canvas: "canvas.section",
@@ -37,10 +38,17 @@ function Section({ title, initiallyOpen, bodyElement }: {
   bodyElement: HTMLDivElement;
 }) {
   useLocaleRevision();
-  const [value, setValue] = useState<string | null>(initiallyOpen ? title : null);
+  const preference = `section-${title}`;
+  const [value, setValue] = useState<string | null>(() => {
+    const saved = panelPreference(preference);
+    return (saved === "open" || (saved !== "closed" && initiallyOpen)) ? title : null;
+  });
   const key = sectionKeys[title];
   const label = key ? t(key) : title;
-  return <Accordion value={value} onChange={setValue} keepMounted keepMountedMode="display-none"
+  return <Accordion value={value} onChange={(next) => {
+    setValue(next);
+    savePanelPreference(preference, next ? "open" : "closed");
+  }} keepMounted keepMountedMode="display-none"
     className="dock-accordion" classNames={{ item: "dock-section", control: "dock-section-control", panel: "dock-section-panel", content: "dock-section-content" }}>
     <Accordion.Item value={title}>
       <Accordion.Control>

@@ -1,12 +1,13 @@
 // Mantine settings modal for page preferences and project actions.
 
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
-import { Accordion, Button, Checkbox, Group, Input, Modal, NativeSelect, SegmentedControl, Stack, Text, useMantineColorScheme } from "@mantine/core";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+import { Accordion, Button, Checkbox, Group, Input, Loader, Modal, NativeSelect, SegmentedControl, Stack, Text, useMantineColorScheme } from "@mantine/core";
 
 import { t } from "./i18n.js";
 import { mountMantinePortal, useLocaleRevision } from "./mantine-root.js";
+import { updates, checkForUpdates, installUpdate } from "./studio-update.js";
 
-export type SettingsGroup = "settings-agents" | "settings-document" | "settings-fonts" | "settings-application";
+export type SettingsGroup = "settings-agents" | "settings-document" | "settings-fonts" | "settings-application" | "settings-updates";
 export type SettingsLanguage = "en" | "fr" | "de";
 
 export interface SettingsController {
@@ -22,6 +23,9 @@ function byId<T extends HTMLElement>(id: string): T {
 }
 
 function SettingsModal({ controller }: { controller: { current: SettingsController | null } }) {
+  const { status, phase, error, note } = useSyncExternalStore(updates.subscribe, updates.snapshot);
+  const studio = status?.studio;
+  const busy = phase !== "idle";
   const { colorScheme, setColorScheme } = useMantineColorScheme();
   const [opened, setOpened] = useState(false);
   const [section, setSection] = useState<SettingsGroup | null>("settings-agents");
@@ -40,6 +44,7 @@ function SettingsModal({ controller }: { controller: { current: SettingsControll
   }
 
   function close() {
+    if (updates.busy()) return;
     setOpened(false);
   }
 
@@ -80,9 +85,9 @@ function SettingsModal({ controller }: { controller: { current: SettingsControll
         <Stack gap="md">
           <Group justify="space-between" align="flex-start">
             <div><Text size="xs" c="dimmed">{t("settings.preferences")}</Text><Text component="h2" fw={700}>{t("settings.openButton")}</Text></div>
-            <Button id="settings-close" type="submit" value="cancel" variant="subtle" title={t("common.close")} aria-label={t("common.close")}>×</Button>
+            <Button id="settings-close" type="submit" value="cancel" variant="subtle" disabled={busy} title={t("common.close")} aria-label={t("common.close")}>×</Button>
           </Group>
-          <Accordion value={section} onChange={(value) => setSection(value as SettingsGroup | null)} variant="separated" keepMounted keepMountedMode="display-none">
+          <Accordion value={section} onChange={(value) => { if (!busy) setSection(value as SettingsGroup | null); }} variant="separated" keepMounted keepMountedMode="display-none">
             <Accordion.Item id="settings-agents" className="settings-section" value="settings-agents">
               <Accordion.Control><Group gap="sm"><i className="ph ph-robot" aria-hidden="true" /><Stack gap={0}><Text size="xs" c="dimmed">{t("settings.collaboration")}</Text><Text id="settings-agents-heading" fw={600}>{t("settings.aiAgents")}</Text></Stack></Group></Accordion.Control>
               <Accordion.Panel>
@@ -144,14 +149,50 @@ function SettingsModal({ controller }: { controller: { current: SettingsControll
                       ]}
                     />
                   </Input.Wrapper>
-                  <Checkbox id="setting-update-check" label={t("updates.dailyCheckSetting")} />
-                  <Text size="sm" c="dimmed">{t("updates.dailyCheckBeforeCommand")} <code>assemblash upgrade</code>{t("updates.dailyCheckAfterCommand")}</Text>
-                  <Text id="update-note" component="p" size="sm" c="dimmed" hidden aria-live="polite" />
                   <Stack id="setting-program" gap={2}>
                     <Text size="sm"><span data-i18n="settings.version">{t("settings.version")}</span> <code id="setting-version" /></Text>
                     <Text size="sm"><span data-i18n="settings.executable">{t("settings.executable")}</span> <code id="setting-executable" style={{ wordBreak: "break-all" }} /></Text>
                   </Stack>
                   <Button id="shutdown" type="button" color="red" variant="light" hidden leftSection={<i className="ph ph-power" aria-hidden="true" />}>{t("app.stop")}</Button>
+                </Stack>
+              </Accordion.Panel>
+            </Accordion.Item>
+            <Accordion.Item id="settings-updates" className="settings-section" value="settings-updates">
+              <Accordion.Control>
+                <Group gap="sm"><i className="ph ph-download-simple" aria-hidden="true" />
+                  <Text fw={600}>{t("updates.title")}</Text>
+                </Group>
+              </Accordion.Control>
+              <Accordion.Panel>
+                <Stack gap="sm" aria-busy={busy}>
+                  <Group gap="lg">
+                    <Stack gap={0}><Text size="xs" c="dimmed">{t("updates.installed")}</Text>
+                      <Text fw={600} id="update-installed">{status?.current ?? "—"}</Text></Stack>
+                    <Stack gap={0}><Text size="xs" c="dimmed">{t("updates.available")}</Text>
+                      <Text fw={600} id="update-available">{status?.latest ?? t("updates.unknown")}</Text></Stack>
+                    <Stack gap={0}><Text size="xs" c="dimmed">{t("updates.installation")}</Text>
+                      <Text fw={600} id="update-owner">{studio ? t(`updates.owner.${studio.owner}`) : t("updates.owner.hosted")}</Text></Stack>
+                  </Group>
+                  {studio?.owner === "managed" && <Text size="sm">{t("updates.managed", { manager: studio.manager ?? "" })}</Text>}
+                  {studio?.owner === "repair" && <Text size="sm">{t("updates.repair")}</Text>}
+                  {!studio && <Text size="sm">{t("updates.unavailable")}</Text>}
+                  {studio?.canInstall && status?.newer && <Text size="sm">{t("updates.explain")}</Text>}
+                  <Group gap="xs">
+                    <Button id="update-check-now" type="button" variant="default" disabled={!studio || busy}
+                      onClick={() => void checkForUpdates()}>{t("updates.checkNow")}</Button>
+                    {studio?.canInstall && status?.newer && <Button id="update-restart" type="button" disabled={busy}
+                      onClick={() => void installUpdate()}>{t("updates.install")}</Button>}
+                    {phase === "downloading" && <Button type="button" variant="subtle" id="update-cancel"
+                      onClick={updates.cancel}>{t("common.cancel")}</Button>}
+                  </Group>
+                  <Group gap="xs" aria-live="polite" hidden={!busy && !error && !note}>
+                    {busy && <Loader size="xs" />}
+                    <Text id="update-note" size="sm" role={error ? "alert" : "status"} c={error ? "red" : undefined}>
+                      {busy ? t(`updates.phase.${phase}`) : error ? t(error) : note ? t(note) : ""}
+                    </Text>
+                  </Group>
+                  <Checkbox id="setting-update-check" disabled={busy} label={t("updates.dailyCheckSetting")}
+                    description={t("updates.schedule")} />
                 </Stack>
               </Accordion.Panel>
             </Accordion.Item>

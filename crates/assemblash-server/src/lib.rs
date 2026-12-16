@@ -88,6 +88,8 @@ pub enum ServeError {
 /// print or open it before the first request arrives.
 #[derive(Debug)]
 pub struct Server {
+    /// Only a local interactive editor with the embedded interface can update itself.
+    interactive: bool,
     listener: tokio::net::TcpListener,
     router: Router,
     address: SocketAddr,
@@ -172,6 +174,12 @@ impl Server {
         let access = auth::policy_for(address, workspace.config().token.as_deref())
             .map_err(|source| ServeError::Access { source })?;
         let site = SiteGuard::for_bind(address, &access, &workspace.config().allowed_hosts);
+        let interactive = shutdown == Shutdown::Allowed
+            && matches!(ui, UiSource::Embedded)
+            && auth::is_loopback(address)
+            && site.is_enabled()
+            && site.extra_hosts().is_empty()
+            && !access.needs_token();
 
         let (send, receive) = tokio::sync::watch::channel(false);
         let stop = std::sync::Arc::new(send);
@@ -196,6 +204,7 @@ impl Server {
                         .local_addr()
                         .map_err(|source| ServeError::Bind { source })?;
                     return Ok(Self {
+                        interactive,
                         listener,
                         router,
                         address,
@@ -237,6 +246,23 @@ impl Server {
     /// API holds, under the same lock.
     pub fn state(&self) -> AppState {
         self.state.clone()
+    }
+
+    /// The CLI owns restart. A hosted transport, token-protected instance or
+    /// custom UI gets no update capability, even if a caller requests it.
+    pub fn enable_studio_updates(
+        &mut self,
+        feed: String,
+        downloads: String,
+        receipt: Option<update::RestartReceipt>,
+    ) -> Option<update::StudioUpdates> {
+        if !self.interactive {
+            return None;
+        }
+        let install = assemblash_renderer::update::Installation::current().ok()?;
+        let updates = update::StudioUpdates::new(self.url(), install, feed, downloads, receipt);
+        self.router = std::mem::take(&mut self.router).layer(axum::Extension(updates.clone()));
+        Some(updates)
     }
 
     /// Whether requests to this server need a token.
@@ -370,6 +396,41 @@ impl Server {
                 api::require_access,
             ));
         self.router = self.router.merge(route);
+        self
+    }
+
+    /// Apply this to the completed router, including MCP. Only the supervisor's
+    /// read-only probes may run before it accepts the child through its pipe.
+    pub fn guard_startup(
+        mut self,
+        id: String,
+        ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        self.router = self.router.layer(axum::middleware::from_fn(
+            move |request: axum::extract::Request, next: axum::middleware::Next| {
+                let accepted = ready.load(std::sync::atomic::Ordering::Acquire);
+                let probe = request.method() == axum::http::Method::GET
+                    && matches!(
+                        request.uri().path(),
+                        "/api/version" | "/api/agent-access" | "/api/update-status"
+                    )
+                    && request
+                        .headers()
+                        .get("x-assemblash-startup")
+                        .is_some_and(|v| v == id.as_str());
+                async move {
+                    if accepted || probe {
+                        Ok(next.run(request).await)
+                    } else {
+                        Err(ApiError::new(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "starting",
+                            "Studio is starting",
+                        ))
+                    }
+                }
+            },
+        ));
         self
     }
 

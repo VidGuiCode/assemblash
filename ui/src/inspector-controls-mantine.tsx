@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Button, Checkbox, NativeSelect, Textarea, TextInput, Tooltip } from "@mantine/core";
 import { mountMantinePortal, useLocaleRevision } from "./mantine-root.js";
+import { startScrub, type ScrubRange } from "./scrub.js";
+import { t } from "./i18n.js";
 
 export type InspectorLabel = string | (() => string);
 const labelText = (label: InspectorLabel): string => typeof label === "function" ? label() : label;
@@ -17,6 +19,7 @@ export interface InspectorFieldProps {
   min?: number;
   max?: number;
   step?: number | string;
+  scrub?: ScrubRange;
   list?: string;
   rows?: number;
   maxLength?: number;
@@ -31,6 +34,9 @@ function InspectorField(props: InspectorFieldProps) {
   const label = labelText(props.label);
   const title = props.title === undefined ? undefined : labelText(props.title);
   const committed = useRef(props.value);
+  const input = useRef<HTMLInputElement | null>(null);
+  const cancelScrub = useRef<(() => void) | null>(null);
+  useEffect(() => () => cancelScrub.current?.(), []);
   const commit = (value: string) => {
     if (value === committed.current) return;
     committed.current = value;
@@ -55,7 +61,13 @@ function InspectorField(props: InspectorFieldProps) {
         commit(event.currentTarget.value);
       }} />;
   }
-  return <TextInput ref={(element) => { if (element) props.onMount?.(element); }} id={props.id} label={label} aria-label={label} title={title} size={props.size}
+  const caption = props.scrub && !props.disabled ? <span className="scrub-label" data-scrub={props.id}
+    title={t("properties.scrub")} onPointerDown={(event) => {
+      if (!input.current || !props.scrub) return;
+      cancelScrub.current?.();
+      cancelScrub.current = startScrub(event.nativeEvent, event.currentTarget, input.current, props.scrub, commit);
+    }}>{label}</span> : label;
+  return <TextInput ref={(element) => { input.current = element; if (element) props.onMount?.(element); }} id={props.id} label={caption} aria-label={label} title={title} size={props.size}
     type={props.type ?? "text"} defaultValue={props.value} disabled={props.disabled}
     min={props.min} max={props.max} step={props.step} list={props.list}
     classNames={props.className ? { input: props.className } : undefined}

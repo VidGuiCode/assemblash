@@ -2,8 +2,9 @@ import { ActionIcon, Button, Text, UnstyledButton } from "@mantine/core";
 import { Dropzone } from "@mantine/dropzone";
 import "@mantine/dropzone/styles.css";
 import { t } from "./i18n.js";
-import { mountMantinePortal } from "./mantine-root.js";
+import { mountMantinePortal, useLocaleRevision } from "./mantine-root.js";
 import { ProjectAssets } from "./project-assets.js";
+import { shortcutHint } from "./shortcuts.js";
 
 let uploadFile: ((file: File) => void) | null = null;
 
@@ -83,6 +84,13 @@ function Brand() {
   </>;
 }
 
+function CommandButton() {
+  useLocaleRevision();
+  return <ActionIcon id="command-palette" type="button" size={36} variant="subtle" color="gray" className="icon-button"
+    aria-label={t("commands.title")} title={`${t("commands.title")} (${shortcutHint("commands")})`}
+    aria-haspopup="dialog" aria-keyshortcuts="Control+k Meta+k">{icon("ph-magnifying-glass")}</ActionIcon>;
+}
+
 function Header() {
   return <>
     <div className="project-control">
@@ -97,6 +105,7 @@ function Header() {
       </div>
     </div>
     <span className="topbar-spacer" />
+    <CommandButton />
     <div className="topbar-history" role="group" aria-label="Document history" data-i18n-attr="aria-label:history.documentLabel">
       <span id="save-state" className="save-state" />
       <Button id="history-shortcut" className="version-pill" type="button" variant="subtle" color="gray" styles={headerButtonStyles} title="Show history" data-i18n-attr="title:history.show">
