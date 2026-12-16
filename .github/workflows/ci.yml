@@ -143,6 +143,11 @@ jobs:
     name: Test (${{ matrix.target-name }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    env:
+      # Upgrade tests copy the real CLI. Linux debug symbols can put that
+      # executable over the updater's 256 MiB limit. Keep debug assertions.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     strategy:
       fail-fast: false
       matrix:

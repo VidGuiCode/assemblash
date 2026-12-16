@@ -298,7 +298,7 @@ fn a_hash_mismatch_is_a_typed_refusal_and_the_old_binary_still_runs() {
         .exists());
 }
 
-fn rejected_standalone_update(payload: Vec<u8>, reason: &str) {
+fn rejected_standalone_update(payload: Vec<u8>, reasons: &[&str]) {
     let name = asset_name();
     let tag = latest_tag();
     let server = FixtureServer::start(vec![
@@ -322,7 +322,10 @@ fn rejected_standalone_update(payload: Vec<u8>, reason: &str) {
     let output = run(&installed, &["upgrade"], Some(&server), &workspace, &[]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success());
-    assert!(stderr.contains(reason), "{stderr}");
+    assert!(
+        reasons.iter().any(|reason| stderr.contains(reason)),
+        "{stderr}"
+    );
     assert!(!String::from_utf8_lossy(&output.stdout).contains("updated to"));
     assert_eq!(
         std::fs::read(&installed).unwrap(),
@@ -345,12 +348,17 @@ fn rejected_standalone_update(payload: Vec<u8>, reason: &str) {
 #[test]
 fn a_matching_hash_does_not_confirm_the_wrong_standalone_version() {
     let payload = std::fs::read(env!("CARGO_BIN_EXE_assemblash")).unwrap();
-    rejected_standalone_update(payload, "do not match the release");
+    rejected_standalone_update(payload, &["do not match the release"]);
 }
 
 #[test]
 fn a_matching_hash_does_not_confirm_an_unusable_standalone_file() {
-    rejected_standalone_update(b"invalid program".to_vec(), "starting the updated program");
+    // The OS can reject the file at spawn or return a child that exits
+    // without reporting a version, as seen on macOS.
+    rejected_standalone_update(
+        b"invalid program".to_vec(),
+        &["starting the updated program", "do not match the release"],
+    );
 }
 
 #[test]
