@@ -43,10 +43,9 @@ curl -H "Authorization: Bearer $(assemblash token show)" \
      http://your-host:8787/api/projects
 ```
 
-In a browser, open the server. It asks for the token once. The browser keeps
-it in that tab (`sessionStorage`) and sends it as a header — **never in a
-URL**. Then it cannot end up in browser history, in a `Referer`, or in a proxy
-log.
+In a browser, open `/login.html` on the server. Enter the token.
+The server sets an HttpOnly session cookie.
+Never put the token in a URL. Browser history and proxy logs can record it.
 
 A request without the token, or with a wrong token, gets a `401` in the same
 typed error envelope as everything else:
@@ -70,6 +69,9 @@ this is the safety property, not an obstacle:
 docker compose run --rm assemblash token show
 docker compose up
 ```
+
+Open `http://127.0.0.1:8787/login.html` on the Docker host.
+Enter the token. A request to `/` without a session returns HTTP 401.
 
 `compose.yaml` publishes on `127.0.0.1:8787` by default. Read the next
 section. Then change it to `8787:8787` to reach the server from the network.

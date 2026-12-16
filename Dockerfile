@@ -6,12 +6,12 @@
 # binary" rather than "a binary and its dependencies".
 #
 #   docker build -t assemblash .
-#   docker run --rm -p 8787:8787 -v assemblash:/data assemblash token show
-#   docker run --rm -p 8787:8787 -v assemblash:/data assemblash
+#   docker run --rm -p 127.0.0.1:8787:8787 -v assemblash:/data assemblash token show
+#   docker run --rm -p 127.0.0.1:8787:8787 -v assemblash:/data assemblash
 #
 # The first command prints the workspace's access token — the image binds
 # 0.0.0.0 so the published port reaches it, and a non-loopback bind refuses to
-# start without one. Open http://127.0.0.1:8787 and paste the token once.
+# start without one. Open http://127.0.0.1:8787/login.html and enter the token.
 #
 # The token authenticates; it does not encrypt. Put a reverse proxy with TLS in
 # front of anything reachable beyond a trusted network — see DEPLOYMENT.md.
