@@ -5,7 +5,8 @@
 #
 # The server binds 0.0.0.0 inside the container so the published port reaches
 # it, and a non-loopback bind refuses to start without an access token. Get the
-# token with the first command and paste it into the browser once.
+# token with the first command. Open http://127.0.0.1:8787/login.html.
+# Enter the token.
 #
 # The token authenticates; it does not encrypt. The commented block below puts
 # Caddy in front for TLS, which is what anything reachable beyond a trusted
