@@ -27,7 +27,8 @@ class WindowsPackages(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        # Match build()'s resolved destination when TMPDIR uses a symlink.
+        self.root = Path(temporary.name).resolve()
         self.args = Namespace(version="v1.2.3", target="windows-x86_64", setup=False,
                               bin_dir=self.root, output=self.root / "dist")
         self.name = f"assemblash-{self.args.version}-{self.args.target}"
