@@ -1,40 +1,23 @@
-# README pipeline example
+# From edit to export
 
-This is the editable Assemblash project behind the pipeline diagram in the main
-README. The diagram shows one path: four clients send typed operations, the
-engine writes one document and its history, and one renderer makes the pixels.
+This [diagram](../../assets/pipeline.png) shows how the four interfaces use the same [operation layer](../../docs/automation.md#one-operation-layer).
+The canvas measures 1200 × 309 pixels.
 
-The document is one canvas of 1000 by 300 pixels. The layer groups follow the
-reading direction:
+- `Interfaces` contains the labels, icons and connecting lines.
+- `Validation` contains the shield and check mark.
+- `Document` contains the stack of layers and a small view of Little Bay.
+- `Export` shows three example formats. Assemblash also exports JPEG and WebP.
 
-- `Clients` holds four white chips: **Editor**, **CLI**, **HTTP**, and
-  **MCP**. Four thin lines join them at one point.
-- `Flow` holds the three cards and the arrows between them: **Operations**,
-  **Document**, and **Renderer**. The operations card has the red outline
-  because it is the single entry point for every interface.
-- `Outputs` holds the **PNG** and **SVG** chips.
+The two `Flow` groups contain the arrows between steps.
+Each label uses Montserrat from [the example fonts](../fonts).
 
-The connector lines are line layers with a rotation. Each line runs across the
-middle of its box, so the box centre sits on the midpoint of the line. The
-arrows are the `arrow` marker on a line.
+## Export the illustration
 
-## Rebuild and export it
-
-The example uses three font families. This repository holds Latin subsets of
-them in `../fonts/`: Montserrat 800, Inter 400, and JetBrains Mono 400. Export
-with `--font-dir` so the export does not read the system font list or the
-workspace font store.
+Run this command from the repository root with Assemblash 1.16.4.
 
 ```sh
-assemblash export ./examples/readme-pipeline --out pipeline.png --scale 2 --font-dir ./examples/fonts
+assemblash export ./examples/readme-pipeline pipeline.png --scale 2 --font-dir ./examples/fonts
 ```
 
-The README image is the `--scale 2` export, 2000 by 600 pixels. The export
-prints its `sha256:` digest. Two exports of this project print the same digest:
-
-```text
-sha256:6f8b5ea3535ebf124faa6172be2e158ae26b10821e4137c325cd19100ee650be
-```
-
-The committed project holds the document and its history. The rendered output
-stays outside the project.
+The PNG measures 2400 × 618 pixels.
+The project includes its edit history. The export leaves the project unchanged.

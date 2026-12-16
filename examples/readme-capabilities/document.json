@@ -1,40 +1,23 @@
 {
   "schemaVersion": 1,
-  "id": "doc_01M61CXXPTJPT3CQHKWH2N1B0J",
-  "version": 70,
-  "name": "Assemblash README capability sheet",
+  "id": "doc_01M9VWS2ZCANFJDQB4X8AB86E4",
+  "version": 7,
+  "name": "Inside Little Bay",
   "canvas": {
-    "width": 1500.0,
-    "height": 1125.0,
-    "background": "#F6F4EF"
+    "width": 1200.0,
+    "height": 606.0,
+    "background": "#FFF9EB"
   },
-  "assets": [
-    {
-      "id": "asset_01M61CXZ9Q4JPHF3SMFPT7DAGJ",
-      "path": "e7cb498c4d6317e4343eec9e562e2bd3c83252186093bbd4a2fd4fc3fc032444.png",
-      "hash": "sha256:e7cb498c4d6317e4343eec9e562e2bd3c83252186093bbd4a2fd4fc3fc032444",
-      "mediaType": "image/png",
-      "width": 960,
-      "height": 1200
-    },
-    {
-      "id": "asset_01M61CXZD9A8CWRE18FC7JADNK",
-      "path": "e7cb498c4d6317e4343eec9e562e2bd3c83252186093bbd4a2fd4fc3fc032444.png",
-      "hash": "sha256:e7cb498c4d6317e4343eec9e562e2bd3c83252186093bbd4a2fd4fc3fc032444",
-      "mediaType": "image/png",
-      "width": 960,
-      "height": 1200
-    }
-  ],
+  "assets": [],
   "layers": [
     {
-      "id": "layer_01M61CXXTZTHTFJW9KSHQB74P2",
-      "name": "Header label",
+      "id": "layer_01M9VWS30DYQ8N0K6C8225W1M4",
+      "name": "Text",
       "transform": {
-        "x": 60.0,
-        "y": 62.0,
-        "width": 600.0,
-        "height": 24.0,
+        "x": 36.0,
+        "y": 33.0,
+        "width": 360.0,
+        "height": 260.0,
         "rotation": 0.0
       },
       "opacity": 1.0,
@@ -44,712 +27,833 @@
       "readOnly": false,
       "blendMode": "normal",
       "effects": [],
-      "type": "text",
-      "text": "CAPABILITIES",
-      "fontFamily": "JetBrains Mono",
-      "fontSize": 16.0,
-      "color": "#EF3325",
-      "align": "left",
-      "lineHeight": 1.2,
-      "letterSpacing": 3.0,
-      "runs": []
-    },
-    {
-      "id": "layer_01M61CXXW0EQC1FF77M0DYD5QM",
-      "name": "Header title",
-      "transform": {
-        "x": 60.0,
-        "y": 88.0,
-        "width": 1380.0,
-        "height": 70.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "text",
-      "text": "Six things one document can do.",
-      "fontFamily": "Montserrat",
-      "fontSize": 54.0,
-      "color": "#1D1D1F",
-      "align": "left",
-      "lineHeight": 1.05,
-      "fontWeight": 800,
-      "runs": []
-    },
-    {
-      "id": "layer_01M61CXXWVP3HJ1BXF8AGPMKGB",
-      "name": "Header sub-line",
-      "transform": {
-        "x": 60.0,
-        "y": 166.0,
-        "width": 1000.0,
-        "height": 26.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "text",
-      "text": "Every mark below is a live layer, drawn by the engine.",
-      "fontFamily": "Inter",
-      "fontSize": 19.0,
-      "color": "#6A6560",
-      "align": "left",
-      "lineHeight": 1.2,
-      "runs": []
-    },
-    {
-      "id": "layer_01M61CXXXYYZ1FGMCKZDAEJ3AE",
-      "name": "Header rule",
-      "transform": {
-        "x": 60.0,
-        "y": 212.0,
-        "width": 1380.0,
-        "height": 1.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "rect",
-        "cornerRadius": 0.0
-      },
-      "fill": "#E2DDD3"
-    },
-    {
-      "id": "layer_01M61CXXZ0X2V89DQ9T8Z3VFAB",
-      "name": "Tile 01 surface",
-      "transform": {
-        "x": 60.0,
-        "y": 232.0,
-        "width": 444.0,
-        "height": 384.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "rect",
-        "cornerRadius": 16.0
-      },
-      "fill": "#FFFFFF",
-      "stroke": {
-        "color": "#E2DDD3",
-        "width": 1.0
-      }
-    },
-    {
-      "id": "layer_01M61CXY0570BHDGD7Y1TNB297",
-      "name": "Tile 01 label",
-      "transform": {
-        "x": 86.0,
-        "y": 252.0,
-        "width": 392.0,
-        "height": 28.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "text",
-      "text": "01 TYPE",
-      "fontFamily": "JetBrains Mono",
-      "fontSize": 20.0,
-      "color": "#1D1D1F",
-      "align": "left",
-      "lineHeight": 1.2,
-      "letterSpacing": 2.0,
-      "runs": [
+      "type": "group",
+      "children": [
         {
-          "text": "01 ",
-          "color": "#EF3325"
+          "id": "layer_01M9VWS30D3MQFAJ2EMY143RNT",
+          "name": "Panel",
+          "transform": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 360.0,
+            "height": 176.0,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "shape",
+          "shape": {
+            "kind": "rect",
+            "cornerRadius": 20.0
+          },
+          "fill": "#FFE2A4"
         },
         {
-          "text": "TYPE"
-        }
-      ]
-    },
-    {
-      "id": "layer_01M61CXY11RN51TB17SZQC1R5P",
-      "name": "Tile 01 caption",
-      "transform": {
-        "x": 86.0,
-        "y": 570.0,
-        "width": 392.0,
-        "height": 28.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "text",
-      "text": "RUNS · JUSTIFY · SPACING",
-      "fontFamily": "JetBrains Mono",
-      "fontSize": 20.0,
-      "color": "#6A6560",
-      "align": "left",
-      "lineHeight": 1.2,
-      "letterSpacing": 1.5,
-      "runs": []
-    },
-    {
-      "id": "layer_01M61CXY1ZN2N0MGCE9V1ZDQ5W",
-      "name": "01 Paragraph, justified",
-      "transform": {
-        "x": 86.0,
-        "y": 298.0,
-        "width": 392.0,
-        "height": 250.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "text",
-      "text": "Every layer keeps its own box. The engine wraps these words, aligns each full line, and renders one run in red inside the same text layer. Change the box, and the lines move in place.",
-      "fontFamily": "Inter",
-      "fontSize": 21.0,
-      "color": "#1D1D1F",
-      "align": "justify",
-      "lineHeight": 1.55,
-      "verticalAlign": "middle",
-      "runs": [
-        {
-          "text": "Every layer keeps its own box. The engine wraps these words, aligns each full line, and renders one "
+          "id": "layer_01M9VWS30DCA7WQPJ40MPKPJJM",
+          "name": "Invitation",
+          "transform": {
+            "x": 53.0,
+            "y": 31.0,
+            "width": 255.0,
+            "height": 49.95,
+            "rotation": -4.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "text",
+          "text": "A day at",
+          "fontFamily": "Caveat",
+          "fontSize": 37.0,
+          "color": "#BF3B30",
+          "align": "left",
+          "lineHeight": 1.15,
+          "fontWeight": 700,
+          "runs": []
         },
         {
-          "text": "run in red",
+          "id": "layer_01M9VWS30DD4B3E17WTZFQTQE8",
+          "name": "Place",
+          "transform": {
+            "x": 15.0,
+            "y": 71.0,
+            "width": 330.0,
+            "height": 75.60000000000001,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "text",
+          "text": "Little Bay",
           "fontFamily": "Montserrat",
+          "fontSize": 56.0,
+          "color": "#122F40",
+          "align": "center",
+          "lineHeight": 1.15,
           "fontWeight": 800,
-          "color": "#EF3325"
+          "letterSpacing": -2.0,
+          "runs": []
         },
         {
-          "text": " inside the same text layer. Change the box, and the lines move in place."
-        }
-      ]
-    },
-    {
-      "id": "layer_01M61CXY2YP77HTFXZK9NA7P1Z",
-      "name": "Tile 02 surface",
-      "transform": {
-        "x": 528.0,
-        "y": 232.0,
-        "width": 444.0,
-        "height": 384.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "rect",
-        "cornerRadius": 16.0
-      },
-      "fill": "#FFFFFF",
-      "stroke": {
-        "color": "#E2DDD3",
-        "width": 1.0
-      }
-    },
-    {
-      "id": "layer_01M61CXY40V5BDX6Z4NMWS4KXE",
-      "name": "Tile 02 label",
-      "transform": {
-        "x": 554.0,
-        "y": 252.0,
-        "width": 392.0,
-        "height": 28.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "text",
-      "text": "02 SHAPE",
-      "fontFamily": "JetBrains Mono",
-      "fontSize": 20.0,
-      "color": "#1D1D1F",
-      "align": "left",
-      "lineHeight": 1.2,
-      "letterSpacing": 2.0,
-      "runs": [
-        {
-          "text": "02 ",
-          "color": "#EF3325"
-        },
-        {
-          "text": "SHAPE"
-        }
-      ]
-    },
-    {
-      "id": "layer_01M61CXY52R1YRTR9RR870NZA0",
-      "name": "Tile 02 caption",
-      "transform": {
-        "x": 554.0,
-        "y": 570.0,
-        "width": 392.0,
-        "height": 28.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "text",
-      "text": "SHAPES · PATHS · MARKERS",
-      "fontFamily": "JetBrains Mono",
-      "fontSize": 20.0,
-      "color": "#6A6560",
-      "align": "left",
-      "lineHeight": 1.2,
-      "letterSpacing": 1.5,
-      "runs": []
-    },
-    {
-      "id": "layer_01M61CXY63PZQZ0A4EJ834G34K",
-      "name": "02 Rounded rect outline",
-      "transform": {
-        "x": 554.0,
-        "y": 324.0,
-        "width": 128.0,
-        "height": 128.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "rect",
-        "cornerRadius": 22.0
-      },
-      "stroke": {
-        "color": "#1D1D1F",
-        "width": 2.0
-      }
-    },
-    {
-      "id": "layer_01M61CXY73X93KCSNBK7G9SBYF",
-      "name": "02 Red circle",
-      "transform": {
-        "x": 706.0,
-        "y": 348.0,
-        "width": 80.0,
-        "height": 80.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "ellipse"
-      },
-      "fill": "#EF3325"
-    },
-    {
-      "id": "layer_01M61CXY86SE66PNEMZG5HMQ1N",
-      "name": "02 Path, quarter fan",
-      "transform": {
-        "x": 816.0,
-        "y": 334.0,
-        "width": 108.0,
-        "height": 108.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "path",
-        "d": "M0 108 A 108 108 0 0 1 108 0 L 108 108 Z"
-      },
-      "fill": "#F7DBD6"
-    },
-    {
-      "id": "layer_01M61CXY9BBQSMA4EQXHB9BATZ",
-      "name": "02 Dashed path, arrow",
-      "transform": {
-        "x": 554.0,
-        "y": 502.0,
-        "width": 370.0,
-        "height": 2.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "line",
-        "markerEnd": "arrow"
-      },
-      "stroke": {
-        "color": "#1D1D1F",
-        "width": 2.0,
-        "dashArray": [
-          8.0,
-          6.0
-        ],
-        "lineCap": "butt"
-      }
-    },
-    {
-      "id": "layer_01M61CXYBW73M0Q6GRB5X6N4GS",
-      "name": "Tile 03 surface",
-      "transform": {
-        "x": 996.0,
-        "y": 232.0,
-        "width": 444.0,
-        "height": 384.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "rect",
-        "cornerRadius": 16.0
-      },
-      "fill": "#FFFFFF",
-      "stroke": {
-        "color": "#E2DDD3",
-        "width": 1.0
-      }
-    },
-    {
-      "id": "layer_01M61CXYD2F49VQJCKCD2TGFSE",
-      "name": "Tile 03 label",
-      "transform": {
-        "x": 1022.0,
-        "y": 252.0,
-        "width": 392.0,
-        "height": 28.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "text",
-      "text": "03 PAINT",
-      "fontFamily": "JetBrains Mono",
-      "fontSize": 20.0,
-      "color": "#1D1D1F",
-      "align": "left",
-      "lineHeight": 1.2,
-      "letterSpacing": 2.0,
-      "runs": [
-        {
-          "text": "03 ",
-          "color": "#EF3325"
-        },
-        {
-          "text": "PAINT"
-        }
-      ]
-    },
-    {
-      "id": "layer_01M61CXYE9NQRJQJVJWQ0QY9N4",
-      "name": "Tile 03 caption",
-      "transform": {
-        "x": 1022.0,
-        "y": 570.0,
-        "width": 392.0,
-        "height": 28.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "text",
-      "text": "GRADIENTS · BLEND MODES",
-      "fontFamily": "JetBrains Mono",
-      "fontSize": 20.0,
-      "color": "#6A6560",
-      "align": "left",
-      "lineHeight": 1.2,
-      "letterSpacing": 1.5,
-      "runs": []
-    },
-    {
-      "id": "layer_01M61CXYFJ5J4WGAAJQQV2C2E0",
-      "name": "03 Linear gradient bar",
-      "transform": {
-        "x": 1022.0,
-        "y": 308.0,
-        "width": 392.0,
-        "height": 76.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "rect",
-        "cornerRadius": 12.0
-      },
-      "fill": {
-        "kind": "linear",
-        "angle": 0.0,
-        "stops": [
-          {
-            "offset": 0.0,
-            "color": "#EF3325",
-            "alpha": 1.0
+          "id": "layer_01M9VWS30DGCNCXFTTRBXZ558Y",
+          "name": "Label",
+          "transform": {
+            "x": 0.0,
+            "y": 191.0,
+            "width": 360.0,
+            "height": 36.45,
+            "rotation": 0.0
           },
-          {
-            "offset": 1.0,
-            "color": "#F7DBD6",
-            "alpha": 1.0
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "text",
+          "text": "Text",
+          "fontFamily": "Montserrat",
+          "fontSize": 27.0,
+          "color": "#122F40",
+          "align": "center",
+          "lineHeight": 1.15,
+          "fontWeight": 800,
+          "letterSpacing": -0.6,
+          "runs": []
+        },
+        {
+          "id": "layer_01M9VWS30DZM1PK53Z5XJPMZ95",
+          "name": "Action",
+          "transform": {
+            "x": 0.0,
+            "y": 229.0,
+            "width": 360.0,
+            "height": 28.35,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "text",
+          "text": "Change the title.",
+          "fontFamily": "Inter",
+          "fontSize": 21.0,
+          "color": "#345466",
+          "align": "center",
+          "lineHeight": 1.15,
+          "runs": []
+        }
+      ]
+    },
+    {
+      "id": "layer_01M9VWS31KTR2EHTTDSJVB0C9C",
+      "name": "Paths",
+      "transform": {
+        "x": 420.0,
+        "y": 33.0,
+        "width": 360.0,
+        "height": 260.0,
+        "rotation": 0.0
+      },
+      "opacity": 1.0,
+      "visible": true,
+      "locked": false,
+      "protected": false,
+      "readOnly": false,
+      "blendMode": "normal",
+      "effects": [],
+      "type": "group",
+      "children": [
+        {
+          "id": "layer_01M9VWS31KDWCMMCJYX8XFEEAW",
+          "name": "Panel",
+          "transform": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 360.0,
+            "height": 176.0,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "shape",
+          "shape": {
+            "kind": "rect",
+            "cornerRadius": 20.0
+          },
+          "fill": "#67C9C0"
+        },
+        {
+          "id": "layer_01M9VWS31KRJ2G31WQV235JW9K",
+          "name": "Sailboat",
+          "transform": {
+            "x": 113.0,
+            "y": 26.0,
+            "width": 148.0,
+            "height": 115.0,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "group",
+          "children": [
+            {
+              "id": "layer_01M9VWS31K817T7ZW6W558D4SG",
+              "name": "Main sail",
+              "transform": {
+                "x": 8.0,
+                "y": 0.0,
+                "width": 54.0,
+                "height": 83.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "path",
+                "d": "M54 0 C40 30 18 66 0 83 L54 83 C48 55 50 18 54 0 Z"
+              },
+              "fill": "#FFF7DF"
+            },
+            {
+              "id": "layer_01M9VWS31KXEHMS4E5KQXZ6QBY",
+              "name": "Jib",
+              "transform": {
+                "x": 68.0,
+                "y": 20.0,
+                "width": 40.0,
+                "height": 61.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "path",
+                "d": "M0 0 C10 23 22 41 40 61 L1 61 Z"
+              },
+              "fill": "#EE4936"
+            },
+            {
+              "id": "layer_01M9VWS31KMKF3B2GANV8CAEXT",
+              "name": "Mast",
+              "transform": {
+                "x": 64.0,
+                "y": 1.0,
+                "width": 2.5,
+                "height": 91.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "rect",
+                "cornerRadius": 0.0
+              },
+              "fill": "#122F40"
+            },
+            {
+              "id": "layer_01M9VWS31KS2VND3F8HRGW4ME9",
+              "name": "Pennant",
+              "transform": {
+                "x": 40.0,
+                "y": 2.0,
+                "width": 24.0,
+                "height": 9.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "path",
+                "d": "M24 0 L0 5 L24 9 Z"
+              },
+              "fill": "#EE4936"
+            },
+            {
+              "id": "layer_01M9VWS31K9DR91DJNWFJP7CBJ",
+              "name": "Hull",
+              "transform": {
+                "x": 0.0,
+                "y": 88.0,
+                "width": 118.0,
+                "height": 12.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "path",
+                "d": "M0 0 L118 0 L103 12 L17 12 Z"
+              },
+              "fill": "#122F40"
+            },
+            {
+              "id": "layer_01M9VWS31KHRNKAYBZV1EP4T0E",
+              "name": "Wake",
+              "transform": {
+                "x": 7.0,
+                "y": 99.0,
+                "width": 141.0,
+                "height": 8.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "path",
+                "d": "M0 2 C36 3 94 0 141 6 C93 8 27 5 0 2 Z"
+              },
+              "fill": "#FFF7DF"
+            },
+            {
+              "id": "layer_01M9VWS31KG8JEK8HWBHYYZ0WP",
+              "name": "Reflection",
+              "transform": {
+                "x": 12.0,
+                "y": 109.0,
+                "width": 89.0,
+                "height": 6.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "path",
+                "d": "M11 1 L89 0 L60 6 L0 4 Z"
+              },
+              "fill": "#F6D28C"
+            }
+          ]
+        },
+        {
+          "id": "layer_01M9VWS31K1E79TSTN4JEH71H6",
+          "name": "Gull",
+          "transform": {
+            "x": 231.0,
+            "y": 40.0,
+            "width": 31.900000000000002,
+            "height": 11.0,
+            "rotation": -16.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "group",
+          "children": [
+            {
+              "id": "layer_01M9VWS31KQ1SVCY75886ZHFTH",
+              "name": "Wings",
+              "transform": {
+                "x": 0.0,
+                "y": 0.0,
+                "width": 31.900000000000002,
+                "height": 11.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "path",
+                "d": "M0 2.2 C6.6 0 12.65 3.3 15.4 7.15 C17.6 2.75 24.2 0 31.9 1.65 C23.65 2.75 19.8 5.5 15.4 11 C11.55 5.5 6.6 3.3 0 2.2 Z"
+              },
+              "fill": "#122F40"
+            }
+          ]
+        },
+        {
+          "id": "layer_01M9VWS31K8D7CP8RWW6J76NZ1",
+          "name": "Gull",
+          "transform": {
+            "x": 260.0,
+            "y": 62.0,
+            "width": 18.56,
+            "height": 6.4,
+            "rotation": 10.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "group",
+          "children": [
+            {
+              "id": "layer_01M9VWS31K0Q6YBPR5BTFFDX7M",
+              "name": "Wings",
+              "transform": {
+                "x": 0.0,
+                "y": 0.0,
+                "width": 18.56,
+                "height": 6.4,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "path",
+                "d": "M0 1.28 C3.84 0 7.36 1.92 8.96 4.16 C10.24 1.6 14.08 0 18.56 0.96 C13.76 1.6 11.52 3.2 8.96 6.4 C6.72 3.2 3.84 1.92 0 1.28 Z"
+              },
+              "fill": "#122F40"
+            }
+          ]
+        },
+        {
+          "id": "layer_01M9VWS31K42H7SPRGQAGKBKY4",
+          "name": "Ripple",
+          "transform": {
+            "x": 65.0,
+            "y": 113.0,
+            "width": 36.0,
+            "height": 3.0,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "shape",
+          "shape": {
+            "kind": "rect",
+            "cornerRadius": 2.0
+          },
+          "fill": "#FFF7DF"
+        },
+        {
+          "id": "layer_01M9VWS31KKTXQ5C7M48CAE2JT",
+          "name": "Ripple",
+          "transform": {
+            "x": 245.0,
+            "y": 103.0,
+            "width": 50.0,
+            "height": 3.0,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "shape",
+          "shape": {
+            "kind": "rect",
+            "cornerRadius": 2.0
+          },
+          "fill": "#FFF7DF"
+        },
+        {
+          "id": "layer_01M9VWS31K1J5AETVJZWFJ5VA6",
+          "name": "Label",
+          "transform": {
+            "x": 0.0,
+            "y": 191.0,
+            "width": 360.0,
+            "height": 36.45,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "text",
+          "text": "Paths",
+          "fontFamily": "Montserrat",
+          "fontSize": 27.0,
+          "color": "#122F40",
+          "align": "center",
+          "lineHeight": 1.15,
+          "fontWeight": 800,
+          "letterSpacing": -0.6,
+          "runs": []
+        },
+        {
+          "id": "layer_01M9VWS31KJDX0649Q9TD099VX",
+          "name": "Action",
+          "transform": {
+            "x": 0.0,
+            "y": 229.0,
+            "width": 360.0,
+            "height": 28.35,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "text",
+          "text": "Edit the sails and hull.",
+          "fontFamily": "Inter",
+          "fontSize": 21.0,
+          "color": "#345466",
+          "align": "center",
+          "lineHeight": 1.15,
+          "runs": []
+        }
+      ]
+    },
+    {
+      "id": "layer_01M9VWS31V3K273Y3DAZQYZQ71",
+      "name": "Gradients",
+      "transform": {
+        "x": 804.0,
+        "y": 33.0,
+        "width": 360.0,
+        "height": 260.0,
+        "rotation": 0.0
+      },
+      "opacity": 1.0,
+      "visible": true,
+      "locked": false,
+      "protected": false,
+      "readOnly": false,
+      "blendMode": "normal",
+      "effects": [],
+      "type": "group",
+      "children": [
+        {
+          "id": "layer_01M9VWS31VQDX8714N3EGC9JQ5",
+          "name": "Panel",
+          "transform": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 360.0,
+            "height": 176.0,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "shape",
+          "shape": {
+            "kind": "rect",
+            "cornerRadius": 20.0
+          },
+          "fill": "#FFE4CD"
+        },
+        {
+          "id": "layer_01M9VWS31V1A6R2KP2CT33AZ35",
+          "name": "Sun",
+          "transform": {
+            "x": 111.0,
+            "y": 21.0,
+            "width": 134.0,
+            "height": 134.0,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "shape",
+          "shape": {
+            "kind": "ellipse"
+          },
+          "fill": {
+            "kind": "linear",
+            "angle": 90.0,
+            "stops": [
+              {
+                "offset": 0.0,
+                "color": "#FF9C48",
+                "alpha": 1.0
+              },
+              {
+                "offset": 0.5,
+                "color": "#FF6635",
+                "alpha": 1.0
+              },
+              {
+                "offset": 1.0,
+                "color": "#EE3A2D",
+                "alpha": 1.0
+              }
+            ]
           }
-        ]
-      }
-    },
-    {
-      "id": "layer_01M61CXYH8CN63RVTQAQ7K0H0F",
-      "name": "03 Radial gradient disc",
-      "transform": {
-        "x": 1022.0,
-        "y": 404.0,
-        "width": 124.0,
-        "height": 124.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "ellipse"
-      },
-      "fill": {
-        "kind": "radial",
-        "center": {
-          "x": 0.5,
-          "y": 0.5
         },
-        "radius": 0.5,
-        "stops": [
-          {
-            "offset": 0.0,
-            "color": "#F6F4EF",
-            "alpha": 1.0
+        {
+          "id": "layer_01M9VWS31VDWZREVWKYE2QGNVJ",
+          "name": "Gull",
+          "transform": {
+            "x": 223.0,
+            "y": 45.0,
+            "width": 46.400000000000006,
+            "height": 16.0,
+            "rotation": 11.0
           },
-          {
-            "offset": 0.55,
-            "color": "#F7DBD6",
-            "alpha": 1.0
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "group",
+          "children": [
+            {
+              "id": "layer_01M9VWS31V1JTEEK8QWS9277Y4",
+              "name": "Wings",
+              "transform": {
+                "x": 0.0,
+                "y": 0.0,
+                "width": 46.400000000000006,
+                "height": 16.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "path",
+                "d": "M0 3.2 C9.6 0 18.4 4.8 22.4 10.4 C25.6 4 35.2 0 46.4 2.4 C34.4 4 28.8 8 22.4 16 C16.8 8 9.6 4.8 0 3.2 Z"
+              },
+              "fill": "#122F40"
+            }
+          ]
+        },
+        {
+          "id": "layer_01M9VWS31VAZZGJVJSKFWDMM73",
+          "name": "Gull",
+          "transform": {
+            "x": 253.0,
+            "y": 76.0,
+            "width": 22.04,
+            "height": 7.6,
+            "rotation": -10.0
           },
-          {
-            "offset": 1.0,
-            "color": "#EF3325",
-            "alpha": 1.0
-          }
-        ]
-      }
-    },
-    {
-      "id": "layer_01M61CXYJDNSWAR6HED549WYT4",
-      "name": "03 Blend circle, base",
-      "transform": {
-        "x": 1202.0,
-        "y": 398.0,
-        "width": 100.0,
-        "height": 100.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "ellipse"
-      },
-      "fill": "#EF3325"
-    },
-    {
-      "id": "layer_01M61CXYKFKFNR1DME82H94TYC",
-      "name": "03 Blend circle, darken",
-      "transform": {
-        "x": 1264.0,
-        "y": 434.0,
-        "width": 100.0,
-        "height": 100.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "darken",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "ellipse"
-      },
-      "fill": "#6A6560"
-    },
-    {
-      "id": "layer_01M61CXYNTF27A5KZT81WAXMES",
-      "name": "Tile 04 surface",
-      "transform": {
-        "x": 60.0,
-        "y": 640.0,
-        "width": 444.0,
-        "height": 384.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "rect",
-        "cornerRadius": 16.0
-      },
-      "fill": "#FFFFFF",
-      "stroke": {
-        "color": "#E2DDD3",
-        "width": 1.0
-      }
-    },
-    {
-      "id": "layer_01M61CXYQ1KE8K2T3KY398F745",
-      "name": "Tile 04 label",
-      "transform": {
-        "x": 86.0,
-        "y": 660.0,
-        "width": 392.0,
-        "height": 28.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "text",
-      "text": "04 EFFECT",
-      "fontFamily": "JetBrains Mono",
-      "fontSize": 20.0,
-      "color": "#1D1D1F",
-      "align": "left",
-      "lineHeight": 1.2,
-      "letterSpacing": 2.0,
-      "runs": [
-        {
-          "text": "04 ",
-          "color": "#EF3325"
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "group",
+          "children": [
+            {
+              "id": "layer_01M9VWS31VYAM0M88HN8T6PX8G",
+              "name": "Wings",
+              "transform": {
+                "x": 0.0,
+                "y": 0.0,
+                "width": 22.04,
+                "height": 7.6,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "path",
+                "d": "M0 1.52 C4.56 0 8.74 2.28 10.64 4.94 C12.16 1.9 16.72 0 22.04 1.14 C16.34 1.9 13.68 3.8 10.64 7.6 C7.98 3.8 4.56 2.28 0 1.52 Z"
+              },
+              "fill": "#122F40"
+            }
+          ]
         },
         {
-          "text": "EFFECT"
+          "id": "layer_01M9VWS31VZ2EB2A24XGP9HVZJ",
+          "name": "Cloud",
+          "transform": {
+            "x": 61.0,
+            "y": 86.0,
+            "width": 144.0,
+            "height": 39.0,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "shape",
+          "shape": {
+            "kind": "path",
+            "d": "M0 36 C25 35 18 13 43 18 C49 0 83 1 87 24 C109 18 105 39 144 39 L0 39 Z"
+          },
+          "fill": "#FFF9EB"
+        },
+        {
+          "id": "layer_01M9VWS31VAFF6VSXEPHFA5JHN",
+          "name": "Label",
+          "transform": {
+            "x": 0.0,
+            "y": 191.0,
+            "width": 360.0,
+            "height": 36.45,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "text",
+          "text": "Gradients",
+          "fontFamily": "Montserrat",
+          "fontSize": 27.0,
+          "color": "#122F40",
+          "align": "center",
+          "lineHeight": 1.15,
+          "fontWeight": 800,
+          "letterSpacing": -0.6,
+          "runs": []
+        },
+        {
+          "id": "layer_01M9VWS31VMXQSDFPENZ78Z4XV",
+          "name": "Action",
+          "transform": {
+            "x": 0.0,
+            "y": 229.0,
+            "width": 360.0,
+            "height": 28.35,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "text",
+          "text": "Set the colours of the sun.",
+          "fontFamily": "Inter",
+          "fontSize": 21.0,
+          "color": "#345466",
+          "align": "center",
+          "lineHeight": 1.15,
+          "runs": []
         }
       ]
     },
     {
-      "id": "layer_01M61CXYR9A6A2F88AB4DGMM8K",
-      "name": "Tile 04 caption",
+      "id": "layer_01M9VWS324PPW5M9RK7P811MBY",
+      "name": "Groups",
       "transform": {
-        "x": 86.0,
-        "y": 978.0,
-        "width": 392.0,
-        "height": 28.0,
+        "x": 36.0,
+        "y": 318.0,
+        "width": 360.0,
+        "height": 260.0,
         "rotation": 0.0
       },
       "opacity": 1.0,
@@ -759,212 +863,922 @@
       "readOnly": false,
       "blendMode": "normal",
       "effects": [],
-      "type": "text",
-      "text": "BLUR · SHADOW · GRAIN · HUE",
-      "fontFamily": "JetBrains Mono",
-      "fontSize": 20.0,
-      "color": "#6A6560",
-      "align": "left",
-      "lineHeight": 1.2,
-      "letterSpacing": 1.5,
-      "runs": []
-    },
-    {
-      "id": "layer_01M61CXYSPZH9K0MSCENW5K4F9",
-      "name": "04 blur square",
-      "transform": {
-        "x": 168.0,
-        "y": 721.0,
-        "width": 104.0,
-        "height": 104.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [
+      "type": "group",
+      "children": [
         {
-          "type": "blur",
-          "radius": 10.0
-        }
-      ],
-      "type": "shape",
-      "shape": {
-        "kind": "rect",
-        "cornerRadius": 0.0
-      },
-      "fill": "#EF3325"
-    },
-    {
-      "id": "layer_01M61CXYW5W6VK7C24T3BZMQ90",
-      "name": "04 shadow square",
-      "transform": {
-        "x": 292.0,
-        "y": 721.0,
-        "width": 104.0,
-        "height": 104.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [
-        {
-          "type": "dropShadow",
-          "dx": 0.0,
-          "dy": 18.0,
-          "blur": 16.0,
-          "color": "#1D1D1F99"
-        }
-      ],
-      "type": "shape",
-      "shape": {
-        "kind": "rect",
-        "cornerRadius": 0.0
-      },
-      "fill": "#EF3325"
-    },
-    {
-      "id": "layer_01M61CXYZDQ8RFVMBBWC6ZWVXF",
-      "name": "04 grain square",
-      "transform": {
-        "x": 168.0,
-        "y": 845.0,
-        "width": 104.0,
-        "height": 104.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [
-        {
-          "type": "grain",
-          "amount": 0.5,
-          "seed": 7,
-          "scale": 2.0
-        }
-      ],
-      "type": "shape",
-      "shape": {
-        "kind": "rect",
-        "cornerRadius": 0.0
-      },
-      "fill": "#EF3325"
-    },
-    {
-      "id": "layer_01M61CXZ29PCNDXA6VKCBSJXAE",
-      "name": "04 hue square",
-      "transform": {
-        "x": 292.0,
-        "y": 845.0,
-        "width": 104.0,
-        "height": 104.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [
-        {
-          "type": "hueRotate",
-          "degrees": 22.0
+          "id": "layer_01M9VWS3248GWJSVH502F2QZA8",
+          "name": "Panel",
+          "transform": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 360.0,
+            "height": 176.0,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "shape",
+          "shape": {
+            "kind": "rect",
+            "cornerRadius": 20.0
+          },
+          "fill": "#122F40"
         },
         {
-          "type": "brightness",
-          "amount": 1.3
-        }
-      ],
-      "type": "shape",
-      "shape": {
-        "kind": "rect",
-        "cornerRadius": 0.0
-      },
-      "fill": "#EF3325"
-    },
-    {
-      "id": "layer_01M61CXZ56SV6776CYE2FK7K01",
-      "name": "Tile 05 surface",
-      "transform": {
-        "x": 528.0,
-        "y": 640.0,
-        "width": 444.0,
-        "height": 384.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "rect",
-        "cornerRadius": 16.0
-      },
-      "fill": "#FFFFFF",
-      "stroke": {
-        "color": "#E2DDD3",
-        "width": 1.0
-      }
-    },
-    {
-      "id": "layer_01M61CXZ6XQ1H2EV5XFCRNV4J8",
-      "name": "Tile 05 label",
-      "transform": {
-        "x": 554.0,
-        "y": 660.0,
-        "width": 392.0,
-        "height": 28.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "text",
-      "text": "05 MASK",
-      "fontFamily": "JetBrains Mono",
-      "fontSize": 20.0,
-      "color": "#1D1D1F",
-      "align": "left",
-      "lineHeight": 1.2,
-      "letterSpacing": 2.0,
-      "runs": [
-        {
-          "text": "05 ",
-          "color": "#EF3325"
+          "id": "layer_01M9VWS324HDP4EG77RDTP5S03",
+          "name": "Bouquet",
+          "transform": {
+            "x": 18.0,
+            "y": 1.0,
+            "width": 312.0,
+            "height": 166.0,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "group",
+          "children": [
+            {
+              "id": "layer_01M9VWS324Y9RC3M6E4YWPJ6T7",
+              "name": "Stem",
+              "transform": {
+                "x": 118.0,
+                "y": 70.0,
+                "width": 113.0,
+                "height": 94.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "path",
+                "d": "M37 94 C49 60 35 24 0 0 C31 15 50 37 48 75 C51 51 83 8 113 5 C80 20 52 60 46 94 Z"
+              },
+              "fill": "#7FC388"
+            },
+            {
+              "id": "layer_01M9VWS324CBFQZCB397HZYETT",
+              "name": "Leaf",
+              "transform": {
+                "x": 100.6,
+                "y": 106.0,
+                "width": 44.16,
+                "height": 63.0,
+                "rotation": -54.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "path",
+                "d": "M22.4 0 C44.16 22.05 38.4 51.66 22.4 63 C3.2 44.1 0 18.9 22.4 0 Z"
+              },
+              "fill": "#2E967F"
+            },
+            {
+              "id": "layer_01M9VWS324ZAWKJKNVC1Z115T6",
+              "name": "Leaf",
+              "transform": {
+                "x": 184.4,
+                "y": 98.0,
+                "width": 45.53999999999999,
+                "height": 81.0,
+                "rotation": 56.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "path",
+                "d": "M23.1 0 C45.54 28.35 39.6 66.42 23.1 81 C3.3 56.7 0 24.3 23.1 0 Z"
+              },
+              "fill": "#A7CB64"
+            },
+            {
+              "id": "layer_01M9VWS3245501SJ94R5W4C938",
+              "name": "Leaf",
+              "transform": {
+                "x": 158.8,
+                "y": 38.0,
+                "width": 35.879999999999995,
+                "height": 70.0,
+                "rotation": 7.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "path",
+                "d": "M18.2 0 C35.88 24.5 31.2 57.4 18.2 70 C2.6 49 0 21 18.2 0 Z"
+              },
+              "fill": "#A7CB64"
+            },
+            {
+              "id": "layer_01M9VWS324RYTBJ2RMR4J890RQ",
+              "name": "Leaf",
+              "transform": {
+                "x": 65.6,
+                "y": 58.0,
+                "width": 30.36,
+                "height": 55.0,
+                "rotation": -63.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "path",
+                "d": "M15.4 0 C30.36 19.25 26.4 45.1 15.4 55 C2.2 38.5 0 16.5 15.4 0 Z"
+              },
+              "fill": "#7FC388"
+            },
+            {
+              "id": "layer_01M9VWS324MFZPQ92C6YS4BJ3Z",
+              "name": "Leaf",
+              "transform": {
+                "x": 244.8,
+                "y": 36.0,
+                "width": 28.97999999999996,
+                "height": 49.0,
+                "rotation": 41.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "path",
+                "d": "M14.7 0 C28.98 17.15 25.2 40.18 14.7 49 C2.1 34.3 0 14.7 14.7 0 Z"
+              },
+              "fill": "#389B89"
+            },
+            {
+              "id": "layer_01M9VWS324FYN48TQH2FBF6WQF",
+              "name": "Poppy",
+              "transform": {
+                "x": 74.0,
+                "y": 25.0,
+                "width": 78.0,
+                "height": 78.0,
+                "rotation": -15.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "group",
+              "children": [
+                {
+                  "id": "layer_01M9VWS324YB6ACBAKXGTAZM4C",
+                  "name": "Petal",
+                  "transform": {
+                    "x": 21.450000000000003,
+                    "y": -1.1699999999999988,
+                    "width": 35.1,
+                    "height": 43.68000000000001,
+                    "rotation": 6.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "ellipse"
+                  },
+                  "fill": "#FF583C"
+                },
+                {
+                  "id": "layer_01M9VWS324PJAWHEJ1PQKQZS62",
+                  "name": "Petal",
+                  "transform": {
+                    "x": 38.88286594369016,
+                    "y": 11.495718493107214,
+                    "width": 35.1,
+                    "height": 43.68000000000001,
+                    "rotation": 78.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "ellipse"
+                  },
+                  "fill": "#FF583C"
+                },
+                {
+                  "id": "layer_01M9VWS325E6S8SRKZ5DFRWBZ8",
+                  "name": "Petal",
+                  "transform": {
+                    "x": 32.22410367452103,
+                    "y": 31.989281506892784,
+                    "width": 35.1,
+                    "height": 43.68000000000001,
+                    "rotation": 150.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "ellipse"
+                  },
+                  "fill": "#FF583C"
+                },
+                {
+                  "id": "layer_01M9VWS3250YXWF4RE737TA6XM",
+                  "name": "Petal",
+                  "transform": {
+                    "x": 10.675896325478972,
+                    "y": 31.989281506892787,
+                    "width": 35.1,
+                    "height": 43.68000000000001,
+                    "rotation": 222.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "ellipse"
+                  },
+                  "fill": "#FF583C"
+                },
+                {
+                  "id": "layer_01M9VWS325TDSE9N1ZVT2DMFKZ",
+                  "name": "Petal",
+                  "transform": {
+                    "x": 4.017134056309837,
+                    "y": 11.495718493107216,
+                    "width": 35.1,
+                    "height": 43.68000000000001,
+                    "rotation": 294.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "ellipse"
+                  },
+                  "fill": "#FF583C"
+                },
+                {
+                  "id": "layer_01M9VWS32537GV9TFXVVM8W0QZ",
+                  "name": "Heart",
+                  "transform": {
+                    "x": 27.3,
+                    "y": 27.3,
+                    "width": 23.4,
+                    "height": 23.4,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "ellipse"
+                  },
+                  "fill": "#122F40"
+                },
+                {
+                  "id": "layer_01M9VWS325Z2JNCZBZNJ0HTBGH",
+                  "name": "Pollen",
+                  "transform": {
+                    "x": 35.88,
+                    "y": 30.42,
+                    "width": 10.920000000000002,
+                    "height": 10.920000000000002,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "ellipse"
+                  },
+                  "fill": "#FFB634"
+                }
+              ]
+            },
+            {
+              "id": "layer_01M9VWS325ZBY96SFB2Y17YZ08",
+              "name": "Poppy",
+              "transform": {
+                "x": 194.0,
+                "y": 43.0,
+                "width": 58.0,
+                "height": 58.0,
+                "rotation": 28.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "group",
+              "children": [
+                {
+                  "id": "layer_01M9VWS325PGNH3R95T6EVMCAK",
+                  "name": "Petal",
+                  "transform": {
+                    "x": 15.950000000000001,
+                    "y": -0.8699999999999992,
+                    "width": 26.1,
+                    "height": 32.480000000000004,
+                    "rotation": 6.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "ellipse"
+                  },
+                  "fill": "#FFAF30"
+                },
+                {
+                  "id": "layer_01M9VWS325F0K9BW6ZSATQKF80",
+                  "name": "Petal",
+                  "transform": {
+                    "x": 28.91290031710294,
+                    "y": 8.548098366669468,
+                    "width": 26.1,
+                    "height": 32.480000000000004,
+                    "rotation": 78.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "ellipse"
+                  },
+                  "fill": "#FFAF30"
+                },
+                {
+                  "id": "layer_01M9VWS3257B08Q7VD4HQN11BE",
+                  "name": "Petal",
+                  "transform": {
+                    "x": 23.96151298874641,
+                    "y": 23.78690163333053,
+                    "width": 26.1,
+                    "height": 32.480000000000004,
+                    "rotation": 150.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "ellipse"
+                  },
+                  "fill": "#FFAF30"
+                },
+                {
+                  "id": "layer_01M9VWS325YRSY2B2PT5EC1Z7W",
+                  "name": "Petal",
+                  "transform": {
+                    "x": 7.938487011253595,
+                    "y": 23.786901633330533,
+                    "width": 26.1,
+                    "height": 32.480000000000004,
+                    "rotation": 222.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "ellipse"
+                  },
+                  "fill": "#FFAF30"
+                },
+                {
+                  "id": "layer_01M9VWS325VDZ2Z9BWNVZ8MT1M",
+                  "name": "Petal",
+                  "transform": {
+                    "x": 2.987099682897058,
+                    "y": 8.548098366669468,
+                    "width": 26.1,
+                    "height": 32.480000000000004,
+                    "rotation": 294.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "ellipse"
+                  },
+                  "fill": "#FFAF30"
+                },
+                {
+                  "id": "layer_01M9VWS3259DVFHG17JXR0XDSD",
+                  "name": "Heart",
+                  "transform": {
+                    "x": 20.3,
+                    "y": 20.3,
+                    "width": 17.4,
+                    "height": 17.4,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "ellipse"
+                  },
+                  "fill": "#122F40"
+                },
+                {
+                  "id": "layer_01M9VWS326WXRJK6J889P61R3X",
+                  "name": "Pollen",
+                  "transform": {
+                    "x": 26.68,
+                    "y": 22.619999999999997,
+                    "width": 8.120000000000001,
+                    "height": 8.120000000000001,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "ellipse"
+                  },
+                  "fill": "#FFB634"
+                }
+              ]
+            },
+            {
+              "id": "layer_01M9VWS326MZWFVVVNZV9TJRSC",
+              "name": "Poppy",
+              "transform": {
+                "x": 164.0,
+                "y": 87.0,
+                "width": 34.0,
+                "height": 34.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "group",
+              "children": [
+                {
+                  "id": "layer_01M9VWS3262DZ7VR0CTSDZEYTR",
+                  "name": "Petal",
+                  "transform": {
+                    "x": 9.350000000000001,
+                    "y": -0.5099999999999996,
+                    "width": 15.3,
+                    "height": 19.040000000000003,
+                    "rotation": 6.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "ellipse"
+                  },
+                  "fill": "#FFF7DF"
+                },
+                {
+                  "id": "layer_01M9VWS326GPGAXVXH2E243GKT",
+                  "name": "Petal",
+                  "transform": {
+                    "x": 16.948941565198275,
+                    "y": 5.01095421494417,
+                    "width": 15.3,
+                    "height": 19.040000000000003,
+                    "rotation": 78.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "ellipse"
+                  },
+                  "fill": "#FFF7DF"
+                },
+                {
+                  "id": "layer_01M9VWS326WZDW1EGV5VKD4HNM",
+                  "name": "Petal",
+                  "transform": {
+                    "x": 14.046404165816861,
+                    "y": 13.94404578505583,
+                    "width": 15.3,
+                    "height": 19.040000000000003,
+                    "rotation": 150.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "ellipse"
+                  },
+                  "fill": "#FFF7DF"
+                },
+                {
+                  "id": "layer_01M9VWS3263GEK335JPCDCDPCY",
+                  "name": "Petal",
+                  "transform": {
+                    "x": 4.653595834183141,
+                    "y": 13.944045785055831,
+                    "width": 15.3,
+                    "height": 19.040000000000003,
+                    "rotation": 222.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "ellipse"
+                  },
+                  "fill": "#FFF7DF"
+                },
+                {
+                  "id": "layer_01M9VWS3260EWJ5H9W0KHGNWBM",
+                  "name": "Petal",
+                  "transform": {
+                    "x": 1.7510584348017237,
+                    "y": 5.010954214944171,
+                    "width": 15.3,
+                    "height": 19.040000000000003,
+                    "rotation": 294.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "ellipse"
+                  },
+                  "fill": "#FFF7DF"
+                },
+                {
+                  "id": "layer_01M9VWS326Y2W812BQ14A9HH8J",
+                  "name": "Heart",
+                  "transform": {
+                    "x": 11.9,
+                    "y": 11.9,
+                    "width": 10.2,
+                    "height": 10.2,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "ellipse"
+                  },
+                  "fill": "#122F40"
+                },
+                {
+                  "id": "layer_01M9VWS326CKVD73HPV10T2V6M",
+                  "name": "Pollen",
+                  "transform": {
+                    "x": 15.639999999999999,
+                    "y": 13.26,
+                    "width": 4.760000000000001,
+                    "height": 4.760000000000001,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "ellipse"
+                  },
+                  "fill": "#FFB634"
+                }
+              ]
+            },
+            {
+              "id": "layer_01M9VWS326R8G48742PBRSRQFZ",
+              "name": "Bud",
+              "transform": {
+                "x": 55.0,
+                "y": 99.0,
+                "width": 12.0,
+                "height": 12.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "ellipse"
+              },
+              "fill": "#FFF7DF"
+            },
+            {
+              "id": "layer_01M9VWS326SNRTBD18VSXYACRN",
+              "name": "Bud",
+              "transform": {
+                "x": 73.0,
+                "y": 111.0,
+                "width": 6.0,
+                "height": 6.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "ellipse"
+              },
+              "fill": "#FFF7DF"
+            },
+            {
+              "id": "layer_01M9VWS32657QZK1GAEBMKNQXS",
+              "name": "Bud",
+              "transform": {
+                "x": 238.0,
+                "y": 106.0,
+                "width": 10.0,
+                "height": 10.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "ellipse"
+              },
+              "fill": "#FFF7DF"
+            },
+            {
+              "id": "layer_01M9VWS326ECG2Z71BFW9N93B6",
+              "name": "Bud",
+              "transform": {
+                "x": 256.0,
+                "y": 102.0,
+                "width": 6.0,
+                "height": 6.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "ellipse"
+              },
+              "fill": "#FFF7DF"
+            },
+            {
+              "id": "layer_01M9VWS327FHZW4F4F993NTSAX",
+              "name": "Bud",
+              "transform": {
+                "x": 191.0,
+                "y": 32.0,
+                "width": 8.0,
+                "height": 8.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "ellipse"
+              },
+              "fill": "#FFF7DF"
+            }
+          ]
         },
         {
-          "text": "MASK"
+          "id": "layer_01M9VWS327V32YYM8M0CGF6BN2",
+          "name": "Label",
+          "transform": {
+            "x": 0.0,
+            "y": 191.0,
+            "width": 360.0,
+            "height": 36.45,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "text",
+          "text": "Groups",
+          "fontFamily": "Montserrat",
+          "fontSize": 27.0,
+          "color": "#122F40",
+          "align": "center",
+          "lineHeight": 1.15,
+          "fontWeight": 800,
+          "letterSpacing": -0.6,
+          "runs": []
+        },
+        {
+          "id": "layer_01M9VWS327TXZYGJ69SV1V8171",
+          "name": "Action",
+          "transform": {
+            "x": 0.0,
+            "y": 229.0,
+            "width": 360.0,
+            "height": 28.35,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "text",
+          "text": "Move the flowers together.",
+          "fontFamily": "Inter",
+          "fontSize": 21.0,
+          "color": "#345466",
+          "align": "center",
+          "lineHeight": 1.15,
+          "runs": []
         }
       ]
     },
     {
-      "id": "layer_01M61CXZ89ATEGYSJB8DCXC5Y5",
-      "name": "Tile 05 caption",
+      "id": "layer_01M9VWS32HP5Z0ZA6RR9KCTHVV",
+      "name": "Clipping",
       "transform": {
-        "x": 554.0,
-        "y": 978.0,
-        "width": 392.0,
-        "height": 28.0,
+        "x": 420.0,
+        "y": 318.0,
+        "width": 360.0,
+        "height": 260.0,
         "rotation": 0.0
       },
       "opacity": 1.0,
@@ -974,149 +1788,844 @@
       "readOnly": false,
       "blendMode": "normal",
       "effects": [],
-      "type": "text",
-      "text": "CLIP · CROP · FLIP",
-      "fontFamily": "JetBrains Mono",
-      "fontSize": 20.0,
-      "color": "#6A6560",
-      "align": "left",
-      "lineHeight": 1.2,
-      "letterSpacing": 1.5,
-      "runs": []
-    },
-    {
-      "id": "layer_01M61CXZA4Y09E7RAZ3AP8WZKP",
-      "name": "05 Plate, rounded card",
-      "transform": {
-        "x": 554.0,
-        "y": 725.0,
-        "width": 184.0,
-        "height": 220.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "clip": {
-        "shape": "rect",
-        "cornerRadius": 16.0
-      },
-      "type": "image",
-      "asset": "asset_01M61CXZ9Q4JPHF3SMFPT7DAGJ",
-      "fit": "cover",
-      "crop": {
-        "x": 300.0,
-        "y": 460.0,
-        "width": 600.0,
-        "height": 716.0
-      }
-    },
-    {
-      "id": "layer_01M61CXZDRQ2V9FN4ZVRPGPSRY",
-      "name": "05 Plate, ellipse",
-      "transform": {
-        "x": 762.0,
-        "y": 725.0,
-        "width": 184.0,
-        "height": 220.0,
-        "rotation": 0.0,
-        "flipHorizontal": true
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "clip": {
-        "shape": "ellipse"
-      },
-      "type": "image",
-      "asset": "asset_01M61CXZD9A8CWRE18FC7JADNK",
-      "fit": "cover",
-      "crop": {
-        "x": 360.0,
-        "y": 160.0,
-        "width": 600.0,
-        "height": 500.0
-      }
-    },
-    {
-      "id": "layer_01M61CXZGA1MNKGX1CWDJ1ZXQB",
-      "name": "Tile 06 surface",
-      "transform": {
-        "x": 996.0,
-        "y": 640.0,
-        "width": 444.0,
-        "height": 384.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "rect",
-        "cornerRadius": 16.0
-      },
-      "fill": "#FFFFFF",
-      "stroke": {
-        "color": "#E2DDD3",
-        "width": 1.0
-      }
-    },
-    {
-      "id": "layer_01M61CXZHNQMBTP9J9MWTEVYFW",
-      "name": "Tile 06 label",
-      "transform": {
-        "x": 1022.0,
-        "y": 660.0,
-        "width": 392.0,
-        "height": 28.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "text",
-      "text": "06 STRUCTURE",
-      "fontFamily": "JetBrains Mono",
-      "fontSize": 20.0,
-      "color": "#1D1D1F",
-      "align": "left",
-      "lineHeight": 1.2,
-      "letterSpacing": 2.0,
-      "runs": [
+      "type": "group",
+      "children": [
         {
-          "text": "06 ",
-          "color": "#EF3325"
+          "id": "layer_01M9VWS32HB7D18GA8B46DDC4R",
+          "name": "Panel",
+          "transform": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 360.0,
+            "height": 176.0,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "shape",
+          "shape": {
+            "kind": "rect",
+            "cornerRadius": 20.0
+          },
+          "fill": "#BDDCD1"
         },
         {
-          "text": "STRUCTURE"
+          "id": "layer_01M9VWS32HPBK8EK0YMQH3EKHG",
+          "name": "Porthole",
+          "transform": {
+            "x": 180.0,
+            "y": 88.0,
+            "width": 148.0,
+            "height": 148.0,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "clip": {
+            "shape": "ellipse"
+          },
+          "type": "group",
+          "children": [
+            {
+              "id": "layer_01M9VWS32HNZ8P3302A43G8FP9",
+              "name": "Sky",
+              "transform": {
+                "x": 0.0,
+                "y": 0.0,
+                "width": 148.0,
+                "height": 148.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "rect",
+                "cornerRadius": 0.0
+              },
+              "fill": {
+                "kind": "linear",
+                "angle": 90.0,
+                "stops": [
+                  {
+                    "offset": 0.0,
+                    "color": "#FFC073",
+                    "alpha": 1.0
+                  },
+                  {
+                    "offset": 1.0,
+                    "color": "#FFEAC0",
+                    "alpha": 1.0
+                  }
+                ]
+              }
+            },
+            {
+              "id": "layer_01M9VWS32HTZQDPEF2QSPGGQS7",
+              "name": "Lighthouse",
+              "transform": {
+                "x": 8.0,
+                "y": 15.0,
+                "width": 132.0,
+                "height": 255.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "group",
+              "children": [
+                {
+                  "id": "layer_01M9VWS32HH8KGGQ9XJD2WM6H2",
+                  "name": "Tower",
+                  "transform": {
+                    "x": 15.0,
+                    "y": 79.0,
+                    "width": 102.0,
+                    "height": 174.0,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "path",
+                    "d": "M20 0 L83 0 L102 174 L0 174 Z"
+                  },
+                  "fill": "#FFF7DF"
+                },
+                {
+                  "id": "layer_01M9VWS32HHM4NFKSNRK2C2A5C",
+                  "name": "Upper stripe",
+                  "transform": {
+                    "x": 27.0,
+                    "y": 115.0,
+                    "width": 79.0,
+                    "height": 38.0,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "path",
+                    "d": "M4 0 L75 0 L79 38 L0 38 Z"
+                  },
+                  "fill": "#EE4936"
+                },
+                {
+                  "id": "layer_01M9VWS32HKEGXYEWTCZ09793H",
+                  "name": "Lower stripe",
+                  "transform": {
+                    "x": 18.0,
+                    "y": 193.0,
+                    "width": 96.0,
+                    "height": 35.0,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "path",
+                    "d": "M4 0 L92 0 L96 35 L0 35 Z"
+                  },
+                  "fill": "#EE4936"
+                },
+                {
+                  "id": "layer_01M9VWS32HNPFWXPJCYC149S7Q",
+                  "name": "Shade",
+                  "transform": {
+                    "x": 80.0,
+                    "y": 79.0,
+                    "width": 37.0,
+                    "height": 174.0,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "path",
+                    "d": "M0 0 L18 0 L37 174 L6 174 Z"
+                  },
+                  "fill": "#18324B30"
+                },
+                {
+                  "id": "layer_01M9VWS32JF73Y9R9J004FME3W",
+                  "name": "Door",
+                  "transform": {
+                    "x": 55.0,
+                    "y": 219.0,
+                    "width": 21.0,
+                    "height": 36.0,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "rect",
+                    "cornerRadius": 10.0
+                  },
+                  "fill": "#122F40"
+                },
+                {
+                  "id": "layer_01M9VWS32JBJSGH0FD6SK2D4RY",
+                  "name": "Threshold",
+                  "transform": {
+                    "x": 55.0,
+                    "y": 236.0,
+                    "width": 21.0,
+                    "height": 19.0,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "rect",
+                    "cornerRadius": 0.0
+                  },
+                  "fill": "#122F40"
+                },
+                {
+                  "id": "layer_01M9VWS32JYE12A025GXYPES9P",
+                  "name": "Window",
+                  "transform": {
+                    "x": 61.0,
+                    "y": 164.0,
+                    "width": 10.0,
+                    "height": 19.0,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "rect",
+                    "cornerRadius": 5.0
+                  },
+                  "fill": "#122F40"
+                },
+                {
+                  "id": "layer_01M9VWS32JEHTEAH3Y4QPK33NS",
+                  "name": "Window",
+                  "transform": {
+                    "x": 61.0,
+                    "y": 91.0,
+                    "width": 10.0,
+                    "height": 15.0,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "rect",
+                    "cornerRadius": 4.0
+                  },
+                  "fill": "#122F40"
+                },
+                {
+                  "id": "layer_01M9VWS32J675SFQMSV7N087DF",
+                  "name": "Cornice",
+                  "transform": {
+                    "x": 18.0,
+                    "y": 72.0,
+                    "width": 96.0,
+                    "height": 13.0,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "path",
+                    "d": "M0 0 L96 0 L79 13 L17 13 Z"
+                  },
+                  "fill": "#122F40"
+                },
+                {
+                  "id": "layer_01M9VWS32J12FRXR66GQQ52QFR",
+                  "name": "Gallery",
+                  "transform": {
+                    "x": 15.0,
+                    "y": 69.0,
+                    "width": 102.0,
+                    "height": 6.0,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "rect",
+                    "cornerRadius": 2.0
+                  },
+                  "fill": "#122F40"
+                },
+                {
+                  "id": "layer_01M9VWS32JY6CS18FSAT5M9D9J",
+                  "name": "Rail",
+                  "transform": {
+                    "x": 17.0,
+                    "y": 52.0,
+                    "width": 98.0,
+                    "height": 3.0,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "rect",
+                    "cornerRadius": 1.0
+                  },
+                  "fill": "#122F40"
+                },
+                {
+                  "id": "layer_01M9VWS32JXXGC7JH4SVYA9A66",
+                  "name": "Lamp room",
+                  "transform": {
+                    "x": 38.0,
+                    "y": 28.0,
+                    "width": 56.0,
+                    "height": 41.0,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "rect",
+                    "cornerRadius": 2.0
+                  },
+                  "fill": "#122F40"
+                },
+                {
+                  "id": "layer_01M9VWS32J5B1XYFHXWJ2QXX9Y",
+                  "name": "Glass",
+                  "transform": {
+                    "x": 43.0,
+                    "y": 32.0,
+                    "width": 46.0,
+                    "height": 31.0,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "rect",
+                    "cornerRadius": 0.0
+                  },
+                  "fill": "#FFB330"
+                },
+                {
+                  "id": "layer_01M9VWS32J187GJ2P8SKZ743V5",
+                  "name": "Lamp",
+                  "transform": {
+                    "x": 56.0,
+                    "y": 37.0,
+                    "width": 20.0,
+                    "height": 20.0,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "ellipse"
+                  },
+                  "fill": "#FFFFC5"
+                },
+                {
+                  "id": "layer_01M9VWS32KXR63D2QPXTNDS76J",
+                  "name": "Frame",
+                  "transform": {
+                    "x": 50.0,
+                    "y": 31.0,
+                    "width": 3.0,
+                    "height": 35.0,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "rect",
+                    "cornerRadius": 0.0
+                  },
+                  "fill": "#122F40"
+                },
+                {
+                  "id": "layer_01M9VWS32KA9V956D7HWV89X9N",
+                  "name": "Frame",
+                  "transform": {
+                    "x": 79.0,
+                    "y": 31.0,
+                    "width": 3.0,
+                    "height": 35.0,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "rect",
+                    "cornerRadius": 0.0
+                  },
+                  "fill": "#122F40"
+                },
+                {
+                  "id": "layer_01M9VWS32K5TBK73CTSMET60H5",
+                  "name": "Roof",
+                  "transform": {
+                    "x": 27.0,
+                    "y": 10.0,
+                    "width": 78.0,
+                    "height": 19.0,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "path",
+                    "d": "M0 19 C9 15 21 1 39 0 C59 1 66 13 78 19 Z"
+                  },
+                  "fill": "#EE4936"
+                },
+                {
+                  "id": "layer_01M9VWS32KSJZMWNC98P11J7WS",
+                  "name": "Eaves",
+                  "transform": {
+                    "x": 28.0,
+                    "y": 27.0,
+                    "width": 76.0,
+                    "height": 4.0,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "rect",
+                    "cornerRadius": 2.0
+                  },
+                  "fill": "#122F40"
+                },
+                {
+                  "id": "layer_01M9VWS32KK42XA88VHACF4D1R",
+                  "name": "Finial",
+                  "transform": {
+                    "x": 64.0,
+                    "y": 0.0,
+                    "width": 4.0,
+                    "height": 15.0,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "rect",
+                    "cornerRadius": 2.0
+                  },
+                  "fill": "#122F40"
+                },
+                {
+                  "id": "layer_01M9VWS32KQ62AF7PRTFCEQXWA",
+                  "name": "Tip",
+                  "transform": {
+                    "x": 62.0,
+                    "y": -2.0,
+                    "width": 8.0,
+                    "height": 8.0,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "ellipse"
+                  },
+                  "fill": "#122F40"
+                },
+                {
+                  "id": "layer_01M9VWS32KJWKMQ8JKVEK4V5GX",
+                  "name": "Post",
+                  "transform": {
+                    "x": 18.0,
+                    "y": 52.0,
+                    "width": 2.5,
+                    "height": 19.0,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "rect",
+                    "cornerRadius": 0.0
+                  },
+                  "fill": "#122F40"
+                },
+                {
+                  "id": "layer_01M9VWS32KSGNY2VR5Q5ANQ50H",
+                  "name": "Post",
+                  "transform": {
+                    "x": 28.0,
+                    "y": 52.0,
+                    "width": 2.5,
+                    "height": 19.0,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "rect",
+                    "cornerRadius": 0.0
+                  },
+                  "fill": "#122F40"
+                },
+                {
+                  "id": "layer_01M9VWS32M7DJKTPWNH93GQQT3",
+                  "name": "Post",
+                  "transform": {
+                    "x": 103.0,
+                    "y": 52.0,
+                    "width": 2.5,
+                    "height": 19.0,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "rect",
+                    "cornerRadius": 0.0
+                  },
+                  "fill": "#122F40"
+                },
+                {
+                  "id": "layer_01M9VWS32MN40ZEV0MWH5VAR6Z",
+                  "name": "Post",
+                  "transform": {
+                    "x": 112.0,
+                    "y": 52.0,
+                    "width": 2.5,
+                    "height": 19.0,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "rect",
+                    "cornerRadius": 0.0
+                  },
+                  "fill": "#122F40"
+                }
+              ]
+            },
+            {
+              "id": "layer_01M9VWS32MN05PZ72B81TH6M9E",
+              "name": "Gull",
+              "transform": {
+                "x": 4.0,
+                "y": 61.0,
+                "width": 22.04,
+                "height": 7.6,
+                "rotation": -18.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "group",
+              "children": [
+                {
+                  "id": "layer_01M9VWS32MDACYX1SXRXQ44RYM",
+                  "name": "Wings",
+                  "transform": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "width": 22.04,
+                    "height": 7.6,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "path",
+                    "d": "M0 1.52 C4.56 0 8.74 2.28 10.64 4.94 C12.16 1.9 16.72 0 22.04 1.14 C16.34 1.9 13.68 3.8 10.64 7.6 C7.98 3.8 4.56 2.28 0 1.52 Z"
+                  },
+                  "fill": "#122F40"
+                }
+              ]
+            },
+            {
+              "id": "layer_01M9VWS32MXHB8CH5MRGBBYK3W",
+              "name": "Gull",
+              "transform": {
+                "x": 122.0,
+                "y": 50.0,
+                "width": 16.82,
+                "height": 5.8,
+                "rotation": 10.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "group",
+              "children": [
+                {
+                  "id": "layer_01M9VWS32M1332SX3FVEKT48D9",
+                  "name": "Wings",
+                  "transform": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "width": 16.82,
+                    "height": 5.8,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "path",
+                    "d": "M0 1.16 C3.48 0 6.67 1.74 8.12 3.77 C9.28 1.45 12.76 0 16.82 0.87 C12.47 1.45 10.44 2.9 8.12 5.8 C6.09 2.9 3.48 1.74 0 1.16 Z"
+                  },
+                  "fill": "#122F40"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "layer_01M9VWS32M9XS0H4JRP79A23V5",
+          "name": "Label",
+          "transform": {
+            "x": 0.0,
+            "y": 191.0,
+            "width": 360.0,
+            "height": 36.45,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "text",
+          "text": "Clipping",
+          "fontFamily": "Montserrat",
+          "fontSize": 27.0,
+          "color": "#122F40",
+          "align": "center",
+          "lineHeight": 1.15,
+          "fontWeight": 800,
+          "letterSpacing": -0.6,
+          "runs": []
+        },
+        {
+          "id": "layer_01M9VWS32NCEKNVTKKJWDYQZAZ",
+          "name": "Action",
+          "transform": {
+            "x": 0.0,
+            "y": 229.0,
+            "width": 360.0,
+            "height": 28.35,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "text",
+          "text": "Fit the tower in a circle.",
+          "fontFamily": "Inter",
+          "fontSize": 21.0,
+          "color": "#345466",
+          "align": "center",
+          "lineHeight": 1.15,
+          "runs": []
         }
       ]
     },
     {
-      "id": "layer_01M61CXZJXT55H3A0EDMDDSCS4",
-      "name": "Tile 06 caption",
+      "id": "layer_01M9VWS3346PQTS5YCVZPPF2CP",
+      "name": "Shadows",
       "transform": {
-        "x": 1022.0,
-        "y": 978.0,
-        "width": 392.0,
-        "height": 28.0,
+        "x": 804.0,
+        "y": 318.0,
+        "width": 360.0,
+        "height": 260.0,
         "rotation": 0.0
       },
       "opacity": 1.0,
@@ -1126,641 +2635,718 @@
       "readOnly": false,
       "blendMode": "normal",
       "effects": [],
-      "type": "text",
-      "text": "GROUPS · LOCKS · HISTORY",
-      "fontFamily": "JetBrains Mono",
-      "fontSize": 20.0,
-      "color": "#6A6560",
-      "align": "left",
-      "lineHeight": 1.2,
-      "letterSpacing": 1.5,
-      "runs": []
-    },
-    {
-      "id": "layer_01M61CXZN2MCCTJEH14GCZNYBK",
-      "name": "06 DOCUMENT chevron",
-      "transform": {
-        "x": 1022.0,
-        "y": 718.0,
-        "width": 9.0,
-        "height": 10.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "path",
-        "d": "M0 0 L9 5 L0 10 Z"
-      },
-      "fill": "#6A6560"
-    },
-    {
-      "id": "layer_01M61CXZPFAGCBK5JX35X2GYG7",
-      "name": "06 Row, DOCUMENT",
-      "transform": {
-        "x": 1040.0,
-        "y": 710.0,
-        "width": 260.0,
-        "height": 26.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "text",
-      "text": "DOCUMENT",
-      "fontFamily": "JetBrains Mono",
-      "fontSize": 16.0,
-      "color": "#1D1D1F",
-      "align": "left",
-      "lineHeight": 1.2,
-      "letterSpacing": 0.8,
-      "verticalAlign": "middle",
-      "runs": []
-    },
-    {
-      "id": "layer_01M61CXZQZTZ0N0C5ADWR3HGXB",
-      "name": "06 TITLE leaf",
-      "transform": {
-        "x": 1063.0,
-        "y": 748.0,
-        "width": 6.0,
-        "height": 6.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "rect",
-        "cornerRadius": 1.0
-      },
-      "fill": "#6A6560"
-    },
-    {
-      "id": "layer_01M61CXZS9GZ6VWJJCTBZ3HKY4",
-      "name": "06 Row, TITLE",
-      "transform": {
-        "x": 1080.0,
-        "y": 738.0,
-        "width": 260.0,
-        "height": 26.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "text",
-      "text": "TITLE",
-      "fontFamily": "JetBrains Mono",
-      "fontSize": 16.0,
-      "color": "#1D1D1F",
-      "align": "left",
-      "lineHeight": 1.2,
-      "letterSpacing": 0.8,
-      "verticalAlign": "middle",
-      "runs": []
-    },
-    {
-      "id": "layer_01M61CXZTR3HYCEYQDX83BTF8H",
-      "name": "06 Selected row",
-      "transform": {
-        "x": 1022.0,
-        "y": 765.0,
-        "width": 392.0,
-        "height": 28.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "rect",
-        "cornerRadius": 8.0
-      },
-      "fill": "#F7DBD6"
-    },
-    {
-      "id": "layer_01M61CXZW51AGAP1XGWPKN01GB",
-      "name": "06 TYPE chevron",
-      "transform": {
-        "x": 1022.0,
-        "y": 774.0,
-        "width": 9.0,
-        "height": 10.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "path",
-        "d": "M0 0 L9 5 L0 10 Z"
-      },
-      "fill": "#6A6560"
-    },
-    {
-      "id": "layer_01M61CXZXH9V3TBR8SN6ZT2B1B",
-      "name": "06 Row, TYPE",
-      "transform": {
-        "x": 1040.0,
-        "y": 766.0,
-        "width": 260.0,
-        "height": 26.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "text",
-      "text": "TYPE",
-      "fontFamily": "JetBrains Mono",
-      "fontSize": 16.0,
-      "color": "#1D1D1F",
-      "align": "left",
-      "lineHeight": 1.2,
-      "letterSpacing": 0.8,
-      "verticalAlign": "middle",
-      "runs": []
-    },
-    {
-      "id": "layer_01M61CXZZ1V0HMSY7BVSX6K3RF",
-      "name": "06 PARAGRAPH leaf",
-      "transform": {
-        "x": 1063.0,
-        "y": 804.0,
-        "width": 6.0,
-        "height": 6.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "rect",
-        "cornerRadius": 1.0
-      },
-      "fill": "#6A6560"
-    },
-    {
-      "id": "layer_01M61CY00M7EKPHJ4G01J8NZT2",
-      "name": "06 Row, PARAGRAPH",
-      "transform": {
-        "x": 1080.0,
-        "y": 794.0,
-        "width": 260.0,
-        "height": 26.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "text",
-      "text": "PARAGRAPH",
-      "fontFamily": "JetBrains Mono",
-      "fontSize": 16.0,
-      "color": "#1D1D1F",
-      "align": "left",
-      "lineHeight": 1.2,
-      "letterSpacing": 0.8,
-      "verticalAlign": "middle",
-      "runs": []
-    },
-    {
-      "id": "layer_01M61CY02AZEMXVN0W7J0TXGXA",
-      "name": "06 BOLD RUN leaf",
-      "transform": {
-        "x": 1103.0,
-        "y": 832.0,
-        "width": 6.0,
-        "height": 6.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "rect",
-        "cornerRadius": 1.0
-      },
-      "fill": "#6A6560"
-    },
-    {
-      "id": "layer_01M61CY03V3QN3GGC2A1DYP6XE",
-      "name": "06 Row, BOLD RUN",
-      "transform": {
-        "x": 1120.0,
-        "y": 822.0,
-        "width": 260.0,
-        "height": 26.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "text",
-      "text": "BOLD RUN",
-      "fontFamily": "JetBrains Mono",
-      "fontSize": 16.0,
-      "color": "#1D1D1F",
-      "align": "left",
-      "lineHeight": 1.2,
-      "letterSpacing": 0.8,
-      "verticalAlign": "middle",
-      "runs": []
-    },
-    {
-      "id": "layer_01M61CY05G624R3T4D3B3DFZX8",
-      "name": "06 SHAPES chevron",
-      "transform": {
-        "x": 1022.0,
-        "y": 858.0,
-        "width": 8.0,
-        "height": 10.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "path",
-        "d": "M0 0 L7 5 L0 10 Z"
-      },
-      "fill": "#6A6560"
-    },
-    {
-      "id": "layer_01M61CY071854CX8VA0VWKPQYY",
-      "name": "06 Row, SHAPES",
-      "transform": {
-        "x": 1040.0,
-        "y": 850.0,
-        "width": 260.0,
-        "height": 26.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": true,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "text",
-      "text": "SHAPES",
-      "fontFamily": "JetBrains Mono",
-      "fontSize": 16.0,
-      "color": "#1D1D1F",
-      "align": "left",
-      "lineHeight": 1.2,
-      "letterSpacing": 0.8,
-      "verticalAlign": "middle",
-      "runs": []
-    },
-    {
-      "id": "layer_01M61CY09QZCVWFF007JRE8PB8",
-      "name": "06 Lock shackle",
-      "transform": {
-        "x": 1376.0,
-        "y": 856.0,
-        "width": 10.0,
-        "height": 10.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "ellipse"
-      },
-      "fill": "#000000",
-      "stroke": {
-        "color": "#6A6560",
-        "width": 1.5
-      }
-    },
-    {
-      "id": "layer_01M61CY0B4S1JSWA76RQEJDXGB",
-      "name": "06 Lock body",
-      "transform": {
-        "x": 1374.0,
-        "y": 861.0,
-        "width": 13.0,
-        "height": 8.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "rect",
-        "cornerRadius": 2.0
-      },
-      "fill": "#6A6560"
-    },
-    {
-      "id": "layer_01M61CY0C7SZXEMQM7TS98EW9T",
-      "name": "06 CAPTIONS chevron",
-      "transform": {
-        "x": 1022.0,
-        "y": 886.0,
-        "width": 8.0,
-        "height": 10.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "path",
-        "d": "M0 0 L7 5 L0 10 Z"
-      },
-      "fill": "#6A6560"
-    },
-    {
-      "id": "layer_01M61CY0DBVXSE8K6QQRDXV0R7",
-      "name": "06 Row, CAPTIONS",
-      "transform": {
-        "x": 1040.0,
-        "y": 878.0,
-        "width": 260.0,
-        "height": 26.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "text",
-      "text": "CAPTIONS",
-      "fontFamily": "JetBrains Mono",
-      "fontSize": 16.0,
-      "color": "#1D1D1F",
-      "align": "left",
-      "lineHeight": 1.2,
-      "letterSpacing": 0.8,
-      "verticalAlign": "middle",
-      "runs": []
-    },
-    {
-      "id": "layer_01M61CY0EE3S9BB5CQVMP6MXTV",
-      "name": "06 HISTORY leaf",
-      "transform": {
-        "x": 1023.0,
-        "y": 916.0,
-        "width": 6.0,
-        "height": 6.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "rect",
-        "cornerRadius": 1.0
-      },
-      "fill": "#6A6560"
-    },
-    {
-      "id": "layer_01M61CY0FJW72YGQ7N97DFKJVW",
-      "name": "06 Row, HISTORY",
-      "transform": {
-        "x": 1040.0,
-        "y": 906.0,
-        "width": 260.0,
-        "height": 26.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "text",
-      "text": "HISTORY",
-      "fontFamily": "JetBrains Mono",
-      "fontSize": 16.0,
-      "color": "#6A6560",
-      "align": "left",
-      "lineHeight": 1.2,
-      "letterSpacing": 0.8,
-      "verticalAlign": "middle",
-      "runs": []
-    },
-    {
-      "id": "layer_01M61CY0GN17XWJQS7W22NXVA5",
-      "name": "06 HISTORY count",
-      "transform": {
-        "x": 1296.0,
-        "y": 906.0,
-        "width": 91.0,
-        "height": 26.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "text",
-      "text": "70",
-      "fontFamily": "JetBrains Mono",
-      "fontSize": 14.0,
-      "color": "#6A6560",
-      "align": "right",
-      "lineHeight": 1.2,
-      "letterSpacing": 0.8,
-      "verticalAlign": "middle",
-      "runs": []
-    },
-    {
-      "id": "layer_01M61CY0HRXA4MW0B0D2K4693X",
-      "name": "06 ASSETS leaf",
-      "transform": {
-        "x": 1023.0,
-        "y": 944.0,
-        "width": 6.0,
-        "height": 6.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "shape",
-      "shape": {
-        "kind": "rect",
-        "cornerRadius": 1.0
-      },
-      "fill": "#6A6560"
-    },
-    {
-      "id": "layer_01M61CY0K1WH43W16SW90QWZB8",
-      "name": "06 Row, ASSETS",
-      "transform": {
-        "x": 1040.0,
-        "y": 934.0,
-        "width": 260.0,
-        "height": 26.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "text",
-      "text": "ASSETS",
-      "fontFamily": "JetBrains Mono",
-      "fontSize": 16.0,
-      "color": "#6A6560",
-      "align": "left",
-      "lineHeight": 1.2,
-      "letterSpacing": 0.8,
-      "verticalAlign": "middle",
-      "runs": []
-    },
-    {
-      "id": "layer_01M61CY0M84R4BH62HE0ACZG0T",
-      "name": "06 ASSETS count",
-      "transform": {
-        "x": 1296.0,
-        "y": 934.0,
-        "width": 91.0,
-        "height": 26.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "text",
-      "text": "2",
-      "fontFamily": "JetBrains Mono",
-      "fontSize": 14.0,
-      "color": "#6A6560",
-      "align": "right",
-      "lineHeight": 1.2,
-      "letterSpacing": 0.8,
-      "verticalAlign": "middle",
-      "runs": []
-    },
-    {
-      "id": "layer_01M61CY0NDKEMX6XX82X8J91T0",
-      "name": "Footer statement",
-      "transform": {
-        "x": 940.0,
-        "y": 1064.0,
-        "width": 500.0,
-        "height": 20.0,
-        "rotation": 0.0
-      },
-      "opacity": 1.0,
-      "visible": true,
-      "locked": false,
-      "protected": false,
-      "readOnly": false,
-      "blendMode": "normal",
-      "effects": [],
-      "type": "text",
-      "text": "ONE DOCUMENT · SIX TILE FAMILIES · ONE HISTORY",
-      "fontFamily": "JetBrains Mono",
-      "fontSize": 14.0,
-      "color": "#6A6560",
-      "align": "right",
-      "lineHeight": 1.2,
-      "letterSpacing": 1.5,
-      "runs": []
+      "type": "group",
+      "children": [
+        {
+          "id": "layer_01M9VWS33414PQEDJB3X23X7JH",
+          "name": "Panel",
+          "transform": {
+            "x": 0.0,
+            "y": 0.0,
+            "width": 360.0,
+            "height": 176.0,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "shape",
+          "shape": {
+            "kind": "rect",
+            "cornerRadius": 20.0
+          },
+          "fill": "#F6B597"
+        },
+        {
+          "id": "layer_01M9VWS334R23PDMETNPYDP479",
+          "name": "Back card",
+          "transform": {
+            "x": 83.0,
+            "y": 27.0,
+            "width": 128.0,
+            "height": 124.0,
+            "rotation": -13.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [
+            {
+              "type": "dropShadow",
+              "dx": 0.0,
+              "dy": 5.0,
+              "blur": 4.0,
+              "color": "#152D4533"
+            }
+          ],
+          "type": "group",
+          "children": [
+            {
+              "id": "layer_01M9VWS334E53AC126D95GCTFJ",
+              "name": "Paper",
+              "transform": {
+                "x": 0.0,
+                "y": 0.0,
+                "width": 128.0,
+                "height": 124.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "rect",
+                "cornerRadius": 4.0
+              },
+              "fill": "#FFF7DF"
+            },
+            {
+              "id": "layer_01M9VWS3346CZXNHR8JFDKRNM5",
+              "name": "Water",
+              "transform": {
+                "x": 7.0,
+                "y": 7.0,
+                "width": 114.0,
+                "height": 98.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "rect",
+                "cornerRadius": 0.0
+              },
+              "fill": "#3FADAC"
+            },
+            {
+              "id": "layer_01M9VWS334QN87VHS93F92GPQB",
+              "name": "Poppy",
+              "transform": {
+                "x": 26.0,
+                "y": 19.0,
+                "width": 72.0,
+                "height": 72.0,
+                "rotation": 16.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "group",
+              "children": [
+                {
+                  "id": "layer_01M9VWS335ZB803NSECGVDTDDC",
+                  "name": "Petal",
+                  "transform": {
+                    "x": 19.8,
+                    "y": -1.079999999999999,
+                    "width": 32.4,
+                    "height": 40.32000000000001,
+                    "rotation": 6.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "ellipse"
+                  },
+                  "fill": "#EE4936"
+                },
+                {
+                  "id": "layer_01M9VWS335JHWR0A1M4HNZSR45",
+                  "name": "Petal",
+                  "transform": {
+                    "x": 35.891876255713996,
+                    "y": 10.61143245517589,
+                    "width": 32.4,
+                    "height": 40.32000000000001,
+                    "rotation": 78.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "ellipse"
+                  },
+                  "fill": "#EE4936"
+                },
+                {
+                  "id": "layer_01M9VWS3357997SQNSXEB50HQ1",
+                  "name": "Petal",
+                  "transform": {
+                    "x": 29.745326468788647,
+                    "y": 29.528567544824107,
+                    "width": 32.4,
+                    "height": 40.32000000000001,
+                    "rotation": 150.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "ellipse"
+                  },
+                  "fill": "#EE4936"
+                },
+                {
+                  "id": "layer_01M9VWS335FFCNDSJX2TCBN6F0",
+                  "name": "Petal",
+                  "transform": {
+                    "x": 9.85467353121136,
+                    "y": 29.528567544824114,
+                    "width": 32.4,
+                    "height": 40.32000000000001,
+                    "rotation": 222.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "ellipse"
+                  },
+                  "fill": "#EE4936"
+                },
+                {
+                  "id": "layer_01M9VWS3359BEERD32VJSYG56B",
+                  "name": "Petal",
+                  "transform": {
+                    "x": 3.708123744286003,
+                    "y": 10.611432455175892,
+                    "width": 32.4,
+                    "height": 40.32000000000001,
+                    "rotation": 294.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "ellipse"
+                  },
+                  "fill": "#EE4936"
+                },
+                {
+                  "id": "layer_01M9VWS3357S7641RDFWWQXQ25",
+                  "name": "Heart",
+                  "transform": {
+                    "x": 25.200000000000003,
+                    "y": 25.200000000000003,
+                    "width": 21.599999999999998,
+                    "height": 21.599999999999998,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "ellipse"
+                  },
+                  "fill": "#122F40"
+                },
+                {
+                  "id": "layer_01M9VWS335DYDR2SWHX4XGB499",
+                  "name": "Pollen",
+                  "transform": {
+                    "x": 33.120000000000005,
+                    "y": 28.080000000000005,
+                    "width": 10.080000000000002,
+                    "height": 10.080000000000002,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "ellipse"
+                  },
+                  "fill": "#FFB634"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "layer_01M9VWS336XSNJBXHKC32MXA2P",
+          "name": "Postcard",
+          "transform": {
+            "x": 154.0,
+            "y": 21.0,
+            "width": 126.0,
+            "height": 133.0,
+            "rotation": 11.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [
+            {
+              "type": "dropShadow",
+              "dx": 0.0,
+              "dy": 5.0,
+              "blur": 5.0,
+              "color": "#152D4533"
+            }
+          ],
+          "type": "group",
+          "children": [
+            {
+              "id": "layer_01M9VWS3366ADXY5G0E3C2PQQE",
+              "name": "Border",
+              "transform": {
+                "x": 0.0,
+                "y": 0.0,
+                "width": 126.0,
+                "height": 133.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "rect",
+                "cornerRadius": 3.0
+              },
+              "fill": "#FFF9EB"
+            },
+            {
+              "id": "layer_01M9VWS336HK2SSDVNZHQ8R2KD",
+              "name": "Sky",
+              "transform": {
+                "x": 8.0,
+                "y": 8.0,
+                "width": 110.0,
+                "height": 105.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "rect",
+                "cornerRadius": 0.0
+              },
+              "fill": {
+                "kind": "linear",
+                "angle": 90.0,
+                "stops": [
+                  {
+                    "offset": 0.0,
+                    "color": "#FFC274",
+                    "alpha": 1.0
+                  },
+                  {
+                    "offset": 1.0,
+                    "color": "#FFEAB5",
+                    "alpha": 1.0
+                  }
+                ]
+              }
+            },
+            {
+              "id": "layer_01M9VWS336DYHFS9264XJ3SS0M",
+              "name": "Sun",
+              "transform": {
+                "x": 45.0,
+                "y": 26.0,
+                "width": 48.0,
+                "height": 48.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "ellipse"
+              },
+              "fill": {
+                "kind": "linear",
+                "angle": 90.0,
+                "stops": [
+                  {
+                    "offset": 0.0,
+                    "color": "#FF9C48",
+                    "alpha": 1.0
+                  },
+                  {
+                    "offset": 0.5,
+                    "color": "#FF6635",
+                    "alpha": 1.0
+                  },
+                  {
+                    "offset": 1.0,
+                    "color": "#EE3A2D",
+                    "alpha": 1.0
+                  }
+                ]
+              }
+            },
+            {
+              "id": "layer_01M9VWS336EGACTJ82WFGR2YW4",
+              "name": "Gull",
+              "transform": {
+                "x": 24.0,
+                "y": 28.0,
+                "width": 18.56,
+                "height": 6.4,
+                "rotation": -15.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "group",
+              "children": [
+                {
+                  "id": "layer_01M9VWS336B8X1A6S9YM3HP5TA",
+                  "name": "Wings",
+                  "transform": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "width": 18.56,
+                    "height": 6.4,
+                    "rotation": 0.0
+                  },
+                  "opacity": 1.0,
+                  "visible": true,
+                  "locked": false,
+                  "protected": false,
+                  "readOnly": false,
+                  "blendMode": "normal",
+                  "effects": [],
+                  "type": "shape",
+                  "shape": {
+                    "kind": "path",
+                    "d": "M0 1.28 C3.84 0 7.36 1.92 8.96 4.16 C10.24 1.6 14.08 0 18.56 0.96 C13.76 1.6 11.52 3.2 8.96 6.4 C6.72 3.2 3.84 1.92 0 1.28 Z"
+                  },
+                  "fill": "#122F40"
+                }
+              ]
+            },
+            {
+              "id": "layer_01M9VWS33683KQF3RNRFJWPMPE",
+              "name": "Water",
+              "transform": {
+                "x": 8.0,
+                "y": 76.0,
+                "width": 110.0,
+                "height": 37.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "rect",
+                "cornerRadius": 0.0
+              },
+              "fill": "#64C6B3"
+            },
+            {
+              "id": "layer_01M9VWS3371XD3CX043F9HDGHK",
+              "name": "Bay",
+              "transform": {
+                "x": 8.0,
+                "y": 52.0,
+                "width": 72.0,
+                "height": 34.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "path",
+                "d": "M0 0 C35 13 13 27 72 30 L0 34 Z"
+              },
+              "fill": "#128788"
+            },
+            {
+              "id": "layer_01M9VWS337VDTW6MJYMGD9E9VS",
+              "name": "Shore",
+              "transform": {
+                "x": 64.0,
+                "y": 70.0,
+                "width": 54.0,
+                "height": 24.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "path",
+                "d": "M54 0 C27 9 42 18 0 22 L54 24 Z"
+              },
+              "fill": "#216078"
+            },
+            {
+              "id": "layer_01M9VWS337Y7H9DDVGH19W80P5",
+              "name": "Inlet",
+              "transform": {
+                "x": 8.0,
+                "y": 88.0,
+                "width": 70.0,
+                "height": 25.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "path",
+                "d": "M0 0 C38 3 35 20 70 25 L0 25 Z"
+              },
+              "fill": "#122F40"
+            },
+            {
+              "id": "layer_01M9VWS337M92V54714A9HR65P",
+              "name": "Cove",
+              "transform": {
+                "x": 45.0,
+                "y": 91.0,
+                "width": 73.0,
+                "height": 22.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "path",
+                "d": "M73 0 C59 7 23 17 0 22 L73 22 Z"
+              },
+              "fill": "#225565"
+            },
+            {
+              "id": "layer_01M9VWS337TAEPY365Q3HD86WQ",
+              "name": "Reflection",
+              "transform": {
+                "x": 59.0,
+                "y": 79.0,
+                "width": 20.0,
+                "height": 2.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "rect",
+                "cornerRadius": 1.0
+              },
+              "fill": "#FFF7DF"
+            },
+            {
+              "id": "layer_01M9VWS337N7A15TGREN48ABDV",
+              "name": "Reflection",
+              "transform": {
+                "x": 63.0,
+                "y": 84.0,
+                "width": 11.0,
+                "height": 2.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "rect",
+                "cornerRadius": 1.0
+              },
+              "fill": "#FFF7DF"
+            },
+            {
+              "id": "layer_01M9VWS337KXTMFHWDR3GFKS5T",
+              "name": "Reflection",
+              "transform": {
+                "x": 51.0,
+                "y": 95.0,
+                "width": 21.0,
+                "height": 2.0,
+                "rotation": 0.0
+              },
+              "opacity": 1.0,
+              "visible": true,
+              "locked": false,
+              "protected": false,
+              "readOnly": false,
+              "blendMode": "normal",
+              "effects": [],
+              "type": "shape",
+              "shape": {
+                "kind": "rect",
+                "cornerRadius": 1.0
+              },
+              "fill": "#FFF7DF"
+            }
+          ]
+        },
+        {
+          "id": "layer_01M9VWS338Y8JJETXMJG3X1HJX",
+          "name": "Label",
+          "transform": {
+            "x": 0.0,
+            "y": 191.0,
+            "width": 360.0,
+            "height": 36.45,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "text",
+          "text": "Shadows",
+          "fontFamily": "Montserrat",
+          "fontSize": 27.0,
+          "color": "#122F40",
+          "align": "center",
+          "lineHeight": 1.15,
+          "fontWeight": 800,
+          "letterSpacing": -0.6,
+          "runs": []
+        },
+        {
+          "id": "layer_01M9VWS3382RBZ2AWPP6CCYZQH",
+          "name": "Action",
+          "transform": {
+            "x": 0.0,
+            "y": 229.0,
+            "width": 360.0,
+            "height": 28.35,
+            "rotation": 0.0
+          },
+          "opacity": 1.0,
+          "visible": true,
+          "locked": false,
+          "protected": false,
+          "readOnly": false,
+          "blendMode": "normal",
+          "effects": [],
+          "type": "text",
+          "text": "Soften the shadows.",
+          "fontFamily": "Inter",
+          "fontSize": 21.0,
+          "color": "#345466",
+          "align": "center",
+          "lineHeight": 1.15,
+          "runs": []
+        }
+      ]
     }
   ]
 }
