@@ -10,6 +10,25 @@ schema change is always noted explicitly.
 
 ## [Unreleased]
 
+## [1.16.6] — Unreleased
+
+**Defect sweep, installation, upgrade and recovery checks**
+
+`schemaVersion` stays 1. The document format and operation API do not change.
+The CLI commands and MCP tool names do not change.
+
+### Changed
+
+- The release candidate checks are in a separate workflow, `candidate.yml`.
+  Each push to a version branch starts it. It does not run the 11 pull request checks again.
+- The Windows packaging jobs of the candidate workflow use the executables that the candidate jobs tested.
+  A failed packaging job can run again without compilation. The job checks the digests of the executables first.
+- Each workflow step has its own time limit. Each job limit adds 120 minutes for the runner queue.
+  A job that waits for a runner is no longer cancelled before it starts.
+- The Release workflow no longer saves a compiler cache for a tag. No later run can read that cache.
+- `scripts/release_gates.py` shows the release gates of a pull request and the next action.
+  `scripts/dev_check.py` runs the local checks that the changed files need.
+
 ## [1.16.5] — 2026-12-16
 
 **Studio editing, Windows startup and local updates**

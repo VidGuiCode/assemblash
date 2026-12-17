@@ -45,12 +45,14 @@
 - [ ] The branch name is `release/X.Y.Z-<description>` (work that ships) or
       `chore/<description>` (repository work with no version). It does not
       start with a tool or agent name.
+- [ ] `python scripts/dev_check.py --full` passes, or each of the four commands below passes.
 - [ ] `cargo fmt --all --check` passes.
 - [ ] `cargo clippy --workspace --all-targets --all-features -- -D warnings` passes.
 - [ ] `cargo deny check` passes.
 - [ ] `cargo test --workspace` passes.
 - [ ] Schema artifacts are regenerated after a schema change, or the schema did not change.
 - [ ] New UI strings are in `locale-en.ts`, `locale-fr.ts`, and `locale-de.ts`, or there are none.
+- [ ] Release pull request: `python scripts/release_gates.py` shows the merge as the only open gate.
 - [ ] `CHANGELOG.md` has a version section (release pull request), an entry under `[Unreleased]`, or the change is not visible to users.
 
 ## Testing

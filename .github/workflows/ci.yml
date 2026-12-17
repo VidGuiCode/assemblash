@@ -9,25 +9,43 @@ on:
 permissions:
   contents: read
 
+# A new commit makes the earlier run of the same pull request or branch
+# obsolete. Cancel that run to release its runners. A run on main is the proof
+# for one merge commit, so each commit on main has its own group and no run on
+# main is cancelled.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
+
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
 
-# Every job carries a `timeout-minutes`. A job that hangs reports nothing —
+# Every step carries a `timeout-minutes`. A step that hangs reports nothing —
 # no failure, no log, and no result at all until somebody notices and cancels
-# it by hand — which is worse than a job that fails. The numbers are several
+# it by hand — which is worse than a step that fails. The numbers are several
 # times the observed durations on a warm cache, so a cold cache or a slow
 # runner still finishes well inside them; they exist to bound a hang, not to
-# police a slow build.
+# police a slow build. An action step (`uses:`) has 10 minutes.
+#
+# The `timeout-minutes` of a job can include the time that the job waits for
+# a runner. On 2026-12-17 GitHub cancelled a macOS job two times after its
+# 15 minutes, and no runner started it. Thus each job limit is the largest
+# step limit plus 120 minutes for the queue. scripts/test_ci_workflows.py
+# checks this rule.
+#
+# The candidate jobs are in candidate.yml. This workflow does not run them.
 jobs:
   hygiene:
     name: Repository hygiene
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 130
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 10
 
       - name: Required community files are present
+        timeout-minutes: 10
         run: |
           missing=0
           for f in README.md PRD.md AGENTS.md LICENSE NOTICE CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md CHANGELOG.md .gitignore .gitattributes; do
@@ -39,6 +57,7 @@ jobs:
           exit $missing
 
       - name: No private or generated content committed
+        timeout-minutes: 10
         run: |
           # PRD R5: private brand kits, credentials, and customer content must
           # never reach the public repository.
@@ -50,12 +69,25 @@ jobs:
           fi
 
       - name: The dependency inventory is committed
+        timeout-minutes: 10
         run: |
           # PRD §18. The content is drift-tested by `cargo test`; this only
           # checks the file a reader expects to find is actually there.
           test -f DEPENDENCIES.md
 
+      - uses: actions/setup-python@v5
+        timeout-minutes: 10
+        with:
+          python-version: "3.13"
+
+      # A stale version string or a changed job name in a workflow stops a
+      # release late. These tests report it in the first minute.
+      - name: Workflow rules and release version strings agree
+        timeout-minutes: 10
+        run: python -B -m unittest discover -s scripts -p test_ci_workflows.py
+
       - name: No local AI working directories committed
+        timeout-minutes: 10
         run: |
           # .ai/ holds working notes; .agents/ holds per-tool installed skills.
           # Reusable public agent guidance belongs under skills/ instead.
@@ -69,30 +101,38 @@ jobs:
   lint:
     name: Format and lint
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 10
       - uses: dtolnay/rust-toolchain@master
+        timeout-minutes: 10
         with:
           toolchain: "1.92.0"
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        timeout-minutes: 10
       - run: cargo fmt --all --check
+        timeout-minutes: 30
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+        timeout-minutes: 30
 
   ui:
     name: Reference interface
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 140
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 10
       - uses: actions/setup-node@v4
+        timeout-minutes: 10
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: ui/package-lock.json
 
       - name: Install
+        timeout-minutes: 20
         working-directory: ui
         run: npm ci
 
@@ -102,23 +142,28 @@ jobs:
       # typecheck, the build, and the test suite (ubuntu-latest ships the
       # Chrome the browser journeys need).
       - name: Check (typecheck, build, test)
+        timeout-minutes: 20
         working-directory: ui
         run: npm run check
 
       - uses: actions/setup-python@v5
+        timeout-minutes: 10
         with:
           python-version: "3.13"
 
       - name: Check bundled UI licence notices
+        timeout-minutes: 20
         run: python scripts/ui_notices.py --check
 
       - name: Check embedded assets and public login dependencies
+        timeout-minutes: 20
         run: python scripts/ui_assets.py --check
 
       # ui/dist is committed because the binary embeds it: `cargo build` must
       # work with no Node involved. This is what keeps the committed copy
       # honest.
       - name: The committed build output is the build output
+        timeout-minutes: 20
         run: |
           if ! git diff --quiet -- ui/dist; then
             echo "::error::ui/dist is out of date — run: cd ui && npm run build"
@@ -129,11 +174,13 @@ jobs:
   deny:
     name: Dependency licenses and advisories
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 140
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 10
       # Automates PRD R8: license allowlist, advisories, source allowlist.
       - uses: EmbarkStudios/cargo-deny-action@v2
+        timeout-minutes: 10
         with:
           command: check
 
@@ -142,7 +189,7 @@ jobs:
     # supported target from the first commit (NFR-1, NFR-2).
     name: Test (${{ matrix.target-name }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 165
     env:
       # Upgrade tests copy the real CLI. Linux debug symbols can put that
       # executable over the updater's 256 MiB limit. Keep debug assertions.
@@ -168,32 +215,55 @@ jobs:
             target-name: macos-aarch64
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 10
       - uses: dtolnay/rust-toolchain@master
+        timeout-minutes: 10
         with:
           toolchain: "1.92.0"
       - uses: Swatinem/rust-cache@v2
+        timeout-minutes: 10
         with:
           key: ${{ matrix.target-name }}
-      - run: cargo build --workspace --all-targets --locked ${{ runner.os == 'Windows' && '--features studio-launcher' || '' }}
-      - run: cargo test --workspace
       - uses: actions/setup-python@v5
+        timeout-minutes: 10
         with:
           python-version: "3.13"
+      # The check steps after the build do not depend on one another. Each
+      # step runs when the build passed, so one run reports every failure of
+      # one target. A failed step still fails the job.
+      - name: Build all targets
+        timeout-minutes: 45
+        id: build
+        run: cargo build --workspace --all-targets --locked ${{ runner.os == 'Windows' && '--features studio-launcher' || '' }}
+      # Use the feature set of the build step. A different feature set makes
+      # Cargo compile assemblash-cli again. `--no-fail-fast` reports all failed
+      # test programs in one run.
+      - name: Run the test suite
+        timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: cargo test --workspace --locked --no-fail-fast ${{ runner.os == 'Windows' && '--features studio-launcher' || '' }}
       - name: Exercise the executable across CLI, HTTP and MCP
+        timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: >-
           python scripts/release_smoke.py
           --binary "${{ runner.os == 'Windows' && 'target/debug/assemblash.exe' || 'target/debug/assemblash' }}"
           --workspace "${{ runner.temp }}/assemblash-ci-smoke"
       - name: Verify the native Windows launcher in a disposable workspace
-        if: runner.os == 'Windows'
+        timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (runner.os == 'Windows') }}
         run: python -B scripts/windows_launcher_smoke.py --binary target/debug/assemblash.exe --launcher target/debug/assemblash-studio.exe
       - name: Check update refusal and recovery on a disposable installation
+        timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: >-
           python scripts/studio_update_smoke.py
           --binary "${{ runner.os == 'Windows' && 'target/debug/assemblash.exe' || 'target/debug/assemblash' }}"
           ${{ runner.os == 'Windows' && '--launcher target/debug/assemblash-studio.exe' || '' }}
 
       - name: Verify canvas resize, transparency and undo across transports
+        timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: >-
           python scripts/canvas_smoke.py
           --binary "${{ runner.os == 'Windows' && 'target/debug/assemblash.exe' || 'target/debug/assemblash' }}"
@@ -201,18 +271,23 @@ jobs:
           --font crates/assemblash-renderer/tests/fonts/NotoSans-Subset.ttf
 
       - name: Verify font import, SVG-text refusal and stale-lock reclaim without a terminal
+        timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: >-
           python scripts/no_terminal_smoke.py
           --binary "${{ runner.os == 'Windows' && 'target/debug/assemblash.exe' || 'target/debug/assemblash' }}"
           --workspace "${{ runner.temp }}/assemblash-no-terminal-smoke"
 
       - name: Verify paints and canvas images across transports
+        timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: >-
           python scripts/paint_smoke.py
           --binary "${{ runner.os == 'Windows' && 'target/debug/assemblash.exe' || 'target/debug/assemblash' }}"
           --workspace "${{ runner.temp }}/assemblash-paint-smoke"
 
       - name: Save renderer identity report
+        timeout-minutes: 10
         uses: actions/upload-artifact@v4
         with:
           name: renderer-${{ matrix.target-name }}
@@ -220,21 +295,35 @@ jobs:
           if-no-files-found: error
 
       - name: Verify styled runs across CLI, HTTP and MCP
+        timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: >-
           python scripts/styled_runs_smoke.py
           --binary "${{ runner.os == 'Windows' && 'target/debug/assemblash.exe' || 'target/debug/assemblash' }}"
           --workspace "${{ runner.temp }}/assemblash-styled-runs-smoke"
       - name: Verify archive routing
+        timeout-minutes: 45
+        if: ${{ !cancelled() }}
         run: python -B -m unittest discover -s scripts -p test_styled_runs_smoke.py
       - name: Verify Windows package contents and preservation on failure
+        timeout-minutes: 45
+        if: ${{ !cancelled() }}
         run: python -B -m unittest discover -s scripts -p test_windows_distribution.py
+      - name: Verify the release gate report and the developer check selection
+        timeout-minutes: 45
+        if: ${{ !cancelled() }}
+        run: python -B -m unittest discover -s scripts -p "test_tooling_*.py"
 
       - name: Verify paragraph spacing across CLI, HTTP and MCP
+        timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: >-
           python scripts/paragraph_spacing_smoke.py
           --binary "${{ runner.os == 'Windows' && 'target/debug/assemblash.exe' || 'target/debug/assemblash' }}"
           --workspace "${{ runner.temp }}/assemblash-paragraph-spacing-smoke"
       - name: Verify justified alignment across CLI, HTTP and MCP
+        timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: >-
           python scripts/justification_smoke.py
           --binary "${{ runner.os == 'Windows' && 'target/debug/assemblash.exe' || 'target/debug/assemblash' }}"
@@ -242,17 +331,20 @@ jobs:
       # The review screenshot set. Font rasterisation differs between
       # operating systems, so one target captures it.
       - uses: actions/setup-node@v4
-        if: matrix.target-name == 'linux-x86_64'
+        timeout-minutes: 10
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (matrix.target-name == 'linux-x86_64') }}
         with:
           node-version: "22"
       - name: Capture the interface screenshot set
-        if: matrix.target-name == 'linux-x86_64'
+        timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (matrix.target-name == 'linux-x86_64') }}
         run: >-
           node scripts/ui_screenshots.mjs
           --binary target/debug/assemblash
           --workspace "${{ runner.temp }}/assemblash-ui-screenshots-workspace"
           --output "${{ runner.temp }}/assemblash-ui-screenshots"
       - name: Upload the interface screenshot set
+        timeout-minutes: 10
         if: matrix.target-name == 'linux-x86_64'
         uses: actions/upload-artifact@v4
         with:
@@ -264,341 +356,18 @@ jobs:
     name: Compare renderer bytes on all six targets
     needs: test
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 130
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 10
       - uses: actions/setup-python@v5
+        timeout-minutes: 10
         with:
           python-version: "3.13"
       - uses: actions/download-artifact@v4
+        timeout-minutes: 10
         with:
           pattern: renderer-*
           path: renderer-hashes
       - run: python scripts/renderer_identity_compare.py renderer-hashes
-
-  candidate:
-    name: Candidate binary (${{ matrix.target-name }})
-    # Candidate jobs run only when a maintainer starts the workflow by hand on
-    # a version branch (release/X.Y.Z-<description>). They never run on main,
-    # on a pull request, or on a push.
-    if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release/')
-    needs: [hygiene, lint, ui, deny, test, render-identity]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            target-name: linux-x86_64
-          - os: ubuntu-24.04-arm
-            target-name: linux-aarch64
-          - os: windows-latest
-            target-name: windows-x86_64
-          - os: windows-11-arm
-            target-name: windows-aarch64
-          - os: macos-15-intel
-            target-name: macos-x86_64
-          # macos-14 was retired; macos-15 is the pinned Apple silicon runner.
-          - os: macos-15
-            target-name: macos-aarch64
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: "1.92.0"
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: candidate-${{ matrix.target-name }}
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-      - run: cargo build --release --locked -p assemblash-cli ${{ runner.os == 'Windows' && '--features studio-launcher' || '' }}
-      - name: Verify renderer identity in the release profile
-        run: cargo test --release -p assemblash-renderer --test gate
-      - name: Exercise the candidate executable
-        run: >-
-          python scripts/release_smoke.py
-          --binary "${{ runner.os == 'Windows' && 'target/release/assemblash.exe' || 'target/release/assemblash' }}"
-          --workspace "${{ runner.temp }}/assemblash-candidate-smoke"
-      - name: Verify candidate canvas editing
-        run: >-
-          python scripts/canvas_smoke.py
-          --binary "${{ runner.os == 'Windows' && 'target/release/assemblash.exe' || 'target/release/assemblash' }}"
-          --workspace "${{ runner.temp }}/assemblash-candidate-canvas-smoke"
-          --font crates/assemblash-renderer/tests/fonts/NotoSans-Subset.ttf
-      - name: Verify candidate embedded operation without a terminal
-        run: >-
-          python scripts/no_terminal_smoke.py
-          --binary "${{ runner.os == 'Windows' && 'target/release/assemblash.exe' || 'target/release/assemblash' }}"
-          --workspace "${{ runner.temp }}/assemblash-candidate-no-terminal-smoke"
-      - name: Verify candidate agent concurrency
-        run: >-
-          python scripts/agents_smoke.py
-          --binary "${{ runner.os == 'Windows' && 'target/release/assemblash.exe' || 'target/release/assemblash' }}"
-      - name: Verify candidate paints and canvas images
-        run: >-
-          python scripts/paint_smoke.py
-          --binary "${{ runner.os == 'Windows' && 'target/release/assemblash.exe' || 'target/release/assemblash' }}"
-          --workspace "${{ runner.temp }}/assemblash-candidate-paint-smoke"
-      - name: Verify candidate styled runs across CLI, HTTP and MCP
-        run: >-
-          python scripts/styled_runs_smoke.py
-          --binary "${{ runner.os == 'Windows' && 'target/release/assemblash.exe' || 'target/release/assemblash' }}"
-          --workspace "${{ runner.temp }}/assemblash-candidate-styled-runs-smoke"
-      - name: Verify candidate paragraph spacing across CLI, HTTP and MCP
-        run: >-
-          python scripts/paragraph_spacing_smoke.py
-          --binary "${{ runner.os == 'Windows' && 'target/release/assemblash.exe' || 'target/release/assemblash' }}"
-          --workspace "${{ runner.temp }}/assemblash-candidate-paragraph-spacing-smoke"
-      - name: Verify candidate justified alignment across CLI, HTTP and MCP
-        run: >-
-          python scripts/justification_smoke.py
-          --binary "${{ runner.os == 'Windows' && 'target/release/assemblash.exe' || 'target/release/assemblash' }}"
-          --workspace "${{ runner.temp }}/assemblash-candidate-justification-smoke"
-      - uses: actions/setup-node@v4
-        if: matrix.target-name == 'linux-x86_64' || matrix.target-name == 'windows-x86_64'
-        with:
-          node-version: "22"
-      - name: Check the Settings restart and recovery in a browser
-        if: matrix.target-name == 'linux-x86_64' || matrix.target-name == 'windows-x86_64'
-        run: >-
-          python scripts/studio_update_smoke.py --browser
-          --binary "${{ runner.os == 'Windows' && 'target/release/assemblash.exe' || 'target/release/assemblash' }}"
-          ${{ runner.os == 'Windows' && '--launcher target/release/assemblash-studio.exe --owner setup' || '' }}
-      - name: Check agent edits, guarded undo and event recovery
-        id: activity
-        if: matrix.target-name == 'linux-x86_64' || matrix.target-name == 'windows-x86_64'
-        run: >-
-          node scripts/activity_browser.mjs
-          --binary "${{ runner.os == 'Windows' && 'target/release/assemblash.exe' || 'target/release/assemblash' }}"
-          --workspace "${{ runner.temp }}/assemblash-candidate-activity"
-          --output "${{ runner.temp }}/assemblash-candidate-activity-evidence/result.json"
-      - name: Save activity timings and screenshots
-        if: always() && (steps.activity.outcome == 'success' || steps.activity.outcome == 'failure')
-        uses: actions/upload-artifact@v4
-        with:
-          name: candidate-activity-${{ matrix.target-name }}
-          path: ${{ runner.temp }}/assemblash-candidate-activity-evidence/
-          if-no-files-found: error
-      - name: Check Studio Home with 200 projects
-        id: studio-home
-        if: matrix.target-name == 'linux-x86_64' || matrix.target-name == 'windows-x86_64'
-        run: >-
-          node scripts/studio_home_browser.mjs
-          --binary "${{ runner.os == 'Windows' && 'target/release/assemblash.exe' || 'target/release/assemblash' }}"
-          --workspace "${{ runner.temp }}/assemblash-candidate-home"
-          --output "${{ runner.temp }}/assemblash-candidate-home-evidence/result.json"
-      - name: Save Studio Home timings and screenshots
-        if: always() && (steps.studio-home.outcome == 'success' || steps.studio-home.outcome == 'failure')
-        uses: actions/upload-artifact@v4
-        with:
-          name: candidate-home-${{ matrix.target-name }}
-          path: ${{ runner.temp }}/assemblash-candidate-home-evidence/
-          if-no-files-found: warn
-      - name: Verify embedded browser authentication and offline assets
-        if: matrix.target-name == 'linux-x86_64'
-        run: >-
-          node scripts/ui_latency_benchmark.mjs
-          --binary target/release/assemblash
-          --workspace "${{ runner.temp }}/assemblash-candidate-browser"
-          --fixture "${{ runner.temp }}/assemblash-candidate-browser-fixture.json"
-          --output "${{ runner.temp }}/assemblash-candidate-browser.json"
-          --login-check true
-          --samples 5
-          --label candidate-auth-offline
-      - name: Verify candidate Runs table against the embedded server
-        if: matrix.target-name == 'linux-x86_64'
-        run: >-
-          node scripts/styled_runs_browser.mjs
-          --binary target/release/assemblash
-          --workspace "${{ runner.temp }}/assemblash-candidate-runs-editor"
-          --output "${{ runner.temp }}/assemblash-candidate-runs-editor-evidence/result.json"
-      - name: Verify candidate paragraph controls against the embedded server
-        if: matrix.target-name == 'linux-x86_64'
-        run: >-
-          node scripts/paragraph_spacing_browser.mjs
-          --binary target/release/assemblash
-          --workspace "${{ runner.temp }}/assemblash-candidate-paragraph-editor"
-          --output "${{ runner.temp }}/assemblash-candidate-paragraph-editor-evidence/result.json"
-      - name: Save paragraph editor evidence
-        if: matrix.target-name == 'linux-x86_64'
-        uses: actions/upload-artifact@v4
-        with:
-          name: candidate-paragraph-editor
-          path: ${{ runner.temp }}/assemblash-candidate-paragraph-editor-evidence/
-          if-no-files-found: error
-      - name: Verify candidate justify controls against the embedded server
-        if: matrix.target-name == 'linux-x86_64'
-        run: >-
-          node scripts/justification_browser.mjs
-          --binary target/release/assemblash
-          --workspace "${{ runner.temp }}/assemblash-candidate-justify-editor"
-          --output "${{ runner.temp }}/assemblash-candidate-justify-editor-evidence/result.json"
-      - name: Save justify editor evidence
-        if: matrix.target-name == 'linux-x86_64'
-        uses: actions/upload-artifact@v4
-        with:
-          name: candidate-justify-editor
-          path: ${{ runner.temp }}/assemblash-candidate-justify-editor-evidence/
-          if-no-files-found: error
-      - name: Verify candidate modifier resizing against the embedded server
-        id: resize-editor
-        if: matrix.target-name == 'linux-x86_64'
-        run: >-
-          node scripts/resize_browser.mjs
-          --binary target/release/assemblash
-          --workspace "${{ runner.temp }}/assemblash-candidate-resize-editor"
-          --output "${{ runner.temp }}/assemblash-candidate-resize-editor-evidence/result.json"
-      - name: Save resize editor evidence
-        if: always() && (steps.resize-editor.outcome == 'success' || steps.resize-editor.outcome == 'failure')
-        uses: actions/upload-artifact@v4
-        with:
-          name: candidate-resize-editor
-          path: ${{ runner.temp }}/assemblash-candidate-resize-editor-evidence/
-          if-no-files-found: error
-      - name: Verify candidate project tabs against the embedded server
-        id: tabs-editor
-        if: matrix.target-name == 'linux-x86_64'
-        run: >-
-          node scripts/project_tabs_browser.mjs
-          --binary target/release/assemblash
-          --workspace "${{ runner.temp }}/assemblash-candidate-tabs-editor"
-          --output "${{ runner.temp }}/assemblash-candidate-tabs-editor-evidence/result.json"
-      - name: Save project tabs evidence
-        if: always() && (steps.tabs-editor.outcome == 'success' || steps.tabs-editor.outcome == 'failure')
-        uses: actions/upload-artifact@v4
-        with:
-          name: candidate-tabs-editor
-          path: ${{ runner.temp }}/assemblash-candidate-tabs-editor-evidence/
-          if-no-files-found: error
-      - name: Verify candidate page sets and export formats against the embedded server
-        id: page-sets-editor
-        if: matrix.target-name == 'linux-x86_64'
-        run: >-
-          node scripts/page_sets_browser.mjs
-          --binary target/release/assemblash
-          --workspace "${{ runner.temp }}/assemblash-candidate-page-sets-editor"
-          --output "${{ runner.temp }}/assemblash-candidate-page-sets-editor-evidence/result.json"
-      - name: Save page sets evidence
-        if: always() && (steps.page-sets-editor.outcome == 'success' || steps.page-sets-editor.outcome == 'failure')
-        uses: actions/upload-artifact@v4
-        with:
-          name: candidate-page-sets-editor
-          path: ${{ runner.temp }}/assemblash-candidate-page-sets-editor-evidence/
-          if-no-files-found: error
-      - name: Save the verified candidate binary
-        uses: actions/upload-artifact@v4
-        with:
-          name: candidate-${{ matrix.target-name }}
-          path: ${{ runner.os == 'Windows' && 'target/release/assemblash.exe' || 'target/release/assemblash' }}
-          if-no-files-found: error
-      - name: Package and test the unpublished Windows installer, ZIP and update files
-        if: runner.os == 'Windows'
-        run: >-
-          python -B scripts/windows_distribution.py --version 1.16.5
-          --target "${{ matrix.target-name }}" --output candidate-dist --setup --fetch-nsis
-      - name: Package the unpublished candidate
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          set -eu
-          name="assemblash-v1.16.5-${{ matrix.target-name }}"
-          mkdir -p "candidate-dist/$name"
-          cp target/release/assemblash "candidate-dist/$name/"
-          cp LICENSE NOTICE THIRD_PARTY_LICENSES.md README.md CHANGELOG.md "candidate-dist/$name/"
-          cp -R assets "candidate-dist/$name/"
-          cd candidate-dist
-          archive="$name.tar.gz"
-          tar -czf "$archive" "$name"
-          python -c 'import hashlib,pathlib,sys; p=pathlib.Path(sys.argv[1]); pathlib.Path("SHA256SUMS").write_text(hashlib.sha256(p.read_bytes()).hexdigest()+"  "+p.name+"\n")' "$archive"
-      - name: Verify the extracted candidate executable
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          set -eu
-          name="assemblash-v1.16.5-${{ matrix.target-name }}"
-          cd candidate-dist
-          python -c 'import hashlib,pathlib; digest,name=pathlib.Path("SHA256SUMS").read_text().split(); assert hashlib.sha256(pathlib.Path(name).read_bytes()).hexdigest()==digest, "candidate archive checksum mismatch"'
-          mkdir extracted
-          tar -xzf "$name.tar.gz" -C extracted
-          binary="assemblash"
-          cd ..
-          python -c 'import hashlib,pathlib,sys; hashes=[hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest() for p in sys.argv[1:]]; assert len(hashes)==2 and hashes[0]==hashes[1], "extracted candidate executable differs"' "target/release/$binary" "candidate-dist/extracted/$name/$binary"
-          python scripts/release_smoke.py \
-            --binary "candidate-dist/extracted/$name/$binary" \
-            --workspace "${{ runner.temp }}/assemblash-candidate-extracted-smoke" \
-            --expected-version 1.16.5
-      - name: Install cargo-deb for candidate packaging
-        if: runner.os == 'Linux'
-        run: cargo install cargo-deb --version 3.8.0 --locked
-      - name: Build and install-check the candidate Debian package
-        if: runner.os == 'Linux'
-        run: |
-          set -eu
-          cargo deb --package assemblash-cli --no-build --no-strip
-          case "${{ matrix.target-name }}" in
-            linux-x86_64) arch=amd64 ;;
-            linux-aarch64) arch=arm64 ;;
-            *) exit 1 ;;
-          esac
-          package="target/debian/assemblash_1.16.5-1_$arch.deb"
-          test "$(dpkg-deb -f "$package" Package)" = assemblash
-          test "$(dpkg-deb -f "$package" Version)" = 1.16.5-1
-          test "$(dpkg-deb -f "$package" Architecture)" = "$arch"
-          cp "$package" candidate-dist/
-          sudo apt-get install -y "./$package"
-          test "$(/usr/bin/assemblash --version)" = 'assemblash 1.16.5'
-          cmp target/release/assemblash /usr/bin/assemblash
-          cmp packaging/linux/assemblash.desktop /usr/share/applications/assemblash.desktop
-          cmp assets/assemblash-mark.svg /usr/share/icons/hicolor/scalable/apps/assemblash.svg
-          cmp NOTICE /usr/share/doc/assemblash/NOTICE
-          cmp THIRD_PARTY_LICENSES.md /usr/share/doc/assemblash/THIRD_PARTY_LICENSES.md
-          sudo apt-get remove -y assemblash
-      - name: Checksum the candidate Debian package
-        if: runner.os == 'Linux'
-        run: |
-          python - <<'PY'
-          import hashlib
-          from pathlib import Path
-          root = Path('candidate-dist')
-          packages = list(root.glob('*.deb'))
-          if len(packages) != 1:
-              raise RuntimeError('expected exactly one candidate Debian package')
-          with (root / 'SHA256SUMS').open('a', encoding='utf-8') as output:
-              for package in packages:
-                  output.write(hashlib.sha256(package.read_bytes()).hexdigest() + '  ' + package.name + '\n')
-          PY
-      - name: Save the unpublished candidate archive
-        uses: actions/upload-artifact@v4
-        with:
-          name: candidate-package-${{ matrix.target-name }}
-          path: |
-            candidate-dist/*.zip
-            candidate-dist/*.exe
-            candidate-dist/*.tar.gz
-            candidate-dist/*.deb
-            candidate-dist/SHA256SUMS
-          if-no-files-found: error
-      - name: Save the candidate renderer identity report
-        uses: actions/upload-artifact@v4
-        with:
-          name: candidate-renderer-${{ matrix.target-name }}
-          path: target/gate/hashes.json
-          if-no-files-found: error
-
-  candidate-identity:
-    name: Compare candidate renderer bytes on all six targets
-    needs: candidate
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: candidate-renderer-*
-          path: candidate-renderer-hashes
-      - run: python scripts/renderer_identity_compare.py candidate-renderer-hashes --prefix candidate-renderer-
+        timeout-minutes: 10

@@ -1,7 +1,7 @@
 # Assemblash Product Requirements Document
 
 **Product:** Assemblash  
-This document applies to **Assemblash 1.16.5**.
+This document applies to **Assemblash 1.16.6**.
 The document schema stays at `schemaVersion` 1. The operation API stays compatible with 1.0.
 A change that breaks either contract requires a MAJOR release and a migration.
 See [CHANGELOG.md](CHANGELOG.md) for implemented changes and compatibility limits.

@@ -8,7 +8,7 @@ Please also read the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Project status
 
-This branch contains version **1.16.5**. Released binaries support six targets.
+This branch contains version **1.16.6**. Released binaries support six targets.
 See [README.md](README.md) for implemented features.
 See [PRD.md](PRD.md) for the product requirements.
 
@@ -127,12 +127,13 @@ request. The tag comes after the merge.
 2. **Build.** Add one plan step for each commit group. Each commit builds, and
    its tests pass.
 3. **Review.** Run the format check, the lint check, the dependency check, and
-   the test suite. Read the full diff.
+   the test suite. `python scripts/dev_check.py --full` runs them. Read the
+   full diff.
 4. **Version and documentation.** Bump every version string and update the
    release documentation in the same commit:
    - the version in `Cargo.toml` and all workspace dependency pins,
      `Cargo.lock`, `ui/package.json` and `ui/package-lock.json`;
-   - the version asserts in `.github/workflows/ci.yml` and in
+   - the version asserts in `.github/workflows/candidate.yml` and in
      `scripts/resize_browser.mjs`;
    - the `[Unreleased]` items of `CHANGELOG.md`, moved into a new version
      section;
@@ -144,20 +145,121 @@ request. The tag comes after the merge.
    current claim. Do not change historical entries.
 5. **Pull request.** Open one pull request to `main`. The pull request holds the
    whole version: code, tests, documentation, and the version bump.
-6. **CI.** The full six-target matrix must pass. One re-run of a failed job is
-   permitted. A second failure is a defect.
-7. **Merge.** Merge with a merge commit. Confirm that `main` is green on the
+6. **CI.** The full six-target matrix must pass on the head revision of the
+   pull request. One re-run of a failed job is permitted. A second failure is a
+   defect.
+7. **Candidate.** Each push to the version branch starts the candidate
+   workflow. To start it by hand, run
+   `gh workflow run candidate.yml --ref release/X.Y.Z-<description>`. The six
+   candidate jobs, the two Windows packaging jobs, the candidate renderer
+   comparison and the candidate verdict must pass on the same head revision. A
+   new commit needs a new candidate run.
+8. **Merge.** Merge with a merge commit. Confirm that `main` is green on the
    merge commit.
-8. **Tag.** Create an annotated tag `vX.Y.Z` on the merge commit, then push the
-   tag. The Release workflow builds the six targets and attaches the assets.
-9. **Publish.** Create the draft release. Verify the assets and the checksums.
-   Download one archive and run it. Then publish as the latest release.
+9. **Draft.** Create the draft release for `vX.Y.Z` before you push the tag.
+   The Release workflow attaches the assets to an existing release.
+10. **Tag.** Create an annotated tag `vX.Y.Z` on the merge commit, then push the
+    tag. The Release workflow builds the six targets and attaches the assets.
+11. **Publish.** Verify the assets and the checksums. Download one archive and
+    run it. Then publish as the latest release.
 
 The release title is the bare tag, for example `v1.15.1`. Builds before 1.15.1
 read the version from the title.
 
 The [Homebrew formula](packaging/homebrew/assemblash.rb) needs the hashes of the published archives.
 Update its version, URLs and checksums in one short pull request after publication.
+
+### How to release without avoidable waits
+
+The three workflows are in `.github/workflows/`:
+
+- `ci.yml` runs for each pull request and for each commit on `main`. The rule
+  set of `main` requires its 11 checks.
+- `candidate.yml` builds and tests the release-profile binary on the six
+  targets. Each push to a version branch starts it. It does not run
+  the jobs of `ci.yml` again. Each Windows candidate job saves the two
+  executables that it tested. A separate job for each Windows target makes the
+  installer, the ZIP and the update files from the saved executables. The last
+  job, the candidate verdict, passes only when all these jobs passed and the
+  pull request checks of the same revision are green.
+- `release.yml` runs for a tag.
+
+Use this routine:
+
+1. Run `python scripts/dev_check.py --doctor` one time on each machine. It
+   compares the local tools with the versions that CI uses. Correct each
+   `FAIL` line.
+2. Run `python scripts/dev_check.py` before each push. It runs only the checks
+   that the changed files need. Add `--plan` to see the checks and run nothing.
+   Add `--full` to run all checks.
+3. Open the pull request when the first commit group passes the local checks.
+   The push starts the candidate workflow. Do not wait for the pull request
+   checks. The candidate jobs start immediately.
+4. Read all failed steps of a run before you make a correction. The check steps
+   of one job do not stop at the first failure. Correct all failures in one
+   commit.
+5. Push the correction. The push cancels the earlier pull request run and
+   the earlier candidate run. It starts both workflows again.
+6. Run `python scripts/release_gates.py` to see each gate and the next action.
+   Add `--wait-minutes 30` to wait while a run is in work. The report reads
+   GitHub and changes nothing.
+7. Merge only when the report shows the merge as the only open gate.
+8. Run the report again after the merge. It shows `main`, the draft, the tag,
+   the Release workflow and the publication.
+
+#### Run the failed jobs again, or start a new run
+
+Use the same run when the revision is correct. A runner failure, a network
+failure and a failed download are examples.
+
+1. Run `gh run rerun <run-id> --failed`. The report from
+   `python scripts/release_gates.py` shows the command with the run number.
+2. Only the failed jobs and the jobs that need them run again. Each passed job
+   keeps its result.
+3. A Windows packaging job that runs again downloads the executables that the
+   candidate job saved in the same run. It does not compile.
+4. One re-run of a failed job is permitted. A second failure is a defect.
+
+Start a new run when a file must change. A change to the program, to a script,
+to a packaging file or to a workflow is a new commit.
+
+1. Push the commit. The pull request checks and the candidate workflow run
+   again.
+2. All candidate jobs compile and test the new revision. The saved executables
+   of an earlier run are not used.
+
+The packaging job accepts the saved executables only for the run and the
+revision that made them. It compares the revision, the run, the target, the
+version, the sizes and the SHA-256 digests. It also checks the processor type
+and the Windows subsystem of each executable. After packaging, it compares the
+digests in `SHA256SUMS` with the saved executables.
+
+Obey these limits:
+
+- GitHub starts `candidate.yml` by hand only when the file is on `main`. A
+  push starts it also when the file is only on the version branch.
+- Watch each run that you start until it completes: the pull request run, the
+  candidate run and the Release run. Use `gh run watch <run-id> --exit-status`.
+  A watch of the pull request does not show the candidate run or the Release
+  run.
+- The time limit of a job can include the time that the job waits for a
+  runner. Each step has its own limit. Each job limit adds 120 minutes for the
+  queue. If a job stops with no steps and no runner, run only that job again.
+- The rule set of `main` requires an up-to-date branch. Merge other pull
+  requests before the last candidate run. A later merge on `main` makes a new
+  head revision necessary, and all checks run again.
+- The rule set of `main` does not require the candidate checks. Use the report
+  to confirm them before the merge.
+- Do not start `ci.yml` by hand on a branch that has a pull request. The second
+  run reports the same check names for the same revision.
+- If the candidate verdict stops before the pull request run is complete, run
+  only the failed job again: `gh run rerun <run-id> --failed`.
+- The first candidate run of a version branch has no compiler cache.
+- A candidate job that failed compiles again when it runs again. Only the
+  Windows packaging jobs continue from saved files.
+- GitHub keeps the saved executables for the artifact retention time of the
+  repository. Run the failed jobs again before that time ends.
+- The local checks run on one machine. Only CI tests the six targets.
 
 ### Windows release checks
 
