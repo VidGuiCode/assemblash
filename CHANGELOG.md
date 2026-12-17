@@ -10,7 +10,7 @@ schema change is always noted explicitly.
 
 ## [Unreleased]
 
-## [1.16.6] — Unreleased
+## [1.16.6] — 2026-12-17
 
 **Defect sweep, installation, upgrade and recovery checks**
 
