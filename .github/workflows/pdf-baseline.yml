@@ -1,0 +1,91 @@
+name: PDF baseline
+
+on:
+  push:
+    branches: ['release/1.17.0-vector-pdf']
+    paths:
+      - 'scripts/pdf_baseline.py'
+      - '.github/workflows/pdf-baseline.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  baseline:
+    name: PDF baseline 1.16.6 (${{ matrix.target-name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 135
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target-name: linux-x86_64
+          - os: ubuntu-24.04-arm
+            target-name: linux-aarch64
+          - os: windows-latest
+            target-name: windows-x86_64
+          - os: windows-11-arm
+            target-name: windows-aarch64
+          - os: macos-15-intel
+            target-name: macos-x86_64
+          - os: macos-15
+            target-name: macos-aarch64
+    steps:
+      - uses: actions/checkout@v4
+        timeout-minutes: 10
+
+      - uses: actions/setup-python@v5
+        timeout-minutes: 10
+        with:
+          python-version: "3.13"
+
+      - name: Run 1.16.6 baseline on ${{ matrix.target-name }}
+        timeout-minutes: 15
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ matrix.target-name }}
+        run: |
+          set -eu
+          tag="v1.16.6"
+          published="$RUNNER_TEMP/published-$tag"
+          mkdir -p "$published"
+          if [ "$RUNNER_OS" = Windows ]; then
+            asset="assemblash-$tag-$TARGET.exe"
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir "$published" \
+              -p "$asset" -p SHA256SUMS
+            binary="$published/$asset"
+          else
+            asset="assemblash-$tag-$TARGET.tar.gz"
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir "$published" \
+              -p "$asset" -p SHA256SUMS
+            tar -xzf "$published/$asset" -C "$published"
+            binary="$published/assemblash-$tag-$TARGET/assemblash"
+          fi
+          python - "$published" "$asset" <<'PY'
+          import hashlib, pathlib, sys
+          root = pathlib.Path(sys.argv[1])
+          asset = sys.argv[2]
+          sums = {}
+          for line in (root / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
+              parts = line.split()
+              if len(parts) == 2:
+                  sums[parts[1]] = parts[0]
+          expected = sums[asset]
+          actual = hashlib.sha256((root / asset).read_bytes()).hexdigest()
+          assert actual == expected, f"checksum mismatch for {asset}: {actual} != {expected}"
+          print(f"Verified {asset}: {actual}")
+          PY
+          python scripts/pdf_baseline.py \
+            --binary "$binary" \
+            --out "$RUNNER_TEMP/pdf-baseline-$TARGET"
+
+      - name: Upload baseline JSON
+        timeout-minutes: 10
+        uses: actions/upload-artifact@v4
+        with:
+          name: pdf-baseline-${{ matrix.target-name }}
+          path: ${{ runner.temp }}/pdf-baseline-${{ matrix.target-name }}/pdf-baseline.json
+          if-no-files-found: error
