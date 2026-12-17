@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,6 +13,11 @@ import pdf_baseline
 
 
 class PdfBaselineTest(unittest.TestCase):
+    def test_clean_env_removes_assemblash_font_store(self) -> None:
+        with mock.patch.dict(os.environ, {"ASSEMBLASH_FONT_STORE": "/tmp/private-fonts"}):
+            env = pdf_baseline.clean_env()
+            self.assertNotIn("ASSEMBLASH_FONT_STORE", env)
+
     def test_project_inputs_reads_document_and_assets(self) -> None:
         inputs = pdf_baseline.project_inputs(pdf_baseline.EXAMPLES / "readme-hero")
         self.assertTrue(inputs["documentId"])

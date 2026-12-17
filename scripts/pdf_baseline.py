@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import platform
 import shutil
 import subprocess
@@ -38,6 +39,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 EXAMPLES = ROOT / "examples"
 FONTS = EXAMPLES / "fonts"
+EXTRA_FONTS = [ROOT / "crates" / "assemblash-renderer" / "tests" / "fonts" / "NotoSans-Subset.ttf"]
 CYCLE = ["readme-capabilities", "readme-hero", "readme-pipeline"]
 SINGLE_PROJECTS = ["launch-card", *CYCLE]
 FORMATS = ["png", "svg", "jpeg", "webp", "pdf"]
@@ -48,11 +50,20 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def clean_env() -> dict[str, str]:
+    """Return the process environment without a machine-local font store."""
+    return {k: v for k, v in os.environ.items() if k != "ASSEMBLASH_FONT_STORE"}
+
+
 def run(binary: Path, args: list[str]) -> float:
     """Runs the program once and returns the wall time in milliseconds."""
     start = time.perf_counter()
     result = subprocess.run(
-        [str(binary), *args], capture_output=True, text=True, check=False
+        [str(binary), *args],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=clean_env(),
     )
     elapsed = (time.perf_counter() - start) * 1000.0
     if result.returncode != 0:
@@ -133,8 +144,16 @@ def export_sets(binary: Path, workspace: Path, out: Path, sets: dict, runs: int)
     return results
 
 
+def font_args() -> list[str]:
+    args = ["--font-dir", str(FONTS)]
+    for path in EXTRA_FONTS:
+        args.extend(["--font", str(path)])
+    return args
+
+
 def export_formats(binary: Path, out: Path) -> dict:
     results = {}
+    extra = font_args()
     for project in SINGLE_PROJECTS:
         source = EXAMPLES / project
         entry = {"inputs": project_inputs(source), "formats": {}}
@@ -144,7 +163,7 @@ def export_formats(binary: Path, out: Path) -> dict:
                 target = out / f"{project}-{attempt + 1}.{fmt}"
                 times.append(run(binary, [
                     "export", "--no-forward", str(source), str(target),
-                    "--format", fmt, "--scale", "1", "--font-dir", str(FONTS),
+                    "--format", fmt, "--scale", "1", *extra,
                 ]))
                 hashes.append(sha256(target))
                 size = target.stat().st_size
@@ -183,10 +202,13 @@ def main() -> int:
         "binarySha256": sha256(binary),
         "platform": f"{platform.system()} {platform.machine()}",
         "python": platform.python_version(),
-        "fonts": {path.name: sha256(path) for path in sorted(FONTS.iterdir()) if path.suffix in {".ttf", ".otf"}},
+        "fonts": {
+            **{path.name: sha256(path) for path in sorted(FONTS.iterdir()) if path.suffix in {".ttf", ".otf"}},
+            **{path.name: sha256(path) for path in EXTRA_FONTS},
+        },
         "options": {
             "pdfSets": "export --no-forward --workspace W --pages SET --format pdf --font-dir examples/fonts [--print]",
-            "formats": "export --no-forward PROJECT OUT --format F --scale 1 --font-dir examples/fonts",
+            "formats": "export --no-forward PROJECT OUT --format F --scale 1 --font-dir examples/fonts --font crates/assemblash-renderer/tests/fonts/NotoSans-Subset.ttf",
             "printBleedPx": int(PRINT_BLEED_PX),
             "runs": args.runs,
         },
