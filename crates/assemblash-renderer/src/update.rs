@@ -528,7 +528,36 @@ pub enum InstallKind {
 /// A binary under a package manager's directory is never swapped. A binary
 /// whose own directory this process cannot write to is treated the same way:
 /// the swap would fail halfway, and advice travels further than an error.
+///
+/// A symbolic link is classified by the file it points to. Homebrew links
+/// `/usr/local/bin/assemblash` into its `Cellar`, and on macOS the path of
+/// the running program can be the link itself. A link to another place is
+/// never swapped: the swap would replace the link, not the program.
 pub fn classify_install(exe: &Path) -> InstallKind {
+    if let Some(manager) = package_manager_of(exe) {
+        return InstallKind::Managed { manager };
+    }
+    if std::fs::symlink_metadata(exe).is_ok_and(|m| m.file_type().is_symlink()) {
+        let manager = std::fs::canonicalize(exe)
+            .ok()
+            .and_then(|target| package_manager_of(&target))
+            .unwrap_or("another installer");
+        return InstallKind::Managed { manager };
+    }
+    let directory = exe.parent().unwrap_or_else(|| Path::new("."));
+    match tempfile::Builder::new()
+        .prefix(".assemblash-write-probe-")
+        .tempfile_in(directory)
+    {
+        Ok(_) => InstallKind::Swappable,
+        Err(_) => InstallKind::Managed {
+            manager: "another installer",
+        },
+    }
+}
+
+/// Names the package manager that owns a path, from its location only.
+fn package_manager_of(exe: &Path) -> Option<&'static str> {
     if [
         "/usr/bin",
         "/usr/sbin",
@@ -541,9 +570,7 @@ pub fn classify_install(exe: &Path) -> InstallKind {
     .iter()
     .any(|root| exe.starts_with(root))
     {
-        return InstallKind::Managed {
-            manager: "the system package manager",
-        };
+        return Some("the system package manager");
     }
     let mut previous = String::new();
     for component in exe.components() {
@@ -557,21 +584,12 @@ pub fn classify_install(exe: &Path) -> InstallKind {
             "chocolatey" => Some("Chocolatey"),
             _ => None,
         };
-        if let Some(manager) = manager {
-            return InstallKind::Managed { manager };
+        if manager.is_some() {
+            return manager;
         }
         previous = name;
     }
-    let directory = exe.parent().unwrap_or_else(|| Path::new("."));
-    match tempfile::Builder::new()
-        .prefix(".assemblash-write-probe-")
-        .tempfile_in(directory)
-    {
-        Ok(_) => InstallKind::Swappable,
-        Err(_) => InstallKind::Managed {
-            manager: "another installer",
-        },
-    }
+    None
 }
 
 /// Swaps the verified file in for the running binary (U4).
@@ -1304,6 +1322,34 @@ mod tests {
             classify_install(&writable.join("assemblash.exe")),
             InstallKind::Swappable
         );
+        // A link into a Homebrew Cellar belongs to Homebrew. On macOS the
+        // path of the running program can be such a link.
+        #[cfg(unix)]
+        {
+            let cellar = writable.join("Cellar/assemblash/1.16.6/bin");
+            std::fs::create_dir_all(&cellar).unwrap();
+            std::fs::write(cellar.join("assemblash"), b"binary").unwrap();
+            let bin = writable.join("bin");
+            std::fs::create_dir(&bin).unwrap();
+            std::os::unix::fs::symlink(cellar.join("assemblash"), bin.join("assemblash")).unwrap();
+            assert_eq!(
+                classify_install(&bin.join("assemblash")),
+                InstallKind::Managed {
+                    manager: "Homebrew"
+                }
+            );
+            // A link to any other place is not swapped either.
+            let tools = writable.join("tools");
+            std::fs::create_dir(&tools).unwrap();
+            std::fs::write(tools.join("assemblash"), b"binary").unwrap();
+            std::os::unix::fs::symlink(tools.join("assemblash"), bin.join("linked")).unwrap();
+            assert_eq!(
+                classify_install(&bin.join("linked")),
+                InstallKind::Managed {
+                    manager: "another installer"
+                }
+            );
+        }
         // A directory this process cannot write to is treated as managed.
         assert_eq!(
             classify_install(Path::new("/proc/version/assemblash")),

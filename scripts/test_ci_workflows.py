@@ -95,6 +95,24 @@ class Targets(unittest.TestCase):
         self.assertEqual(sorted(candidate + windows), sorted(gates.TARGETS))
         self.assertEqual(sorted(windows), sorted(WINDOWS))
 
+    def test_linux_targets_build_on_a_pinned_ubuntu(self):
+        # ubuntu-latest moved to a newer glibc. The 1.16.4 and 1.16.5
+        # linux-x86_64 binaries required glibc 2.43 and did not start on
+        # Ubuntu 24.04. Each target matrix pins its Linux runner.
+        for name in ("ci.yml", "candidate.yml", "release.yml"):
+            for key, job in jobs(name).items():
+                for target, runner in runners(job).items():
+                    if target.startswith("linux-"):
+                        self.assertIn(runner, ("ubuntu-24.04", "ubuntu-24.04-arm"),
+                                      f"{name}: {key}: {target}")
+
+    def test_a_compiler_cache_belongs_to_one_runner_image(self):
+        # A cache from another image can hold build programs that need a
+        # newer glibc than the runner has.
+        for name in ("ci.yml", "candidate.yml", "release.yml"):
+            for key in re.findall(r"(?m)^\s+key: (.*\$\{\{ matrix.target-name \}\}.*)$", text(name)):
+                self.assertIn("${{ matrix.os }}", key, name)
+
     def test_packaging_uses_the_runner_of_the_candidate_job(self):
         # The packaging job starts the executables. It needs the same processor.
         found = jobs("candidate.yml")

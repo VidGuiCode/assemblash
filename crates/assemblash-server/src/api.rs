@@ -255,8 +255,29 @@ pub(crate) async fn require_access(
         Err(_) if access.check_browser_cookie(request.headers(), request.method()) => {
             next.run(request).await
         }
-        Err(error) => error.into_response(),
+        Err(error) => refuse(request, error.into_response()).await,
     }
+}
+
+/// The most bytes of a refused request body that the server reads.
+const REFUSED_BODY_LIMIT: usize = 64 * 1024;
+
+/// Reads a short request body before the server sends a refusal.
+///
+/// A server that closes a connection with unread request bytes makes Windows
+/// send a reset. The client can then lose the refusal, and it sees a
+/// connection error, not the 401, 403 or 503 and its reason. The read stops
+/// after [`REFUSED_BODY_LIMIT`] bytes or two seconds.
+pub(crate) async fn refuse(
+    request: axum::extract::Request,
+    response: axum::response::Response,
+) -> axum::response::Response {
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        axum::body::to_bytes(request.into_body(), REFUSED_BODY_LIMIT),
+    )
+    .await;
+    response
 }
 
 /// Creates a browser session after the access middleware checks the bearer token.
@@ -289,7 +310,7 @@ pub(crate) async fn require_same_site(
 ) -> axum::response::Response {
     match guard.check(request.headers()) {
         Ok(()) => next.run(request).await,
-        Err(error) => error.into_response(),
+        Err(error) => refuse(request, error.into_response()).await,
     }
 }
 

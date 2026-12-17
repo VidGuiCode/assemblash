@@ -37,7 +37,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # Pinned, not ubuntu-latest: the binary needs the glibc of the build
+          # system. 24.04 matches the linux-aarch64 runner (glibc 2.39).
+          - os: ubuntu-24.04
             target-name: linux-x86_64
             archive: tar.gz
           - os: ubuntu-24.04-arm
@@ -71,7 +73,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         timeout-minutes: 10
         with:
-          key: release-${{ matrix.target-name }}
+          key: release-${{ matrix.target-name }}-${{ matrix.os }}
           # Only a run for the same tag can read a cache that a tag run saves.
           # Do not save it. It uses cache space that the CI caches need.
           save-if: ${{ github.ref_type != 'tag' }}
@@ -210,7 +212,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # Pinned, not ubuntu-latest: the binary needs the glibc of the build
+          # system. 24.04 matches the linux-aarch64 runner (glibc 2.39).
+          - os: ubuntu-24.04
             target-name: linux-x86_64
           - os: ubuntu-24.04-arm
             target-name: linux-aarch64

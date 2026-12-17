@@ -55,7 +55,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # Pinned, not ubuntu-latest: the binary needs the glibc of the build
+          # system. 24.04 matches the linux-aarch64 runner (glibc 2.39).
+          - os: ubuntu-24.04
             target-name: linux-x86_64
           - os: ubuntu-24.04-arm
             target-name: linux-aarch64
@@ -74,7 +76,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         timeout-minutes: 10
         with:
-          key: candidate-${{ matrix.target-name }}
+          key: candidate-${{ matrix.target-name }}-${{ matrix.os }}
       - uses: actions/setup-python@v5
         timeout-minutes: 10
         with:
@@ -296,6 +298,42 @@ jobs:
           name: candidate-page-sets-editor
           path: ${{ runner.temp }}/assemblash-candidate-page-sets-editor-evidence/
           if-no-files-found: error
+      # The update path of a real user: the published program of the latest
+      # release downloads, verifies and starts this candidate. linux-x86_64
+      # is not tested: the programs of the two releases before this version
+      # need glibc 2.43, and this runner has 2.39.
+      - name: Upgrade the latest published release to the candidate
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.target-name != 'linux-x86_64' }}
+        timeout-minutes: 90
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ matrix.target-name }}
+        run: |
+          set -eu
+          tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          published="$RUNNER_TEMP/published-$tag"
+          mkdir -p "$published"
+          if [ "$RUNNER_OS" = Windows ]; then
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir "$published" \
+              -p "assemblash-$tag-$TARGET.exe" -p "assemblash-$tag-$TARGET-studio.exe" -p SHA256SUMS
+          else
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir "$published" \
+              -p "assemblash-$tag-$TARGET.tar.gz" -p SHA256SUMS
+          fi
+          python -B scripts/candidate_checkpoint.py published --input "$published"
+          if [ "$RUNNER_OS" = Windows ]; then
+            python scripts/studio_update_smoke.py \
+              --binary "$published/assemblash-$tag-$TARGET.exe" \
+              --launcher "$published/assemblash-$tag-$TARGET-studio.exe" \
+              --next-binary target/release/assemblash.exe \
+              --next-launcher target/release/assemblash-studio.exe
+          else
+            tar -xzf "$published/assemblash-$tag-$TARGET.tar.gz" -C "$published"
+            python scripts/studio_update_smoke.py \
+              --binary "$published/assemblash-$tag-$TARGET/assemblash" \
+              --next-binary target/release/assemblash
+          fi
       - name: Save the verified candidate binary
         timeout-minutes: 10
         if: runner.os != 'Windows'

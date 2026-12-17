@@ -2,6 +2,7 @@
 
 from contextlib import redirect_stdout
 from io import StringIO
+import hashlib
 import json
 from pathlib import Path
 import struct
@@ -198,6 +199,23 @@ class Checkpoint(unittest.TestCase):
         self.assertEqual((saved, verified, other_run), (0, 0, 1))
         self.assertIn("run 77 attempt 3, packages match", text)
         self.assertIn("FAIL: runId is '77'. This job requires '78'.", text)
+
+
+
+class Published(unittest.TestCase):
+    def test_downloads_must_match_the_release_sums(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "a.tar.gz").write_bytes(b"archive")
+            good = hashlib.sha256(b"archive").hexdigest()
+            (folder / "SHA256SUMS").write_text(f"{good}  a.tar.gz\n{'0' * 64}  other.zip\n")
+            self.assertEqual(checkpoint.verify_published(folder), ["a.tar.gz"])
+            (folder / "a.tar.gz").write_bytes(b"changed")
+            with self.assertRaises(checkpoint.CheckpointError):
+                checkpoint.verify_published(folder)
+            (folder / "a.tar.gz").unlink()
+            with self.assertRaises(checkpoint.CheckpointError):
+                checkpoint.verify_published(folder)
 
 
 if __name__ == "__main__":

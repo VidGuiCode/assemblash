@@ -199,7 +199,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # Pinned, not ubuntu-latest: the binary needs the glibc of the build
+          # system. 24.04 matches the linux-aarch64 runner (glibc 2.39).
+          - os: ubuntu-24.04
             target-name: linux-x86_64
           - os: ubuntu-24.04-arm
             target-name: linux-aarch64
@@ -223,7 +225,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         timeout-minutes: 10
         with:
-          key: ${{ matrix.target-name }}
+          key: ${{ matrix.target-name }}-${{ matrix.os }}
       - uses: actions/setup-python@v5
         timeout-minutes: 10
         with:

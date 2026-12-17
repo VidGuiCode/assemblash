@@ -73,12 +73,12 @@ mod http {
             head.push_str("\r\n");
         }
         head.push_str("\r\n");
-        // Authentication can refuse a request from its headers alone. Send
-        // the small test body with them so a second write does not race
-        // the server closing the connection on Windows.
-        let mut request = head.into_bytes();
-        request.extend_from_slice(body);
-        stream.write_all(&request).expect("write request");
+        // Two writes, as many clients do. Authentication can refuse a
+        // request from its headers alone. The server then reads the body
+        // before it closes, so Windows does not reset the connection and
+        // lose the refusal.
+        stream.write_all(head.as_bytes()).expect("write head");
+        stream.write_all(body).expect("write body");
         stream.flush().expect("flush");
 
         let raw = read_response(&mut stream, method, path);

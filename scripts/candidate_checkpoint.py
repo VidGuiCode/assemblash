@@ -154,9 +154,23 @@ def verify(directory: Path, *, target: str, version: str, revision: str, run_id:
     return manifest
 
 
+def verify_published(directory: Path) -> list[str]:
+    """Compare each downloaded release file with SHA256SUMS of that release."""
+    listed = read_sums(directory / "SHA256SUMS")
+    files = sorted(p for p in directory.iterdir() if p.is_file() and p.name != "SHA256SUMS")
+    if not files:
+        raise CheckpointError(f"{directory} has no downloaded release file")
+    for path in files:
+        if listed.get(path.name) != digest(path):
+            raise CheckpointError(f"{path.name} does not match SHA256SUMS of the release")
+    return [path.name for path in files]
+
+
 def main(arguments: list[str] | None = None, probe=reported_version) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
+    published = commands.add_parser("published")
+    published.add_argument("--input", type=Path, required=True)
     for name in ("save", "verify"):
         command = commands.add_parser(name)
         command.add_argument("--target", required=True)
@@ -172,6 +186,14 @@ def main(arguments: list[str] | None = None, probe=reported_version) -> int:
             command.add_argument("--sums", type=Path,
                                  help="SHA256SUMS of the packages made from these executables")
     args = parser.parse_args(arguments)
+    if args.command == "published":
+        try:
+            names = verify_published(args.input)
+        except CheckpointError as error:
+            print(f"FAIL: {error}")
+            return 1
+        print(f"PASS: {', '.join(names)} match SHA256SUMS of the release")
+        return 0
     identity = {"target": args.target, "version": args.version.removeprefix("v"),
                 "revision": args.revision, "run_id": args.run_id}
     try:

@@ -17,6 +17,17 @@ schema change is always noted explicitly.
 `schemaVersion` stays 1. The document format and operation API do not change.
 The CLI commands and MCP tool names do not change.
 
+### Fixed
+
+- The linux-x86_64 program starts again on Ubuntu 24.04 and other systems with glibc 2.39.
+  The 1.16.4 and 1.16.5 programs needed glibc 2.43, because the build used the newest runner image.
+  The build now uses Ubuntu 24.04, as the linux-aarch64 build does.
+- The server reads a short request body before it refuses the request with 401, 403 or 503.
+  Before, Windows could reset the connection, and the client got a connection error instead of the reason.
+- The updater classifies a symbolic link by its target. On macOS, a Homebrew link in `/usr/local/bin`
+  is now a Homebrew installation. Studio and `assemblash upgrade` tell you to use Homebrew.
+  Before, Studio offered an update that the updater then refused as busy.
+
 ### Changed
 
 - The release candidate checks are in a separate workflow, `candidate.yml`.
@@ -25,6 +36,7 @@ The CLI commands and MCP tool names do not change.
   A failed packaging job can run again without compilation. The job checks the digests of the executables first.
 - Each workflow step has its own time limit. Each job limit adds 120 minutes for the runner queue.
   A job that waits for a runner is no longer cancelled before it starts.
+- The candidate workflow upgrades the latest published release to the candidate on five targets.
 - The Release workflow no longer saves a compiler cache for a tag. No later run can read that cache.
 - `scripts/release_gates.py` shows the release gates of a pull request and the next action.
   `scripts/dev_check.py` runs the local checks that the changed files need.

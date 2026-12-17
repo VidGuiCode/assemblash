@@ -420,13 +420,18 @@ impl Server {
                         .is_some_and(|v| v == id.as_str());
                 async move {
                     if accepted || probe {
-                        Ok(next.run(request).await)
+                        next.run(request).await
                     } else {
-                        Err(ApiError::new(
+                        let refusal = ApiError::new(
                             StatusCode::SERVICE_UNAVAILABLE,
                             "starting",
                             "Studio is starting",
-                        ))
+                        );
+                        api::refuse(
+                            request,
+                            axum::response::IntoResponse::into_response(refusal),
+                        )
+                        .await
                     }
                 }
             },
