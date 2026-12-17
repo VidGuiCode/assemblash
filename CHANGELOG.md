@@ -25,7 +25,10 @@ The CLI commands and MCP tool names do not change.
 - `add-chart`, `add-table` and `add-qr` accept `--width` or `--height` alone.
   The other side keeps the aspect ratio of the generated graphic. Before, one side alone was refused.
 - `add-chart --csv` and `add-table --csv` accept `--text-color`. The table header keeps dark text on its light fill.
+  The MCP tools `add_chart_layer` and `add_table_layer` accept `textColor` with `csv`.
   Before, labels made from CSV were always dark grey, and they were almost invisible on a dark background.
+- **Settings → Updates** checks that the browser can keep the view before it downloads an update.
+  Before, a browser with blocked storage downloaded the whole update and then refused it.
 - The server reads a short request body before it refuses the request with 401, 403 or 503.
   Before, Windows could reset the connection, and the client got a connection error instead of the reason.
 - The updater classifies a symbolic link by its target. On macOS, a Homebrew link in `/usr/local/bin`

@@ -21,6 +21,8 @@ interface Host {
   status(value: api.UpdateStatus): void;
   failedWrites(): number;
   save(identity: RestartIdentity, failedWrites: number): Promise<void>;
+  /** Whether the tab can keep the view. Checked before the download. */
+  canSave?(): boolean;
   discard(): void;
 }
 
@@ -99,6 +101,11 @@ async function reconnect(identity: RestartIdentity): Promise<boolean> {
 export async function installUpdate(): Promise<void> {
   const status = view.status;
   if (updates.busy() || !status?.studio?.canInstall || !status.newer || !status.latest) return;
+  // Without storage, the full save fails after the download. Refuse first.
+  if (host.canSave && !host.canSave()) {
+    publish({ phase: "idle", error: "updates.saveFailed", note: undefined });
+    return;
+  }
   const requestId = [...crypto.getRandomValues(new Uint8Array(16))].map((n) => n.toString(16).padStart(2, "0")).join("");
   const controller = new AbortController();
   const failedWrites = host.failedWrites();

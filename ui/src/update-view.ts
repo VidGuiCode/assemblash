@@ -44,6 +44,19 @@ export function saveView(view: SavedView): void {
   if (sessionStorage.getItem(KEY) !== serialized) throw new Error("could not save the view");
 }
 
+/** Whether this tab can write and read the restart state. Changes nothing. */
+export function canSaveView(): boolean {
+  const probe = `${KEY}.probe`;
+  try {
+    sessionStorage.setItem(probe, "1");
+    const kept = sessionStorage.getItem(probe) === "1";
+    sessionStorage.removeItem(probe);
+    return kept;
+  } catch {
+    return false;
+  }
+}
+
 export function forgetView(): void {
   try { sessionStorage.removeItem(KEY); } catch { /* Storage is disabled. */ }
 }

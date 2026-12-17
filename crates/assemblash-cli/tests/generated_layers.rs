@@ -840,4 +840,40 @@ fn one_side_keeps_the_aspect_ratio_and_csv_labels_take_a_colour() {
         "--width",
         "0",
     ]);
+
+    // MCP takes the same colour with CSV text. Its CSV labels use Noto Sans.
+    let noto = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../assemblash-renderer/tests/fonts/NotoSans-Subset.ttf");
+    run(&[
+        "font",
+        "add",
+        noto.to_str().unwrap(),
+        "--license",
+        "OFL-1.1",
+        "--font-store",
+        &store,
+    ]);
+    mcp_calls(
+        &fixture.workspace,
+        &[
+            (
+                "add_table_layer",
+                json!({"project": "sized", "csv": "Name,Score\nAda,12\n", "textColor": "#fafafa"}),
+            ),
+            (
+                "add_chart_layer",
+                json!({"project": "sized", "csv": "Name,Score\nAda,12\n", "chartType": "bar",
+                       "textColor": "#fafafa"}),
+            ),
+        ],
+    );
+    let document = fixture.document("sized");
+    let layers = document["layers"].as_array().unwrap();
+    let table = &layers[layers.len() - 2]["assemblash.table"]["spec"];
+    assert_eq!(table["textColor"], "#fafafa");
+    assert_eq!(table["cells"][0]["color"], "#333333");
+    assert_eq!(
+        layers[layers.len() - 1]["assemblash.chart"]["spec"]["textColor"],
+        "#fafafa"
+    );
 }

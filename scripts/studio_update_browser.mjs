@@ -112,17 +112,18 @@ try {
   }
 
   // A full or disabled storage area must stop the update before shutdown.
+  // Studio checks the storage before the download, so the refusal is fast.
   await page.evaluate(`(() => {
     window.beforeRestart = true;
     window.write = Storage.prototype.setItem;
     Storage.prototype.setItem = function(key, value) {
-      if (key === "assemblash-restart-v1") throw new Error("storage blocked");
+      if (key.startsWith("assemblash-restart-v1")) throw new Error("storage blocked");
       return window.write.call(this, key, value);
     };
   })()`);
   await page.click("#update-restart");
   await page.waitFor(`document.querySelector('#update-note[role="alert"]')?.textContent.includes("preserve")`,
-    "refusal when browser storage is blocked", 30000);
+    "refusal when browser storage is blocked", 10000);
   assert.equal(await page.evaluate("window.beforeRestart"), true);
   await page.evaluate("Storage.prototype.setItem = window.write");
   await page.click("#update-restart");

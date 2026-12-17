@@ -29,7 +29,8 @@ See `examples/charts/` for a spec, two CSV files and the commands.
 
 Labels and cell text are `#333333` by default. On a dark background, set a
 light colour. On the CLI, use `--text-color` with `--csv`, for example
-`--text-color '#ffffff'`. In a spec, use `textColor`. For a table from
+`--text-color '#ffffff'`. With `csv` on MCP, use the `textColor` argument.
+In a spec, use `textColor`. For a table from
 CSV, `--text-color` changes the body cells. The header row keeps its light
 fill and dark text.
 

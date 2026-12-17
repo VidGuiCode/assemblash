@@ -577,6 +577,10 @@ pub struct AddChartArgs {
     /// scatter.
     #[serde(default)]
     pub chart_type: Option<String>,
+    /// The label colour for `csv`, for example `#ffffff` on a dark
+    /// background. Default `#333333`.
+    #[serde(default)]
+    pub text_color: Option<String>,
     /// Human-facing layer name. Default: the title.
     #[serde(default)]
     pub name: Option<String>,
@@ -602,6 +606,11 @@ pub struct AddTableArgs {
     /// CSV text instead of a spec; the first row is the header.
     #[serde(default)]
     pub csv: Option<String>,
+    /// The body text colour for `csv`, for example `#ffffff` on a dark
+    /// background. Default `#333333`. The header keeps dark text on its
+    /// light fill.
+    #[serde(default)]
+    pub text_color: Option<String>,
     /// Human-facing layer name.
     #[serde(default)]
     pub name: Option<String>,
@@ -1551,6 +1560,12 @@ impl AssemblashMcp {
         &self,
         Parameters(args): Parameters<AddChartArgs>,
     ) -> Result<Json<crate::writes::GeneratedWrite>, ErrorData> {
+        if args.text_color.is_some() && args.csv.is_none() {
+            return Err(ErrorData::invalid_params(
+                "textColor goes with csv; put textColor in the spec instead",
+                None,
+            ));
+        }
         let spec = match one_of(
             args.spec,
             args.csv.map(serde_json::Value::String),
@@ -1561,10 +1576,11 @@ impl AssemblashMcp {
                     .chart_type
                     .as_deref()
                     .ok_or_else(|| ErrorData::invalid_params("csv needs chartType", None))?;
-                assemblash_export::generate::GeneratedSpec::Chart(
+                let mut chart =
                     assemblash_export::generate::ChartSpec::from_csv(chart_type(name)?, &csv)
-                        .map_err(generate_error)?,
-                )
+                        .map_err(generate_error)?;
+                chart.text_color = args.text_color;
+                assemblash_export::generate::GeneratedSpec::Chart(chart)
             }
             spec => parse_spec("chart", spec)?,
         };
@@ -1582,14 +1598,25 @@ impl AssemblashMcp {
         &self,
         Parameters(args): Parameters<AddTableArgs>,
     ) -> Result<Json<crate::writes::GeneratedWrite>, ErrorData> {
+        if args.text_color.is_some() && args.csv.is_none() {
+            return Err(ErrorData::invalid_params(
+                "textColor goes with csv; put textColor in the spec instead",
+                None,
+            ));
+        }
         let spec = match one_of(
             args.spec,
             args.csv.map(serde_json::Value::String),
             "spec, csv",
         )? {
-            serde_json::Value::String(csv) => assemblash_export::generate::GeneratedSpec::Table(
-                assemblash_export::generate::TableSpec::from_csv(&csv).map_err(generate_error)?,
-            ),
+            serde_json::Value::String(csv) => {
+                let mut table = assemblash_export::generate::TableSpec::from_csv(&csv)
+                    .map_err(generate_error)?;
+                if let Some(color) = args.text_color {
+                    table = table.with_text_color(color);
+                }
+                assemblash_export::generate::GeneratedSpec::Table(table)
+            }
             spec => parse_spec("table", spec)?,
         };
         self.add_generated(&args.write, &args.placement, &args.box_, args.name, &spec)
