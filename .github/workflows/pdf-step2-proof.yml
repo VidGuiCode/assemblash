@@ -1,6 +1,11 @@
 name: PDF Step 2 proof (temporary)
 
 on:
+  push:
+    branches: ['release/1.17.0-vector-pdf']
+    paths:
+      - 'scripts/pdf_step2_proof/**'
+      - '.github/workflows/pdf-step2-proof.yml'
   workflow_dispatch:
 
 permissions:
