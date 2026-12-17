@@ -1,4 +1,4 @@
-﻿mod usvg48_walker;
+mod usvg48_walker;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -514,7 +514,7 @@ fn build_cases(repo_root: &Path) -> Vec<TestCase> {
             28.0,
             470.0,
             50.0,
-            "Ù…Ø±Ø­Ø¨Ø§",
+            "مرحبا",
             "Noto Sans Arabic",
             28.0,
             "#111827",
@@ -525,7 +525,7 @@ fn build_cases(repo_root: &Path) -> Vec<TestCase> {
             88.0,
             470.0,
             50.0,
-            "Ø§Ù„Ø³Ù„Ø§Ù… Ø¹Ù„ÙŠÙƒÙ…",
+            "السلام عليكم",
             "Noto Sans Arabic",
             28.0,
             "#1E3A8A",
@@ -537,8 +537,8 @@ fn build_cases(repo_root: &Path) -> Vec<TestCase> {
             doc,
             hrefs: BTreeMap::new(),
             expected_texts: vec![
-                ExpectedText { text: "Ù…Ø±Ø­Ø¨Ø§".into(), approx_x: 24.0, approx_y: 28.0, searchable_expected: true },
-                ExpectedText { text: "Ø§Ù„Ø³Ù„Ø§Ù… Ø¹Ù„ÙŠÙƒÙ…".into(), approx_x: 24.0, approx_y: 88.0, searchable_expected: true },
+                ExpectedText { text: "مرحبا".into(), approx_x: 24.0, approx_y: 28.0, searchable_expected: true },
+                ExpectedText { text: "السلام عليكم".into(), approx_x: 24.0, approx_y: 88.0, searchable_expected: true },
             ],
             filter_scale: 2.0,
             direct_styled_text: false,
@@ -554,7 +554,7 @@ fn build_cases(repo_root: &Path) -> Vec<TestCase> {
             40.0,
             510.0,
             60.0,
-            "ã“ã‚“ã«ã¡ã¯ ä¸–ç•Œ æ—¥æœ¬èªž ãƒ†ã‚¹ãƒˆ çµ„ç‰ˆ",
+            "こんにちは 世界 日本語 テスト 組版",
             "Noto Sans JP",
             24.0,
             "#111827",
@@ -566,7 +566,7 @@ fn build_cases(repo_root: &Path) -> Vec<TestCase> {
             doc,
             hrefs: BTreeMap::new(),
             expected_texts: vec![ExpectedText {
-                text: "ã“ã‚“ã«ã¡ã¯ ä¸–ç•Œ æ—¥æœ¬èªž ãƒ†ã‚¹ãƒˆ çµ„ç‰ˆ".into(),
+                text: "こんにちは 世界 日本語 テスト 組版".into(),
                 approx_x: 24.0,
                 approx_y: 40.0,
                 searchable_expected: true,
@@ -1599,10 +1599,10 @@ fn render_direct_styled_text_pdf(doc: &Document, fonts: &LoadedFonts) -> Vec<u8>
         let glyphs = layout.glyphs();
 
         // Build per-glyph text slice using byte_index within the run/text
-        let mut font_map: BTreeMap<(usize, u32), Font> = BTreeMap::new();
+        let mut font_map: BTreeMap<(String, u32), Font> = BTreeMap::new();
         for (idx, g) in glyphs.iter().enumerate() {
             let face = g.face();
-            let key = (face.bytes().as_ptr() as usize, face.index());
+            let key = (sha256_hex(face.bytes()), face.index());
             let font = font_map
                 .entry(key)
                 .or_insert_with(|| {
