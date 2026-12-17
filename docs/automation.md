@@ -180,7 +180,7 @@ These commands send the change to the editor only without some options:
 | Command | The change stays local when |
 | --- | --- |
 | `add-chart`, `add-table` | A font option is set (`--font`, `--font-dir`, `--font-store`, or `ASSEMBLASH_FONT_STORE`). The editor uses the fonts of its workspace. |
-| `add-chart`, `add-table`, `add-qr` | `--x` or `--y` is set without `--width` and `--height`. The editor puts such a layer at the origin. |
+| `add-chart`, `add-table`, `add-qr` | `--x` or `--y` is set without `--width` or `--height`. The editor puts such a layer at the origin. |
 | `regenerate` | A font option is set. |
 
 In these cases the command fails with `projectLocked` and a hint. Close the project in the editor, then run the command again.

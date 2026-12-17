@@ -22,6 +22,10 @@ The CLI commands and MCP tool names do not change.
 - The linux-x86_64 program starts again on Ubuntu 24.04 and other systems with glibc 2.39.
   The 1.16.4 and 1.16.5 programs needed glibc 2.43, because the build used the newest runner image.
   The build now uses Ubuntu 24.04, as the linux-aarch64 build does.
+- `add-chart`, `add-table` and `add-qr` accept `--width` or `--height` alone.
+  The other side keeps the aspect ratio of the generated graphic. Before, one side alone was refused.
+- `add-chart --csv` and `add-table --csv` accept `--text-color`. The table header keeps dark text on its light fill.
+  Before, labels made from CSV were always dark grey, and they were almost invisible on a dark background.
 - The server reads a short request body before it refuses the request with 401, 403 or 503.
   Before, Windows could reset the connection, and the client got a connection error instead of the reason.
 - The updater classifies a symbolic link by its target. On macOS, a Homebrew link in `/usr/local/bin`

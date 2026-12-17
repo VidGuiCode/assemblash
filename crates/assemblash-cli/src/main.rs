@@ -306,6 +306,10 @@ enum Command {
         /// Label font family, for --csv. Default: Noto Sans.
         #[arg(long, requires = "csv")]
         font_family: Option<String>,
+        /// Label colour, for --csv, as #rrggbb. Default: #333333. Use a
+        /// light colour, for example #ffffff, on a dark background.
+        #[arg(long, requires = "csv")]
+        text_color: Option<String>,
         #[command(flatten)]
         box_: GeneratedBoxArgs,
         #[command(flatten)]
@@ -329,6 +333,10 @@ enum Command {
         /// Cell font family, for --csv. Default: Noto Sans.
         #[arg(long, requires = "csv")]
         font_family: Option<String>,
+        /// Text colour, for --csv, as #rrggbb. Default: #333333. Use a
+        /// light colour, for example #ffffff, on a dark background.
+        #[arg(long, requires = "csv")]
+        text_color: Option<String>,
         #[command(flatten)]
         box_: GeneratedBoxArgs,
         #[command(flatten)]
@@ -1505,11 +1513,13 @@ struct GeneratedBoxArgs {
     /// Top edge.
     #[arg(long, default_value_t = 0.0)]
     y: f64,
-    /// Box width. Default: the generated width.
-    #[arg(long, requires = "height")]
+    /// Box width. Default: the generated width, or the generated aspect
+    /// ratio when only --height is set.
+    #[arg(long)]
     width: Option<f64>,
-    /// Box height. Default: the generated height.
-    #[arg(long, requires = "width")]
+    /// Box height. Default: the generated height, or the generated aspect
+    /// ratio when only --width is set.
+    #[arg(long)]
     height: Option<f64>,
     /// Layer name.
     #[arg(long)]
@@ -1517,12 +1527,20 @@ struct GeneratedBoxArgs {
 }
 
 impl GeneratedBoxArgs {
-    fn placement(&self) -> assemblash_server::generated::Placement {
+    /// `generated` is the size of the generated graphic. It is necessary
+    /// only when exactly one of --width and --height is set.
+    fn placement(&self, generated: Option<(f64, f64)>) -> assemblash_server::generated::Placement {
         // Without a size, the layer is placed at x and y at the generated
         // size; the size is known only after generating, so the shared code
-        // fills it in.
-        let transform = match (self.width, self.height) {
-            (Some(width), Some(height)) => Some(Transform::new(self.x, self.y, width, height)),
+        // fills it in. One side keeps the generated aspect ratio.
+        let transform = match (self.width, self.height, generated) {
+            (Some(width), Some(height), _) => Some(Transform::new(self.x, self.y, width, height)),
+            (Some(width), None, Some((w, h))) if w > 0.0 => {
+                Some(Transform::new(self.x, self.y, width, width * h / w))
+            }
+            (None, Some(height), Some((w, h))) if h > 0.0 => {
+                Some(Transform::new(self.x, self.y, height * w / h, height))
+            }
             _ => None,
         };
         assemblash_server::generated::Placement {
@@ -2688,6 +2706,7 @@ fn run(command: Command) -> Result<(), CliError> {
             chart_type,
             title,
             font_family,
+            text_color,
             box_,
             fonts,
             who,
@@ -2706,6 +2725,7 @@ fn run(command: Command) -> Result<(), CliError> {
                         ChartSpec::from_csv(parsed, &read_text(&path)?).map_err(generate_error)?;
                     chart.title = title;
                     chart.font_family = font_family;
+                    chart.text_color = text_color;
                     GeneratedSpec::Chart(chart)
                 }
                 (None, None) => return Err(CliError::Usage("give --spec or --csv".to_owned())),
@@ -2718,6 +2738,7 @@ fn run(command: Command) -> Result<(), CliError> {
             spec,
             csv,
             font_family,
+            text_color,
             box_,
             fonts,
             who,
@@ -2727,6 +2748,9 @@ fn run(command: Command) -> Result<(), CliError> {
                 (None, Some(path)) => {
                     let mut table =
                         TableSpec::from_csv(&read_text(&path)?).map_err(generate_error)?;
+                    if let Some(color) = text_color {
+                        table = table.with_text_color(color);
+                    }
                     table.font_family = font_family;
                     GeneratedSpec::Table(table)
                 }
@@ -3878,12 +3902,31 @@ fn add_generated(
     fonts: &FontArgs,
     who: &ActorArgs,
 ) -> Result<(), CliError> {
+    if box_.width.is_some_and(|w| !(w.is_finite() && w > 0.0))
+        || box_.height.is_some_and(|h| !(h.is_finite() && h > 0.0))
+    {
+        return Err(CliError::Usage(
+            "--width and --height must be positive numbers".to_owned(),
+        ));
+    }
     let loaded = generator_fonts(fonts, spec)?;
+    // With one side only, the other side follows the generated aspect ratio.
+    // The fonts are the workspace fonts that the editor also uses, so the
+    // size is the same there.
+    let generated = if box_.width.is_some() != box_.height.is_some() {
+        Some(assemblash_server::generated::generated_size(
+            spec,
+            loaded.font_set(),
+        )?)
+    } else {
+        None
+    };
+    let placement = box_.placement(generated);
     // The editor draws with its own workspace fonts and places a box without
     // a size at the origin, so only those runs give the same result there.
     let refuse = if !fonts.names_nothing() {
         Some("a font option is set")
-    } else if box_.width.is_none() && (box_.x != 0.0 || box_.y != 0.0) {
+    } else if box_.width.is_none() && box_.height.is_none() && (box_.x != 0.0 || box_.y != 0.0) {
         Some("--x or --y is set without --width and --height")
     } else {
         None
@@ -3894,14 +3937,14 @@ fn add_generated(
                 &mut session,
                 spec,
                 loaded.font_set(),
-                box_.placement(),
+                placement,
                 &who.actor(),
                 who.expect_version,
             )?;
             (outcome.layer.to_string(), outcome.asset_hash)
         }
         Target::Remote(mut remote) => {
-            remote.add_generated(spec, &box_.placement(), &who.actor(), who.expect_version)?
+            remote.add_generated(spec, &placement, &who.actor(), who.expect_version)?
         }
     };
     println!("{layer}\t{asset_hash}");
