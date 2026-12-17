@@ -1,6 +1,7 @@
 [package]
 name = "assemblash-cli"
 description = "Assemblash command-line interface"
+default-run = "assemblash"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,6 +12,17 @@ authors.workspace = true
 [[bin]]
 name = "assemblash"
 path = "src/main.rs"
+
+[[bin]]
+name = "assemblash-studio"
+path = "src/studio.rs"
+required-features = ["studio-launcher"]
+
+[features]
+studio-launcher = []
+
+[target.'cfg(windows)'.dependencies]
+assemblash-desktop.workspace = true
 
 [dependencies]
 assemblash-core.workspace = true

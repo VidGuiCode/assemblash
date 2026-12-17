@@ -158,17 +158,17 @@ class ComparatorTests(unittest.TestCase):
         baseline['hashes'][key] = 'sha256:' + '0' * 64
         for directory in self.directories:
             (directory / 'baseline-hashes.json').write_text(json.dumps(baseline), encoding='utf-8')
-        with self.assertRaisesRegex(ValueError, 'committed 1.11.0 goldens'):
+        with self.assertRaisesRegex(ValueError, 'committed goldens'):
             comparator.compare(self.root, self.revision)
 
     def test_committed_legacy_tamper_refuses(self):
         current = copy.deepcopy(self.baseline['hashes'])
-        current[next(iter(current))] = 'sha256:' + '0' * 64
         path = self.root / 'goldens.json'
-        path.write_text(json.dumps(current), encoding='utf-8')
-        with patch.object(comparator, 'GOLDENS', path):
-            with self.assertRaisesRegex(ValueError, 'released 1.11.0 entry'):
-                comparator.compare(self.root, self.revision)
+        for key in (next(iter(current)), 'path.pixels', 'path.png', 'path.svg'):
+            with self.subTest(key=key), patch.object(comparator, 'GOLDENS', path):
+                path.write_text(json.dumps({**current, key: 'sha256:' + '0' * 64}), encoding='utf-8')
+                with self.assertRaisesRegex(ValueError, 'released 1.16.4 entry'):
+                    comparator.compare(self.root, self.revision)
 
     def test_appended_goldens_pass_without_changing_legacy(self):
         baseline = copy.deepcopy(self.baseline)

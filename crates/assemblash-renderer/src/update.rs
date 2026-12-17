@@ -36,6 +36,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::store::hash_bytes;
 
+mod package;
+pub use package::download_verified;
+mod installation;
+pub use installation::{Installation, PreparedUpdate, Replacement};
+
 /// The releases atom feed of this repository (decision D28, U2).
 pub const RELEASES_ATOM: &str = "https://github.com/VidGuiCode/assemblash/releases.atom";
 
@@ -87,10 +92,8 @@ pub enum UpdateError {
         actual: String,
     },
 
-    /// The release ships no raw binary asset this build can swap in place.
-    #[error(
-        "release {tag} ships no raw binary asset named {name}; download it from {page} and install it by hand"
-    )]
+    /// No matching package is in the release manifest.
+    #[error("release {tag} has no verified {name} package. Check {page}.")]
     AssetMissing {
         /// The release tag that was looked at.
         tag: String,
@@ -99,6 +102,14 @@ pub enum UpdateError {
         /// The release page a person downloads from.
         page: String,
     },
+
+    /// An incomplete or ambiguous package cannot be installed.
+    #[error("invalid update package: {0}")]
+    InvalidPackage(String),
+
+    /// An installer or another instance owns the executable.
+    #[error("this installation is busy or has changed. Close other copies and try again.")]
+    Busy,
 
     /// The filesystem refused part of the update.
     #[error("{what}: {source}")]
@@ -127,9 +138,21 @@ pub trait ReleaseFetcher: Send + Sync {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct HttpReleaseFetcher;
 
+fn release_client(url: &str, seconds: u64) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .https_only(url.starts_with("https://"))
+        .timeout_global(Some(Duration::from_secs(seconds)))
+        .timeout_connect(Some(Duration::from_secs(8)))
+        .build()
+        .into()
+}
+
 impl ReleaseFetcher for HttpReleaseFetcher {
     fn fetch_text(&self, url: &str) -> Result<String, String> {
-        let mut response = ureq::get(url).call().map_err(|error| error.to_string())?;
+        let mut response = release_client(url, 20)
+            .get(url)
+            .call()
+            .map_err(|error| error.to_string())?;
         response
             .body_mut()
             .with_config()
@@ -139,9 +162,19 @@ impl ReleaseFetcher for HttpReleaseFetcher {
     }
 
     fn download(&self, url: &str, dest: &Path) -> Result<u64, String> {
-        let response = ureq::get(url).call().map_err(|error| error.to_string())?;
-        let mut reader = response.into_body().into_reader();
-        let mut file = std::fs::File::create(dest)
+        let mut response = release_client(url, 300)
+            .get(url)
+            .call()
+            .map_err(|error| error.to_string())?;
+        let mut reader = response
+            .body_mut()
+            .with_config()
+            .limit(package::MAX_DOWNLOAD)
+            .reader();
+        let mut file = std::fs::File::options()
+            .write(true)
+            .truncate(true)
+            .open(dest)
             .map_err(|error| format!("creating {}: {error}", dest.display()))?;
         std::io::copy(&mut reader, &mut file).map_err(|error| format!("reading the body: {error}"))
     }
@@ -228,10 +261,20 @@ fn write_cache(root: &Path, cache: &UpdateCache) -> Result<(), UpdateError> {
         what: format!("serialising {CACHE_FILE}"),
         source: std::io::Error::new(std::io::ErrorKind::InvalidData, error),
     })?;
-    std::fs::write(cache_path(root), text).map_err(|source| UpdateError::Io {
+    let mut temp = tempfile::NamedTempFile::new_in(root).map_err(|source| UpdateError::Io {
+        what: format!("staging {CACHE_FILE}"),
+        source,
+    })?;
+    std::io::Write::write_all(&mut temp, text.as_bytes()).map_err(|source| UpdateError::Io {
         what: format!("writing {CACHE_FILE}"),
         source,
-    })
+    })?;
+    temp.persist(cache_path(root))
+        .map_err(|error| UpdateError::Io {
+            what: format!("replacing {CACHE_FILE}"),
+            source: error.error,
+        })?;
+    Ok(())
 }
 
 /// Runs the check, honouring the 24-hour cache.
@@ -250,6 +293,17 @@ pub fn check_with_cache(
             return Ok(info_for(local_version, &cache.latest, cache.notes_url));
         }
     }
+    check_now(root, endpoint, local_version, fetcher, now_ms)
+}
+
+/// Check once at the user's request. This does not grant consent for scheduled checks.
+pub fn check_now(
+    root: &Path,
+    endpoint: &str,
+    local_version: &str,
+    fetcher: &dyn ReleaseFetcher,
+    now_ms: u64,
+) -> Result<UpdateInfo, UpdateError> {
     let release = check(endpoint, local_version, fetcher)?;
     write_cache(
         root,
@@ -430,86 +484,21 @@ pub fn tag_of(version: &str) -> String {
     format!("v{}", version.trim_start_matches('v'))
 }
 
-/// Downloads the release's binary and verifies it against the same release's
-/// `SHA256SUMS` (U2 + U3), into a temporary file inside the workspace.
-///
-/// `base` is the release-asset base URL — [`RELEASES_DOWNLOAD`] in
-/// production, a local server's address in tests, so CI never reaches the
-/// network. A refused or interrupted download deletes the partial file and
-/// changes nothing else. The verified temporary file's path is answered;
-/// [`swap`] moves it into place.
-pub fn download_verified(
-    base: &str,
-    tag: &str,
-    root: &Path,
-    fetcher: &dyn ReleaseFetcher,
-) -> Result<PathBuf, UpdateError> {
-    let name = binary_asset_name();
-    let prefix = format!("{base}/{tag}");
-    let binary_url = format!("{prefix}/{name}");
-    let sums_url = format!("{prefix}/SHA256SUMS");
-    let page = format!("https://github.com/VidGuiCode/assemblash/releases/tag/{tag}");
-
-    let sums = fetcher.fetch_text(&sums_url).map_err(|reason| {
-        if reason.contains("404") || reason.to_lowercase().contains("not found") {
-            UpdateError::AssetMissing {
-                tag: tag.to_owned(),
-                name: name.clone(),
-                page: page.clone(),
-            }
-        } else {
-            UpdateError::Fetch {
-                url: sums_url.clone(),
-                reason,
-            }
-        }
-    })?;
-    let expected = pinned_hash(&sums, &name).ok_or_else(|| UpdateError::AssetMissing {
-        tag: tag.to_owned(),
-        name: name.clone(),
-        page,
-    })?;
-
-    let temp = root.join(DOWNLOAD_TEMP);
-    let _ = std::fs::remove_file(&temp);
-    if let Err(reason) = fetcher.download(&binary_url, &temp) {
-        // A failed or interrupted download leaves no partial file behind.
-        let _ = std::fs::remove_file(&temp);
-        return Err(UpdateError::Fetch {
-            url: binary_url,
-            reason,
-        });
-    }
-
-    let bytes = match std::fs::read(&temp) {
-        Ok(bytes) => bytes,
-        Err(source) => {
-            let _ = std::fs::remove_file(&temp);
-            return Err(UpdateError::Io {
-                what: format!("reading {}", temp.display()),
-                source,
-            });
-        }
-    };
-    let actual = hash_bytes(&bytes);
-    if actual != format!("sha256:{expected}") {
-        let _ = std::fs::remove_file(&temp);
-        return Err(UpdateError::HashMismatch { expected, actual });
-    }
-    Ok(temp)
-}
-
 /// The hex hash `SHA256SUMS` pins for `name`, if a line carries it.
 ///
 /// Lines are `<hex>  <name>` (two spaces is the convention, one is accepted).
 /// A `sha256:` prefix is accepted and stripped, so a sums file written with
 /// the engine's own `hash_bytes` spelling compares equal to a bare-hex one.
 fn pinned_hash(sums: &str, name: &str) -> Option<String> {
+    let mut found = None;
     for line in sums.lines() {
         let line = line.trim();
         if let Some((hash, file)) = line.split_once(char::is_whitespace) {
             if file.trim() == name {
-                return Some(
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(
                     hash.trim()
                         .strip_prefix("sha256:")
                         .unwrap_or(hash.trim())
@@ -518,7 +507,7 @@ fn pinned_hash(sums: &str, name: &str) -> Option<String> {
             }
         }
     }
-    None
+    found
 }
 
 /// What kind of install this binary came from, and whether it may be swapped.
@@ -540,11 +529,30 @@ pub enum InstallKind {
 /// whose own directory this process cannot write to is treated the same way:
 /// the swap would fail halfway, and advice travels further than an error.
 pub fn classify_install(exe: &Path) -> InstallKind {
+    if [
+        "/usr/bin",
+        "/usr/sbin",
+        "/bin",
+        "/sbin",
+        "/nix/store",
+        "/snap",
+        "/app/bin",
+    ]
+    .iter()
+    .any(|root| exe.starts_with(root))
+    {
+        return InstallKind::Managed {
+            manager: "the system package manager",
+        };
+    }
+    let mut previous = String::new();
     for component in exe.components() {
         let name = component.as_os_str().to_string_lossy().to_lowercase();
         let manager = match name.as_str() {
-            "cellar" => Some("Homebrew"),
-            "winget" | "packages" => Some("winget"),
+            "cellar" | "homebrew" => Some("Homebrew"),
+            "windowsapps" => Some("Microsoft Store"),
+            "packages" if previous == "local" => Some("Microsoft Store"),
+            "winget" => Some("winget"),
             "scoop" => Some("scoop"),
             "chocolatey" => Some("Chocolatey"),
             _ => None,
@@ -552,14 +560,14 @@ pub fn classify_install(exe: &Path) -> InstallKind {
         if let Some(manager) = manager {
             return InstallKind::Managed { manager };
         }
+        previous = name;
     }
     let directory = exe.parent().unwrap_or_else(|| Path::new("."));
-    let probe = directory.join(".assemblash-write-probe");
-    match std::fs::write(&probe, b"") {
-        Ok(()) => {
-            let _ = std::fs::remove_file(&probe);
-            InstallKind::Swappable
-        }
+    match tempfile::Builder::new()
+        .prefix(".assemblash-write-probe-")
+        .tempfile_in(directory)
+    {
+        Ok(_) => InstallKind::Swappable,
         Err(_) => InstallKind::Managed {
             manager: "another installer",
         },
@@ -582,11 +590,7 @@ pub fn classify_install(exe: &Path) -> InstallKind {
 /// and the same no-partial guarantee hold; any step that fails puts the old
 /// binary back and refuses typed.
 pub fn swap(new_binary: &Path) -> Result<(), UpdateError> {
-    let exe = std::env::current_exe().map_err(|source| UpdateError::Io {
-        what: "locating the running binary".to_owned(),
-        source,
-    })?;
-    swap_into(&exe, new_binary, false)
+    installation::swap_standalone(new_binary)
 }
 
 /// The staging file a cross-volume copy lands in, beside the binary.
@@ -602,6 +606,49 @@ fn staging_path(exe: &Path) -> PathBuf {
 /// Any other failure is not a volume boundary and is reported as it is.
 fn is_cross_volume(source: &std::io::Error) -> bool {
     matches!(source.raw_os_error(), Some(17) | Some(18))
+}
+
+/// How long a rename waits for a short Windows file lock to clear.
+const SHARING_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
+/// Rename attempts before a sharing violation is reported.
+const SHARING_ATTEMPTS: u32 = 30;
+
+/// Whether an error is a Windows sharing or lock violation.
+///
+/// An antivirus scan or the search indexer can open a new executable for a
+/// short time. Windows then refuses a rename with `ERROR_SHARING_VIOLATION`
+/// (32) or `ERROR_LOCK_VIOLATION` (33). Other platforms do not use these codes
+/// for a rename.
+fn is_sharing_violation(source: &std::io::Error) -> bool {
+    cfg!(windows) && matches!(source.raw_os_error(), Some(32) | Some(33))
+}
+
+/// Runs `operation` again while it fails with a sharing violation.
+///
+/// The wait is limited, so a persistent lock still fails with its original
+/// error. Other errors are returned immediately.
+fn retry_sharing<T>(
+    attempts: u32,
+    delay: std::time::Duration,
+    mut operation: impl FnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    let mut remaining = attempts.max(1);
+    loop {
+        match operation() {
+            Err(error) if remaining > 1 && is_sharing_violation(&error) => {
+                remaining -= 1;
+                std::thread::sleep(delay);
+            }
+            result => return result,
+        }
+    }
+}
+
+/// [`std::fs::rename`] that waits for a short Windows file lock to clear.
+pub(super) fn rename_retrying(from: &Path, to: &Path) -> std::io::Result<()> {
+    retry_sharing(SHARING_ATTEMPTS, SHARING_RETRY, || {
+        std::fs::rename(from, to)
+    })
 }
 
 /// [`swap`]'s rename pair over an explicit binary path, with a test seam.
@@ -628,21 +675,23 @@ fn swap_into(exe: &Path, new_binary: &Path, force_copy: bool) -> Result<(), Upda
     })?;
     let old = old_binary_path(exe);
 
-    // A previous swap's leftover must not block this one.
-    let _ = std::fs::remove_file(&old);
-    std::fs::rename(exe, &old).map_err(|source| UpdateError::Io {
+    // An unconfirmed backup may be the only working copy.
+    if std::fs::symlink_metadata(&old).is_ok() {
+        return Err(UpdateError::Busy);
+    }
+    rename_retrying(exe, &old).map_err(|source| UpdateError::Io {
         what: format!("renaming {} to {}", exe.display(), old.display()),
         source,
     })?;
     let moved = if force_copy {
         Err(std::io::Error::other("the copy path was forced"))
     } else {
-        std::fs::rename(new_binary, exe)
+        rename_retrying(new_binary, exe)
     };
     if let Err(source) = moved {
         if !force_copy && !is_cross_volume(&source) {
             // Put the running binary back rather than leave nothing behind.
-            let _ = std::fs::rename(&old, exe);
+            let _ = rename_retrying(&old, exe);
             let _ = std::fs::remove_file(new_binary);
             return Err(UpdateError::Io {
                 what: format!("moving {} into place", new_binary.display()),
@@ -650,7 +699,7 @@ fn swap_into(exe: &Path, new_binary: &Path, force_copy: bool) -> Result<(), Upda
             });
         }
         if let Err(copy_error) = copy_into_place(exe, new_binary, &permissions) {
-            let _ = std::fs::rename(&old, exe);
+            let _ = rename_retrying(&old, exe);
             let _ = std::fs::remove_file(new_binary);
             return Err(copy_error);
         }
@@ -681,9 +730,14 @@ fn copy_into_place(
         source,
     })?;
     let expected = hash_bytes(&source);
-    if let Err(source) = std::fs::write(&staging, &source) {
-        return Err(io("writing the staged copy", source));
+    let mut file =
+        std::fs::File::create_new(&staging).map_err(|e| io("creating the staged copy", e))?;
+    if let Err(error) = std::io::Write::write_all(&mut file, &source) {
+        drop(file);
+        let _ = std::fs::remove_file(&staging);
+        return Err(io("writing the staged copy", error));
     }
+    drop(file);
     let copied = match std::fs::read(&staging) {
         Ok(bytes) => bytes,
         Err(source) => {
@@ -708,7 +762,7 @@ fn copy_into_place(
         let _ = std::fs::remove_file(&staging);
         return Err(io("setting permissions on", source));
     }
-    if let Err(source) = std::fs::rename(&staging, exe) {
+    if let Err(source) = rename_retrying(&staging, exe) {
         let _ = std::fs::remove_file(&staging);
         return Err(UpdateError::Io {
             what: format!("moving the staged copy onto {}", exe.display()),
@@ -731,7 +785,7 @@ fn old_binary_path(exe: &Path) -> PathBuf {
 /// program from starting.
 pub fn remove_old_binary() {
     if let Ok(exe) = std::env::current_exe() {
-        let _ = std::fs::remove_file(old_binary_path(&exe));
+        installation::clean_confirmed(&exe);
     }
 }
 
@@ -1113,7 +1167,7 @@ mod tests {
     #[test]
     fn an_interrupted_download_refuses_and_leaves_no_partial_file() {
         let name = binary_asset_name();
-        let sums = format!("0000  {name}\n");
+        let sums = format!("{}  {name}\n", "0".repeat(64));
         let sums_server =
             TestServer::start(vec![("/v1.10.1/SHA256SUMS".to_owned(), sums.into_bytes())]);
         let truncating = TruncatingServer::start(b"partial bytes");
@@ -1234,6 +1288,18 @@ mod tests {
         );
         // A directory this process can write to is swappable.
         let writable = temp_root("swappable");
+        let packages = writable.join("packages");
+        std::fs::create_dir(&packages).unwrap();
+        assert_eq!(
+            classify_install(&packages.join("assemblash.exe")),
+            InstallKind::Swappable
+        );
+        assert_eq!(
+            classify_install(&writable.join("Local/Packages/Example/assemblash.exe")),
+            InstallKind::Managed {
+                manager: "Microsoft Store"
+            }
+        );
         assert_eq!(
             classify_install(&writable.join("assemblash.exe")),
             InstallKind::Swappable
@@ -1307,6 +1373,104 @@ mod tests {
             std::io::ErrorKind::NotFound,
             "no os code"
         )));
+    }
+
+    #[test]
+    fn a_short_sharing_violation_is_retried_and_others_are_not() {
+        let sharing = || std::io::Error::from_raw_os_error(32);
+        let mut calls = 0;
+        let result = retry_sharing(5, std::time::Duration::ZERO, || {
+            calls += 1;
+            if calls < 3 {
+                Err(sharing())
+            } else {
+                Ok(calls)
+            }
+        });
+        if cfg!(windows) {
+            assert_eq!(result.unwrap(), 3);
+        } else {
+            // Other platforms never treat code 32 as a file lock.
+            assert_eq!(result.unwrap_err().raw_os_error(), Some(32));
+            assert_eq!(calls, 1);
+        }
+
+        // A persistent lock still fails, with its own error, after the limit.
+        let mut calls = 0;
+        let error = retry_sharing(4, std::time::Duration::ZERO, || -> std::io::Result<()> {
+            calls += 1;
+            Err(sharing())
+        })
+        .unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(32));
+        assert_eq!(calls, if cfg!(windows) { 4 } else { 1 });
+
+        // Any other failure returns at once.
+        let mut calls = 0;
+        let error = retry_sharing(4, std::time::Duration::ZERO, || -> std::io::Result<()> {
+            calls += 1;
+            Err(std::io::Error::from_raw_os_error(5))
+        })
+        .unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(5));
+        assert_eq!(calls, 1);
+    }
+
+    /// Windows: a file opened without delete sharing cannot be renamed.
+    /// A lock that outlasts the retries must leave the original in place.
+    #[cfg(windows)]
+    #[test]
+    fn a_persistent_lock_refuses_and_keeps_the_original_binary() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = temp_root("swap-locked");
+        let exe = root.join("assemblash-test.exe");
+        let replacement = root.join("update-download.part");
+        std::fs::write(&exe, b"old binary").unwrap();
+        std::fs::write(&replacement, b"new binary").unwrap();
+        let holder = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1) // FILE_SHARE_READ only: no rename or delete.
+            .open(&exe)
+            .unwrap();
+
+        let error = swap_into(&exe, &replacement, false).unwrap_err();
+        drop(holder);
+
+        assert!(
+            matches!(&error, UpdateError::Io { source, .. } if is_sharing_violation(source)),
+            "expected a typed sharing refusal, got {error}"
+        );
+        assert_eq!(std::fs::read(&exe).unwrap(), b"old binary");
+        assert!(!old_binary_path(&exe).exists());
+        assert!(!staging_path(&exe).exists());
+        assert_eq!(std::fs::read(&replacement).unwrap(), b"new binary");
+    }
+
+    /// Windows: a lock released during the retry window does not stop the swap.
+    #[cfg(windows)]
+    #[test]
+    fn a_short_lock_on_the_binary_does_not_stop_the_swap() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = temp_root("swap-brief-lock");
+        let exe = root.join("assemblash-test.exe");
+        let replacement = root.join("update-download.part");
+        std::fs::write(&exe, b"old binary").unwrap();
+        std::fs::write(&replacement, b"new binary").unwrap();
+        let holder = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&exe)
+            .unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            drop(holder);
+        });
+
+        swap_into(&exe, &replacement, false).unwrap();
+        release.join().unwrap();
+
+        assert_eq!(std::fs::read(&exe).unwrap(), b"new binary");
+        assert_eq!(std::fs::read(old_binary_path(&exe)).unwrap(), b"old binary");
     }
 
     #[test]

@@ -73,11 +73,15 @@ mod http {
             head.push_str("\r\n");
         }
         head.push_str("\r\n");
-        stream.write_all(head.as_bytes()).expect("write head");
-        stream.write_all(body).expect("write body");
+        // Authentication can refuse a request from its headers alone. Send
+        // the small test body with them so a second write does not race
+        // the server closing the connection on Windows.
+        let mut request = head.into_bytes();
+        request.extend_from_slice(body);
+        stream.write_all(&request).expect("write request");
         stream.flush().expect("flush");
 
-        let raw = read_response(&mut stream);
+        let raw = read_response(&mut stream, method, path);
         let split = raw
             .windows(4)
             .position(|window| window == b"\r\n\r\n")
@@ -124,18 +128,14 @@ mod http {
     /// pending read then fails with `ConnectionReset` — having already been
     /// handed a perfectly good response.
     ///
-    /// That is what made `a_managed_server_refuses_to_be_shut_down` flake on
-    /// macOS: it posts a body to `/api/shutdown`, whose handler takes no body
-    /// extractor and so never reads it, and the close that follows the 403
-    /// therefore has unread bytes to discard. Every other test here posts to a
-    /// handler that consumes its body, which is why only that one failed.
+    /// An early refusal can leave unread bytes in the receive queue.
     ///
     /// So: read until the message is complete — headers, then `Content-Length`
     /// bytes of body, or the terminating zero-length chunk — and return
     /// without waiting for the close. A reset is tolerated only once a
     /// complete message has been read; an incomplete one still panics, because
     /// that is a real failure and swallowing it would hide the next one.
-    fn read_response(stream: &mut TcpStream) -> Vec<u8> {
+    fn read_response(stream: &mut TcpStream, method: &str, path: &str) -> Vec<u8> {
         let mut raw = Vec::new();
         let mut buffer = [0_u8; 8192];
         while !is_complete(&raw) {
@@ -152,7 +152,7 @@ mod http {
                     ) =>
                 {
                     panic!(
-                        "the connection was reset after {} incomplete bytes ({error}): {}",
+                        "{method} {path}: connection reset after {} incomplete bytes ({error}): {}",
                         raw.len(),
                         String::from_utf8_lossy(&raw)
                     )

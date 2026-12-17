@@ -686,6 +686,30 @@ export interface UpdateStatus {
   notesUrl?: string | null;
   /** The consent recorded in the workspace config. */
   consent: UpdateConsent | null;
+  studio?: StudioStatus;
+}
+
+export interface StudioStatus {
+  owner: "standalone" | "portable" | "setup" | "managed" | "repair";
+  manager?: string | null;
+  canInstall: boolean;
+  phase: "idle" | "checking" | "downloading" | "ready" | "restarting";
+  restart?: { requestId: string; rolledBack: boolean } | null;
+}
+
+/** No URL, executable, command or project path is accepted by these routes. */
+export function updateAction(action: "check"): Promise<UpdateStatus>;
+export function updateAction(action: "install", requestId: string, version: string, signal: AbortSignal): Promise<StudioStatus>;
+export function updateAction(action: "cancel" | "restart", requestId: string): Promise<StudioStatus>;
+export function updateAction(action: "check" | "install" | "cancel" | "restart",
+  requestId?: string, version?: string, signal?: AbortSignal): Promise<UpdateStatus | StudioStatus> {
+  return request(`/api/update-${action}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "X-Assemblash-Update": action },
+    body: JSON.stringify({ requestId, version }),
+    signal,
+    redirect: "error",
+  });
 }
 
 /** Reads the update status. Read-only: the server makes no request for this. */

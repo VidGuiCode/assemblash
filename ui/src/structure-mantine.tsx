@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { ActionIcon, Box, Button, Group, Stack, Tabs, Text, TextInput, Tree, useTree, type RenderTreeNodePayload, type TreeNodeData } from "@mantine/core";
 import * as api from "./api.js";
-import { ActivityView } from "./activity-view.js";
-import { t, type MessageKey } from "./i18n.js";
+import { ActivityView, actorLabel, dateFormats, operationLabel } from "./activity-view.js";
+import { getLocale, t, type MessageKey } from "./i18n.js";
 import { mountMantinePortal, useLocaleRevision } from "./mantine-root.js";
 import { cachedThumbnail, hasThumbnail, requestThumbnail, thumbnailKey, thumbnailUrl, type ThumbnailOffset, type ThumbnailSource } from "./layer-thumbnails.js";
 
@@ -276,20 +276,35 @@ export function HistoryList({ snapshot }: { snapshot: StructureSnapshot }) {
   useLocaleRevision();
   const entries = [...(snapshot.history?.entries ?? [])].reverse();
   const position = snapshot.history?.position ?? 0;
+  const currentEntry = entries.find((one) => one.position === position);
+  const locale = getLocale();
+  const dates = useMemo(() => dateFormats(locale), [locale]);
+  const names = new Map(snapshot.document
+    ? api.flatten(api.layersOf(snapshot.document)).map(({ layer }) => [layer.id, layerName(layer).slice(0, 100)]) : []);
   return <Box component="ol" id="history" m={0}>
     {entries.length === 0 ? <Box component="li" className="history-empty"><Text size="sm" c="dimmed">{t("history.empty")}</Text></Box> : null}
     {entries.map((entry) => {
       const undone = entry.position > position;
       // An undo adds an entry with the position of an older entry. The newest
       // entry at the position of the document is the current one.
-      const current = entry === entries.find((one) => one.position === position);
+      const current = entry === currentEntry;
+      const time = entry.recordedAt ? new Date(entry.recordedAt) : null;
+      const op = operationLabel({ kind: entry.kind, operation: entry.operation?.op });
+      const outcome = entry.outcome;
+      const ids = [...new Set([...(outcome?.created ?? []), ...(outcome?.changed ?? []), ...(outcome?.removed ?? [])])];
+      const layer = ids.length === 1 ? names.get(ids[0]!) : null;
+      const description = layer ? `${op} · ${layer}` : op;
+      const detail = entry.actor.detail === "reference UI" ? null : entry.actor.detail;
+      const author = [actorLabel(entry.actor.kind), detail].filter(Boolean).join(" · ");
       return <Box component="li" key={entry.transaction} aria-current={current ? "step" : undefined}
         className={`history-entry${undone ? " undone" : ""}${current ? " current" : ""}`}>
         <span className="history-position">{entry.position}</span>
         <span className="history-text">
-          <Text component="span" className="history-kind" size="sm" truncate>{entry.kind}</Text>
-          <Text component="span" className="history-actor" size="xs" truncate>
-            {`${entry.actor.kind}${entry.actor.detail ? ` (${entry.actor.detail})` : ""}`}</Text>
+          <Text component="span" className="history-kind" size="sm" truncate title={description}>{op}</Text>
+          {layer && <Text component="span" size="xs" truncate title={layer}>{layer}</Text>}
+          <Text component="span" className="history-actor" size="xs" truncate title={author}>
+            {author}{time && Number.isFinite(time.getTime()) ? <> · <time title={dates.full.format(time)}
+              dateTime={time.toISOString()}>{dates.short.format(time)}</time></> : null}</Text>
         </span>
         {current ? <span className="history-now">{t("history.current")}</span> : null}
       </Box>;

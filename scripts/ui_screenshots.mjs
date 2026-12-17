@@ -1,5 +1,5 @@
 // Capture the review screenshot set of the reference interface.
-// Five editor views and two Home states in three languages. Use three sizes and two themes.
+// Capture the editor, keyboard controls and Home. Use three sizes and two themes.
 // The server is a plain `serve`. It does not open a browser. The browser is headless.
 //
 // node scripts/ui_screenshots.mjs --binary <assemblash> --workspace <fresh dir> --output <dir>
@@ -118,9 +118,13 @@ try {
   for (const theme of THEMES) {
     for (const [width, height] of SIZES) {
       await page.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
-      await page.evaluate(`window.localStorage.setItem("mantine-color-scheme-value", ${JSON.stringify(theme)})`);
+      await page.evaluate(`(() => {
+        localStorage.setItem("mantine-color-scheme-value", ${JSON.stringify(theme)});
+        for (const key of Object.keys(localStorage)) if (key.startsWith("assemblash-layout-")) localStorage.removeItem(key);
+        window.beforeReload = true;
+      })()`);
       await page.send("Page.navigate", { url: base });
-      await page.waitFor(ready, "editor startup", 30000);
+      await page.waitFor(`!window.beforeReload && ${ready}`, "editor startup", 30000);
       assert.equal(await page.evaluate(`document.documentElement.dataset.mantineColorScheme`), theme, "theme applied");
       // The open-tab record restores the project after the first open.
       if (!await page.evaluate(`Boolean(document.querySelector('[role="tab"][data-tab-id="${PROJECT}"]'))`)) {
@@ -134,7 +138,38 @@ try {
       const tag = `${theme}-${width}x${height}`;
 
       await selectLayer(textId);
+      await page.waitFor(`document.querySelector('[data-tab-thumbnail="${PROJECT}"]')?.naturalWidth > 0`, "tab image", 15000);
       await shot(`${tag}-text-selected`);
+      await page.key("k", { ctrlKey: true });
+      await page.waitFor(`document.activeElement?.id === "command-search"`, "command search");
+      await shot(`${tag}-commands`);
+      await page.key("Escape");
+      await page.waitFor(`!document.querySelector("#command-search")`, "close command search");
+      await page.evaluate(`document.querySelector("#canvas").focus()`);
+      await page.key("?", { shiftKey: true });
+      await page.waitFor(`document.querySelector("#shortcut-list")`, "keyboard shortcuts");
+      await shot(`${tag}-shortcuts`);
+      await page.key("Escape");
+      await page.waitFor(`!document.querySelector("#shortcut-list")`, "close keyboard shortcuts");
+      if (width > 900) {
+        await page.click("#properties-tab");
+        await page.evaluate(`(() => {
+          const section = document.querySelector('[data-picker="blend"]').closest(".dock-section-host");
+          const control = section.querySelector(".dock-section-control");
+          if (control.getAttribute("aria-expanded") !== "true") control.click();
+        })()`);
+        await page.waitFor(`document.querySelector('[data-picker="blend"]').getClientRects().length`, "expanded Appearance");
+        await pause(250);
+        await page.evaluate(`document.querySelector('[data-picker="blend"]').scrollIntoView({block:"center"})`);
+        await page.click('[data-picker="blend"]');
+        await page.waitFor(`document.querySelector('[data-choice="multiply"]')?.getBoundingClientRect().top > 0`, "blend mode samples");
+        await shot(`${tag}-appearance`);
+        await page.key("Escape");
+        await page.waitFor(`!document.querySelector('[data-choice="multiply"]')`, "close appearance samples");
+        await page.click("#history-tab");
+        await shot(`${tag}-history`);
+        await page.click("#layers-tab");
+      }
       await selectLayer(imageId);
       await shot(`${tag}-image-selected`);
 
@@ -153,7 +188,7 @@ try {
       await shot(`${tag}-font-manager`);
     }
   }
-  assert.equal(written.length, 30);
+  assert.equal(written.length, 50);
   await browser.close();
   browser = null;
 
@@ -213,7 +248,7 @@ try {
       try { await session?.close(); } finally { await home.close(); }
     }
   }
-  assert.equal(written.length, 66);
+  assert.equal(written.length, 86);
   console.log(JSON.stringify({ check: "uiScreenshots", ok: true, count: written.length, output }));
 } finally {
   await browser?.close();

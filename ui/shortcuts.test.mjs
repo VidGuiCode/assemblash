@@ -46,3 +46,19 @@ test("each binding is in the table one time", () => {
   }
   assert.equal(new Set(SHORTCUTS.map((shortcut) => shortcut.id)).size, SHORTCUTS.length);
 });
+
+test("no key or shifted punctuation collides with a global binding or another active shortcut", () => {
+  for (const context of ["canvas", "tabs", "tree", "text", "editor"]) {
+    // The tab strip and tree consume their own navigation keys before the window handler.
+    const active = ["global", context, ...(context === "canvas" ? ["editor"] : [])];
+    const bindings = SHORTCUTS.flatMap((item) => item.bindings.filter((one) => active.includes(one.scope)));
+    const keys = new Set(bindings.map((item) => item.keys.split("+").at(-1)));
+    for (const key of keys) {
+      for (let bits = 0; bits < 8; bits++) {
+        const event = press(key === "Space" ? " " : key, { shiftKey: !!(bits & 1), altKey: !!(bits & 2), ctrlKey: !!(bits & 4) });
+        const matches = bindings.filter((binding) => matchesKeys(binding.keys, event));
+        assert.ok(matches.length < 2, `${context} has conflicting keys ${JSON.stringify(matches)}`);
+      }
+    }
+  }
+});

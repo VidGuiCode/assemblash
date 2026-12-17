@@ -1,8 +1,31 @@
 import { useRef, useState } from "react";
-import { ActionIcon, Button, ColorInput, Group, Popover, SegmentedControl, Stack, Text, Textarea } from "@mantine/core";
-import type { Color } from "./api.js";
+import { ActionIcon, Button, ColorInput, ColorSwatch, Group, Popover, ScrollArea, SegmentedControl, Stack, Text, Textarea } from "@mantine/core";
+import type { Color, Document } from "./api.js";
+import { documentSwatches, recentSwatches } from "./swatches.js";
 import { mountMantinePortal, useLocaleRevision } from "./mantine-root.js";
 import { t } from "./i18n.js";
+
+// Recents belong to this editor session. Do not copy document colours into browser storage.
+let recent: string[] = [];
+let current: Document | null = null;
+let cached: string[] | null = null;
+export function setPaintDocument(doc: Document | null): void {
+  if (current !== doc) { current = doc; cached = null; }
+}
+
+function Swatches({ choose }: { choose(value: string): void }) {
+  const palette = cached ??= current ? documentSwatches(current) : [];
+  return <ScrollArea.Autosize mah={144}>
+    {([["recent", recent], ["document", palette]] as const).map(([name, colors]) => colors.length > 0 &&
+      <Stack gap={4} mb={4} key={name} data-swatches={name}>
+        <Text size="xs" c="dimmed">{t(name === "recent" ? "paint.recent" : "paint.document")}</Text>
+        <Group gap={4} role="group" aria-label={t(name === "recent" ? "paint.recent" : "paint.document")}>
+          {colors.map((color) => <ColorSwatch component="button" type="button" key={color} color={color} size={24}
+            title={color} aria-label={color} style={{ cursor: "pointer" }} onClick={() => choose(color)} />)}
+        </Group>
+      </Stack>)}
+  </ScrollArea.Autosize>;
+}
 
 export interface PaintInputProps {
   id: string;
@@ -46,14 +69,20 @@ export function PaintInput({ id, label, value, className, compact = false, disab
   const [mode, setMode] = useState<"solid" | "json">(typeof value === "string" ? "solid" : "json");
   const [solid, setSolid] = useState(initialSolid);
   const [json, setJson] = useState(paintText(value));
+  const [unapplied, setUnapplied] = useState(false);
   const [error, setError] = useState("");
   const [opened, setOpened] = useState(false);
+  const [swatches, setSwatches] = useState(false);
   const lastCommitted = useRef<Color>(value);
   void localeRevision;
 
   function commitSolid(raw: string): void {
     let next = raw.trim();
-    if (!/^#[\da-f]{6}(?:[\da-f]{2})?$/i.test(next)) return;
+    if (!/^#[\da-f]{6}(?:[\da-f]{2})?$/i.test(next)) {
+      setUnapplied(true);
+      return;
+    }
+    setUnapplied(false);
     // Mantine's `hexa` input adds `ff` when a person enters six digits. Keep
     // the established six-digit document spelling when the current colour
     // also uses that spelling; save eight digits when alpha is meaningful.
@@ -64,6 +93,7 @@ export function PaintInput({ id, label, value, className, compact = false, disab
     }
     setError("");
     if (samePaint(lastCommitted.current, next)) return;
+    recent = recentSwatches(recent, next);
     lastCommitted.current = next;
     onCommit(next);
   }
@@ -82,12 +112,13 @@ export function PaintInput({ id, label, value, className, compact = false, disab
     }
     setError("");
     const next = parsed as Color;
+    setUnapplied(false);
     if (samePaint(lastCommitted.current, next)) return;
     lastCommitted.current = next;
     onCommit(next);
   }
 
-  const editor = <Stack gap="xs" className="paint-input" data-paint-editor={id}>
+  const editor = <Stack gap="xs" className="paint-input" data-paint-editor={id} data-unapplied-paint={unapplied || undefined}>
     <SegmentedControl
       aria-label={label}
       value={mode}
@@ -99,7 +130,7 @@ export function PaintInput({ id, label, value, className, compact = false, disab
       disabled={disabled}
       size="xs"
     />
-    {mode === "solid" ? <Group align="end" wrap="nowrap" gap="xs">
+    {mode === "solid" ? <><Group align="end" wrap="nowrap" gap="xs">
       <ColorInput
         id={`${id}-solid`}
         classNames={className ? { input: className } : undefined}
@@ -113,17 +144,27 @@ export function PaintInput({ id, label, value, className, compact = false, disab
         onBlur={(event) => commitSolid(event.currentTarget.value)}
         aria-label={label}
         data-paint-solid={id}
+        rightSection={<ActionIcon variant="subtle" size="sm" type="button" disabled={disabled}
+          aria-expanded={swatches} data-swatches-trigger={id} aria-label={t("paint.swatches")}
+          title={t("paint.swatches")} onClick={() => setSwatches(!swatches)}>
+          <i className="ph ph-swatches" aria-hidden="true" />
+        </ActionIcon>}
         style={{ flex: 1 }}
       />
       {clear ? <Button type="button" size="sm" variant="light" className={clear.className}
         title={clear.title} disabled={disabled || clear.disabled} onClick={clear.onClear}>{clear.label}</Button> : null}
-    </Group> : <>
+    </Group>
+    {swatches && !disabled && <Swatches choose={(color) => { setSolid(color); commitSolid(color); setSwatches(false); }} />}
+    </> : <>
       <Textarea
         id={`${id}-json`}
         classNames={{ input: className ? `${className} paint-json` : "paint-json" }}
         label={label}
         value={json}
-        onChange={(event) => setJson(event.currentTarget.value)}
+        onChange={(event) => {
+          setJson(event.currentTarget.value);
+          setUnapplied(event.currentTarget.value !== paintText(lastCommitted.current));
+        }}
         minRows={4}
         autosize
         disabled={disabled}
@@ -152,6 +193,7 @@ export function PaintInput({ id, label, value, className, compact = false, disab
       <ActionIcon className="paint-swatch-trigger" type="button" variant="default"
         aria-label={label} title={label} aria-haspopup="dialog" aria-expanded={opened}
         data-paint-trigger={id} disabled={disabled}
+        data-unapplied-paint={unapplied || undefined}
         onClick={() => setOpened((current) => !current)}>
         <span className="paint-swatch" aria-hidden="true" style={swatchStyle} />
       </ActionIcon>

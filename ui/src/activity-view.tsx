@@ -35,7 +35,7 @@ const operations = {
   setLayerMeta: "activity.metadata",
 } satisfies Record<Operation["op"], MessageKey>;
 
-function operationLabel({ kind, operation }: ActivityEntry): string {
+export function operationLabel({ kind, operation }: Pick<ActivityEntry, "kind" | "operation">): string {
   if (kind === "undone") return t("activity.undone");
   if (kind === "redone") return t("activity.redone");
   if (kind === "batchApplied") return t("activity.batch");
@@ -44,7 +44,7 @@ function operationLabel({ kind, operation }: ActivityEntry): string {
     : t("activity.changed");
 }
 
-function actorLabel(actor: string): string {
+export function actorLabel(actor: string): string {
   switch (actor) {
     case "agent": return t("activity.agent");
     case "human": return t("activity.you");
@@ -73,7 +73,7 @@ function Presence() {
   </section>;
 }
 
-function dateFormats(locale: string) {
+export function dateFormats(locale: string) {
   const language = locale === "pseudo" ? "en" : locale;
   return {
     short: new Intl.DateTimeFormat(language, { timeStyle: "medium" }),

@@ -277,6 +277,7 @@ pub fn relay(workspace: Workspace, reclaim_stale_locks: bool) -> Result<(), McpE
         initialize: None,
         initialized: false,
         last_check: None,
+        last_record: None,
         failed_checks: 0,
         rejected: None,
         editor: None,
@@ -331,6 +332,8 @@ struct Relay {
     /// Whether the client has said `notifications/initialized`.
     initialized: bool,
     last_check: Option<Instant>,
+    /// An editor can restart with the same address between two probes.
+    last_record: Option<assemblash_server::instance::Running>,
     /// Checks in a row that did not find the current editor.
     failed_checks: u32,
     /// A server whose record was refused, so it is not checked and reported
@@ -393,28 +396,37 @@ impl Relay {
                     answer_error(&self.output, &message, "the local MCP server stopped");
                 }
             }
-            Target::None => answer_error(&self.output, &message, "no MCP server is available"),
+            Target::None => answer_error(
+                &self.output,
+                &message,
+                "the editor is starting or restarting. Try again when it is ready",
+            ),
         }
     }
 
     /// Picks the editor when one runs for this workspace, this process
     /// otherwise.
     ///
-    /// Checks at most once per [`CHECK_EVERY`] unless `now` is set.
+    /// Probe the server once per [`CHECK_EVERY`] or when its record changes.
     fn choose_target(&mut self, now: bool) {
-        let record_gone = !assemblash_server::instance::instance_path(&self.root).is_file();
-        let on_editor = matches!(self.target, Target::Remote(_));
+        let record = assemblash_server::instance::read(&self.root).ok().flatten();
         let due = self
             .last_check
             .is_none_or(|last| last.elapsed() >= CHECK_EVERY);
-        // An editor that stopped cleanly removed its record: one `stat`, so
-        // the first message after a stop already goes to the new target.
-        if !(now || due || (on_editor && record_gone) || matches!(self.target, Target::None)) {
+        if !now && !due && record == self.last_record && !matches!(self.target, Target::None) {
             return;
         }
+        self.last_record = record;
         self.last_check = Some(Instant::now());
 
         let found = self.find_editor();
+        if found.is_none() && assemblash_server::instance::launch_in_progress(&self.root) {
+            // Never open local sessions or replay writes while the supervisor
+            // verifies a new process. Recheck on the next client request.
+            self.rejected = None;
+            self.leave();
+            return;
+        }
         if let (Target::Remote(remote), None) = (&self.target, &found) {
             // A busy editor can miss one check. Leave it only when its record
             // is gone or it has missed several checks in a row.

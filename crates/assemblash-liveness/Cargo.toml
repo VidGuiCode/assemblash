@@ -25,8 +25,7 @@ windows-sys = { version = "0.61.2", features = [
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.189"
 
-# NOT `workspace = true`, and this is the only crate that deviates. It is why
-# this crate exists at all.
+# The two small native wrappers use `deny`. Application code uses `forbid`.
 #
 # `[workspace.lints.rust]` sets `unsafe_code = "forbid"`, and `forbid` cannot
 # be lifted by an `#[allow]` in source — that is the point of it. Answering
@@ -35,8 +34,7 @@ libc = "0.2.189"
 # `CloseHandle`/`GetComputerNameW` on Windows, `kill(2)`/`gethostname` on
 # Unix). Rather than step `assemblash-core` — the whole document model and
 # operation layer — down to `deny` for the sake of six calls, those calls live
-# here on their own, in a crate small enough to read in one sitting, and every
-# other crate in the workspace keeps `forbid`.
+# here on their own, in a crate small enough to read in one sitting.
 #
 # The rest of this table mirrors `[workspace.lints]` verbatim. Changing the
 # workspace table means changing this one too.

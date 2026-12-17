@@ -13,11 +13,13 @@
 //! its own lifetime, and a web page must not be able to take it away.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 /// File in the workspace naming the server that is running.
 pub const INSTANCE_FILE: &str = "running.json";
+const LAUNCH_LOCK: &str = ".assemblash-start.lock";
 
 /// What a running server records about itself.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +46,19 @@ pub enum Shutdown {
     Allowed,
 }
 
+// On Windows a reader can temporarily deny deletion. The same restriction
+// prevents an atomic replacement. Never truncate the live record in place.
+fn wait_for_reader(error: &std::io::Error, started: Instant) -> bool {
+    if cfg!(windows)
+        && matches!(error.raw_os_error(), Some(5 | 32 | 33))
+        && started.elapsed() < Duration::from_secs(2)
+    {
+        std::thread::sleep(Duration::from_millis(40));
+        return true;
+    }
+    false
+}
+
 /// Records that this process is serving, replacing a stale claim.
 pub fn record(workspace_root: &Path, url: &str) -> std::io::Result<()> {
     let running = Running {
@@ -53,17 +68,56 @@ pub fn record(workspace_root: &Path, url: &str) -> std::io::Result<()> {
     };
     let mut json = serde_json::to_string_pretty(&running).unwrap_or_default();
     json.push('\n');
-    std::fs::write(workspace_root.join(INSTANCE_FILE), json)
+    use std::io::Write;
+    let mut pending = tempfile::NamedTempFile::new_in(workspace_root)?;
+    pending.write_all(json.as_bytes())?;
+    let path = instance_path(workspace_root);
+    let started = Instant::now();
+    loop {
+        match pending.persist(&path) {
+            Ok(_) => return Ok(()),
+            Err(error) if wait_for_reader(&error.error, started) => pending = error.file,
+            Err(error) => return Err(error.error),
+        }
+    }
+}
+
+/// Hold this lock until the instance record is visible. An update acquires
+/// it before shutdown and keeps it through the replacement's health check.
+pub fn try_launch_lock(root: &Path) -> std::io::Result<std::fs::File> {
+    let file = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(root.join(LAUNCH_LOCK))?;
+    file.try_lock()?;
+    Ok(file)
+}
+
+/// During a supervised restart the old record disappears before the new
+/// editor can answer. A relay must not take over the workspace in that gap.
+pub fn launch_in_progress(root: &Path) -> bool {
+    std::fs::File::open(root.join(LAUNCH_LOCK)).is_ok_and(|file| {
+        matches!(
+            file.try_lock_shared(),
+            Err(std::fs::TryLockError::WouldBlock)
+        )
+    })
 }
 
 /// Removes this process's claim.
 pub fn clear(workspace_root: &Path) {
-    let path = workspace_root.join(INSTANCE_FILE);
-    // Only if it is still ours: a server that crashed and was replaced should
-    // not have its successor's claim deleted by a late tidy-up.
-    if let Ok(running) = read(workspace_root) {
-        if running.is_some_and(|running| running.pid == std::process::id()) {
-            let _ = std::fs::remove_file(path);
+    let path = instance_path(workspace_root);
+    let started = Instant::now();
+    // Check ownership again after each wait. A late cleanup must leave
+    // another editor's claim in place.
+    while let Ok(Some(running)) = read(workspace_root) {
+        if running.pid != std::process::id() {
+            break;
+        }
+        match std::fs::remove_file(&path) {
+            Err(error) if wait_for_reader(&error, started) => continue,
+            _ => break,
         }
     }
 }
@@ -113,8 +167,7 @@ pub fn running_url(workspace_root: &Path) -> Option<String> {
 /// route. Without the token a protected server answers 401 and is not
 /// recognised. The token goes only to a loopback address.
 pub fn running_url_with_token(workspace_root: &Path, token: Option<&str>) -> Option<String> {
-    let running = read(workspace_root).ok().flatten()?;
-    answers(&running.url, token).then_some(running.url)
+    recorded_editor(workspace_root, token).map(|editor| editor.url)
 }
 
 /// A running editor: its loopback URL and its process id.
@@ -132,12 +185,13 @@ pub struct Editor {
 /// loopback address and says it is Assemblash. [`serves_workspace`] is the
 /// second half.
 pub fn recorded_editor(workspace_root: &Path, token: Option<&str>) -> Option<Editor> {
-    let url = running_url_with_token(workspace_root, token)?;
-    let pid = read(workspace_root)
-        .ok()
-        .flatten()
-        .map_or(0, |running| running.pid);
-    Some(Editor { url, pid })
+    probe_editor(workspace_root, token, PROBE_TIMEOUT)
+}
+
+fn probe_editor(workspace_root: &Path, token: Option<&str>, timeout: Duration) -> Option<Editor> {
+    let Running { url, pid, .. } = read(workspace_root).ok().flatten()?;
+    let response = editor_json(&url, "/api/version", token, timeout).ok()?;
+    (response["name"] == "assemblash").then_some(Editor { url, pid })
 }
 
 /// The editor that serves the workspace at `workspace_root`, if one runs.
@@ -150,7 +204,9 @@ pub fn verified_editor(
     workspace_root: &Path,
     token: Option<&str>,
 ) -> Result<Option<Editor>, (Editor, String)> {
-    let Some(editor) = recorded_editor(workspace_root, token) else {
+    // A one-shot launch or CLI command must not mistake a slow reply for
+    // a stopped editor. Give both identity checks the same response budget.
+    let Some(editor) = probe_editor(workspace_root, token, CHECK_TIMEOUT) else {
         return Ok(None);
     };
     match serves_workspace(&editor.url, token, workspace_root) {
@@ -159,21 +215,30 @@ pub fn verified_editor(
     }
 }
 
-/// Short: checking a server must not hold anything up.
-const CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+// The relay polls in the background. Keep its checks and all connection
+// attempts short. A connected editor may be busy rendering or saving.
+const PROBE_TIMEOUT: Duration = Duration::from_millis(700);
+const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Whether the server at `base` says that it serves the workspace at `root`.
-///
-/// The server answers `GET /api/agent-access` with the workspace it serves.
-/// The two paths are compared as canonical paths.
-pub fn serves_workspace(base: &str, token: Option<&str>, root: &Path) -> Result<(), String> {
+/// A workspace record can come from another machine. Only send credentials
+/// to the parsed loopback address, without a proxy or a redirect.
+fn editor_json(
+    base: &str,
+    path: &str,
+    token: Option<&str>,
+    timeout: Duration,
+) -> Result<serde_json::Value, String> {
+    let address = local_address(base).ok_or("expected a local editor address")?;
     let agent: ureq::Agent = ureq::Agent::config_builder()
+        .proxy(None)
+        .max_redirects(0)
         .http_status_as_error(false)
-        .timeout_global(Some(CHECK_TIMEOUT))
+        .timeout_connect(Some(PROBE_TIMEOUT))
+        .timeout_global(Some(timeout))
         .build()
         .into();
-    let mut request = agent.get(format!("{base}/api/agent-access"));
-    if let Some(token) = token {
+    let mut request = agent.get(format!("http://{address}{path}"));
+    if let Some(token) = token.filter(|value| !value.is_empty()) {
         request = request.header("Authorization", format!("Bearer {token}"));
     }
     let mut response = request
@@ -185,12 +250,22 @@ pub fn serves_workspace(base: &str, token: Option<&str>, root: &Path) -> Result<
             "it has no MCP endpoint for agents (status {status}); it may be an older version"
         ));
     }
-    let access: serde_json::Value = response
+    response
         .body_mut()
+        .with_config()
+        .limit(65536)
         .read_to_string()
         .map_err(|error| error.to_string())
         .and_then(|text| serde_json::from_str(&text).map_err(|error| error.to_string()))
-        .map_err(|error| format!("its answer was not readable: {error}"))?;
+        .map_err(|error| format!("its answer was not readable: {error}"))
+}
+
+/// Whether the server at `base` says that it serves the workspace at `root`.
+///
+/// The server answers `GET /api/agent-access` with the workspace it serves.
+/// The two paths are compared as canonical paths.
+pub fn serves_workspace(base: &str, token: Option<&str>, root: &Path) -> Result<(), String> {
+    let access = editor_json(base, "/api/agent-access", token, CHECK_TIMEOUT)?;
     let served = access
         .get("workspace")
         .and_then(serde_json::Value::as_str)
@@ -213,49 +288,15 @@ pub fn same_directory(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// Whether an Assemblash server answers at a loopback URL.
-///
-/// Only loopback: the record is a file in the workspace, and a workspace can
-/// be synchronised from another computer. A record that names any other
-/// address is not this machine's server, and a token must not be sent there.
-fn answers(url: &str, token: Option<&str>) -> bool {
-    use std::io::{Read as _, Write as _};
-
-    let Some(authority) = url.strip_prefix("http://") else {
-        return false;
-    };
-    let Ok(address) = authority
-        .trim_end_matches('/')
+/// Parse a local HTTP origin. Paths, user information and commands are invalid.
+pub fn local_address(url: &str) -> Option<std::net::SocketAddr> {
+    let authority = url.strip_prefix("http://")?;
+    let address = authority
+        .strip_suffix('/')
+        .unwrap_or(authority)
         .parse::<std::net::SocketAddr>()
-    else {
-        return false;
-    };
-    if !address.ip().is_loopback() {
-        return false;
-    }
-    // Short timeouts throughout: this runs before a person sees anything, and
-    // a server that does not answer promptly is one this launch should replace
-    // rather than wait for.
-    let timeout = std::time::Duration::from_millis(700);
-    let Ok(mut stream) = std::net::TcpStream::connect_timeout(&address, timeout) else {
-        return false;
-    };
-    let _ = stream.set_read_timeout(Some(timeout));
-    let _ = stream.set_write_timeout(Some(timeout));
-
-    let authorization = token
-        .filter(|token| !token.is_empty())
-        .map(|token| format!("Authorization: Bearer {token}\r\n"))
-        .unwrap_or_default();
-    let request = format!(
-        "GET /api/version HTTP/1.1\r\nHost: {authority}\r\n{authorization}Connection: close\r\n\r\n"
-    );
-    if stream.write_all(request.as_bytes()).is_err() {
-        return false;
-    }
-    let mut response = String::new();
-    let _ = stream.take(4096).read_to_string(&mut response);
-    response.contains("\"name\":\"assemblash\"")
+        .ok()?;
+    (address.ip().is_loopback() && address.port() != 0).then_some(address)
 }
 
 /// Opens a URL in the user's browser.
@@ -264,21 +305,20 @@ fn answers(url: &str, token: Option<&str>) -> bool {
 /// browser, or a desktop that refuses, leaves the person with something they
 /// can still use rather than an error about a thing they did not ask for.
 pub fn open_browser(url: &str) -> bool {
-    let launched = if cfg!(target_os = "windows") {
-        // Through cmd's `start`, whose first quoted argument is the window
-        // title — hence the empty one. The URL comes from this process, not
-        // from a request.
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", url])
-            .spawn()
-    } else if cfg!(target_os = "macos") {
-        std::process::Command::new("open").arg(url).spawn()
-    } else {
-        std::process::Command::new("xdg-open").arg(url).spawn()
-    };
-    launched.is_ok()
+    #[cfg(windows)]
+    {
+        local_address(url).is_some_and(assemblash_desktop::open_browser)
+    }
+    #[cfg(not(windows))]
+    {
+        let program = if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        std::process::Command::new(program).arg(url).spawn().is_ok()
+    }
 }
-
 /// Where the instance file for a workspace is.
 pub fn instance_path(workspace_root: &Path) -> PathBuf {
     workspace_root.join(INSTANCE_FILE)
@@ -289,6 +329,25 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn browser_targets_are_local_origins_only() {
+        for value in ["http://127.0.0.1:5000", "http://[::1]:1000/"] {
+            assert!(local_address(value).is_some());
+        }
+        for value in [
+            "http://0.0.0.0:80",
+            "http://127.0.0.1:5000/x",
+            "file:///test",
+            "http://127.0.0.1:5000&other",
+            "http://127.0.0.1:0",
+            "http://[::]:4000",
+            "http://user@127.0.0.1:5000",
+            "http://example.org",
+        ] {
+            assert!(local_address(value).is_none());
+        }
+    }
 
     #[test]
     fn another_recorded_version_gives_one_warning() {
@@ -326,6 +385,84 @@ mod tests {
         assert!(same_directory(&dir, &dotted));
         assert!(!same_directory(&dir, &dir.join("sub")));
         assert!(!same_directory(&dir, &dir.join("missing")));
+    }
+
+    #[test]
+    fn a_restart_holds_the_workspace_even_when_the_instance_record_is_absent() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!launch_in_progress(dir.path()));
+        let guard = try_launch_lock(dir.path()).unwrap();
+        assert!(launch_in_progress(dir.path()));
+        assert!(read(dir.path()).unwrap().is_none());
+        drop(guard);
+        assert!(!launch_in_progress(dir.path()));
+    }
+
+    #[tokio::test]
+    async fn verification_waits_for_a_busy_editor_and_still_checks_the_workspace() {
+        use axum::{routing::get, Json, Router};
+        use serde_json::json;
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().to_path_buf();
+        let served = root.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        record(&root, &url).unwrap();
+        let routes = Router::new()
+            .route(
+                "/api/version",
+                get(|| async {
+                    // A loaded editor can accept the socket before it gets CPU
+                    // time to reply. This exceeds the short background probe.
+                    tokio::time::sleep(Duration::from_millis(1200)).await;
+                    Json(json!({ "name": "assemblash" }))
+                }),
+            )
+            .route(
+                "/api/agent-access",
+                get(move || async move { Json(json!({ "workspace": served })) }),
+            );
+        let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+        tokio::task::spawn_blocking(move || {
+            let editor = verified_editor(&root, None).unwrap().unwrap();
+            assert_eq!(editor.url, url);
+            assert_eq!(editor.pid, std::process::id());
+            let other = tempfile::tempdir().unwrap();
+            assert!(serves_workspace(&url, None, other.path()).is_err());
+        })
+        .await
+        .unwrap();
+        server.abort();
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_temporary_reader_does_not_prevent_publication_or_cleanup() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let hold_record = || {
+            let reader = std::fs::File::options()
+                .read(true)
+                .share_mode(1) // FILE_SHARE_READ only
+                .open(instance_path(root))
+                .unwrap();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                drop(reader);
+            })
+        };
+        record(root, "http://127.0.0.1:8787").unwrap();
+        let reader = hold_record();
+        record(root, "http://127.0.0.1:8788").unwrap();
+        reader.join().unwrap();
+        assert_eq!(read(root).unwrap().unwrap().url, "http://127.0.0.1:8788");
+        let reader = hold_record();
+        clear(root);
+        reader.join().unwrap();
+        assert!(read(root).unwrap().is_none());
     }
 
     #[test]

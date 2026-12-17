@@ -17,6 +17,7 @@
 <p align="center">
   <a href="https://github.com/VidGuiCode/assemblash/releases/latest"><strong>Download Assemblash</strong></a> ·
   <a href="#quick-start">Quick start</a> ·
+  <a href="#check-for-an-update">Updates</a> ·
   <a href="#try-the-poster-from-the-command-line">CLI example</a> ·
   <a href="#connect-an-ai-agent">Connect an agent</a> ·
   <a href="#guides">Guides</a>
@@ -44,38 +45,64 @@ You do not need an account or an AI model.
 
 ## Quick start
 
-This guide covers **1.16.4**. See the [changelog](CHANGELOG.md) for other versions.
+This guide covers **1.16.5**. See the [changelog](CHANGELOG.md) for other versions.
 
-### Download and start Assemblash
+### Start Studio on Windows
 
-Open [GitHub Releases](https://github.com/VidGuiCode/assemblash/releases/latest).
-Find the file for your system and processor.
-For example, the Windows x64 file is `assemblash-v1.16.4-windows-x86_64.exe`.
+1. Open [GitHub Releases](https://github.com/VidGuiCode/assemblash/releases/latest).
+2. Download `assemblash-v1.16.5-windows-x86_64-setup.exe` for Intel or AMD.
+   For Windows on ARM64, use `assemblash-v1.16.5-windows-aarch64-setup.exe`.
+3. Check the source, publisher information and release checksum before you open Setup.
+4. Open Setup and check the installation folder.
+5. Select the desktop shortcut if you want one.
+6. Select **Install**. Setup installs Assemblash for your Windows account.
+7. Select **Open Assemblash**. Studio uses your default browser.
+8. Next time, open **Assemblash** from Start.
+
+Studio needs no terminal or PATH change.
+If you start Studio again with the same workspace, it opens the running editor.
+
+<details>
+<summary>Windows portable ZIP, CLI access, repair and removal</summary>
+
+For a portable copy, download `assemblash-v1.16.5-windows-x86_64.zip` or `assemblash-v1.16.5-windows-aarch64.zip`.
+Extract the complete ZIP into a writable folder.
+Open `assemblash-studio.exe`. Keep `assemblash.exe` and the `.assemblash-portable` file beside it.
+If you move this folder, copy your MCP configuration again.
+
+Scripts and MCP clients use `assemblash.exe`. You can also download the CLI separately.
+Setup can add the installation folder to your user PATH. Open a new terminal to use that change.
+
+To repair the installation, stop Assemblash and run Setup again.
+To remove it, use **Settings → Apps → Installed apps** in Windows.
+Removal keeps your workspace, including projects, fonts, exports and settings.
+
+</details>
+
+### Start Studio on macOS or Linux
+
+Find your file on the [release page](https://github.com/VidGuiCode/assemblash/releases/latest).
 
 | System | Intel or AMD (x86_64) | ARM64 |
 | --- | --- | --- |
-| Windows | `windows-x86_64.exe` | `windows-aarch64.exe` |
 | macOS | `macos-x86_64.tar.gz` | `macos-aarch64.tar.gz` (Apple silicon) |
 | Debian or Ubuntu | `_amd64.deb` | `_arm64.deb` |
 | Other Linux systems | `linux-x86_64.tar.gz` | `linux-aarch64.tar.gz` |
 
-- **Windows** — Double-click the `.exe` file.
-- **macOS or Linux** — Extract the `.tar.gz` archive. Start `assemblash` in the extracted folder.
-- **Debian or Ubuntu** — Install the `.deb` package. Open Assemblash from the application menu.
+- **macOS or Linux archive** — Extract the `.tar.gz` file. Open `assemblash` in the extracted folder.
+  Keep the terminal open while you work.
+- **Debian or Ubuntu** — Open a terminal in the download folder.
+  Run `sudo apt install ./assemblash_1.16.5-1_amd64.deb`. Use the `arm64` file on ARM64.
+  Open Assemblash from the application menu.
 
-The editor opens in your browser. Keep the console window open while you work.
-If you start Assemblash again with the same workspace, it opens the running editor.
+Studio opens in your browser.
 
 <details>
-<summary>Startup warnings and installation help</summary>
+<summary>Check a download</summary>
 
-If Windows or macOS blocks the program, check the source before you continue.
 Compare the SHA-256 digest of the downloaded file with the entry in `SHA256SUMS` on the same release page.
 If the digests differ, do not open the file.
-
-On Debian or Ubuntu, open a terminal in the download folder.
-Replace `filename.deb` with the package name.
-Run `sudo apt install ./filename.deb`.
+If the system blocks the program, check the source and follow your software installation policy.
 
 </details>
 
@@ -89,8 +116,20 @@ Run `sudo apt install ./filename.deb`.
 6. Select **Export**.
 7. Choose **PNG** to save an image.
 
-Assemblash saves each edit immediately. Use **Undo** and **Redo** in the top bar.
-To stop the local server, select **Stop Assemblash** or press Ctrl+C in its terminal.
+Studio saves each applied edit. Apply any local draft before you close its editor.
+Use **Undo** and **Redo** in the top bar.
+
+### Edit in Studio
+
+- Press **Ctrl+K** or **Command+K** to find actions, layers, projects, templates, fonts and zoom levels.
+- Press **?** outside an input field to see the shortcuts.
+- Select a layer to show the selection tools. Click empty space on or around the canvas to clear the selection.
+- Drag with the middle mouse button or hold **Space** and drag to pan. Your selection stays active.
+- Drag a numeric property label to preview a change. Release the pointer to make one history entry.
+- Select a swatch to use a document colour or a recent colour.
+- In **Export**, select a quick preset. Check the format and size before you export.
+
+The browser saves your panel layout when local storage is available.
 
 <details>
 <summary>Text, images and export formats</summary>
@@ -115,7 +154,8 @@ Select **Show more** to see the next 200 projects.
   Select **Use template** to open a copy with a new ID.
 - Use the card menu to duplicate, rename, export or delete a project.
   Check the name and ID before you confirm deletion. You cannot undo a deletion.
-- Drag a tab to change its position. You can also press Alt+Shift+Left Arrow or Alt+Shift+Right Arrow.
+- Each project tab can show a small preview. Drag a tab to change its position.
+  You can also press Alt+Shift+Left Arrow or Alt+Shift+Right Arrow.
   Each tab keeps its selection, zoom, panels and undo history.
   Select **×** to close the tab and release its project lock.
 - Open **+ → Page sets** to load an ordered list of projects into adjacent tabs.
@@ -127,6 +167,30 @@ In **Settings → Application**, select Light, Dark or System.
 This setting changes only the editor appearance.
 
 </details>
+
+### Check for an update
+
+**If you use 1.16.4 or earlier**, stop Assemblash before you install 1.16.5 from the [release page](https://github.com/VidGuiCode/assemblash/releases/latest).
+Keep your existing workspace. For a managed installation, use the same package manager.
+
+**From 1.16.5**, use the local editor for the next update.
+
+1. Open **Settings → Updates**.
+2. Select **Check now**. This keeps your scheduled check preference.
+3. Check the installed version, available stable version and installation type.
+4. If the update is available, select **Update and restart** once.
+5. Keep the browser tab open.
+
+Studio checks the download before it stops the local editor. It saves the view in this browser tab.
+If the replacement fails to start, Studio tries the previous version once.
+A package manager controls updates for its installations. Follow the instructions in **Updates**.
+See [Updates and recovery](docs/automation.md#update-checking) for the CLI and server rules.
+
+### Stop Assemblash
+
+Open **Settings → Preferences and program**. Select **Stop Assemblash**.
+Closing a browser tab can leave the local editor running.
+If you started Assemblash from a terminal, you can also press **Ctrl+C** there.
 
 ## Try the poster from the command line
 
@@ -248,7 +312,7 @@ Copy the complete project folder for a backup. Keep a copy of the required font 
 
 | Problem | What to do |
 | --- | --- |
-| The browser does not open | Open the address in the console. The default is `http://127.0.0.1:8787`. |
+| The browser does not open | On Windows, select **Open again** or **Copy local address**. For a terminal launch, use the address in the terminal. |
 | An older editor opens | Stop the running editor. Check `assemblash --version`. On Windows, use `where.exe assemblash` to find other copies. |
 | A font is missing | Import the required file in **Fonts**. For a CLI export, specify `--font-dir` or `--font-store`. |
 | The AI client cannot start Assemblash | Copy the configuration again from **Home**. Check both full paths. |
@@ -281,17 +345,19 @@ A breaking change requires a major version and a documented migration.
 
 ## Develop and contribute
 
-To install from source, use [Rust 1.92 or newer](https://www.rust-lang.org/tools/install).
+To install the CLI from source, use [Rust 1.92 or newer](https://www.rust-lang.org/tools/install).
 Run this command from the repository root.
 
 ```sh
 cargo install --locked --path crates/assemblash-cli
 ```
 
-To install the published 1.16.4 source, use the release tag.
+Use the [Windows build guide](packaging/windows/README.md) to build the Studio launcher and Setup.
+
+After publication, use the release tag to install the 1.16.5 CLI.
 
 ```sh
-cargo install --git https://github.com/VidGuiCode/assemblash --tag v1.16.4 assemblash-cli
+cargo install --git https://github.com/VidGuiCode/assemblash --tag v1.16.5 assemblash-cli
 ```
 
 <details>

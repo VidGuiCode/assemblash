@@ -203,7 +203,12 @@ try {
   }, "the first page replaces the previous project in the saved tabs");
   result.checks.pageSetFromHome = true;
   result.checks.openPageJoinsRunNotTwice = true;
+  // The fifth tab can be outside the strip. Its preview starts only when
+  // visible. Scrolling must retain the other previews and the active page.
+  await page.evaluate(`document.querySelector('[data-tab-id="notes"]').scrollIntoView({ inline: "nearest", block: "nearest" })`);
   await page.waitFor(`[...document.querySelectorAll("[data-tab-thumbnail]")].filter((image) => image.complete && image.naturalWidth > 0).length === 5`, "a thumbnail on each page tab", 15000);
+  assert.equal(await page.evaluate(`document.querySelector('[role="tab"][aria-selected="true"]')?.dataset.tabId`), "extra");
+  result.checks.retainedTabPreviewsAfterScroll = true;
   const strip = await page.send("Page.captureScreenshot", { format: "png" });
   writeFileSync(join(dirname(output), "tabs.png"), Buffer.from(strip.data, "base64"));
 

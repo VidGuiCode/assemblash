@@ -10,6 +10,46 @@ schema change is always noted explicitly.
 
 ## [Unreleased]
 
+## [1.16.5] — 2026-12-16
+
+**Studio editing, Windows startup and local updates**
+
+`schemaVersion` stays 1. The document format and operation API do not change.
+The oldest build that opens each document stays the same as for 1.16.4.
+The CLI commands and MCP tool names do not change.
+
+### Added
+
+- Press **Ctrl+K** or **Command+K** to find actions, layers, projects, templates, fonts and zoom levels.
+  Press **?** to see the shortcuts.
+- Select a layer to show the selection tools. Drag a numeric label to change a value in one undo step.
+- Studio shows document colors, recent colors, blend and effect samples, export presets and more history details.
+  The browser saves the panel layout.
+- Each project tab can show a preview. `GET /api/projects/{id}/thumbnail.png?view=tab` limits each side to 96 pixels.
+- The Windows ZIP includes `assemblash-studio.exe`. It starts the matching engine without a console window.
+  The separate `assemblash.exe` remains available for scripts and MCP.
+- **Settings → Updates** shows the installation type and stable release.
+  A local interactive editor can verify an update, restart and restore the view in the same browser tab.
+  A failed start triggers one recovery attempt. Package managers retain control of their installations.
+- The Windows installer adds a Start menu entry for the current user.
+  It includes repair and removal. Only the optional CLI setting changes the user PATH.
+
+### Fixed
+
+- Click empty space on or around the canvas to clear a selection. Panning and cancelled gestures keep the selection.
+- The updater recognizes versioned Windows executables and Linux and macOS archives.
+  It keeps recovery files until the supervisor checks the replacement.
+- The updater checks each replacement program's version. It restores the previous installation if the version is incorrect.
+- On Windows, the updater retries a file rename for up to three seconds if another program locks the file.
+- The MCP relay checks the editor process after a restart. It releases local projects during the change.
+- Studio and the CLI allow a busy local editor more time to identify itself before they use its workspace.
+- Studio reads the shutdown request body before it stops. This prevents a lost reply on Windows.
+
+### Interface size
+
+The `studio.css` file changes from 1,131 lines (70,154 bytes) to 1,152 lines (72,203 bytes).
+The measurement uses LF line endings.
+
 ## [1.16.4] — 2026-12-15
 
 **Live agent activity in Studio.** Follow changes from people, MCP agents and forwarded CLI commands.

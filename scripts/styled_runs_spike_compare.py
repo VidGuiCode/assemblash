@@ -50,7 +50,11 @@ SPACING_REFUSALS = {'exact_zero': (0, 0, 0), 'negative': (0, 0, 0), 'indexed_ext
 TRUSTED_REFERENCES = {'layout_gradient_resume_long', 'layout_gradient_resume_metrics', 'layout_gradient_resume', 'layout_gradient_multiline', 'layout_gradient_reference', 'layout_arabic_spacing_positive',
                       'layout_arabic_spacing_negative', 'layout_latin_spacing_negative',
                       'layout_final_spacing_unused', 'layout_cursive_spacing_unused', 'layout_regular', 'layout_bold', 'layout_arabic_unsplit', 'layout_marks_same_style'}
-BASELINE_REVISION = '61cda0c6f06fbfa1ce0fba124aa54ea3b6f91782'
+# The 1.16.4 release includes the corrected path stroke (DEF-30) and 45
+# additional hashes. Keep every released value fixed, including all three
+# path hashes. Never take the reference values from the candidate itself.
+BASELINE_REVISION = 'b5a6a7ae58837b5cf0c797ddae8a79d788222ea6'
+BASELINE_COUNT = 190
 BASELINE_PATH = 'crates/assemblash-renderer/tests/gate/goldens.json'
 GOLDENS = (Path(__file__).resolve().parents[1] / 'crates' /
            'assemblash-renderer' / 'tests' / 'gate' / 'goldens.json')
@@ -70,9 +74,9 @@ def expected_goldens():
     repository = Path(__file__).resolve().parents[1]
     released = json.loads(subprocess.check_output(
         ['git', 'show', f'{BASELINE_REVISION}:{BASELINE_PATH}'], cwd=repository))
-    require(len(released) == 145, 'the released baseline must contain 145 entries')
+    require(len(released) == BASELINE_COUNT, f'the released baseline must contain {BASELINE_COUNT} entries')
     require(all(current.get(key) == value for key, value in released.items()),
-            'committed goldens changed a released 1.11.0 entry')
+            'committed goldens changed a released 1.16.4 entry')
     return current
 
 
@@ -192,7 +196,7 @@ def compare(root, revision):
         verify_images(directory, report)
         baseline = json.loads((directory / 'baseline-hashes.json').read_text(encoding='utf-8'))
         require(baseline['hashes'] == expected_baseline,
-                f'{directory.name}: baseline differs from the committed 1.11.0 goldens')
+                f'{directory.name}: baseline differs from the committed goldens')
         if reference is None:
             reference, reference_baseline = encoded, baseline
         else:
@@ -211,7 +215,8 @@ def main():
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
         print(f'FAIL: {error}')
         return 1
-    print(f'PASS: {count} native reports are identical; released 145 goldens remain unchanged; supported styles and typed cluster refusals pass.')
+    print(f'PASS: {count} native reports match. All {BASELINE_COUNT} released goldens match. '
+          'Supported styles and typed cluster refusals pass.')
     return 0
 
 

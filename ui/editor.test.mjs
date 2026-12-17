@@ -3116,7 +3116,9 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
   await t.test("text and shape gradients keep typed paint, stroke width, and one-step undo", async () => {
     fixture.reset();
     await openProject(page);
+    await waitForSaved(page);
     await selectLayer(page, "layer_text");
+    await page.waitFor(`document.querySelector('[data-paint-trigger="text-color"]')?.getClientRects().length`, "visible text color control");
     const linear = { kind: "linear", angle: 35, stops: [
       { offset: 0, color: "#e63946" }, { offset: 1, color: "#1d355780" },
     ] };
@@ -3552,6 +3554,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
       overlay.dispatchEvent(new PointerEvent("pointerdown", {
         bubbles: true,
         button: 0,
+        isPrimary: true,
         pointerId: 2,
         clientX: box.left + box.width / 2,
         clientY: box.top + box.height / 2,
@@ -5332,6 +5335,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
   // A page that holds nothing from the journeys before it.
   const freshPage = async (width, height, deviceScaleFactor, prepare = () => {}) => {
     fixture.reset();
+    await page.evaluate(`Object.keys(localStorage).filter((key) => key.startsWith("assemblash-layout-")).forEach((key) => localStorage.removeItem(key))`);
     prepare();
     await setViewport(page, width, height, deviceScaleFactor);
     const targetUrl = new URL(`?camera-run=${Date.now()}-${Math.random().toString(16).slice(2)}`, fixture.url).href;
@@ -5345,6 +5349,194 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     await openProject(page);
     await waitForSaved(page);
   };
+
+  await t.test("keyboard command search navigates, runs actions and keeps Escape inside the dialog", async () => {
+    await freshEditor(1440, 900, 1);
+    const commands = async (text) => {
+      await page.key("k", { ctrlKey: true });
+      await page.waitFor(`document.activeElement?.id === "command-search"`, "palette focus");
+      await page.send("Input.insertText", { text });
+    };
+    await commands("edtble txt");
+    await page.waitFor(`document.querySelector('[aria-selected="true"][data-command-id="layer-layer_text"]')`, "fuzzy match");
+    await page.key("Enter");
+    await page.waitFor(`document.querySelector('.layer.selected[data-id="layer_text"]')`, "palette selects a layer");
+    await commands("zoom");
+    await page.key("ArrowDown");
+    await page.waitFor(`document.querySelector("#command-search").getAttribute("aria-activedescendant") === "command-option-1"`, "keyboard navigation");
+    await page.key("Escape");
+    await page.waitFor(`!document.querySelector("#command-search")`, "palette closes");
+    await page.evaluate(`document.querySelector("#canvas").focus()`);
+    await page.key("?", { shiftKey: true });
+    await page.waitFor(`document.querySelectorAll("#shortcut-list .shortcut-row").length >= 20`, "shortcut list");
+    await page.key("Escape");
+    await page.waitFor(`!document.querySelector("#shortcut-list")`, "shortcut list closes");
+    assert.ok(await page.evaluate(`!!document.querySelector('.layer.selected[data-id="layer_text"]')`));
+    await commands("200%");
+    await page.key("Enter");
+    await waitForView(page, "200%");
+    assert.equal(fixture.writes.length, 0);
+    await commands("duplicate");
+    await page.waitFor(`document.querySelector('[data-command-id="context.duplicate"]')`, "duplicate action");
+    await page.click('[data-command-id="context.duplicate"]');
+    await waitForWrites(fixture);
+    assert.equal((fixture.writes[0].body.commands?.[0] ?? fixture.writes[0].body.operation).op, "duplicate");
+    await waitForSaved(page);
+  });
+
+  await t.test("the browser restores panel layout and the inspector sections after a reload", async () => {
+    await freshEditor(1440, 900, 1);
+    await selectLayer(page, "layer_text");
+    await page.click("#properties-tab");
+    const section = `document.querySelector("#advanced-inspector .dock-section-control")`;
+    await page.waitFor(`${section}?.getAttribute("aria-expanded") === "true"`, "expanded Transform");
+    await page.click("#advanced-inspector .dock-section-control");
+    await page.click("#add-shape");
+    await page.click("#dock-toggle");
+    await page.click("#panels-toggle");
+    await page.send("Page.reload");
+    await page.waitFor(`!document.querySelector("#canvas")?.getClientRects().length && document.querySelector("#status")?.textContent?.toLowerCase().includes("ready")`, "reload");
+    await openProject(page);
+    assert.equal(await page.evaluate(`document.querySelector("#workspace").classList.contains("panels-hidden")`), true);
+    await page.click("#panels-toggle");
+    assert.equal(await page.evaluate(`document.querySelector("#structure-panel").classList.contains("dock-closed")`), true);
+    assert.equal(await page.evaluate(`document.querySelector("#add-shape-section").hidden`), false);
+    await page.click("#dock-toggle");
+    await selectLayer(page, "layer_text");
+    await page.waitFor(`${section}?.getAttribute("aria-expanded") === "false"`, "collapsed Transform");
+    assert.equal(fixture.writes.length, 0);
+  });
+
+  await t.test("swatches, appearance samples and export presets use their existing operations", async () => {
+    await freshEditor(1440, 900, 1);
+    await selectLayer(page, "layer_text");
+    await page.click("#properties-tab");
+    await page.click('[data-swatches-trigger="text-fill"]');
+    await page.waitFor(`document.querySelector('[data-swatches="document"] [title="#ffffff"]')`, "background swatch");
+    await page.click('[data-swatches="document"] [title="#ffffff"]');
+    await waitForWrites(fixture);
+    await waitForSaved(page);
+    assert.equal(fixture.writes[0].body.operation.color, "#ffffff");
+    await page.click('[data-swatches-trigger="text-fill"]');
+    await page.waitFor(`document.querySelector('[data-swatches="recent"] [title="#ffffff"]')`, "recent swatch");
+    await page.click('[data-picker="blend"]');
+    await page.waitFor(`document.querySelectorAll("[data-choice]").length === 14`, "blend mode samples");
+    await page.click('[data-choice="multiply"]');
+    await waitForWrites(fixture, 2);
+    await waitForSaved(page);
+    assert.equal(fixture.writes[1].body.operation.blendMode, "multiply");
+    await page.click('[data-picker="effects"]');
+    await page.waitFor(`document.querySelectorAll("[data-choice]").length === 8`, "effect samples");
+    await page.click('[data-choice="blur"]');
+    await waitForWrites(fixture, 3);
+    await waitForSaved(page);
+    assert.deepEqual(fixture.writes[2].body.operation.effects, [{ type: "blur", radius: 0 }]);
+    await selectLayer(page, "layer_protected");
+    assert.equal(await page.evaluate(`document.querySelectorAll("[data-picker]:disabled").length`), 2);
+    await page.click("#export");
+    await page.waitFor(`document.querySelector("#export-presets")?.getClientRects().length`, "quick export presets");
+    await page.click('[data-preset="jpeg-2k"]');
+    await page.waitFor(`document.querySelector('[data-format="jpeg"][aria-checked="true"]') &&
+      document.querySelector('[data-resolution="2k"][aria-checked="true"]')`, "JPEG export at 2K");
+    await page.click("#export-cancel");
+    assert.equal(fixture.writes.length, 3);
+  });
+
+  await t.test("only a completed empty click clears selection, handles and the inspector", async () => {
+    await freshEditor(1520, 960, 1);
+    await page.click("#zoom-100");
+    await waitForView(page, "100%");
+    const point = async (selector) => page.evaluate(`(() => {
+      for (let y = 180; y < innerHeight - 130; y += 14) {
+        for (let x = 95; x < innerWidth - 80; x += 14) {
+          if (document.elementFromPoint(x, y)?.id === ${JSON.stringify(selector)}) return { x, y };
+        }
+      }
+      throw new Error("no empty " + ${JSON.stringify(selector)});
+    })()`);
+    const mouse = (type, where) => page.send("Input.dispatchMouseEvent", {
+      type, ...where, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1,
+    });
+    const selected = () => page.evaluate(`document.querySelector(".handle-box")?.dataset.ids`);
+    const empty = await point("stage");
+    await selectLayer(page, "layer_text");
+    await mouse("mousePressed", empty);
+    assert.equal(await selected(), "layer_text");
+    const away = { x: empty.x + 14, y: empty.y + 14 };
+    await mouse("mouseMoved", away);
+    await mouse("mouseReleased", away);
+    assert.equal(await selected(), "layer_text", "a drag is not an empty click");
+    await mouse("mousePressed", empty);
+    await page.evaluate(`window.dispatchEvent(new PointerEvent("pointercancel", { pointerId: 1 }))`);
+    await mouse("mouseReleased", empty);
+    assert.equal(await selected(), "layer_text", "cancelled pointer");
+    await page.evaluate(`document.querySelector('.layer[data-id="layer_protected"]').dispatchEvent(new MouseEvent("click", { shiftKey: true, bubbles: true }))`);
+    await page.waitFor(`document.querySelectorAll(".layer.selected").length === 2`, "multiple selection");
+    for (const target of ["stage", "overlay", "stage"]) {
+      const position = await point(target);
+      await mouse("mousePressed", position);
+      await mouse("mouseReleased", position);
+      await page.waitFor(`!document.querySelector(".layer.selected, .handle-box, .selection-marquee") &&
+        document.querySelector("#inspector").hidden && document.querySelector("#canvas-settings")`, "empty selection");
+      if (target === "overlay") {
+        await page.click("#panels-toggle");
+        await page.click("#zoom-fit");
+        await waitForView(page, "Fit");
+      }
+      await selectLayer(page, "layer_text");
+    }
+    await page.click("#panels-toggle");
+    await page.key("k", { ctrlKey: true });
+    await page.waitFor(`document.activeElement?.id === "command-search"`, "palette focus");
+    await page.send("Input.insertText", { text: "800%" });
+    await page.key("Enter");
+    await waitForView(page, "800%");
+    const zoomed = await point("overlay");
+    await mouse("mousePressed", zoomed);
+    await mouse("mouseReleased", zoomed);
+    await page.waitFor(`!document.querySelector(".layer.selected, .handle-box")`, "empty click at maximum zoom");
+    assert.equal(fixture.writes.length, 0, "selection has no journal entry");
+  });
+
+  await t.test("the selection strip respects guards and a scrub produces only one transaction", async () => {
+    await freshEditor(1520, 960, 1);
+    await selectLayer(page, "layer_protected");
+    await page.waitFor(`document.querySelectorAll(".selection-tools button:disabled").length === 5`, "guarded toolbar");
+    await selectLayer(page, "layer_text");
+    await page.waitFor(`document.querySelector('[data-selection-action="context.duplicate"]:enabled')?.getClientRects().length`, "selection actions");
+    await page.click("#properties-tab");
+    const handle = '[data-scrub="transform-x"]';
+    await page.waitFor(`document.querySelector('${handle}')?.getClientRects().length`, "scrub label");
+    const start = await page.evaluate(`(() => {
+      const label = document.querySelector('${handle}');
+      label.scrollIntoView({ block: "center" });
+      const rect = label.getBoundingClientRect();
+      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    })()`);
+    const mouse = (type, dx) => page.send("Input.dispatchMouseEvent", {
+      type, x: start.x + dx, y: start.y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1,
+    });
+    const drag = async () => {
+      await mouse("mousePressed", 0);
+      for (let dx = 3; dx <= 30; dx += 3) await mouse("mouseMoved", dx);
+      assert.equal(await page.evaluate(`document.querySelector("#transform-x").value`), "110");
+      assert.equal(fixture.writes.length, 0);
+    };
+    await drag();
+    await page.key("Escape");
+    await mouse("mouseReleased", 30);
+    assert.equal(await page.evaluate(`document.querySelector("#transform-x").value`), "100");
+    await drag();
+    await mouse("mouseReleased", 30);
+    await waitForWrites(fixture);
+    await waitForSaved(page);
+    assert.equal(fixture.writes.length, 1);
+    assert.equal(fixture.version(), 2);
+    await page.waitFor(`!document.querySelector("#undo").disabled`, "scrub undo available");
+    await page.click("#undo");
+    await waitFor(() => fixture.version() === 1, "one undo restores the layer");
+    await page.waitFor(`document.querySelector("#transform-x").value === "100"`, "original X");
+  });
 
   await t.test("a burst of wheel ticks moves by transform, asks for few previews and cancels the replaced one", async () => {
     await freshEditor(1400, 900, 1);

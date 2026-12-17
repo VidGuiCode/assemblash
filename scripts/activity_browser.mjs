@@ -294,12 +294,18 @@ try {
 
   // A new server has a new cursor prefix. The page must re-read the document
   // even when a write took place with the server completely stopped.
+  const connections = await page.evaluate("activityProbe.opened");
+  const snapshots = await page.evaluate('activityProbe.messages.filter((m) => m.type === "snapshot").length');
   await stopServer();
   addCLI();
   await startServer();
   await version(++current);
-  assert.ok(await page.evaluate("window.sameDocument && activityProbe.opened >= 2"));
-  assert.ok(await page.evaluate('activityProbe.messages.filter((m) => m.type === "snapshot").length >= 2'));
+  // The HTTP fallback can see the write before EventSource reconnects.
+  // Require a new stream and snapshot even if an earlier retry also opened.
+  await wait(`activityProbe.opened > ${connections} &&
+    activityProbe.messages.filter((m) => m.type === "snapshot").length > ${snapshots}`,
+    "new event stream and snapshot after restart", 25000);
+  assert.ok(await page.evaluate("window.sameDocument"));
   report.checks.restart = true;
 
   // Kill this test server without a graceful shutdown. Block only stream

@@ -640,6 +640,8 @@ Send the next change with `expectedVersion` set to `version`.
   Check `unreadable` for project IDs and error messages.
 - Use `GET /api/projects/{id}/thumbnail.png?view=gallery` for a read-only PNG up to 320 × 320 pixels.
   Check for the gallery fields first. Older servers can ignore `view` and take a project lock.
+- From 1.16.5, `GET /api/projects/{id}/thumbnail.png?view=tab` limits each side to 96 pixels.
+  The local update and restart controls belong to the person in Studio. MCP exposes no installation tool.
 - `GET /api/projects/{id}/preview.png` (1.16.1) takes a region and a fast
   encoding. Send `x`, `y`, `w`, and `h` together, in document units, with
   `scale`. The answer is the PNG of that region only, `round(w × scale)` by

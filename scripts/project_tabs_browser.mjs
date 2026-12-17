@@ -121,6 +121,13 @@ async function expectState(read, expected, what, ms = 5000) {
 let page;
 const tabOrder = () => page.evaluate(`[...document.querySelectorAll("[data-tab-id]")].map((tab) => tab.dataset.tabId)`);
 const activeTab = () => page.evaluate(`document.querySelector('[role="tab"][aria-selected="true"]')?.dataset.tabId ?? null`);
+async function tabImage(id, previous = "") {
+  const image = `document.querySelector('[data-tab-thumbnail="${id}"]')`;
+  await page.waitFor(`${image}?.naturalWidth > 0 && ${image}.src !== ${JSON.stringify(previous)}`, `${id} tab preview`, 15000);
+  const { src, width, height } = await page.evaluate(`({ src: ${image}.src, width: ${image}.naturalWidth, height: ${image}.naturalHeight })`);
+  assert.deepEqual([width, height], [96, 72]);
+  return src;
+}
 async function openFromPicker(id) {
   await page.click("#project-add");
   await page.waitFor(`document.querySelector('#project-options [data-project-id="${id}"]')`, `${id} in the picker`);
@@ -152,9 +159,13 @@ try {
   await openFromPicker("alpha");
   await openFromPicker("beta");
   await expectState(tabOrder, ["alpha", "beta"], "one tab for each project");
+  const alphaImage = await tabImage("alpha");
+  const betaImage = await tabImage("beta");
   await openFromPicker("alpha");
   await expectState(tabOrder, ["alpha", "beta"], "a second open focuses the existing tab");
   await switchTo("beta");
+  assert.equal(await tabImage("alpha"), alphaImage, "switching tabs reuses the image");
+  assert.equal(await tabImage("beta"), betaImage);
   result.checks.secondOpenFocuses = true;
 
   // --- exit test 9: background change over MCP -------------------------------
@@ -165,6 +176,8 @@ try {
   await mcp.tool("add_shape_layer", { project: "alpha", shape: "ellipse", x: 200, y: 150, width: 80, height: 60 });
   assert.equal(await version("alpha"), alphaBefore + 1);
   await page.waitFor(`document.querySelector('[data-tab-marker="alpha"]')`, "the change marker on the hidden alpha tab", 10000);
+  const agentImage = await tabImage("alpha", alphaImage);
+  assert.equal(await tabImage("beta"), betaImage);
   assert.equal(await page.evaluate(`Boolean(document.querySelector('[data-tab-marker="beta"]'))`), false, "the visible tab has no marker");
   assert.equal(await layerCount(), 1, "beta still shows its own layers");
   await switchTo("alpha");
@@ -179,6 +192,7 @@ try {
   // Undo moves the version back to the one before the agent's write.
   await until(async () => (await version("alpha")) === alphaBefore && (await api("/api/projects/alpha/document")).layers.length === 1, "alpha undo");
   assert.equal(await version("beta"), betaBefore, "undo in alpha leaves beta alone");
+  await tabImage("alpha", agentImage);
   // Undo in beta reverts beta only: an edit first, then its undo.
   await switchTo("beta");
   await page.evaluate(`document.querySelector("#canvas").focus({ preventScroll: true })`);
@@ -189,6 +203,8 @@ try {
   await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39 });
   await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39 });
   await until(async () => (await version("beta")) === betaBefore + 1, "beta nudge");
+  await tabImage("beta", betaImage);
+  result.checks.visiblePreviewsFollowEdits = true;
   const alphaSettled = await version("alpha");
   await undo();
   await until(async () => (await version("beta")) === betaBefore, "beta undo");
@@ -208,6 +224,7 @@ try {
   await expectState(activeTab, null, "Home does not select a project tab");
   await page.click(`[data-tab-close="alpha"]`);
   await page.waitFor(`!document.querySelector('[data-tab-id="alpha"]')`, "alpha tab closed");
+  assert.equal(await page.evaluate(`fetch(${JSON.stringify(alphaImage)}).then(() => false, () => true)`), true, "retired image URL revoked");
   await expectState(() => api("/api/open-tabs"), { projects: ["beta", "gamma"], active: "gamma" },
     "closing a hidden tab preserves the active project for reload");
   await expectState(activeTab, null, "closing a hidden tab leaves Home visible");

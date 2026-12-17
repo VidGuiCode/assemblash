@@ -2824,7 +2824,7 @@ fn preview_bytes_do_not_change_when_the_href_cache_is_warm() {
 }
 
 #[test]
-fn gallery_reads_are_bounded_and_do_not_open_a_closed_project() {
+fn gallery_and_tab_reads_are_bounded_and_do_not_open_a_closed_project() {
     use assemblash_core::history::{HISTORY_DIR, JOURNAL_FILE};
     use assemblash_core::session::LOCK_FILE;
     use assemblash_core::{storage, Color, Document, SequentialIdSource, Session};
@@ -2864,6 +2864,12 @@ fn gallery_reads_are_bounded_and_do_not_open_a_closed_project() {
         let (width, height, _) = decode_png(&response.body);
         assert_eq!((width, height), expected);
         assert_eq!(response.body, gallery().body);
+        let tab = || http::get(&format!("{url}?view=tab"));
+        let first = tab();
+        assert_eq!(first.status, 200);
+        let (width, height, _) = decode_png(&first.body);
+        assert_eq!(width.max(height), if id == "small" { 63 } else { 96 });
+        assert_eq!(first.body, tab().body);
         assert!(!lock.exists());
         assert_eq!(
             before,
@@ -2884,6 +2890,7 @@ fn gallery_reads_are_bounded_and_do_not_open_a_closed_project() {
         let changed = gallery();
         assert_eq!(changed.status, 200);
         assert!(response.body != changed.body, "stale image for {id}");
+        assert_ne!(first.body, tab().body, "stale tab for {id}");
         assert!(!lock.exists());
     }
 }

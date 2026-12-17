@@ -8,7 +8,7 @@ Please also read the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Project status
 
-This branch contains version **1.16.4**. Released binaries support six targets.
+This branch contains version **1.16.5**. Released binaries support six targets.
 See [README.md](README.md) for implemented features.
 See [PRD.md](PRD.md) for the product requirements.
 
@@ -130,9 +130,8 @@ request. The tag comes after the merge.
    the test suite. Read the full diff.
 4. **Version and documentation.** Bump every version string and update the
    release documentation in the same commit:
-   - the version in `Cargo.toml` (the workspace and its five dependency pins),
-     `Cargo.lock`, `ui/package.json`, `ui/package-lock.json`, and
-     `packaging/homebrew/assemblash.rb`;
+   - the version in `Cargo.toml` and all workspace dependency pins,
+     `Cargo.lock`, `ui/package.json` and `ui/package-lock.json`;
    - the version asserts in `.github/workflows/ci.yml` and in
      `scripts/resize_browser.mjs`;
    - the `[Unreleased]` items of `CHANGELOG.md`, moved into a new version
@@ -157,8 +156,14 @@ request. The tag comes after the merge.
 The release title is the bare tag, for example `v1.15.1`. Builds before 1.15.1
 read the version from the title.
 
-The Homebrew formula needs the hashes of the published archives. Update it in
-one short pull request after publication.
+The [Homebrew formula](packaging/homebrew/assemblash.rb) needs the hashes of the published archives.
+Update its version, URLs and checksums in one short pull request after publication.
+
+### Windows release checks
+
+Use the [Windows build guide](packaging/windows/README.md) to test Setup and the portable ZIP.
+Review the publisher identity and signing method before release.
+Check the final hashes after signing. The candidate workflow builds unsigned test packages.
 
 Do not tag a commit that is not green. Do not describe a release as working
 until its smoke checks ran.

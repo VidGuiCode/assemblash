@@ -274,7 +274,7 @@ pub struct Config {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum UpdateCheck {
-    /// Never check. No network request is made anywhere.
+    /// Do not schedule checks. A person can still explicitly request one.
     Off,
     /// Check the release feed at most once every 24 hours.
     Notify,

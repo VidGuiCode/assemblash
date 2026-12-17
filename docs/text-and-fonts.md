@@ -32,7 +32,8 @@ The manifest that is compiled into the binary names twelve OFL-1.1 families:
 
 The manifest pins each family to the sha256 of its file. The font store refuses a download with a different hash and does not store it.
 
-`assemblash font install`, the update check (only after you agree to it), and `assemblash upgrade` are the only actions that use the network. Fonts that are already installed continue to work with no network.
+Font downloads, manual update checks and update downloads use the network.
+Scheduled update checks need your consent. Installed fonts continue to work offline.
 
 ## Install and import fonts
 

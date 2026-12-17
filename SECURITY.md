@@ -2,7 +2,7 @@
 
 ## Project status
 
-This policy applies to **Assemblash 1.16.4**.
+This policy applies to **Assemblash 1.16.5**.
 By default, the local-first engine binds `127.0.0.1`.
 It needs no account, no network, and no cloud service.
 
@@ -12,6 +12,16 @@ It needs no account, no network, and no cloud service.
 | ------- | --------- |
 | 1.16.x | Yes |
 | < 1.16 | No — upgrade to the latest release |
+
+## Local application updates
+
+Only the local interactive editor can request an installation through Studio.
+The server checks the request origin and accepts no executable path or download URL.
+Scheduled checks never install software. The update controls are unavailable to MCP tools.
+
+The updater compares each download with the release checksum file. This detects a changed download.
+The checksum file comes from the same release. It does not provide an independent publisher signature.
+Verify the download source before you run an executable. Use the package manager for a managed installation.
 
 ## What the built-in authentication is, and is not
 

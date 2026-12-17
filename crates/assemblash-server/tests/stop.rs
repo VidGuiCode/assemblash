@@ -1,4 +1,4 @@
-//! Stopping a server from outside a request.
+//! Stopping a server from the page or the command line.
 //!
 //! `POST /api/shutdown` is how the page stops a friendly server. A person at
 //! a terminal presses Ctrl-C instead, and the command line needs the same
@@ -12,6 +12,52 @@ use std::time::Duration;
 
 use assemblash_core::workspace::Workspace;
 use assemblash_server::Server;
+
+/// Send the headers separately. The client waits for the server to read the
+/// body before it sends the two bytes. Closing first can reset the connection
+/// on Windows and lose the shutdown response.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_reads_the_request_before_stopping() {
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpStream;
+
+    let directory = tempfile::tempdir().unwrap();
+    let workspace = Workspace::open_or_create(directory.path()).unwrap();
+    let server = Server::bind_with(
+        workspace,
+        0,
+        Default::default(),
+        assemblash_server::Shutdown::Allowed,
+    )
+    .await
+    .unwrap();
+    let address = server.address();
+    let serving = tokio::spawn(server.serve());
+    let mut client = TcpStream::connect(address).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    write!(
+        client,
+        "POST /api/shutdown HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\
+         Content-Length: 2\r\nExpect: 100-continue\r\n\r\n"
+    )
+    .unwrap();
+    const EXPECTED: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
+    let mut interim = [0; EXPECTED.len()];
+    client.read_exact(&mut interim).unwrap();
+    assert_eq!(&interim, EXPECTED);
+    client.write_all(b"{}").unwrap();
+    let mut response = String::new();
+    client.read_to_string(&mut response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 200 OK"));
+    assert!(response.ends_with(r#"{"stopping":true}"#));
+    tokio::time::timeout(Duration::from_secs(10), serving)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
 
 #[test]
 fn the_stop_handle_ends_serving_and_releases_the_projects() {

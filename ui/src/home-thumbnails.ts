@@ -10,8 +10,8 @@ interface Card {
   failed?: boolean;
 }
 
-/** One observer and two image requests for the entire gallery. Each mounted
- * card owns its image until it scrolls out of view or the revision changes.
+/** One observer and at most two image requests per gallery or tab strip.
+ * Each mounted image belongs to one project and one revision.
  */
 export class HomeThumbnails {
   private readonly observer: IntersectionObserver;
@@ -19,15 +19,17 @@ export class HomeThumbnails {
   private readonly pending = new Map<Card, Promise<void>>();
   private readonly paused = new Set<string>();
 
-  constructor(root: HTMLElement) {
+  private timer?: number;
+
+  constructor(root: HTMLElement, private readonly ready?: () => boolean) {
     this.observer = new IntersectionObserver((entries) => {
       for (const entry of entries) {
         const card = this.cards.get(entry.target);
         if (!card) continue;
         card.visible = entry.isIntersecting && entry.intersectionRatio > 0;
-        if (!card.visible) this.release(card);
+        if (!card.visible && !(this.ready && card.url)) this.release(card);
       }
-      this.pump();
+      this.schedule();
     }, { root, threshold: [0, 0.00001] });
   }
 
@@ -43,7 +45,11 @@ export class HomeThumbnails {
     this.cards.delete(card.image);
     this.observer.unobserve(card.image);
     this.release(card);
-    if (!this.cards.size) this.observer.disconnect();
+    if (!this.cards.size) {
+      this.observer.disconnect();
+      if (this.timer !== undefined) window.clearTimeout(this.timer);
+      this.timer = undefined;
+    }
   }
 
   private release(card: Card): void {
@@ -55,10 +61,22 @@ export class HomeThumbnails {
     card.failed = false;
   }
 
+  /** Tabs keep small completed images while scrolling. Give the canvas
+   * priority after an edit and coalesce changes before the first read. */
+  private schedule(): void {
+    if (!this.ready) return this.pump();
+    if (this.timer !== undefined || !this.cards.size) return;
+    this.timer = window.setTimeout(() => {
+      this.timer = undefined;
+      this.pump();
+    }, 140);
+  }
+
   private pump(): void {
     if (this.pending.size >= 2) return;
     for (const card of this.cards.values()) {
       if (!card.visible || card.url || card.failed || this.pending.has(card) || this.paused.has(card.id)) continue;
+      if (this.ready && !this.ready()) return this.schedule();
       const request = new AbortController();
       card.request = request;
       const work = api.imageObjectUrl(card.source, request.signal).then((url) => {

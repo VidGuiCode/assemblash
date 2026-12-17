@@ -13,11 +13,12 @@ Each label uses Montserrat from [the example fonts](../fonts).
 
 ## Export the illustration
 
-Run this command from the repository root with Assemblash 1.16.4.
+Run this command from the repository root with Assemblash 1.16.5.
 
 ```sh
 assemblash export ./examples/readme-pipeline pipeline.png --scale 2 --font-dir ./examples/fonts
 ```
 
 The PNG measures 2400 × 618 pixels.
+The PNG metadata includes the renderer version. A different version changes the file digest.
 The project includes its edit history. The export leaves the project unchanged.

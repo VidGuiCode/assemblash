@@ -1,0 +1,66 @@
+//! Match the Windows display language before the browser opens.
+
+pub(super) struct Messages {
+    pub starting: &'static str,
+    pub hide: &'static str,
+    pub failed: &'static str,
+    pub missing: &'static str,
+    pub workspace: &'static str,
+    pub unavailable: &'static str,
+    pub again: &'static str,
+    pub details: &'static str,
+    pub close: &'static str,
+    pub browser: &'static str,
+    pub copy_help: &'static str,
+    pub manual: &'static str,
+    pub previous: &'static str,
+    pub open: &'static str,
+    pub reopen: &'static str,
+    pub address: &'static str,
+    pub stop: &'static str,
+    pub running: &'static str,
+}
+
+pub(super) fn messages() -> Messages {
+    match assemblash_desktop::language() {
+        "fr" => Messages {
+            starting: "Ouverture d’Assemblash…", hide: "Masquer",
+            failed: "Impossible de démarrer Assemblash",
+            missing: "Réparez l’installation ou extrayez tous les fichiers ZIP dans le même dossier.",
+            workspace: "Vérifiez la configuration de l’espace de travail local et les droits d’écriture.",
+            unavailable: "L’éditeur local ne répond pas. Fermez les autres instances, puis réessayez.",
+            again: "Réessayer", details: "Copier les détails", close: "Fermer",
+            browser: "Impossible d’ouvrir le navigateur", manual: "L’ouverture automatique du navigateur est désactivée.",
+            copy_help: "Copiez l’adresse locale et collez-la dans votre navigateur.",
+            previous: "Une autre version utilise cet espace de travail. Vous pouvez la rouvrir.",
+            open: "Ouvrir", reopen: "Ouvrir à nouveau", address: "Copier l’adresse locale",
+            stop: "Arrêter Assemblash", running: "Assemblash est en cours d’exécution",
+        },
+        "de" => Messages {
+            starting: "Assemblash wird geöffnet…", hide: "Ausblenden",
+            failed: "Assemblash kann nicht starten",
+            missing: "Reparieren Sie die Installation oder entpacken Sie alle ZIP-Dateien in denselben Ordner.",
+            workspace: "Prüfen Sie die Einstellungen und Schreibrechte des lokalen Arbeitsbereichs.",
+            unavailable: "Der lokale Editor antwortet nicht. Schließen Sie andere Instanzen und versuchen Sie es erneut.",
+            again: "Erneut versuchen", details: "Details kopieren", close: "Schließen",
+            browser: "Der Browser lässt sich nicht öffnen", manual: "Der automatische Browserstart ist deaktiviert.",
+            copy_help: "Kopieren Sie die lokale Adresse in die Adressleiste Ihres Browsers.",
+            previous: "Eine andere Version verwendet diesen Arbeitsbereich. Sie können diese Version öffnen.",
+            open: "Öffnen", reopen: "Erneut öffnen", address: "Lokale Adresse kopieren",
+            stop: "Assemblash beenden", running: "Assemblash läuft",
+        },
+        _ => Messages {
+            starting: "Starting Assemblash…", hide: "Hide",
+            failed: "Assemblash could not start",
+            missing: "Repair the installation or extract all the ZIP files into the same folder.",
+            workspace: "Check the local workspace settings and write permissions.",
+            unavailable: "The local editor did not respond. Close other instances and try again.",
+            again: "Retry", details: "Copy details", close: "Close",
+            browser: "The browser did not open", manual: "Automatic browser opening is off.",
+            copy_help: "Copy the local address and paste it into your browser.",
+            previous: "Another version uses this workspace. You can reopen that version.",
+            open: "Open", reopen: "Open again", address: "Copy local address",
+            stop: "Stop Assemblash", running: "Assemblash is running",
+        },
+    }
+}

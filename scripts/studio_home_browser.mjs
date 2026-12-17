@@ -93,7 +93,7 @@ function observeHome() {
   window.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input, location.href);
     if (init?.method && init.method !== "GET") probe.writes.push(`${init.method} ${url.pathname}`);
-    if (!url.pathname.endsWith("/thumbnail.png")) return fetch(input, init);
+    if (!url.pathname.endsWith("/thumbnail.png") || url.searchParams.get("view") === "tab") return fetch(input, init);
     const id = decodeURIComponent(url.pathname.split("/").at(-2));
     const card = document.querySelector(`[data-home-project="${CSS.escape(id)}"]`);
     probe.requests.push({ id, gallery: url.searchParams.get("view") === "gallery", visible: !!card && visible(card.querySelector("img")) });

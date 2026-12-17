@@ -6,8 +6,8 @@
 //! - `upgrade --check` prints the local and the remote version; offline it
 //!   fails with a typed error.
 //! - A hash mismatch is a typed refusal, and the old binary still runs.
-//! - The swap works on a temp binary copy, and the `.old` file is gone at
-//!   the next start.
+//! - The standalone updater restores the original if the new file cannot
+//!   start or reports a different version. Startup removes a confirmed backup.
 //! - MCP mode sends nothing, even with the check consented.
 
 #![allow(clippy::unwrap_used)]
@@ -192,7 +192,19 @@ fn run(
     for (key, value) in extra_env {
         command.env(key, value);
     }
-    command.output().unwrap()
+    // Linux can briefly report ETXTBSY for a freshly copied executable
+    // while a concurrent fork still holds the destination open for writing.
+    // Retry only a refused spawn, never an upgrade that actually started.
+    let mut retries = 10;
+    loop {
+        match command.output() {
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy && retries > 0 => {
+                retries -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            result => return result.unwrap(),
+        }
+    }
 }
 
 #[test]
@@ -278,35 +290,27 @@ fn a_hash_mismatch_is_a_typed_refusal_and_the_old_binary_still_runs() {
         ),
         (format!("/{tag}/{name}"), payload),
     ]);
-    let workspace = temp_dir("mismatch");
-    let output = run(
-        env!("CARGO_BIN_EXE_assemblash").as_ref(),
-        &["upgrade"],
-        Some(&server),
-        &workspace,
-        &[],
-    );
+    // Test the standalone download even if the build also made a launcher.
+    // A distribution without its ownership marker correctly requires repair.
+    let root = temp_dir("mismatch");
+    let workspace = root.join("workspace");
+    let installed = root.join(format!("assemblash{}", std::env::consts::EXE_SUFFIX));
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_assemblash"), &installed).unwrap();
+    let output = run(&installed, &["upgrade"], Some(&server), &workspace, &[]);
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("does not match SHA256SUMS"), "{stderr}");
     // The old binary still runs, and no partial file is left behind.
-    let again = run(
-        env!("CARGO_BIN_EXE_assemblash").as_ref(),
-        &["--version"],
-        None,
-        &workspace,
-        &[],
-    );
+    let again = run(&installed, &["--version"], None, &workspace, &[]);
     assert!(again.status.success());
     assert!(!workspace.join("update-download.part").exists());
+    assert!(!root
+        .join(format!("assemblash{}.old", std::env::consts::EXE_SUFFIX))
+        .exists());
 }
 
-#[test]
-fn the_swap_works_on_a_temp_copy_and_old_is_gone_at_the_next_start() {
-    // The "new version" is a second copy of the real binary: the swap has to
-    // move in something Windows can still execute, and the assertion is the
-    // byte identity of what landed, plus that it runs afterwards.
-    let payload = std::fs::read(env!("CARGO_BIN_EXE_assemblash")).unwrap();
+fn rejected_standalone_update(payload: Vec<u8>, reasons: &[&str]) {
     let name = asset_name();
     let tag = latest_tag();
     let server = FixtureServer::start(vec![
@@ -315,11 +319,11 @@ fn the_swap_works_on_a_temp_copy_and_old_is_gone_at_the_next_start() {
             format!("/{tag}/SHA256SUMS"),
             format!("{}  {name}\n", hash_of(&payload)).into_bytes(),
         ),
-        (format!("/{tag}/{name}"), payload.clone()),
+        (format!("/{tag}/{name}"), payload),
     ]);
-    let root = temp_dir("swap");
-    let workspace = root.join("workspace");
-    let install = root.join("install");
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().join("workspace");
+    let install = root.path().join("install");
     std::fs::create_dir_all(&workspace).unwrap();
     std::fs::create_dir_all(&install).unwrap();
     let installed = install.join(format!("assemblash{}", std::env::consts::EXE_SUFFIX));
@@ -327,27 +331,64 @@ fn the_swap_works_on_a_temp_copy_and_old_is_gone_at_the_next_start() {
     std::fs::copy(source, &installed).unwrap();
     std::fs::set_permissions(&installed, std::fs::metadata(source).unwrap().permissions()).unwrap();
 
-    // The copy upgrades itself: its `current_exe` is the copy, so the swap
-    // replaces the copy, not the build output.
     let output = run(&installed, &["upgrade"], Some(&server), &workspace, &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
     assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
+        reasons.iter().any(|reason| stderr.contains(reason)),
+        "{stderr}"
     );
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("updated to"));
     assert_eq!(
         std::fs::read(&installed).unwrap(),
-        payload,
-        "the new bytes are in place"
+        std::fs::read(source).unwrap(),
+        "the original bytes must be back before the next start"
     );
-    let old = install.join(format!("assemblash{}.old", std::env::consts::EXE_SUFFIX));
-    assert!(old.exists(), "the replaced binary waits as .old");
-
-    // The next start deletes the leftover (U4).
+    for entry in std::fs::read_dir(install).unwrap() {
+        let path = entry.unwrap().path();
+        assert!(path == installed || path == installed.with_added_extension("update.lock"));
+    }
     let next = run(&installed, &["--version"], None, &workspace, &[]);
     assert!(next.status.success());
-    assert!(!old.exists(), ".old must be gone at the next start");
+    assert_eq!(
+        String::from_utf8_lossy(&next.stdout).trim(),
+        concat!("assemblash ", env!("CARGO_PKG_VERSION"))
+    );
     assert_eq!(server.count(), 3, "sums, binary, feed — and nothing more");
+}
+
+#[test]
+fn a_matching_hash_does_not_confirm_the_wrong_standalone_version() {
+    let payload = std::fs::read(env!("CARGO_BIN_EXE_assemblash")).unwrap();
+    rejected_standalone_update(payload, &["do not match the release"]);
+}
+
+#[test]
+fn a_matching_hash_does_not_confirm_an_unusable_standalone_file() {
+    // The OS can reject the file at spawn or return a child that exits
+    // without reporting a version, as seen on macOS.
+    rejected_standalone_update(
+        b"invalid program".to_vec(),
+        &["starting the updated program", "do not match the release"],
+    );
+}
+
+#[test]
+fn startup_removes_a_confirmed_standalone_backup() {
+    let root = tempfile::tempdir().unwrap();
+    let installed = root
+        .path()
+        .join(format!("assemblash{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(env!("CARGO_BIN_EXE_assemblash"), &installed).unwrap();
+    let old = installed.with_added_extension("old");
+    let receipt = old.with_added_extension("confirmed");
+    std::fs::write(&old, b"previous program").unwrap();
+    let before = hash_of(b"previous program");
+    let after = hash_of(&std::fs::read(&installed).unwrap());
+    std::fs::write(&receipt, format!("{before} {after}\n")).unwrap();
+    let next = run(&installed, &["--version"], None, root.path(), &[]);
+    assert!(next.status.success());
+    assert!(!old.exists() && !receipt.exists());
 }
 
 /// Exit test 7: MCP mode sends nothing, even consented and due.

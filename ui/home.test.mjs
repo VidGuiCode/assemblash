@@ -183,4 +183,39 @@ test("only visible thumbnails run, two at a time, and all blob URLs are released
   for (const cleanup of cleanups) cleanup();
   assert.equal(live.size, 0);
   assert.ok(disconnected);
+
+  // The tab strip coalesces revisions until the canvas has settled.
+  const priorWindow = globalThis.window;
+  t.after(() => {
+    if (priorWindow) globalThis.window = priorWindow;
+    else delete globalThis.window;
+  });
+  let scheduled;
+  globalThis.window = { setTimeout(fn) { scheduled = fn; return 1; }, clearTimeout() { scheduled = null; } };
+  let ready = false;
+  const strip = new HomeThumbnails({}, () => ready);
+  const stale = strip.watch(images[0], "a", "/a/1");
+  show(0, true);
+  scheduled();
+  assert.equal(requests.length, 5);
+  ready = true;
+  scheduled();
+  assert.equal(requests[5].path, "/a/1");
+  stale();
+  assert.ok(requests[5].signal.aborted);
+  const close = strip.watch(images[0], "b", "/b/1");
+  show(0, true);
+  scheduled();
+  requests[6].finish();
+  await tick();
+  const displayed = images[0].src;
+  requests[5].finish();
+  await tick();
+  assert.ok(displayed && displayed === images[0].src, "a late response cannot paint over a reused tab");
+  show(0, false);
+  show(0, true);
+  scheduled();
+  assert.equal(requests.length, 7, "the same preview survives scrolling");
+  close();
+  assert.equal(live.size, 0);
 });

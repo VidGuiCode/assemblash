@@ -138,6 +138,7 @@ fn api(method: &str, url: &str, body: Option<Value>) -> (u16, Value) {
 struct Client {
     endpoint: String,
     token: Option<String>,
+    expect_continue: bool,
     session: Option<String>,
     next_id: u64,
 }
@@ -147,6 +148,7 @@ impl Client {
         Self {
             endpoint: editor.url(MCP_PATH),
             token: None,
+            expect_continue: false,
             session: None,
             next_id: 1,
         }
@@ -157,6 +159,9 @@ impl Client {
             .post(&self.endpoint)
             .header("Content-Type", "application/json")
             .header("Accept", "application/json, text/event-stream");
+        if self.expect_continue {
+            request = request.header("Expect", "100-continue");
+        }
         if let Some(session) = &self.session {
             request = request
                 .header("Mcp-Session-Id", session)
@@ -479,6 +484,10 @@ fn the_workspace_token_guards_the_endpoint() {
     let editor = Editor::start(Some(token), Shutdown::Refused);
 
     let mut client = Client::new(&editor);
+    // Access checks precede the body. Wait for permission to send it so
+    // unread bytes cannot reset the connection and hide the 401 on Windows.
+    // The same client must then complete a request with the correct token.
+    client.expect_continue = true;
     let refused = client.post(&json!({
         "jsonrpc": "2.0", "id": 1, "method": "initialize",
         "params": {
@@ -493,6 +502,8 @@ fn the_workspace_token_guards_the_endpoint() {
     client.token = Some("wrong".to_owned());
     let refused = client.post(&json!({ "jsonrpc": "2.0", "method": "ping", "id": 2 }));
     assert_eq!(refused.status().as_u16(), 401);
+    let body: Value = serde_json::from_reader(refused.into_body().into_reader()).unwrap();
+    assert_eq!(body["error"]["code"], "unauthorized");
 
     client.token = Some(token.to_owned());
     client.initialize();

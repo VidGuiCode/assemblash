@@ -61,7 +61,7 @@ cargo install --locked --path crates/assemblash-cli
 After publication, you can install the tagged version directly.
 
 ```sh
-cargo install --git https://github.com/VidGuiCode/assemblash --tag v1.16.4 assemblash-cli
+cargo install --git https://github.com/VidGuiCode/assemblash --tag v1.16.5 assemblash-cli
 ```
 
 The main commands:
@@ -229,6 +229,7 @@ The main routes:
 | `GET, PUT /api/open-tabs` | Read and write the open project tabs of the reference interface. |
 | `GET, POST /api/fonts`, `POST /api/fonts/install`, `DELETE /api/fonts/{family}` | List the font store, import a font, install a family, and remove a family. |
 | `GET /api/update-status`, `POST /api/update-consent`, `GET /api/agent-sessions`, `POST /api/shutdown` | Read and set the update choice, count the connected agents, and stop the server. |
+| `POST /api/update-check`, `.../update-install`, `.../update-cancel`, `.../update-restart` | Use the local Studio [update controls](#update-checking). |
 
 An operation request has this shape:
 
@@ -307,12 +308,14 @@ The server searches unreadable projects by ID. The template filter and limit do 
 GET /api/projects?limit=201&sort=modified
 GET /api/projects?query=card&sort=name&templatesOnly=true&limit=201
 GET /api/projects/cover/thumbnail.png?view=gallery
+GET /api/projects/cover/thumbnail.png?view=tab
 ```
 
 The gallery request returns a PNG with a maximum size of 320 × 320 pixels.
-It keeps the aspect ratio and does not enlarge a small canvas.
-It reads the open document or the saved project without taking a project lock.
-It does not clear a lock recovery notice.
+The tab request limits each side to 96 pixels.
+Both requests keep the aspect ratio. They do not enlarge a small canvas.
+They read the open document or the saved project without taking a project lock.
+They do not clear a lock recovery notice.
 The response has `Cache-Control: no-store`.
 The server can reuse a preview if the document, fonts and assets still match.
 
@@ -613,16 +616,69 @@ The token authenticates requests. It does not encrypt traffic. Put Assemblash be
 
 ## Update checking
 
-Assemblash can tell you that a new version exists, and can install it.
+### Check and install from Studio
 
-- The first `serve` asks once whether to check for updates. Assemblash keeps the answer in `config.toml` as `updateCheck = "off"` or `"notify"`. You can change it later in Settings.
-- A check sends one request to the release feed of this repository. It sends no identifiers and no document data. It runs at most once every 24 hours. Assemblash keeps the result in the workspace.
-- When a newer stable version exists, the editor shows a banner. The banner links to the release notes and never blocks your work.
-- `assemblash upgrade --check` prints the installed version and the latest version.
-- `assemblash upgrade` downloads the new version and checks it against the `SHA256SUMS` file of the release. It replaces the program and starts `serve` again. `assemblash upgrade` keeps the old program as `.old` until the next start. A failed or interrupted download changes nothing.
-- An installation that a package manager owns gets advice to use that package manager instead of a swap.
-- MCP mode never checks for updates.
+1. Open **Settings → Updates** in the local editor.
+2. Select **Check now**. This request does not change the scheduled check preference.
+3. Check the installed version, latest stable version and installation type.
+4. To install the offered release, select **Update and restart** once.
+5. Keep this browser tab open while Studio verifies the release and restarts the server.
 
+You can cancel during the download. An interrupted or invalid download leaves the installed files in place.
+Studio checks the release again before shutdown. It waits for edits and exports in the editor queue.
+An unfinished edit, blocked browser storage or a busy project can prevent the restart.
+Finish the edit or operation. Then select **Update and restart** again.
+
+Studio saves open project IDs in the workspace.
+The browser tab saves the view, selection, zoom, pan, canvas draft, styled text drafts and template values.
+The browser checks the workspace, executable, version and restart identifier before it restores this view.
+It removes the saved view after all projects reopen.
+
+The replacement must start at the original local address. The supervisor checks the server before it accepts edits.
+If startup fails, the supervisor restores the previous files and tries to start the previous version once.
+If both starts fail, close other instances. Check the installation folder and its write permissions.
+Keep any `.old` files until you recover the installation. Do not remove the workspace.
+
+| Installation | Update method |
+| --- | --- |
+| Standalone executable | Studio or `assemblash upgrade` replaces the executable in its current directory. |
+| Windows ZIP | Keep the complete ZIP contents together. The updater verifies and replaces the engine and launcher together. |
+| Assemblash Setup | The same paired update applies. Repair an incomplete installation before you update. |
+| Managed package | Use the package manager that owns this installation. |
+| Explicit or hosted server | Contact the server owner. The editor cannot install a release. |
+
+### Check and install from the CLI
+
+- `assemblash upgrade --check` prints the installed and latest stable versions. It does not install a release.
+- `assemblash upgrade` checks the release files against `SHA256SUMS` and replaces the selected installation.
+  The command starts each new program with `--version` before it confirms the update.
+  If a program cannot start or reports a different version, the command restores the previous files.
+  Stop the editor first. Start it again after the command finishes. This command does not restart the editor.
+- A later start or update can remove a confirmed `.old` file after both file hashes match the replacement record.
+- Windows updates use the versioned `.exe` downloads. Linux and macOS updates use the matching `.tar.gz` archive.
+  The updater reads the engine entry from the archive. It does not extract other files.
+
+### Local server rules
+
+`GET /api/update-status` reads the local cache. `POST /api/update-consent` updates the scheduled check preference.
+The workspace stores `updateCheck = "off"` or `updateCheck = "notify"` in `config.toml`.
+With consent, startup checks the release feed at most once in 24 hours. A scheduled check never installs files.
+No update request includes project data. MCP does not check for or install releases.
+
+The optional `studio` object reports the installation owner, update permission and current phase.
+Only the local interactive editor with the embedded interface can use the following actions.
+The server requires its own origin, a same-origin browser request and the matching `X-Assemblash-Update` action.
+It refuses a token-protected instance, additional allowed hosts and an external interface directory.
+
+| Action | JSON body | Result |
+| --- | --- | --- |
+| `POST /api/update-check` | `{}` | Refresh the stable release information. |
+| `POST /api/update-install` | `version` and `requestId` | Stage a verified release for this installation. |
+| `POST /api/update-cancel` | `requestId` | Discard the pending update. |
+| `POST /api/update-restart` | `requestId` | Recheck the release and request a supervised restart. |
+
+The browser creates a new 32-digit hexadecimal `requestId` for each attempt.
+A staged update expires after two minutes. These requests accept no path, program, command or download URL.
 ## Stability and limits
 
 Assemblash 1.x makes two compatibility promises. A document written by 1.0 stays readable by every 1.x release. A client written against the 1.0 operation API keeps working across 1.x. A change that breaks one of these promises needs a major release and a documented migration. New fields have default values, and unknown document fields stay in the document.

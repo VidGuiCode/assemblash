@@ -1,0 +1,27 @@
+#pragma code_page(65001)
+1 ICON "assemblash.ico"
+1 24 "studio.manifest"
+
+1 VERSIONINFO
+FILEVERSION APP_VERSION_NUMBER
+PRODUCTVERSION APP_VERSION_NUMBER
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904b0"
+    BEGIN
+      VALUE "FileDescription", "Assemblash\0"
+      VALUE "FileVersion", APP_VERSION
+      VALUE "InternalName", "assemblash-studio\0"
+      VALUE "OriginalFilename", "assemblash-studio.exe\0"
+      VALUE "ProductName", "Assemblash\0"
+      VALUE "ProductVersion", APP_VERSION
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
