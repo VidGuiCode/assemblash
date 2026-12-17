@@ -10,6 +10,44 @@ schema change is always noted explicitly.
 
 ## [Unreleased]
 
+## [1.16.6] — Unreleased
+
+**Defect sweep, installation, upgrade and recovery checks**
+
+`schemaVersion` stays 1. The document format and operation API do not change.
+The CLI commands and MCP tool names do not change.
+
+### Fixed
+
+- The linux-x86_64 program starts again on Ubuntu 24.04 and other systems with glibc 2.39.
+  The 1.16.4 and 1.16.5 programs needed glibc 2.43, because the build used the newest runner image.
+  The build now uses Ubuntu 24.04, as the linux-aarch64 build does.
+- `add-chart`, `add-table` and `add-qr` accept `--width` or `--height` alone.
+  The other side keeps the aspect ratio of the generated graphic. Before, one side alone was refused.
+- `add-chart --csv` and `add-table --csv` accept `--text-color`. The table header keeps dark text on its light fill.
+  The MCP tools `add_chart_layer` and `add_table_layer` accept `textColor` with `csv`.
+  Before, labels made from CSV were always dark grey, and they were almost invisible on a dark background.
+- **Settings → Updates** checks that the browser can keep the view before it downloads an update.
+  Before, a browser with blocked storage downloaded the whole update and then refused it.
+- The server reads a short request body before it refuses the request with 401, 403 or 503.
+  Before, Windows could reset the connection, and the client got a connection error instead of the reason.
+- The updater classifies a symbolic link by its target. On macOS, a Homebrew link in `/usr/local/bin`
+  is now a Homebrew installation. Studio and `assemblash upgrade` tell you to use Homebrew.
+  Before, Studio offered an update that the updater then refused as busy.
+
+### Changed
+
+- The release candidate checks are in a separate workflow, `candidate.yml`.
+  Each push to a version branch starts it. It does not run the 11 pull request checks again.
+- The Windows packaging jobs of the candidate workflow use the executables that the candidate jobs tested.
+  A failed packaging job can run again without compilation. The job checks the digests of the executables first.
+- Each workflow step has its own time limit. Each job limit adds 120 minutes for the runner queue.
+  A job that waits for a runner is no longer cancelled before it starts.
+- The candidate workflow upgrades the latest published release to the candidate on five targets.
+- The Release workflow no longer saves a compiler cache for a tag. No later run can read that cache.
+- `scripts/release_gates.py` shows the release gates of a pull request and the next action.
+  `scripts/dev_check.py` runs the local checks that the changed files need.
+
 ## [1.16.5] — 2026-12-16
 
 **Studio editing, Windows startup and local updates**

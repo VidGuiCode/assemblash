@@ -741,3 +741,139 @@ fn http_csv_gives_a_centred_chart_with_an_installed_family() {
     assert_eq!(spec["fontFamily"], "Inter");
     assert_eq!(layer["assemblash.chart"]["font"]["family"], "Inter");
 }
+
+#[test]
+fn one_side_keeps_the_aspect_ratio_and_csv_labels_take_a_colour() {
+    let fixture = Fixture::new(&["sized"]);
+    let project = fixture.project("sized");
+    let project_arg = project.to_str().unwrap();
+    let csv = fixture.file("rows.csv", "Name,Score\nAda,12\nGrace,18\n");
+    let add = |extra: &[&str]| {
+        let mut args = vec![
+            "add-table",
+            project_arg,
+            "--csv",
+            csv.to_str().unwrap(),
+            "--font-family",
+            "Inter",
+        ];
+        args.extend_from_slice(extra);
+        let store = fixture.store();
+        args.extend_from_slice(&["--font-store", &store]);
+        run(&args);
+    };
+    // The generated size, then only a width, then only a height.
+    add(&[]);
+    add(&["--width", "600", "--text-color", "#ffffff"]);
+    add(&["--height", "50"]);
+    let document = fixture.document("sized");
+    let layers = document["layers"].as_array().unwrap();
+    assert_eq!(layers.len(), 3);
+    // The newest layer is the last in the list.
+    let size = |layer: &Value| {
+        let t = &layer["transform"];
+        (t["width"].as_f64().unwrap(), t["height"].as_f64().unwrap())
+    };
+    let (w, h) = size(&layers[0]);
+    let (width_only, height_for_width) = size(&layers[1]);
+    let (width_for_height, height_only) = size(&layers[2]);
+    assert_eq!(width_only, 600.0);
+    assert!((height_for_width - 600.0 * h / w).abs() < 1e-9);
+    assert_eq!(height_only, 50.0);
+    assert!((width_for_height - 50.0 * w / h).abs() < 1e-9);
+    assert_eq!(
+        layers[1]["assemblash.table"]["spec"]["textColor"],
+        "#ffffff"
+    );
+    // The header keeps dark text on its light fill.
+    assert_eq!(
+        layers[1]["assemblash.table"]["spec"]["cells"],
+        serde_json::json!([
+            {"row": 0, "col": 0, "color": "#333333"},
+            {"row": 0, "col": 1, "color": "#333333"}
+        ])
+    );
+    assert!(layers[0]["assemblash.table"]["spec"]
+        .get("textColor")
+        .is_none());
+
+    // A chart from CSV takes the colour too, and a bad colour is refused.
+    let store = fixture.store();
+    run(&[
+        "add-chart",
+        project_arg,
+        "--csv",
+        csv.to_str().unwrap(),
+        "--type",
+        "donut",
+        "--text-color",
+        "#f5f5f5",
+        "--width",
+        "300",
+        "--font-family",
+        "Inter",
+        "--font-store",
+        &store,
+    ]);
+    let document = fixture.document("sized");
+    assert_eq!(
+        document["layers"][3]["assemblash.chart"]["spec"]["textColor"],
+        "#f5f5f5"
+    );
+    run_fails(&[
+        "add-table",
+        project_arg,
+        "--csv",
+        csv.to_str().unwrap(),
+        "--text-color",
+        "white",
+        "--font-family",
+        "Inter",
+        "--font-store",
+        &store,
+    ]);
+    run_fails(&[
+        "add-table",
+        project_arg,
+        "--csv",
+        csv.to_str().unwrap(),
+        "--width",
+        "0",
+    ]);
+
+    // MCP takes the same colour with CSV text. Its CSV labels use Noto Sans.
+    let noto = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../assemblash-renderer/tests/fonts/NotoSans-Subset.ttf");
+    run(&[
+        "font",
+        "add",
+        noto.to_str().unwrap(),
+        "--license",
+        "OFL-1.1",
+        "--font-store",
+        &store,
+    ]);
+    mcp_calls(
+        &fixture.workspace,
+        &[
+            (
+                "add_table_layer",
+                json!({"project": "sized", "csv": "Name,Score\nAda,12\n", "textColor": "#fafafa"}),
+            ),
+            (
+                "add_chart_layer",
+                json!({"project": "sized", "csv": "Name,Score\nAda,12\n", "chartType": "bar",
+                       "textColor": "#fafafa"}),
+            ),
+        ],
+    );
+    let document = fixture.document("sized");
+    let layers = document["layers"].as_array().unwrap();
+    let table = &layers[layers.len() - 2]["assemblash.table"]["spec"];
+    assert_eq!(table["textColor"], "#fafafa");
+    assert_eq!(table["cells"][0]["color"], "#333333");
+    assert_eq!(
+        layers[layers.len() - 1]["assemblash.chart"]["spec"]["textColor"],
+        "#fafafa"
+    );
+}

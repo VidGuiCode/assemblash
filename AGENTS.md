@@ -16,7 +16,7 @@ refuses to become — scope, requirements, safety model, and the phase plan.
 Both apply to you. This file only adds what is specific to agents and stated
 nowhere else.
 
-The version in this branch is **1.16.5**.
+The version in this branch is **1.16.6**.
 It contains a Rust workspace of eight crates and a reference interface in `ui/`.
 The crates are `assemblash-core`, `assemblash-renderer`, `assemblash-export`,
 `assemblash-server`, `assemblash-mcp`, `assemblash-cli`, `assemblash-liveness`
@@ -74,6 +74,10 @@ subfolders, plus `handoffs/`, `goals/`, `decisions/`, `roadmap/`, `skills/`,
   version branch `release/X.Y.Z-<description>`. Never use a tool or agent
   name as a branch prefix. Use `chore/<description>`
   for work that owns no version.
+- **Read the release state from GitHub.** Run `python scripts/release_gates.py`
+  for the gates of a pull request and the next action. Do not use a run link
+  from a note as the current state. Run `python scripts/dev_check.py` before
+  you report that a change passed its local checks.
 - **Check changes against the PRD invariants** before proposing them —
   one operation layer, determinism, reversibility, protected layers, the
   filesystem boundary, and offline operation. If a change breaks one, say so

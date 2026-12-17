@@ -488,6 +488,10 @@ prints the whole array as JSON on stdout instead and leaves stderr quiet.
   not replace the layer.
 - A table is a picture of text, not text layers. Change its spec to change
   its text.
+- Labels and cell text are `#333333` by default. On a dark background, set
+  `textColor` in the spec. With CSV, use the `textColor` argument of
+  `add_chart_layer` or `add_table_layer`, or `--text-color` on the CLI
+  (1.16.6 and newer).
 - `set_layer_meta` writes one reserved `assemblash.` key on a layer, at most
   64 KiB. `null` removes it. Use it only for your own structured notes; the
   generator keys are written by the generator tools.

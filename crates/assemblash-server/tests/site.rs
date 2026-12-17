@@ -225,3 +225,37 @@ fn read_all(mut stream: std::net::TcpStream) -> String {
     }
     String::from_utf8_lossy(&raw).into_owned()
 }
+
+/// A refusal reaches a client that sends the body after the headers.
+///
+/// The server refuses from the headers alone. If it closes the connection
+/// with the body unread, the system can reset the connection, and the client
+/// loses the 403 and its reason. Windows does this every time.
+#[test]
+fn a_refusal_reaches_a_client_that_sends_the_body_later() {
+    let (port, _workspace) = start(|_| {});
+    let body = format!(r#"{{"id":"late","note":"{}"}}"#, "x".repeat(48 * 1024));
+    for _ in 0..5 {
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let head = format!(
+            "POST /api/projects HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
+             Origin: https://attacker.example\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        stream.write_all(head.as_bytes()).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        // The server can have closed the connection already. Only the
+        // response that the client reads counts.
+        let _ = stream.write_all(body.as_bytes());
+        let response = read_all(stream);
+        assert!(
+            response.starts_with("HTTP/1.1 403"),
+            "the refusal was lost: {response:?}"
+        );
+        assert!(response.contains("originNotAllowed"), "{response:?}");
+    }
+}

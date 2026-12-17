@@ -204,6 +204,27 @@ impl TableSpec {
         Ok(spec)
     }
 
+    /// Sets the text colour of the body cells.
+    ///
+    /// The header row keeps its default light fill. Its cells keep the
+    /// default dark text, so that light text for a dark background does not
+    /// make the header unreadable.
+    pub fn with_text_color(mut self, color: String) -> Self {
+        if self.header && self.header_fill.is_none() {
+            for col in 0..self.columns() {
+                self.cells.push(TableCellStyle {
+                    row: 0,
+                    col,
+                    fill: None,
+                    color: Some("#333333".to_owned()),
+                    align: None,
+                });
+            }
+        }
+        self.text_color = Some(color);
+        self
+    }
+
     fn columns(&self) -> usize {
         self.rows.first().map_or(0, Vec::len)
     }

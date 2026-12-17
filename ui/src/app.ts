@@ -65,7 +65,7 @@ import { mountNamePrompt } from "./name-prompt-mantine.js";
 import { CHART_TYPE_LABELS, mountGeneratedDialog } from "./generated-mantine.js";
 import { mountSettings, type SettingsGroup } from "./settings-mantine.js";
 import { updates } from "./studio-update.js";
-import { saveView, returnedView, forgetView, type CanvasDraft, type SavedView } from "./update-view.js";
+import { saveView, returnedView, forgetView, canSaveView, type CanvasDraft, type SavedView } from "./update-view.js";
 import { mountProjectPicker } from "./project-picker-mantine.js";
 import { mountTemplates, type TemplateDraft } from "./templates-mantine.js";
 import { MAX_TABS, TabList, parseOpenTabs, type TabEntry } from "./tabs.js";
@@ -5000,6 +5000,7 @@ function captureTab(record: TabRecord): void {
 updates.configure({
   status: showUpdateStatus,
   discard: forgetView,
+  canSave: canSaveView,
   failedWrites: () => failures,
   async save(identity, before) {
     // Exports and edits use this queue. Capture the view only after all of

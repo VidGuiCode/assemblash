@@ -312,6 +312,15 @@ fn check_version(session: &Session, expected: Option<u64>) -> Result<(), ApiErro
     }
 }
 
+/// The size of the graphic that a spec generates, in pixels.
+///
+/// A caller that knows only one side of the layer box uses this size to keep
+/// the aspect ratio for the other side.
+pub fn generated_size(spec: &GeneratedSpec, fonts: &FontSet) -> Result<(f64, f64), ApiError> {
+    let (made, _) = generate(spec, fonts)?;
+    Ok((made.width, made.height))
+}
+
 fn generate(
     spec: &GeneratedSpec,
     fonts: &FontSet,

@@ -227,7 +227,7 @@ mod tests {
     fn published_asset_names_cover_the_six_targets() {
         for os in ["linux", "macos", "windows"] {
             for arch in ["x86_64", "aarch64"] {
-                let stem = format!("assemblash-v1.16.5-{os}-{arch}");
+                let stem = format!("assemblash-v1.16.6-{os}-{arch}");
                 let name = format!("{stem}.{}", if os == "windows" { "exe" } else { "tar.gz" });
                 assert_eq!(
                     engine_asset(&format!("abcd  {name}\n"), &stem, os == "windows", "legacy"),

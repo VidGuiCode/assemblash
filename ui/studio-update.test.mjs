@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { updateAction } from "./.test-dist/api.js";
 import { updates, installUpdate, matchesRestart } from "./.test-dist/studio-update.js";
-import { forgetView, returnedView, saveView } from "./.test-dist/update-view.js";
+import { canSaveView, forgetView, returnedView, saveView } from "./.test-dist/update-view.js";
 
 const identity = {
   current: "1.0.0", target: "1.0.1", requestId: "a".repeat(32),
@@ -71,6 +71,46 @@ test("a failed save cancels the prepared update without sending restart or chang
   assert.equal(updates.snapshot().status.consent, "off");
   assert.equal(updates.busy(), false);
   assert.ok(discarded);
+});
+
+test("blocked storage refuses the update before the download", async (t) => {
+  const calls = [];
+  updates.configure({
+    failedWrites: () => 0,
+    canSave: () => false,
+    async save() { throw new Error("not reached"); },
+    discard() {},
+  });
+  t.mock.method(globalThis, "fetch", async (path) => {
+    calls.push(path);
+    return Response.json({});
+  });
+  updates.status({ current: identity.current, latest: identity.target, newer: true,
+    studio: { owner: "portable", canInstall: true } });
+  await installUpdate();
+  assert.deepEqual(calls, []);
+  assert.equal(updates.snapshot().error, "updates.saveFailed");
+  assert.equal(updates.busy(), false);
+});
+
+test("the storage probe reports blocked and working storage and leaves no key", () => {
+  const old = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+  try {
+    Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: {
+      setItem() { throw new Error("blocked"); }, getItem: () => null, removeItem() {},
+    } });
+    assert.equal(canSaveView(), false);
+    const memory = new Map();
+    Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: {
+      setItem: (key, value) => memory.set(key, value), getItem: (key) => memory.get(key) ?? null,
+      removeItem: (key) => memory.delete(key),
+    } });
+    assert.equal(canSaveView(), true);
+    assert.equal(memory.size, 0);
+  } finally {
+    if (old) Object.defineProperty(globalThis, "sessionStorage", old);
+    else delete globalThis.sessionStorage;
+  }
 });
 
 test("restart state is private to the tab, checked before use and retained on the wrong server", async (t) => {
