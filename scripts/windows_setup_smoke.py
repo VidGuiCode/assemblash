@@ -40,7 +40,9 @@ def check(setup, root):
     if (setup.name != "setup-test.exe" or subsystem(setup)[1] != 2 or
             "Assemblash isolated setup test".encode("utf-16-le") not in setup.read_bytes()[:1024 * 1024]):
         raise ValueError("use the separate test binary compiled with TEST_PROFILE")
-    profile = root / "Test é"
+    # Windows runners can use an 8.3 alias in TEMP. Shell shortcuts return
+    # the long path, which Setup compares with the installation directory.
+    profile = root.resolve(strict=True) / "Test é"
     workspace = profile / "Workspace"
     app = profile / "Programs" / "Assemblash"
     cli, gui = app / "assemblash.exe", app / "assemblash-studio.exe"
