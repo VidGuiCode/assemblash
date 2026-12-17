@@ -1,0 +1,79 @@
+name: PDF Step 2 proof (temporary)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  step2-determinism:
+    name: Vector PDF Step 2 determinism (${{ matrix.target-name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 145
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target-name: linux-x86_64
+          - os: ubuntu-24.04-arm
+            target-name: linux-aarch64
+          - os: windows-latest
+            target-name: windows-x86_64
+          - os: windows-11-arm
+            target-name: windows-aarch64
+          - os: macos-15-intel
+            target-name: macos-x86_64
+          - os: macos-15
+            target-name: macos-aarch64
+    steps:
+      - uses: actions/checkout@v4
+        timeout-minutes: 10
+
+      - uses: dtolnay/rust-toolchain@master
+        timeout-minutes: 10
+        with:
+          toolchain: "1.92.0"
+
+      - uses: actions/setup-python@v5
+        timeout-minutes: 10
+        with:
+          python-version: "3.13"
+
+      - name: Build and run Step 2 proof twice on ${{ matrix.target-name }}
+        timeout-minutes: 25
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target-name }}
+        run: |
+          set -eu
+          unset ASSEMBLASH_FONT_STORE || true
+          cargo build --release --locked --manifest-path scripts/pdf_step2_proof/Cargo.toml
+          if [ "$RUNNER_OS" = Windows ]; then
+            bin="scripts/pdf_step2_proof/target/release/pdf-step2-proof.exe"
+          else
+            bin="scripts/pdf_step2_proof/target/release/pdf-step2-proof"
+          fi
+          out="$RUNNER_TEMP/step2-proof-$TARGET"
+          mkdir -p "$out"
+          "$bin" --repo . --determinism-only > "$out/run1.json"
+          "$bin" --repo . --determinism-only > "$out/run2.json"
+          python - "$out/run1.json" "$out/run2.json" "$out/step2-proof.json" "$TARGET" <<'PY'
+          import json, pathlib, sys
+          r1 = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+          r2 = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
+          assert r1 == r2, "Two separate processes produced different Step 2 proof outputs!"
+          cases = json.loads(r1)
+          payload = {"target": sys.argv[4], "two_process_identical": True, "cases": cases}
+          pathlib.Path(sys.argv[3]).write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+          print(f"Verified 2-process determinism on {sys.argv[4]}: {len(cases)} cases identical")
+          PY
+
+      - name: Upload Step 2 proof JSON
+        timeout-minutes: 10
+        uses: actions/upload-artifact@v4
+        with:
+          name: step2-proof-${{ matrix.target-name }}
+          path: ${{ runner.temp }}/step2-proof-${{ matrix.target-name }}/step2-proof.json
+          if-no-files-found: error
