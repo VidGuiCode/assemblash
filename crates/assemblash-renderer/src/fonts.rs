@@ -40,6 +40,10 @@ impl FontFaceData {
     pub fn bytes(&self) -> &[u8] {
         self.bytes.as_slice()
     }
+    /// Shared reference to the exact font bytes without copying the file.
+    pub(crate) fn bytes_arc(&self) -> Arc<Vec<u8>> {
+        Arc::clone(&self.bytes)
+    }
     /// Index of the face in a font collection.
     pub fn index(&self) -> u32 {
         self.index

@@ -354,7 +354,7 @@ pub(crate) fn build_styled_text_data(
 
         runs.push(StyledTextRunData {
             face_sha256: first.face.sha256().to_owned(),
-            font_bytes: Arc::new(first.face.bytes().to_vec()),
+            font_bytes: first.face.bytes_arc(),
             face_index: first.face.index(),
             variations: first.variation_settings.clone(),
             font_size,

@@ -1578,3 +1578,46 @@ fn failure_path_leaves_no_partial_file() {
     .is_err());
     assert!(!out3.exists(), "failed export must leave no partial file");
 }
+
+#[test]
+fn styled_text_runs_share_font_bytes_without_copying() {
+    use std::sync::Arc;
+
+    let fonts = loaded_test_fonts();
+    let mut doc = make_doc(400.0, 240.0);
+    let mut layer = text_layer(
+        "layer_shared_font",
+        20.0,
+        20.0,
+        360.0,
+        200.0,
+        "First line of justified styled text.\nSecond line using the same face.\nThird line using the same face.",
+        "Noto Sans",
+        18.0,
+    );
+    if let LayerKind::Text(ref mut text) = layer.kind {
+        text.align = TextAlign::Justify;
+    }
+    doc.layers.push(layer);
+
+    let prepared = doc_to_vector_pdf_svg(&doc, fonts.font_set(), &AssetHrefs::new()).unwrap();
+    let overlay = prepared
+        .styled_text
+        .values()
+        .next()
+        .expect("justified text produces a direct-glyph styled overlay");
+    assert!(
+        overlay.runs.len() >= 3,
+        "expected at least 3 glyph runs across lines, got {}",
+        overlay.runs.len()
+    );
+
+    let first_bytes = &overlay.runs[0].font_bytes;
+    for (idx, run) in overlay.runs.iter().enumerate().skip(1) {
+        assert_eq!(run.face_sha256, overlay.runs[0].face_sha256);
+        assert!(
+            Arc::ptr_eq(first_bytes, &run.font_bytes),
+            "run {idx} must share the FontFaceData Arc<Vec<u8>> allocation instead of copying the font file"
+        );
+    }
+}
