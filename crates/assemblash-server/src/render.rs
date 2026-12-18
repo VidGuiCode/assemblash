@@ -2048,6 +2048,37 @@ pub struct RenderedVariants {
     pub template_version: u64,
     /// Every variant, in the order asked for.
     pub variants: Vec<RenderedVariant>,
+    /// What a PDF batch in vector mode noticed: one `pdfVectorFallback`
+    /// warning for each part that the PDF holds as an image, with its page and
+    /// layer. Page `n` is the variant at position `n` in `variants`.
+    ///
+    /// Absent for every other batch and when nothing was rasterized, so an
+    /// existing caller sees the same response as before (D56).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(with = "Vec<ExportWarningShape>")]
+    pub warnings: Vec<ExportWarning>,
+}
+
+/// The shape of an [`ExportWarning`], for the output schema of a tool.
+///
+/// The renderer's warning derives `Serialize` but not `JsonSchema`. Nothing
+/// constructs this type. A test in `assemblash-mcp` keeps it equal to the
+/// warning that is sent.
+///
+/// Inlined, with short descriptions (1.16.0, DEF-38): it is in the output
+/// schema of several tools, and a shared `$defs` entry was copied into each
+/// one. The full list of codes is in `docs/text-and-fonts.md`.
+#[derive(Debug, Clone, schemars::JsonSchema)]
+#[schemars(rename_all = "camelCase", inline)]
+pub struct ExportWarningShape {
+    /// Code to switch on, for example `textOverflowsBox`.
+    pub code: String,
+    /// For a person.
+    pub message: String,
+    /// The layer, when one layer applies.
+    pub layer_id: Option<String>,
+    /// The page's project, in a page-set export only.
+    pub project: Option<String>,
 }
 
 /// Renders a template once per set of slot values.
@@ -2213,7 +2244,7 @@ pub fn render_variants_previewed(
                 hrefs: &hrefs,
             })
             .collect();
-        let (pdf, _) = pages_to_pdf_as(&inputs, scale, settings)?;
+        let (pdf, warnings) = pages_to_pdf_as(&inputs, scale, settings)?;
         let path = write_export(project_dir, &pdf_stem, ExportFormat::Pdf, &pdf.bytes)?;
         let hash = assemblash_core::storage::hash_bytes(&pdf.bytes);
         let rendered = variants
@@ -2234,6 +2265,7 @@ pub fn render_variants_previewed(
                 template: template.id.to_string(),
                 template_version: template.version,
                 variants: rendered,
+                warnings,
             },
             None,
         ));
@@ -2289,6 +2321,7 @@ pub fn render_variants_previewed(
             template: template.id.to_string(),
             template_version: template.version,
             variants: rendered,
+            warnings: Vec::new(),
         },
         previews,
     ))

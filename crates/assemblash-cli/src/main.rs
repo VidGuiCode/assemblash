@@ -616,6 +616,8 @@ enum Command {
         /// PDF only.
         #[arg(long = "page-size", value_name = "SIZE")]
         page_size: Option<String>,
+        #[command(flatten)]
+        warnings: WarningArgs,
         /// Font store to render with.
         #[arg(long = "font-store", env = "ASSEMBLASH_FONT_STORE")]
         font_store: PathBuf,
@@ -2100,6 +2102,12 @@ fn report_written(
     args: &WarningArgs,
 ) -> Result<(), CliError> {
     println!("{}\t{}", path.display(), storage::hash_bytes(bytes));
+    print_warnings(noticed, args)
+}
+
+/// Prints what an export noticed: a JSON array on standard output with
+/// `--warnings-json`, otherwise one line each on standard error.
+fn print_warnings(noticed: &[ExportWarning], args: &WarningArgs) -> Result<(), CliError> {
     if args.warnings_json {
         println!("{}", serde_json::to_string(noticed)?);
     } else {
@@ -3149,6 +3157,7 @@ fn run(command: Command) -> Result<(), CliError> {
             name,
             pdf_mode,
             page_size,
+            warnings,
             font_store,
         } => {
             use assemblash_server::render;
@@ -3195,6 +3204,8 @@ fn run(command: Command) -> Result<(), CliError> {
             for variant in &rendered.variants {
                 println!("{}	{}	{}", variant.name, variant.path, variant.hash);
             }
+            // A vector PDF batch says which parts it holds as an image.
+            print_warnings(&rendered.warnings, &warnings)?;
             Ok(())
         }
 

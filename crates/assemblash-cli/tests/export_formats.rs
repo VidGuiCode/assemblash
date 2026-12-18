@@ -646,6 +646,117 @@ fn variants_as_a_pdf_are_one_page_each_in_the_order_asked_for() {
     assert!(bad_var.contains("pdfModeNeedsPdf"), "{bad_var}");
 }
 
+#[test]
+fn variants_as_a_vector_pdf_say_which_parts_became_an_image() {
+    let scratch = tempfile::tempdir().unwrap();
+    let project = scratch.path().join("shadowed");
+    std::fs::create_dir_all(&project).unwrap();
+    let mut document = Document::new(&mut SequentialIdSource::new(), 400.0, 200.0);
+    document.canvas.background = Some(Color::new("#ffffff"));
+    let mut card = Layer::new(
+        LayerId::new("layer_shadow_card"),
+        Transform::new(20.0, 100.0, 120.0, 60.0),
+        assemblash_core::LayerKind::Shape(assemblash_core::document::ShapeLayer {
+            shape: assemblash_core::document::ShapeKind::Rect {
+                corner_radius: 4.0,
+                extra: Extras::new(),
+            },
+            fill: Some(Color::new("#2563eb")),
+            stroke: None,
+            extra: Extras::new(),
+        }),
+    );
+    card.effects
+        .push(assemblash_core::document::Effect::DropShadow {
+            dx: 0.0,
+            dy: 4.0,
+            blur: 6.0,
+            color: Color::new("#00000044"),
+            extra: Extras::new(),
+        });
+    document.layers.push(card);
+    document.layers.push(text_layer(
+        "layer_headline",
+        Transform::new(10.0, 10.0, 380.0, 80.0),
+        "placeholder",
+    ));
+    document.slots = vec![Slot {
+        name: "headline".to_owned(),
+        layer: LayerId::new("layer_headline"),
+        kind: SlotKind::Text,
+        description: None,
+        required: true,
+        extra: Extras::new(),
+    }];
+    assemblash_core::storage::save(&document, &project).unwrap();
+    let store_dir = scratch.path().join("fonts");
+    let mut store = assemblash_renderer::store::FontStore::open(&store_dir).unwrap();
+    store
+        .import_file(
+            &font_dir().join("NotoSans-Subset.ttf"),
+            None,
+            Some("OFL-1.1".into()),
+        )
+        .unwrap();
+    let values = scratch.path().join("values.json");
+    std::fs::write(
+        &values,
+        r#"[{"name":"one","values":{"headline":"First"}},
+            {"name":"two","values":{"headline":"Second"}}]"#,
+    )
+    .unwrap();
+    let base = [
+        "variants",
+        text(&project),
+        "--values",
+        text(&values),
+        "--font-store",
+        text(&store_dir),
+        "--format",
+        "pdf",
+    ];
+
+    // Vector mode: one line on standard error for each page.
+    let mut args = base.to_vec();
+    args.extend(["--pdf-mode", "vector", "--name", "vec"]);
+    let (stdout, stderr) = run(&args);
+    assert_eq!(stdout.lines().count(), 2, "{stdout}");
+    let lines: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.starts_with("pdfVectorFallback"))
+        .collect();
+    assert_eq!(lines.len(), 2, "{stderr}");
+    for (index, line) in lines.iter().enumerate() {
+        assert!(line.contains("layer_shadow_card"), "{line}");
+        assert!(
+            line.contains(&format!("page {}, layer layer_shadow_card", index + 1)),
+            "{line}"
+        );
+    }
+
+    // With --warnings-json they are one JSON array on standard output.
+    let mut args = base.to_vec();
+    args.extend([
+        "--pdf-mode",
+        "vector",
+        "--name",
+        "vec-json",
+        "--warnings-json",
+    ]);
+    let (stdout, stderr) = run(&args);
+    assert!(!stderr.contains("pdfVectorFallback"), "{stderr}");
+    let json_line = stdout.lines().last().unwrap();
+    let warnings: serde_json::Value = serde_json::from_str(json_line).unwrap();
+    assert_eq!(warnings.as_array().unwrap().len(), 2, "{warnings}");
+    assert_eq!(warnings[0]["code"], "pdfVectorFallback");
+
+    // A raster PDF batch says nothing.
+    let mut args = base.to_vec();
+    args.extend(["--name", "raster"]);
+    let (_, stderr) = run(&args);
+    assert!(!stderr.contains("pdfVectorFallback"), "{stderr}");
+}
+
 /// Step 6 parity: identical PDF bytes and warnings across CLI (direct and with
 /// running editor), HTTP, and MCP (direct and relayed through the editor), for
 /// both single-page and page-set vector PDF with physical page sizes.

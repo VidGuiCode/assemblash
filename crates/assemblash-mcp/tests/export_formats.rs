@@ -592,3 +592,87 @@ async fn export_document_vector_pdf_reports_fallback_warnings_and_supports_pages
 
     client.cancel().await.unwrap();
 }
+
+#[tokio::test]
+async fn render_variants_vector_pdf_reports_the_fallback_warnings_of_each_page() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("workspace");
+    let workspace = workspace(&root);
+    let directory = workspace
+        .create_project_dir(&ProjectId::new("shadowed").unwrap())
+        .unwrap();
+    let mut document = Document::new(&mut SequentialIdSource::new(), 400.0, 200.0);
+    document.canvas.background = Some(Color::new("#ffffff"));
+    let mut shadow_rect = Layer::new(
+        LayerId::new("layer_shadow"),
+        Transform::new(16.0, 16.0, 120.0, 60.0),
+        assemblash_core::LayerKind::Shape(assemblash_core::document::ShapeLayer {
+            shape: assemblash_core::document::ShapeKind::Rect {
+                corner_radius: 4.0,
+                extra: Extras::new(),
+            },
+            fill: Some(Color::new("#2563eb")),
+            stroke: None,
+            extra: Extras::new(),
+        }),
+    );
+    shadow_rect
+        .effects
+        .push(assemblash_core::document::Effect::DropShadow {
+            dx: 0.0,
+            dy: 4.0,
+            blur: 6.0,
+            color: Color::new("#00000044"),
+            extra: Extras::new(),
+        });
+    document.layers.push(shadow_rect);
+    document.layers.push(text_layer(
+        "layer_headline",
+        Transform::new(160.0, 20.0, 200.0, 60.0),
+        "placeholder",
+    ));
+    document.slots = vec![Slot {
+        name: "headline".to_owned(),
+        layer: LayerId::new("layer_headline"),
+        kind: SlotKind::Text,
+        description: None,
+        required: true,
+        extra: Extras::new(),
+    }];
+    assemblash_core::storage::save(&document, &directory).unwrap();
+    let client = connect(&root).await;
+    let variants = json!([
+        { "name": "one", "values": { "headline": "First" } },
+        { "name": "two", "values": { "headline": "Second" } }
+    ]);
+    let call_variants = |extra: Value| {
+        let mut args = json!({ "project": "shadowed", "variants": variants.clone() });
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        client.call_tool(call("render_variants", args))
+    };
+
+    // Vector mode: one warning for each page, in page order.
+    let vector = structured(
+        &call_variants(json!({ "format": "pdf", "pdfMode": "vector", "name": "vec" }))
+            .await
+            .unwrap(),
+    );
+    let warnings = vector["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    for (index, warning) in warnings.iter().enumerate() {
+        assert_eq!(warning["code"], "pdfVectorFallback");
+        assert_eq!(warning["layerId"], "layer_shadow");
+        let message = warning["message"].as_str().unwrap();
+        assert!(message.starts_with(&format!("page {}, layer", index + 1)));
+        assert!(message.contains("drop shadow"), "{message}");
+    }
+
+    // Raster PDF and PNG batches keep the response they always had.
+    let raster = structured(&call_variants(json!({ "format": "pdf" })).await.unwrap());
+    assert!(raster.get("warnings").is_none(), "{raster}");
+    let png = structured(&call_variants(json!({})).await.unwrap());
+    assert!(png.get("warnings").is_none(), "{png}");
+    client.cancel().await.unwrap();
+}

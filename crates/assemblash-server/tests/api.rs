@@ -4460,3 +4460,77 @@ fn closing_a_project_drops_its_previews() {
     assert_eq!(again.body, first.body);
     assert_eq!(stats(&state).tree_builds, open.tree_builds + 1);
 }
+
+#[test]
+fn variants_as_a_vector_pdf_report_the_fallback_warnings_of_each_page() {
+    use assemblash_core::document::{Effect, Extras, ShapeKind, ShapeLayer, Transform};
+    use assemblash_core::{Color, Layer, LayerId};
+
+    let harness = Harness::start();
+    install_test_font(&harness);
+    write_template(&harness, "flyer", "Noto Sans");
+    // The template gets a layer with a drop shadow, which a vector PDF holds
+    // as an image.
+    let directory = harness.root().join(PROJECTS_DIR).join("flyer");
+    let mut document = assemblash_core::Session::open_read_only(&directory)
+        .unwrap()
+        .document()
+        .clone();
+    let mut card = Layer::new(
+        LayerId::new("layer_shadow_card"),
+        Transform::new(20.0, 100.0, 120.0, 60.0),
+        assemblash_core::LayerKind::Shape(ShapeLayer {
+            shape: ShapeKind::Rect {
+                corner_radius: 4.0,
+                extra: Extras::new(),
+            },
+            fill: Some(Color::new("#2563eb")),
+            stroke: None,
+            extra: Extras::new(),
+        }),
+    );
+    card.effects.push(Effect::DropShadow {
+        dx: 0.0,
+        dy: 4.0,
+        blur: 6.0,
+        color: Color::new("#00000044"),
+        extra: Extras::new(),
+    });
+    document.layers.push(card);
+    std::fs::remove_dir_all(&directory).unwrap();
+    std::fs::create_dir_all(&directory).unwrap();
+    drop(assemblash_core::Session::create(&directory, document, None).unwrap());
+
+    let variants = json!([
+        { "name": "one", "values": { "headline": "First" } },
+        { "name": "two", "values": { "headline": "Second" } }
+    ]);
+    let url = harness.url("/api/projects/flyer/variants");
+
+    let vector = http::post_json(
+        &url,
+        &json!({ "variants": variants, "format": "pdf", "pdfMode": "vector", "name": "vec" }),
+    );
+    assert_eq!(vector.status, 200, "{}", vector.json());
+    let body = vector.json();
+    let warnings = body["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    for (index, warning) in warnings.iter().enumerate() {
+        assert_eq!(warning["code"], "pdfVectorFallback");
+        assert_eq!(warning["layerId"], "layer_shadow_card");
+        assert!(warning["message"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("page {}, layer", index + 1)));
+    }
+
+    // Other batches keep the response they always had.
+    for body in [
+        json!({ "variants": variants, "format": "pdf", "name": "raster" }),
+        json!({ "variants": variants }),
+    ] {
+        let response = http::post_json(&url, &body);
+        assert_eq!(response.status, 200, "{}", response.json());
+        assert!(response.json().get("warnings").is_none());
+    }
+}
