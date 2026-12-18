@@ -29,7 +29,7 @@ use assemblash_export::POINTS_PER_MM;
 use assemblash_renderer::raster::{font_files_in, LoadedFonts};
 use assemblash_renderer::warnings::PDF_VECTOR_FALLBACK;
 use assemblash_server::render::{
-    encode_document_with_warnings, render_page_sources, ExportSettings,
+    check_pdf_limits_for, encode_document_with_warnings, render_page_sources, ExportSettings,
     PageAssets, PageRequest, PageSize, PageSource, PdfMode, MAX_PDF_PAGES, PAGE_SIZE_NEEDS_PDF,
     PDF_MODE_NEEDS_PDF, PDF_PAGE_LIMIT_EXCEEDED, PDF_PIXEL_LIMIT_EXCEEDED,
 };
@@ -476,7 +476,8 @@ fn separate_projects_never_share_private_fonts_and_limits_apply_to_vector_mode()
     assert_eq!(err.code(), "missingFont");
     assert!(!dir_b.join("exports/fail-b.pdf").exists());
 
-    // Page limits and pixel budget apply before loading any page in vector mode.
+    // The page limit applies before loading any page in vector mode. The
+    // raster pixel budget is checked below, for the raster route.
     let tiny = Document::new(&mut SequentialIdSource::new(), 100.0, 100.0);
     let too_many: Vec<PageSource> = (0..=MAX_PDF_PAGES)
         .map(|i| PageSource {
@@ -514,11 +515,35 @@ fn separate_projects_never_share_private_fonts_and_limits_apply_to_vector_mode()
             unreachable!("must fail before loading")
         },
         1.0,
-        settings,
+        raster_settings(false),
     )
     .unwrap_err();
     assert_eq!(err.code(), PDF_PIXEL_LIMIT_EXCEEDED);
     assert!(!loaded.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+/// A vector PDF never renders a page at `scale`, so the raster pixel budget
+/// at `scale` must not refuse it. The total of its raster fallbacks has its
+/// own limit, which gives the same code.
+#[test]
+fn vector_page_sets_are_not_checked_against_the_raster_pixel_budget() {
+    let huge = Document::new(&mut SequentialIdSource::new(), 10_000.0, 10_000.0);
+    let pages: Vec<Document> = (0..5).map(|_| huge.clone()).collect();
+
+    // 5 pages of 100 Mpx are above the raster budget at scale 1, and more so
+    // at scale 4.
+    for scale in [1.0, 4.0] {
+        let err = check_pdf_limits_for(pages.iter(), scale, raster_settings(false)).unwrap_err();
+        assert_eq!(err.code(), PDF_PIXEL_LIMIT_EXCEEDED);
+        check_pdf_limits_for(pages.iter(), scale, vector_settings(false))
+            .expect("a vector PDF must not be refused with `use a smaller scale`");
+    }
+
+    // The page count limit still applies to a vector PDF.
+    let tiny = Document::new(&mut SequentialIdSource::new(), 100.0, 100.0);
+    let too_many: Vec<Document> = (0..=MAX_PDF_PAGES).map(|_| tiny.clone()).collect();
+    let err = check_pdf_limits_for(too_many.iter(), 1.0, vector_settings(false)).unwrap_err();
+    assert_eq!(err.code(), PDF_PAGE_LIMIT_EXCEEDED);
 }
 
 /// The fallback pixel limit of the writer reaches the caller as the existing

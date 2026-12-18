@@ -1060,7 +1060,7 @@ pub fn pages_to_pdf_as(
     scale: f32,
     settings: ExportSettings,
 ) -> Result<(Rendered, Vec<ExportWarning>), ApiError> {
-    check_pdf_limits(pages.iter().map(|page| page.document), scale)?;
+    check_pdf_limits_for(pages.iter().map(|page| page.document), scale, settings)?;
     match settings.pdf_mode {
         PdfMode::Raster => {
             let prepared = parallel_in_order(pages, |page| {
@@ -1294,7 +1294,7 @@ where
     check_page_count(settings, pages.len())?;
     let warning_scale = settings.warning_scale(scale);
     if settings.format() == ExportFormat::Pdf {
-        check_pdf_limits(pages.iter().map(|page| &page.document), scale)?;
+        check_pdf_limits_for(pages.iter().map(|page| &page.document), scale, settings)?;
         if settings.is_vector_pdf() {
             let prepared = parallel_in_order(pages, |page| -> Result<_, E> {
                 let assets = load(page)?;
@@ -1418,6 +1418,24 @@ pub fn check_pdf_limits<'a>(
         .with_details(serde_json::json!({ "pixels": total, "limit": MAX_PDF_PIXELS })));
     }
     Ok(())
+}
+
+/// Checks the limits of a PDF export for the mode in `settings`.
+///
+/// A raster PDF renders every page at `scale`, so it uses [`check_pdf_limits`].
+/// A vector PDF never renders a page at `scale`: it checks the page count here.
+/// The writer counts the pixels of the raster fallbacks against
+/// [`MAX_PDF_PIXELS`] while it converts the pages.
+pub fn check_pdf_limits_for<'a>(
+    documents: impl ExactSizeIterator<Item = &'a Document>,
+    scale: f32,
+    settings: ExportSettings,
+) -> Result<(), ApiError> {
+    if settings.is_vector_pdf() {
+        check_pdf_page_count(documents.len())
+    } else {
+        check_pdf_limits(documents, scale)
+    }
 }
 
 /// Refuses a PDF with more than [`MAX_PDF_PAGES`] pages.
