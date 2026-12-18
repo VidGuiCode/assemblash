@@ -1,5 +1,5 @@
 import { startBrowser } from "./browser-harness.mjs";
-import { checkSelectedContrast } from "./export-contrast.mjs";
+import { checkDisabledChoices, checkSelectedContrast } from "./export-contrast.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -2207,12 +2207,15 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     await page.waitFor(`document.querySelector('#export-formats [data-format="svg"]') !== null`, "export formats");
     await checkSelectedContrast(page, "#export-formats", "png");
     await checkSelectedContrast(page, "#export-options", "8k");
+    await checkDisabledChoices(page, "#export-options", false);
     await page.click('#export-options [data-resolution="4k"]');
     await page.waitFor(`document.querySelector('#export-options [data-resolution="4k"][aria-checked="true"]')`, "4K selected");
     await checkSelectedContrast(page, "#export-options", "4k");
     await page.click('#export-formats [data-format="svg"]');
     await page.waitFor(`document.querySelector('#export-formats [data-format="svg"][aria-checked="true"]')`, "SVG selected");
     await checkSelectedContrast(page, "#export-formats", "svg");
+    // The resolution choices look disabled in both themes, not only act disabled.
+    await checkDisabledChoices(page, "#export-options", true);
     assert.deepEqual(await page.evaluate(`({
       checked: document.querySelector('#export-formats [data-format="svg"]').getAttribute("aria-checked"),
       rowOff: document.querySelector("#export-options").getAttribute("aria-disabled") === "true",
@@ -6647,6 +6650,8 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     await page.waitFor(`document.querySelector('#export-pdf-mode [data-pdf-mode="vector"][aria-checked="true"]') &&
       document.querySelector("#export-options").getAttribute("aria-disabled") === "true"`, "ArrowRight selects Vector PDF");
     await checkSelectedContrast(page, "#export-pdf-mode", "vector");
+    // Vector PDF has no raster resolution: the choices look disabled in both themes.
+    await checkDisabledChoices(page, "#export-options", true);
 
     // Keyboard navigation in Page size: ArrowRight x3 reaches Letter (279.4 x 215.9 mm landscape, with white padding).
     await page.evaluate(`document.querySelector('#export-page-size [data-page-size="canvas"]').focus()`);
@@ -6701,6 +6706,8 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
       !document.querySelector("#export-print").checked &&
       !document.querySelector("#export-warnings") &&
       document.querySelector("#export-options").getAttribute("aria-disabled") === "false"`, "quick PDF preset resets options");
+    // Raster PDF uses the resolution again: the choices look enabled.
+    await checkDisabledChoices(page, "#export-options", false);
 
     // Narrow viewport (390 x 844) keeps controls inside the dialog without horizontal overflow.
     await page.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });

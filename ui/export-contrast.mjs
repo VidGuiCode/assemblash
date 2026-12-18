@@ -38,6 +38,39 @@ function measure(group) {
   };
 }
 
+/**
+ * Checks that every choice of `group` is disabled in a way a person can see in
+ * both colour schemes (`disabled` true), or that none is dimmed (`disabled`
+ * false). A disabled choice has the `disabled` attribute, the "not-allowed"
+ * cursor and a lower opacity than an enabled one.
+ */
+export async function checkDisabledChoices(page, group, disabled) {
+  const original = await page.evaluate("document.documentElement.dataset.mantineColorScheme");
+  try {
+    for (const theme of ["dark", "light"]) {
+      await page.evaluate(`document.documentElement.dataset.mantineColorScheme = ${JSON.stringify(theme)}`);
+      const choices = await page.evaluate(`[...document.querySelectorAll(${JSON.stringify(`${group} button`)})].map((button) => {
+        const style = getComputedStyle(button);
+        return { disabled: button.disabled, opacity: Number(style.opacity), cursor: style.cursor, checked: button.getAttribute("aria-checked") };
+      })`);
+      const description = `${theme} ${group} ${JSON.stringify(choices)}`;
+      assert.ok(choices.length > 0, description);
+      for (const choice of choices) {
+        assert.equal(choice.disabled, disabled, description);
+        if (disabled) {
+          assert.ok(choice.opacity >= 0.4 && choice.opacity <= 0.6, description);
+          assert.equal(choice.cursor, "not-allowed", description);
+          assert.equal(choice.checked, "false", description);
+        } else {
+          assert.equal(choice.opacity, 1, description);
+        }
+      }
+    }
+  } finally {
+    await page.evaluate(`document.documentElement.dataset.mantineColorScheme = ${JSON.stringify(original)}`);
+  }
+}
+
 export async function checkSelectedContrast(page, group, expected) {
   const result = {};
   const original = await page.evaluate("document.documentElement.dataset.mantineColorScheme");

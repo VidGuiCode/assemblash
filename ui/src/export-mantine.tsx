@@ -26,12 +26,18 @@ import { formatCount, formatNumber, t } from "./i18n.js";
 import { refusalMessage } from "./refusals.js";
 import type { Document } from "./api.js";
 
+/** Opacity of a choice that the chosen format cannot use. */
+const DISABLED_CHOICE_OPACITY = 0.5;
+
 // These are Paper buttons. A fixed light red background makes the dark
 // theme's light labels unreadable. Use the same tokens for all three groups.
 function choiceStyle(selected: boolean, disabled = false) {
   return {
     textAlign: "left",
     cursor: disabled ? "not-allowed" : "pointer",
+    // A disabled choice must look disabled, not only act disabled (1.17.0).
+    // The same factor applies in both themes: it dims the label and the box.
+    opacity: disabled ? DISABLED_CHOICE_OPACITY : 1,
     ...(selected ? {
       backgroundColor: "var(--color-accent-soft)",
       color: "var(--color-ink)",
