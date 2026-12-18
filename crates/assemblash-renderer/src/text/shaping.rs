@@ -39,6 +39,7 @@ fn fail(layer: &Layer, source: Source, kind: Kind, reason: impl Into<String>) ->
 struct Style {
     face: FontFaceData,
     coordinates: Vec<i16>,
+    variation_settings: Vec<([u8; 4], f32)>,
     family: String,
     size: f32,
     spacing: f32,
@@ -127,10 +128,22 @@ fn style(
     }
     let font = skrifa::FontRef::from_index(face.bytes(), face.index())
         .map_err(|error| fail(layer, source, Kind::InvalidFontData, error.to_string()))?;
+    let supported_axes: Vec<[u8; 4]> = font
+        .axes()
+        .iter()
+        .map(|axis| axis.tag().to_be_bytes())
+        .collect();
     let mut settings = vec![("wght", f32::from(weight)), ("opsz", size)];
     if font_style == FontStyle::Italic {
         settings.push(("ital", 1.0));
     }
+    let variation_settings: Vec<([u8; 4], f32)> = settings
+        .iter()
+        .filter_map(|(tag, value)| {
+            let bytes: [u8; 4] = tag.as_bytes().try_into().ok()?;
+            supported_axes.contains(&bytes).then_some((bytes, *value))
+        })
+        .collect();
     let location = font.axes().location(settings);
     let coordinates = location
         .coords()
@@ -161,6 +174,7 @@ fn style(
     Ok(Arc::new(Style {
         face,
         coordinates,
+        variation_settings,
         family: family.into(),
         size,
         spacing,
@@ -936,7 +950,27 @@ pub(super) fn layout(
         emission.lines.push(TextEmissionLine { span, dy });
         let mut metric_path = PathBuilder::new();
         let mut x = 0.0_f32;
-        for (cluster_index, cluster) in clusters(&item.chars, layer)?.into_iter().enumerate() {
+        let line_text = body(&item.chars);
+        let line_clusters = clusters(&item.chars, layer)?;
+        let mut cluster_starts: Vec<usize> = line_clusters
+            .iter()
+            .filter_map(|cluster| cluster.glyphs.first().map(|g| g.glyph.byte))
+            .collect();
+        cluster_starts.sort_unstable();
+        cluster_starts.dedup();
+        for (cluster_index, cluster) in line_clusters.into_iter().enumerate() {
+            let cluster_byte_start = cluster.glyphs[0].glyph.byte;
+            let cluster_byte_end = match cluster_starts.binary_search(&cluster_byte_start) {
+                Ok(pos) => cluster_starts
+                    .get(pos + 1)
+                    .copied()
+                    .unwrap_or(line_text.len()),
+                Err(_) => line_text.len(),
+            };
+            let cluster_text = line_text
+                .get(cluster_byte_start..cluster_byte_end)
+                .unwrap_or("")
+                .to_owned();
             let position = item
                 .positions
                 .as_ref()
@@ -1021,6 +1055,7 @@ pub(super) fn layout(
                     source_advance: selected.glyph.advance,
                     face: style.face.clone(),
                     coordinates: style.coordinates.clone(),
+                    variation_settings: style.variation_settings.clone(),
                     outline: path,
                     font_outline,
                     placement: [
@@ -1034,6 +1069,10 @@ pub(super) fn layout(
                     line_index,
                     paint: style.paint.clone(),
                     paint_span,
+                    cluster_id: cluster_index,
+                    cluster_text: cluster_text.clone(),
+                    ltr: selected.glyph.ltr,
+                    units_per_em: style.units,
                 });
             }
             if position.is_none() {

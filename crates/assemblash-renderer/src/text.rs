@@ -14,6 +14,7 @@ use crate::{FontFaceData, FontSet, RenderError};
 
 mod shaping;
 pub(crate) mod svg;
+pub mod vector_pdf;
 
 /// Machine-readable reason for an indexed layout refusal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,12 +94,17 @@ pub struct TextGlyph {
     pub source_advance: i32,
     pub(crate) face: FontFaceData,
     pub(crate) coordinates: Vec<i16>,
+    pub(crate) variation_settings: Vec<([u8; 4], f32)>,
     pub(crate) outline: Option<Path>,
     pub(crate) font_outline: Option<Path>,
     pub(crate) placement: [f32; 6],
     pub(crate) line_index: usize,
     pub(crate) paint: Option<Color>,
     pub(crate) paint_span: usize,
+    pub(crate) cluster_id: usize,
+    pub(crate) cluster_text: String,
+    pub(crate) ltr: bool,
+    pub(crate) units_per_em: f32,
 }
 
 impl TextGlyph {

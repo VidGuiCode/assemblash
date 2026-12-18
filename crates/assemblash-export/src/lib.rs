@@ -18,6 +18,7 @@ mod raster;
 
 pub mod generate;
 pub mod pdf;
+pub mod vector_pdf;
 
 pub use format::{
     resolve_quality, EncodeSettings, ExportFormat, ExportFormatNotSupported, QualityError,

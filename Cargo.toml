@@ -78,3 +78,19 @@ opt-level = 3
 opt-level = 3
 [profile.release.package.assemblash-renderer]
 opt-level = 3
+
+# Vector PDF writing, font reading and font subsetting are CPU-bound. Size
+# optimization slows multi-page exports several times; compiling these packages
+# for speed keeps output bytes identical.
+[profile.release.package.krilla]
+opt-level = 3
+[profile.release.package.pdf-writer]
+opt-level = 3
+[profile.release.package.subsetter]
+opt-level = 3
+[profile.release.package.skrifa]
+opt-level = 3
+[profile.release.package.read-fonts]
+opt-level = 3
+[profile.release.package.write-fonts]
+opt-level = 3

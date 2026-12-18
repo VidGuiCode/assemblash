@@ -14,7 +14,7 @@ allowlist on every push (PRD R8). Assemblash itself is Apache-2.0.
 
 ## Summary
 
-8 workspace crates, 278 third-party crates in the full dependency graph
+8 workspace crates, 294 third-party crates in the full dependency graph
 (all features, all targets).
 
 | Licence | Crates |
@@ -27,7 +27,7 @@ allowlist on every push (PRD R8). Assemblash itself is Apache-2.0.
 | Apache-2.0 AND ISC | 1 |
 | Apache-2.0 OR BSL-1.0 | 1 |
 | Apache-2.0 OR ISC OR MIT | 1 |
-| Apache-2.0 OR MIT | 18 |
+| Apache-2.0 OR MIT | 19 |
 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 5 |
 | BSD-2-Clause | 1 |
 | BSD-2-Clause OR Apache-2.0 OR MIT | 2 |
@@ -36,13 +36,14 @@ allowlist on every push (PRD R8). Assemblash itself is Apache-2.0.
 | BSD-3-Clause/MIT | 1 |
 | CDLA-Permissive-2.0 | 1 |
 | ISC | 2 |
-| MIT | 49 |
+| MIT | 51 |
 | MIT AND BSD-3-Clause | 1 |
-| MIT OR Apache-2.0 | 152 |
+| MIT OR Apache-2.0 | 161 |
 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | 2 |
 | MIT OR Apache-2.0 OR Zlib | 3 |
 | MIT OR Zlib OR Apache-2.0 | 1 |
 | MIT/Apache-2.0 | 17 |
+| Unicode-3.0 | 4 |
 | Unlicense OR MIT | 2 |
 | Zlib | 2 |
 | Zlib OR Apache-2.0 OR MIT | 3 |
@@ -126,6 +127,7 @@ allowlist on every push (PRD R8). Assemblash itself is Apache-2.0.
 | float-cmp | 0.9.0 | MIT |
 | fnv | 1.0.7 | Apache-2.0 / MIT |
 | foldhash | 0.2.0 | Zlib |
+| font-types | 0.11.3 | MIT OR Apache-2.0 |
 | font-types | 0.12.2 | MIT OR Apache-2.0 |
 | fontconfig-parser | 0.5.8 | MIT |
 | fontdb | 0.24.0 | MIT |
@@ -164,11 +166,13 @@ allowlist on every push (PRD R8). Assemblash itself is Apache-2.0.
 | ident_case | 1.0.1 | MIT/Apache-2.0 |
 | image | 0.25.10 | MIT OR Apache-2.0 |
 | image-webp | 0.2.4 | MIT OR Apache-2.0 |
+| imagesize | 0.14.0 | MIT |
 | imagesize | 0.15.0 | MIT |
 | indexmap | 2.14.0 | Apache-2.0 OR MIT |
 | is_terminal_polyfill | 1.70.2 | MIT OR Apache-2.0 |
 | itoa | 1.0.18 | MIT OR Apache-2.0 |
 | js-sys | 0.3.103 | MIT OR Apache-2.0 |
+| krilla | 0.8.2 | MIT OR Apache-2.0 |
 | kurbo | 0.13.1 | Apache-2.0 OR MIT |
 | libc | 0.2.189 | MIT OR Apache-2.0 |
 | libsqlite3-sys | 0.39.1 | MIT |
@@ -187,6 +191,7 @@ allowlist on every push (PRD R8). Assemblash itself is Apache-2.0.
 | once_cell | 1.21.4 | MIT OR Apache-2.0 |
 | once_cell_polyfill | 1.70.2 | MIT OR Apache-2.0 |
 | pastey | 0.2.3 | MIT OR Apache-2.0 |
+| pdf-writer | 0.15.0 | MIT OR Apache-2.0 |
 | percent-encoding | 2.3.2 | MIT OR Apache-2.0 |
 | pico-args | 0.5.0 | MIT |
 | pin-project-lite | 0.2.19 | Apache-2.0 OR MIT |
@@ -210,6 +215,7 @@ allowlist on every push (PRD R8). Assemblash itself is Apache-2.0.
 | rand_core | 0.10.1 | MIT OR Apache-2.0 |
 | rand_core | 0.9.5 | MIT OR Apache-2.0 |
 | rand_xorshift | 0.4.0 | MIT OR Apache-2.0 |
+| read-fonts | 0.39.2 | MIT OR Apache-2.0 |
 | read-fonts | 0.41.0 | MIT OR Apache-2.0 |
 | ref-cast | 1.0.26 | MIT OR Apache-2.0 |
 | ref-cast-impl | 1.0.26 | MIT OR Apache-2.0 |
@@ -224,6 +230,7 @@ allowlist on every push (PRD R8). Assemblash itself is Apache-2.0.
 | rqrr | 0.11.0 | (MIT OR Apache-2.0) AND ISC |
 | rsqlite-vfs | 0.1.1 | MIT |
 | rusqlite | 0.41.1 | MIT |
+| rustc-hash | 2.1.5 | Apache-2.0 OR MIT |
 | rustix | 1.1.4 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | rustls | 0.23.46 | Apache-2.0 OR ISC OR MIT |
 | rustls-pki-types | 1.15.1 | MIT OR Apache-2.0 |
@@ -247,6 +254,7 @@ allowlist on every push (PRD R8). Assemblash itself is Apache-2.0.
 | simd-adler32 | 0.3.10 | MIT |
 | simplecss | 0.2.2 | Apache-2.0 OR MIT |
 | siphasher | 1.0.3 | MIT/Apache-2.0 |
+| skrifa | 0.42.1 | MIT OR Apache-2.0 |
 | skrifa | 0.44.0 | MIT OR Apache-2.0 |
 | slab | 0.4.12 | MIT |
 | slotmap | 1.1.1 | Zlib |
@@ -254,13 +262,16 @@ allowlist on every push (PRD R8). Assemblash itself is Apache-2.0.
 | socket2 | 0.6.5 | MIT OR Apache-2.0 |
 | sqlite-wasm-rs | 0.5.5 | MIT |
 | sse-stream | 0.2.6 | MIT OR Apache-2.0 |
+| stable_deref_trait | 1.2.1 | MIT OR Apache-2.0 |
 | strict-num | 0.1.1 | MIT |
 | strsim | 0.11.1 | MIT |
+| subsetter | 0.2.6 | MIT OR Apache-2.0 |
 | subtle | 2.6.1 | BSD-3-Clause |
 | svgtypes | 0.16.1 | Apache-2.0 OR MIT |
 | syn | 2.0.119 | MIT OR Apache-2.0 |
 | syn | 3.0.3 | MIT OR Apache-2.0 |
 | sync_wrapper | 1.0.2 | Apache-2.0 |
+| synstructure | 0.14.0 | MIT |
 | tar | 0.4.47 | MIT OR Apache-2.0 |
 | tempfile | 3.27.0 | MIT OR Apache-2.0 |
 | thiserror | 2.0.19 | MIT OR Apache-2.0 |
@@ -334,10 +345,16 @@ allowlist on every push (PRD R8). Assemblash itself is Apache-2.0.
 | winnow | 0.7.15 | MIT |
 | winnow | 1.0.4 | MIT |
 | wit-bindgen | 0.57.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
+| write-fonts | 0.48.1 | MIT OR Apache-2.0 |
 | wuff | 0.2.8 | MIT |
 | xmlwriter | 0.1.0 | MIT |
+| xmp-writer | 0.3.4 | MIT OR Apache-2.0 |
+| yoke | 0.8.4 | Unicode-3.0 |
+| yoke-derive | 0.8.4 | Unicode-3.0 |
 | zerocopy | 0.8.55 | BSD-2-Clause OR Apache-2.0 OR MIT |
 | zerocopy-derive | 0.8.55 | BSD-2-Clause OR Apache-2.0 OR MIT |
+| zerofrom | 0.1.8 | Unicode-3.0 |
+| zerofrom-derive | 0.1.8 | Unicode-3.0 |
 | zeroize | 1.9.0 | Apache-2.0 OR MIT |
 | zmij | 1.0.23 | MIT |
 | zune-core | 0.5.1 | MIT OR Apache-2.0 OR Zlib |

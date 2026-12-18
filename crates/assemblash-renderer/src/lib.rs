@@ -26,7 +26,13 @@ pub use raster::{
     LoadedFonts, PngMetadata, Region, RenderTree, REGION_RENDER_MAX_SIDE,
 };
 pub use store::{FontRecord, FontStore, FontStoreError};
-pub use svg::{doc_to_svg, layout_text, AssetHrefs, TextLayout};
+pub use svg::{
+    doc_to_svg, doc_to_vector_pdf_svg, layout_text, AssetHrefs, TextLayout, VectorPdfSvg,
+};
+pub use text::vector_pdf::{
+    StyledTextGlyphData, StyledTextGradientStop, StyledTextLayerData, StyledTextPaint,
+    StyledTextRunData, StyledTextStroke,
+};
 pub use text::{
     check_text_fonts, layout_text_layer, text_font_families, text_font_requirements,
     TextFailureKind, TextFontRequirement, TextGlyph, TextLayerLayout, TextLayoutError, TextLine,
