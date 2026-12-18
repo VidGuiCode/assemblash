@@ -86,6 +86,10 @@ test("the export refusals are readable, and an unknown code is left to the calle
   assert.equal(refusalMessage({ code: "lossyWebpNotSupported", details: {} }), "The engine exports lossless WebP only. For a smaller file, use JPEG.");
   assert.equal(refusalMessage({ code: "printNeedsPdf", details: null }), "Crop marks and bleed need the PDF format.");
   assert.equal(refusalMessage({ code: "pagesNeedPdf", details: null }), "More than one page needs the PDF format.");
+  assert.equal(refusalMessage({ code: "pdfModeNotSupported", details: null }), "Choose raster or vector PDF mode.");
+  assert.equal(refusalMessage({ code: "pdfModeNeedsPdf", details: null }), "PDF mode needs the PDF format.");
+  assert.equal(refusalMessage({ code: "pageSizeNotSupported", details: null }), "Choose Canvas points, A4, A3 or Letter.");
+  assert.equal(refusalMessage({ code: "pageSizeNeedsPdf", details: null }), "Page size needs the PDF format.");
   assert.equal(refusalMessage({ code: "somethingNew", details: {} }), null);
   // Details of the wrong shape still give a sentence.
   assert.equal(refusalMessage({ code: "pageSetLoop", details: "nonsense" }), "Page set ? contains itself: ?.");

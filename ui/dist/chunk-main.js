@@ -1458,7 +1458,7 @@ async function Lo(e) {
 }
 async function Uo(e, t, n, a = {}) {
   const o = { name: t, scale: n };
-  for (const i of ["format", "quality", "pages", "print"])
+  for (const i of ["format", "quality", "pages", "print", "pdfMode", "pageSize"])
     a[i] !== void 0 && (o[i] = a[i]);
   return g(`/api/projects/${encodeURIComponent(e)}/export`, {
     method: "POST",

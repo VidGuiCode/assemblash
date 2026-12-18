@@ -316,6 +316,8 @@ async function startFixtureServer() {
   const closeCalls = [];
   let closeDelayMs = 0;
   const fontCalls = [];
+  const exportCalls = [];
+  let exportWarnings = [];
   const server = createServer((request, response) => {
     const url = new URL(request.url ?? "/", "http://localhost");
     const send = (status, body) => json(response, status, body);
@@ -542,6 +544,25 @@ async function startFixtureServer() {
         })), ...(body.preview === undefined ? {} : {
           previews: body.variants.map(() => `data:image/png;base64,${png.toString("base64")}`),
         }) });
+      });
+      return;
+    }
+    if (request.method === "POST" && isDemo && segments[3] === "export") {
+      let raw = "";
+      request.setEncoding("utf8");
+      request.on("data", (chunk) => { raw += chunk; });
+      request.on("end", () => {
+        const body = JSON.parse(raw);
+        exportCalls.push(body);
+        const scale = typeof body.scale === "number" ? body.scale : 1;
+        send(200, {
+          path: `exports/${body.name ?? "export"}.${body.format === "jpeg" ? "jpg" : body.format ?? "png"}`,
+          bytes: png.length,
+          width: Math.max(1, Math.round(document.canvas.width * scale)),
+          height: Math.max(1, Math.round(document.canvas.height * scale)),
+          warnings: structuredClone(exportWarnings),
+          ...(body.pages ? { pages: 3 } : {}),
+        });
       });
       return;
     }
@@ -911,6 +932,9 @@ async function startFixtureServer() {
     projectCalls: () => structuredClone(projectCalls),
     useTemplate(enabled) { templateMode = enabled; },
     variantCalls: () => structuredClone(variantCalls),
+    exportCalls: () => structuredClone(exportCalls),
+    setExportWarnings(warnings) { exportWarnings = structuredClone(warnings); },
+    setCanvasBleed(bleed) { document.canvas.bleed = bleed ? structuredClone(bleed) : undefined; },
     setUpdate(consent, latest) {
       updateConsent = consent;
       updateLatest = latest;
@@ -996,6 +1020,8 @@ async function startFixtureServer() {
       reads.length = 0;
       previewRequests.length = 0;
       fontCalls.length = 0;
+      exportCalls.length = 0;
+      exportWarnings = [];
     },
     // A listening server is an open handle, and an open handle keeps node
     // alive after the last test has reported — which is how a finished run
@@ -6575,6 +6601,144 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     await openProject(page);
     await page.waitFor(`${rowsWithPicture} === 3`, "the layer thumbnails after the project opened again");
     assert.ok(thumbnails().length > reopened, "the project that opened again asked for no thumbnail");
+  });
+
+  await t.test("PDF export controls, page sizes, fallback warnings, keyboard, narrow viewports and locales", async () => {
+    await freshEditor(1280, 840, 1, () => {
+      fixture.setCanvasBleed({ top: 9, right: 9, bottom: 9, left: 9 });
+    });
+    await page.click("#export");
+    await page.waitFor(`document.querySelector('#export-dialog[data-state="open"]') !== null`, "export dialog");
+
+    // PDF-only controls are hidden for PNG, SVG, JPEG and WebP.
+    for (const fmt of ["png", "svg", "jpeg", "webp"]) {
+      await page.click(`#export-formats [data-format="${fmt}"]`);
+      await page.waitFor(`document.querySelector('#export-formats [data-format="${fmt}"][aria-checked="true"]')`, `${fmt} selected`);
+      assert.deepEqual(await page.evaluate(`({
+        pdfMode: Boolean(document.querySelector("#export-pdf-mode")),
+        pageSize: Boolean(document.querySelector("#export-page-size")),
+        preview: Boolean(document.querySelector("#export-page-preview")),
+      })`), { pdfMode: false, pageSize: false, preview: false }, `${fmt} hides PDF controls`);
+    }
+
+    // PNG export omits pdfMode and pageSize completely.
+    await page.click('#export-formats [data-format="png"]');
+    await page.click("#export-confirm");
+    await page.waitFor(`!document.querySelector("#export-download").hidden`, "PNG export ready");
+    assert.equal(fixture.exportCalls().length, 1);
+    assert.equal("pdfMode" in fixture.exportCalls()[0], false);
+    assert.equal("pageSize" in fixture.exportCalls()[0], false);
+
+    // Switching to PDF reveals PDF mode (default Raster), Page size (default Canvas points) and millimeter preview.
+    await page.click('#export-formats [data-format="pdf"]');
+    await page.waitFor(`document.querySelector('#export-pdf-mode [data-pdf-mode="raster"][aria-checked="true"]') &&
+      document.querySelector('#export-page-size [data-page-size="canvas"][aria-checked="true"]') &&
+      document.querySelector("#export-page-preview")`, "PDF controls default to Raster and Canvas points");
+    await checkSelectedContrast(page, "#export-pdf-mode", "raster");
+    await checkSelectedContrast(page, "#export-page-size", "canvas");
+
+    // 1000 x 700 canvas = 352.8 x 246.9 mm in Canvas points (exact fit, no padding).
+    assert.match(await page.evaluate(`document.querySelector("#export-page-size-mm").textContent`), /352\.8 × 246\.9 mm/);
+    assert.equal(await page.evaluate(`document.querySelector("#export-page-preview").dataset.hasPadding`), "false");
+
+    // Keyboard navigation with ArrowRight in PDF mode selects Vector and disables Resolution.
+    await page.evaluate(`document.querySelector('#export-pdf-mode [data-pdf-mode="raster"]').focus()`);
+    await page.key("ArrowRight");
+    await page.waitFor(`document.querySelector('#export-pdf-mode [data-pdf-mode="vector"][aria-checked="true"]') &&
+      document.querySelector("#export-options").getAttribute("aria-disabled") === "true"`, "ArrowRight selects Vector PDF");
+    await checkSelectedContrast(page, "#export-pdf-mode", "vector");
+
+    // Keyboard navigation in Page size: ArrowRight x3 reaches Letter (279.4 x 215.9 mm landscape, with white padding).
+    await page.evaluate(`document.querySelector('#export-page-size [data-page-size="canvas"]').focus()`);
+    await page.key("ArrowRight");
+    await page.waitFor(`document.querySelector('#export-page-size [data-page-size="a4"][aria-checked="true"]')`, "A4 via keyboard");
+    await checkSelectedContrast(page, "#export-page-size", "a4");
+    await page.key("ArrowRight");
+    await page.key("ArrowRight");
+    await page.waitFor(`document.querySelector('#export-page-size [data-page-size="letter"][aria-checked="true"]')`, "Letter via keyboard");
+    const letterPreview = await page.evaluate(`({
+      mm: document.querySelector("#export-page-size-mm").textContent,
+      padding: document.querySelector("#export-page-padding").textContent,
+      hasPadding: document.querySelector("#export-page-preview").dataset.hasPadding,
+    })`);
+    assert.match(letterPreview.mm, /279\.4 × 215\.9 mm/);
+    assert.equal(letterPreview.hasPadding, "true");
+    assert.match(letterPreview.padding, /white padding/i);
+
+    // Export Vector PDF + Letter + print with two pdfVectorFallback warnings.
+    await page.click("#export-print");
+    await page.waitFor(`document.querySelector("#export-print").checked`, "print enabled");
+    fixture.setExportWarnings([
+      { code: "textOverflowsBox", message: "layer text_1 overflows", layerId: "text_1" },
+      { code: "pdfVectorFallback", message: "page 1, layer layer_blur: rasterized effect (blur)", layerId: "layer_blur" },
+      { code: "pdfVectorFallback", message: "page 2, layer layer_shadow: rasterized effect (dropShadow)", layerId: "layer_shadow", project: "middle" },
+    ]);
+    await page.click("#export-confirm");
+    await page.waitFor(`!document.querySelector("#export-download").hidden && document.querySelector("#export-warnings")`, "vector export with warnings");
+    const pdfCall = fixture.exportCalls().at(-1);
+    assert.deepEqual(pdfCall, {
+      name: "ui-test-project",
+      scale: 1,
+      format: "pdf",
+      print: true,
+      pdfMode: "vector",
+      pageSize: "letter",
+    });
+    const warningItems = await page.evaluate(`[...document.querySelectorAll('#export-warnings li[data-warning-code="pdfVectorFallback"]')].map((li) => ({
+      page: li.dataset.warningPage,
+      layer: li.dataset.warningLayer,
+      project: li.dataset.warningProject,
+      text: li.textContent,
+    }))`);
+    assert.equal(warningItems.length, 2, "only pdfVectorFallback warnings shown");
+    assert.deepEqual(warningItems[0], { page: "1", layer: "layer_blur", project: "", text: "Page 1, layer layer_blur: blur" });
+    assert.deepEqual(warningItems[1], { page: "2", layer: "layer_shadow", project: "middle", text: "Page 2 (middle), layer layer_shadow: dropShadow" });
+
+    // Quick preset resets PDF mode to Raster, Page size to Canvas points, print to false, and clears warnings.
+    await page.click('[data-preset="pdf-original"]');
+    await page.waitFor(`document.querySelector('#export-pdf-mode [data-pdf-mode="raster"][aria-checked="true"]') &&
+      document.querySelector('#export-page-size [data-page-size="canvas"][aria-checked="true"]') &&
+      !document.querySelector("#export-print").checked &&
+      !document.querySelector("#export-warnings") &&
+      document.querySelector("#export-options").getAttribute("aria-disabled") === "false"`, "quick PDF preset resets options");
+
+    // Narrow viewport (390 x 844) keeps controls inside the dialog without horizontal overflow.
+    await page.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+    await page.waitFor(`window.innerWidth === 390`, "narrow viewport");
+    await page.evaluate(`new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))`);
+    const narrowOverflow = await page.evaluate(`(() => {
+      const root = document.querySelector(".export-mantine-root");
+      return { scroll: root.scrollWidth, client: root.clientWidth };
+    })()`);
+    assert.ok(narrowOverflow.scroll <= narrowOverflow.client + 1, `narrow dialog overflow: ${JSON.stringify(narrowOverflow)}`);
+
+    // French and German translations render on PDF controls without overflow.
+    await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 840, deviceScaleFactor: 1, mobile: false });
+    try {
+      for (const [lang, expectedMode, expectedSize] of [
+        ["fr", "Mode PDF", "Taille de page"],
+        ["de", "PDF-Modus", "Seitengröße"],
+        ["en", "PDF mode", "Page size"],
+      ]) {
+        await page.evaluate(`localStorage.setItem("assemblash.language", ${JSON.stringify(lang)}); window.location.reload()`);
+        await page.waitFor(`document.readyState === "complete" && document.documentElement.lang === ${JSON.stringify(lang)}`, `${lang} reloaded`);
+        await page.waitFor(`document.querySelector("#export")`, `export button in ${lang}`);
+        if (!await page.evaluate(`document.querySelector("#canvas-image")?.naturalWidth > 0`)) {
+          await page.click("#project-add");
+          await page.waitFor(`document.querySelector('#project-options [data-project-id="demo"]')`, `project in picker (${lang})`);
+          await page.click('#project-options [data-project-id="demo"]');
+          await page.waitFor(`document.querySelector("#canvas-image")?.naturalWidth > 0`, `canvas preview (${lang})`);
+        }
+        await page.click("#export");
+        await page.waitFor(`document.querySelector('#export-dialog[data-state="open"]') !== null`, `export dialog in ${lang}`);
+        await page.click('#export-formats [data-format="pdf"]');
+        await page.waitFor(`document.querySelector("#export-pdf-mode")?.getAttribute("aria-label") === ${JSON.stringify(expectedMode)} &&
+          document.querySelector("#export-page-size")?.getAttribute("aria-label") === ${JSON.stringify(expectedSize)}`, `localized PDF controls in ${lang}`);
+        await page.click("#export-cancel");
+      }
+    } finally {
+      await page.evaluate(`localStorage.setItem("assemblash.language", "en")`);
+    }
   });
 
   await t.test("login uses the Mantine token form and keeps the bearer session check", async () => {

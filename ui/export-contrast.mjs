@@ -31,7 +31,7 @@ function measure(group) {
   };
   const text = [...button.querySelectorAll("b, .mantine-Text-root")].map((node) => ratio(getComputedStyle(node).color));
   return {
-    selection: button.dataset.format ?? button.dataset.resolution ?? button.dataset.pages,
+    selection: button.dataset.format ?? button.dataset.resolution ?? button.dataset.pages ?? button.dataset.pdfMode ?? button.dataset.pageSize,
     text: text.length ? Math.min(...text) : 0,
     icon: ratio(getComputedStyle(button.querySelector("i")).color),
     mark: ratio(getComputedStyle(button).borderLeftColor),

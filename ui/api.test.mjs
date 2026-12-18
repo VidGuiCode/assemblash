@@ -214,3 +214,28 @@ test("a generated layer is read from its reserved key, and other layers are not"
   // The interface offers the chart types the engine accepts, in its order.
   assert.deepEqual(CHART_TYPES, ["bar", "column", "line", "area", "pie", "donut", "scatter"]);
 });
+
+test("exportDocument sends pdfMode and pageSize only when supplied and returns warnings", async () => {
+  const { exportDocument } = await import("./.test-dist/api.js");
+  const original = globalThis.fetch;
+  const bodies = [];
+  const warnings = [{ code: "pdfVectorFallback", message: "page 1, layer l_blur: rasterized effect (blur)", layerId: "l_blur" }];
+  globalThis.fetch = async (path, init) => {
+    assert.equal(path, "/api/projects/demo/export");
+    bodies.push(JSON.parse(init.body));
+    return Response.json({ path: "exports/out.pdf", bytes: 420, width: 1000, height: 700, warnings });
+  };
+  try {
+    await exportDocument("demo", "plain", 2);
+    const pdf = await exportDocument("demo", "vec", 1, {
+      format: "pdf", pdfMode: "vector", pageSize: "a4", print: true, pages: "deck",
+    });
+    assert.deepEqual(bodies, [
+      { name: "plain", scale: 2 },
+      { name: "vec", scale: 1, format: "pdf", pages: "deck", print: true, pdfMode: "vector", pageSize: "a4" },
+    ]);
+    assert.deepEqual(pdf.warnings, warnings);
+  } finally {
+    globalThis.fetch = original;
+  }
+});

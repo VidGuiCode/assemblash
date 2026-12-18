@@ -739,7 +739,34 @@ const s = {
   "tabs.closed": "Closed {name}.",
   "tabs.page": "Page {page} of {count} in {set}",
   "tabs.groupLabel": "Page set {set}",
-  "export.pdfDetail": "Raster pages in one file",
+  "export.pdfDetail": "Raster or vector pages",
+  "export.pdfMode": "PDF mode",
+  "export.pdfModeRaster": "Raster",
+  "export.pdfModeRasterDetail": "One raster image per page",
+  "export.pdfModeVector": "Vector",
+  "export.pdfModeVectorDetail": "Searchable text and vector paths",
+  "export.pageSize": "Page size",
+  "export.pageSizeCanvas": "Canvas points",
+  "export.pageSizeA4": "A4",
+  "export.pageSizeA3": "A3",
+  "export.pageSizeLetter": "Letter",
+  "export.pageSizeMm": "{width} × {height} mm",
+  "export.pagePreviewSize": "Page size: {width} × {height} mm",
+  "export.pagePreviewCanvasSize": "Page size: {width} × {height} mm ({ptWidth} × {ptHeight} pt)",
+  "export.pagePreviewExact": "Artwork fills the page.",
+  "export.pagePreviewPadVertical": "Artwork fitted and centered ({width} × {height} mm) with {pad} mm white padding top and bottom.",
+  "export.pagePreviewPadHorizontal": "Artwork fitted and centered ({width} × {height} mm) with {pad} mm white padding left and right.",
+  "export.pagePreviewAlt": "Page layout preview",
+  "export.vectorPdfSummary": "Vector PDF ({width} × {height} mm)",
+  "export.rasterPdfSummary": "{pixels} · Raster PDF ({width} × {height} mm)",
+  "export.pageSetVectorSummary": "{count} pages of {set} in one vector PDF",
+  "export.warningsLabel": "Export warnings",
+  "export.vectorFallbackHeading.one": "{count} effect was rasterized in the vector PDF:",
+  "export.vectorFallbackHeading.other": "{count} effects were rasterized in the vector PDF:",
+  "export.vectorFallbackPageLayer": "Page {page}, layer {layer}: {reason}",
+  "export.vectorFallbackPageProjectLayer": "Page {page} ({project}), layer {layer}: {reason}",
+  "export.vectorFallbackPage": "Page {page}: {reason}",
+  "export.vectorFallbackPageProject": "Page {page} ({project}): {reason}",
   "export.jpegDetail": "Lossy, with a quality setting",
   "export.webpDetail": "Lossless, rasterized by the engine",
   "export.quality": "JPEG quality",
@@ -765,6 +792,10 @@ const s = {
   "refusals.exportQualityNotApplicable": "Quality applies to JPEG only.",
   "refusals.printNeedsPdf": "Crop marks and bleed need the PDF format.",
   "refusals.pagesNeedPdf": "More than one page needs the PDF format.",
+  "refusals.pdfModeNotSupported": "Choose raster or vector PDF mode.",
+  "refusals.pdfModeNeedsPdf": "PDF mode needs the PDF format.",
+  "refusals.pageSizeNotSupported": "Choose Canvas points, A4, A3 or Letter.",
+  "refusals.pageSizeNeedsPdf": "Page size needs the PDF format.",
   "refusals.invalidPageSelection": "The page selection is not valid.",
   "refusals.colorSpaceNotSupported": "The engine exports sRGB only. CMYK is not supported.",
   "refusals.exportEncodingFailed": "The engine could not encode the export.",
@@ -1617,7 +1648,34 @@ const s = {
   "tabs.closed": "{name} est fermé.",
   "tabs.page": "Page {page} sur {count} dans {set}",
   "tabs.groupLabel": "Jeu de pages {set}",
-  "export.pdfDetail": "Pages matricielles dans un seul fichier",
+  "export.pdfDetail": "Pages matricielles ou vectorielles",
+  "export.pdfMode": "Mode PDF",
+  "export.pdfModeRaster": "Matriciel",
+  "export.pdfModeRasterDetail": "Une image matricielle par page",
+  "export.pdfModeVector": "Vectoriel",
+  "export.pdfModeVectorDetail": "Texte sélectionnable et tracés vectoriels",
+  "export.pageSize": "Taille de page",
+  "export.pageSizeCanvas": "Points du canevas",
+  "export.pageSizeA4": "A4",
+  "export.pageSizeA3": "A3",
+  "export.pageSizeLetter": "Letter",
+  "export.pageSizeMm": "{width} × {height} mm",
+  "export.pagePreviewSize": "Taille de page : {width} × {height} mm",
+  "export.pagePreviewCanvasSize": "Taille de page : {width} × {height} mm ({ptWidth} × {ptHeight} pt)",
+  "export.pagePreviewExact": "L’illustration remplit la page.",
+  "export.pagePreviewPadVertical": "Illustration ajustée et centrée ({width} × {height} mm) avec {pad} mm de marge blanche en haut et en bas.",
+  "export.pagePreviewPadHorizontal": "Illustration ajustée et centrée ({width} × {height} mm) avec {pad} mm de marge blanche à gauche et à droite.",
+  "export.pagePreviewAlt": "Aperçu de la mise en page",
+  "export.vectorPdfSummary": "PDF vectoriel ({width} × {height} mm)",
+  "export.rasterPdfSummary": "{pixels} · PDF matriciel ({width} × {height} mm)",
+  "export.pageSetVectorSummary": "{count} pages de {set} dans un seul PDF vectoriel",
+  "export.warningsLabel": "Avertissements d’export",
+  "export.vectorFallbackHeading.one": "{count} effet a été rasterisé dans le PDF vectoriel :",
+  "export.vectorFallbackHeading.other": "{count} effets ont été rasterisés dans le PDF vectoriel :",
+  "export.vectorFallbackPageLayer": "Page {page}, calque {layer} : {reason}",
+  "export.vectorFallbackPageProjectLayer": "Page {page} ({project}), calque {layer} : {reason}",
+  "export.vectorFallbackPage": "Page {page} : {reason}",
+  "export.vectorFallbackPageProject": "Page {page} ({project}) : {reason}",
   "export.jpegDetail": "Avec perte, qualité réglable",
   "export.webpDetail": "Sans perte, matricialisé par le moteur",
   "export.quality": "Qualité JPEG",
@@ -1643,6 +1701,10 @@ const s = {
   "refusals.exportQualityNotApplicable": "La qualité s’applique au JPEG uniquement.",
   "refusals.printNeedsPdf": "Les traits de coupe et le fond perdu nécessitent le format PDF.",
   "refusals.pagesNeedPdf": "Plusieurs pages nécessitent le format PDF.",
+  "refusals.pdfModeNotSupported": "Choisissez le mode PDF matriciel ou vectoriel.",
+  "refusals.pdfModeNeedsPdf": "Le mode PDF nécessite le format PDF.",
+  "refusals.pageSizeNotSupported": "Choisissez Points du canevas, A4, A3 ou Letter.",
+  "refusals.pageSizeNeedsPdf": "La taille de page nécessite le format PDF.",
   "refusals.invalidPageSelection": "La sélection de pages n’est pas valide.",
   "refusals.colorSpaceNotSupported": "Le moteur exporte en sRGB uniquement. Le CMJN n’est pas pris en charge.",
   "refusals.exportEncodingFailed": "Le moteur n’a pas pu encoder l’export.",
@@ -2495,7 +2557,34 @@ const s = {
   "tabs.closed": "{name} ist geschlossen.",
   "tabs.page": "Seite {page} von {count} in {set}",
   "tabs.groupLabel": "Seitensatz {set}",
-  "export.pdfDetail": "Rasterseiten in einer Datei",
+  "export.pdfDetail": "Raster- oder Vektorseiten",
+  "export.pdfMode": "PDF-Modus",
+  "export.pdfModeRaster": "Raster",
+  "export.pdfModeRasterDetail": "Ein Rasterbild pro Seite",
+  "export.pdfModeVector": "Vektor",
+  "export.pdfModeVectorDetail": "Durchsuchbarer Text und Vektorpfade",
+  "export.pageSize": "Seitengröße",
+  "export.pageSizeCanvas": "Leinwandpunkte",
+  "export.pageSizeA4": "A4",
+  "export.pageSizeA3": "A3",
+  "export.pageSizeLetter": "Letter",
+  "export.pageSizeMm": "{width} × {height} mm",
+  "export.pagePreviewSize": "Seitengröße: {width} × {height} mm",
+  "export.pagePreviewCanvasSize": "Seitengröße: {width} × {height} mm ({ptWidth} × {ptHeight} pt)",
+  "export.pagePreviewExact": "Die Grafik füllt die Seite aus.",
+  "export.pagePreviewPadVertical": "Grafik eingepasst und zentriert ({width} × {height} mm) mit {pad} mm weißem Rand oben und unten.",
+  "export.pagePreviewPadHorizontal": "Grafik eingepasst und zentriert ({width} × {height} mm) mit {pad} mm weißem Rand links und rechts.",
+  "export.pagePreviewAlt": "Vorschau des Seitenlayouts",
+  "export.vectorPdfSummary": "Vektor-PDF ({width} × {height} mm)",
+  "export.rasterPdfSummary": "{pixels} · Raster-PDF ({width} × {height} mm)",
+  "export.pageSetVectorSummary": "{count} Seiten von {set} in einem Vektor-PDF",
+  "export.warningsLabel": "Exportwarnungen",
+  "export.vectorFallbackHeading.one": "{count} Effekt wurde im Vektor-PDF gerastert:",
+  "export.vectorFallbackHeading.other": "{count} Effekte wurden im Vektor-PDF gerastert:",
+  "export.vectorFallbackPageLayer": "Seite {page}, Ebene {layer}: {reason}",
+  "export.vectorFallbackPageProjectLayer": "Seite {page} ({project}), Ebene {layer}: {reason}",
+  "export.vectorFallbackPage": "Seite {page}: {reason}",
+  "export.vectorFallbackPageProject": "Seite {page} ({project}): {reason}",
   "export.jpegDetail": "Verlustbehaftet, mit Qualitätseinstellung",
   "export.webpDetail": "Verlustfrei, von der Engine gerastert",
   "export.quality": "JPEG-Qualität",
@@ -2521,6 +2610,10 @@ const s = {
   "refusals.exportQualityNotApplicable": "Die Qualität gilt nur für JPEG.",
   "refusals.printNeedsPdf": "Schnittmarken und Beschnitt benötigen das PDF-Format.",
   "refusals.pagesNeedPdf": "Mehr als eine Seite benötigt das PDF-Format.",
+  "refusals.pdfModeNotSupported": "Wählen Sie den PDF-Modus Raster oder Vektor.",
+  "refusals.pdfModeNeedsPdf": "Der PDF-Modus benötigt das PDF-Format.",
+  "refusals.pageSizeNotSupported": "Wählen Sie Leinwandpunkte, A4, A3 oder Letter.",
+  "refusals.pageSizeNeedsPdf": "Die Seitengröße benötigt das PDF-Format.",
   "refusals.invalidPageSelection": "Die Seitenauswahl ist ungültig.",
   "refusals.colorSpaceNotSupported": "Die Engine exportiert nur sRGB. CMYK wird nicht unterstützt.",
   "refusals.exportEncodingFailed": "Die Engine konnte den Export nicht kodieren.",
@@ -2640,15 +2733,15 @@ const s = {
 function v(e) {
   return e === "fr" || e === "de" || e === "pseudo" ? e : "en";
 }
-function w() {
+function x() {
   try {
     return v(window.localStorage.getItem(f));
   } catch {
     return "en";
   }
 }
-let r = typeof window > "u" ? "en" : w();
-function P() {
+let r = typeof window > "u" ? "en" : x();
+function A() {
   return r;
 }
 function z(e) {
@@ -2659,7 +2752,7 @@ function z(e) {
   }
   document.documentElement.lang = r === "pseudo" ? "en" : r, m(), window.dispatchEvent(new Event("assemblash:localechange"));
 }
-function x(e) {
+function w(e) {
   return `⟦${e.replace(
     /\{[a-zA-Z][a-zA-Z0-9]*\}|[A-Za-z]/g,
     (t) => t.startsWith("{") ? t : `${t}${"aeiouAEIOU".includes(t) ? t : ""}`
@@ -2667,7 +2760,7 @@ function x(e) {
 }
 function u(e, t = {}) {
   const a = (r === "pseudo" ? s[e] : S[r][e]) ?? s[e] ?? `[${e}]`;
-  return (r === "pseudo" ? x(a) : a).replace(
+  return (r === "pseudo" ? w(a) : a).replace(
     /\{([a-zA-Z][a-zA-Z0-9]*)\}/g,
     (o, i) => Object.hasOwn(t, i) ? String(t[i]) : o
   );
@@ -2677,14 +2770,14 @@ function b() {
   const e = r === "pseudo" ? "en" : r;
   return p?.language !== e && (p = { language: e, numbers: new Intl.NumberFormat(e), plurals: new Intl.PluralRules(e) }), p;
 }
-function C(e) {
+function P(e) {
   return b().numbers.format(e);
 }
-function j(e, t, n = {}) {
+function C(e, t, n = {}) {
   const a = b().plurals.select(t), o = `${e}.${a}`, i = `${e}.other`, l = Object.hasOwn(s, o) ? o : i;
-  return u(l, { ...n, count: C(t) });
+  return u(l, { ...n, count: P(t) });
 }
-const A = /* @__PURE__ */ new Set(["title", "placeholder", "aria-label", "aria-description", "alt"]);
+const j = /* @__PURE__ */ new Set(["title", "placeholder", "aria-label", "aria-description", "alt"]);
 function m(e = document) {
   const t = [];
   e instanceof Element && t.push(e), t.push(...e.querySelectorAll("[data-i18n], [data-i18n-attr], [data-i18n-count]"));
@@ -2692,14 +2785,14 @@ function m(e = document) {
     const a = n.getAttribute("data-i18n");
     a && Object.hasOwn(s, a) && (n.textContent = u(a));
     const o = n.getAttribute("data-i18n-count"), i = Number(n.getAttribute("data-count"));
-    o && Number.isFinite(i) && Object.hasOwn(s, `${o}.other`) && (n.textContent = j(o, i));
+    o && Number.isFinite(i) && Object.hasOwn(s, `${o}.other`) && (n.textContent = C(o, i));
     const l = n.getAttribute("data-i18n-attr");
     if (l)
       for (const c of l.split(";")) {
         const d = c.indexOf(":");
         if (d < 0) continue;
         const h = c.slice(0, d).trim(), g = c.slice(d + 1).trim();
-        A.has(h) && Object.hasOwn(s, g) && n.setAttribute(h, u(g));
+        j.has(h) && Object.hasOwn(s, g) && n.setAttribute(h, u(g));
       }
   }
 }
@@ -2716,9 +2809,9 @@ if (typeof document < "u") {
 }
 export {
   m as bindTranslations,
-  j as formatCount,
-  C as formatNumber,
-  P as getLocale,
+  C as formatCount,
+  P as formatNumber,
+  A as getLocale,
   z as setLocale,
   u as t
 };

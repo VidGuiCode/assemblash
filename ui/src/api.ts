@@ -538,6 +538,12 @@ export async function redo(project: string): Promise<OperationResult> {
   });
 }
 
+/** How a PDF export writes its pages. */
+export type PdfMode = "raster" | "vector";
+
+/** Physical PDF page size. */
+export type PdfPageSize = "canvas" | "a4" | "a3" | "letter";
+
 /** The format fields of an export request. Each one is optional. */
 export interface ExportOptions {
   /** `png` when absent. */
@@ -548,6 +554,18 @@ export interface ExportOptions {
   pages?: string;
   /** Trim and bleed boxes and crop marks. PDF only. */
   print?: boolean;
+  /** PDF mode: `raster` (default) or `vector`. PDF only. */
+  pdfMode?: PdfMode;
+  /** Physical PDF page size: `canvas` (default), `a4`, `a3`, or `letter`. PDF only. */
+  pageSize?: PdfPageSize;
+}
+
+/** One structured warning reported by an export without refusing it. */
+export interface ExportWarning {
+  code: string;
+  message: string;
+  layerId?: string;
+  project?: string;
 }
 
 /** What the engine wrote for an export. */
@@ -556,6 +574,8 @@ export interface ExportResult {
   bytes: number;
   width: number;
   height: number;
+  /** Structured warnings returned by the engine. */
+  warnings?: ExportWarning[];
   /** The number of pages, for an export of a page set. */
   pages?: number;
 }
@@ -573,7 +593,7 @@ export async function exportDocument(
   options: ExportOptions = {},
 ): Promise<ExportResult> {
   const body: Record<string, unknown> = { name, scale };
-  for (const key of ["format", "quality", "pages", "print"] as const) {
+  for (const key of ["format", "quality", "pages", "print", "pdfMode", "pageSize"] as const) {
     if (options[key] !== undefined) body[key] = options[key];
   }
   return request(`/api/projects/${encodeURIComponent(project)}/export`, {

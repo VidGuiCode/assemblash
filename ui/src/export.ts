@@ -61,6 +61,159 @@ export function extensionFor(format: ExportFormat): string {
 /** The JPEG quality the dialog starts with: the engine's own default. */
 export const DEFAULT_JPEG_QUALITY = 90;
 
+/** Default PDF mode: Raster, matching 1.16.6 output. */
+export const DEFAULT_PDF_MODE: api.PdfMode = "raster";
+
+/** Default PDF page size: Canvas points (1 canvas pixel = 1 PDF point). */
+export const DEFAULT_PAGE_SIZE: api.PdfPageSize = "canvas";
+
+/** Millimeters per PDF point (25.4 mm = 1 in = 72 pt, W3C CSS Values 4). */
+export const MM_PER_POINT = 25.4 / 72;
+
+/** Threshold (mm per side) below which aspect-ratio padding is treated as exact. */
+const PADDING_EPSILON_MM = 0.1;
+
+export interface PdfModeOption {
+  id: api.PdfMode;
+  label: MessageKey;
+  detail: MessageKey;
+  icon: string;
+}
+
+export const PDF_MODES: readonly PdfModeOption[] = [
+  { id: "raster", label: "export.pdfModeRaster", detail: "export.pdfModeRasterDetail", icon: "ph-image" },
+  { id: "vector", label: "export.pdfModeVector", detail: "export.pdfModeVectorDetail", icon: "ph-bezier-curve" },
+] as const;
+
+export interface PdfPageSizeOption {
+  id: api.PdfPageSize;
+  label: MessageKey;
+  icon: string;
+}
+
+export const PDF_PAGE_SIZES: readonly PdfPageSizeOption[] = [
+  { id: "canvas", label: "export.pageSizeCanvas", icon: "ph-frame-corners" },
+  { id: "a4", label: "export.pageSizeA4", icon: "ph-file" },
+  { id: "a3", label: "export.pageSizeA3", icon: "ph-files" },
+  { id: "letter", label: "export.pageSizeLetter", icon: "ph-file-text" },
+] as const;
+
+const PORTRAIT_PAPER_MM: Readonly<Record<Exclude<api.PdfPageSize, "canvas">, readonly [number, number]>> = {
+  a4: [210, 297],
+  a3: [297, 420],
+  letter: [215.9, 279.4],
+};
+
+/** Physical page dimensions and centered artwork fit in millimeters. */
+export interface PdfPageLayout {
+  pageSize: api.PdfPageSize;
+  pageWidthMm: number;
+  pageHeightMm: number;
+  artworkWidthMm: number;
+  artworkHeightMm: number;
+  /** White padding on each horizontal side (left and right), in mm. */
+  padXMm: number;
+  /** White padding on each vertical side (top and bottom), in mm. */
+  padYMm: number;
+  /** True when the aspect ratio differs enough to leave visible white padding. */
+  hasPadding: boolean;
+  /** True when the canvas is wider than tall (physical sizes swap to landscape). */
+  landscape: boolean;
+}
+
+/**
+ * Computes the physical PDF trim box and centered artwork fit in millimeters,
+ * matching `PageSize::trim_size_pt` and `PageSize::artwork_scale` in Rust.
+ */
+export function pdfPageLayoutFor(document: Document, pageSize: api.PdfPageSize): PdfPageLayout {
+  const canvasW = document.canvas.width;
+  const canvasH = document.canvas.height;
+  const landscape = canvasW > canvasH;
+  if (pageSize === "canvas") {
+    const pageWidthMm = canvasW * MM_PER_POINT;
+    const pageHeightMm = canvasH * MM_PER_POINT;
+    return {
+      pageSize,
+      pageWidthMm,
+      pageHeightMm,
+      artworkWidthMm: pageWidthMm,
+      artworkHeightMm: pageHeightMm,
+      padXMm: 0,
+      padYMm: 0,
+      hasPadding: false,
+      landscape,
+    };
+  }
+  const [shortMm, longMm] = PORTRAIT_PAPER_MM[pageSize];
+  const pageWidthMm = landscape ? longMm : shortMm;
+  const pageHeightMm = landscape ? shortMm : longMm;
+  if (canvasW <= 0 || canvasH <= 0) {
+    return {
+      pageSize,
+      pageWidthMm,
+      pageHeightMm,
+      artworkWidthMm: pageWidthMm,
+      artworkHeightMm: pageHeightMm,
+      padXMm: 0,
+      padYMm: 0,
+      hasPadding: false,
+      landscape,
+    };
+  }
+  const scale = Math.min(pageWidthMm / canvasW, pageHeightMm / canvasH);
+  const artworkWidthMm = canvasW * scale;
+  const artworkHeightMm = canvasH * scale;
+  const padXMm = Math.max(0, (pageWidthMm - artworkWidthMm) / 2);
+  const padYMm = Math.max(0, (pageHeightMm - artworkHeightMm) / 2);
+  const hasPadding = padXMm >= PADDING_EPSILON_MM || padYMm >= PADDING_EPSILON_MM;
+  return {
+    pageSize,
+    pageWidthMm,
+    pageHeightMm,
+    artworkWidthMm,
+    artworkHeightMm,
+    padXMm: hasPadding && padXMm >= PADDING_EPSILON_MM ? padXMm : 0,
+    padYMm: hasPadding && padYMm >= PADDING_EPSILON_MM ? padYMm : 0,
+    hasPadding,
+    landscape,
+  };
+}
+
+/** Rounds a millimeter value to at most one decimal place for display. */
+export function roundMm(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+/** One parsed `pdfVectorFallback` warning with page and layer attribution. */
+export interface PdfFallbackWarning {
+  page: number | null;
+  layerId: string | null;
+  project: string | null;
+  reason: string | null;
+  message: string;
+}
+
+const FALLBACK_MESSAGE = /^page\s+(\d+)(?:,\s*layer\s+([^:]+))?:\s*rasterized effect\s*\((.+)\)$/;
+
+/** Extracts and parses `pdfVectorFallback` warnings from an export result. */
+export function pdfFallbackWarningsFrom(
+  warnings: readonly api.ExportWarning[] | undefined,
+): PdfFallbackWarning[] {
+  if (!warnings || warnings.length === 0) return [];
+  const result: PdfFallbackWarning[] = [];
+  for (const warning of warnings) {
+    if (warning.code !== "pdfVectorFallback") continue;
+    const match = FALLBACK_MESSAGE.exec(warning.message.trim());
+    const page = match ? Number(match[1]) : null;
+    const layerFromMessage = match?.[2]?.trim() || null;
+    const layerId = warning.layerId ?? layerFromMessage;
+    const reason = match?.[3]?.trim() || null;
+    const project = warning.project ?? null;
+    result.push({ page, layerId, project, reason, message: warning.message });
+  }
+  return result;
+}
+
 /** Whether a document has a bleed of more than zero on one side or more. */
 export function hasBleed(document: Document): boolean {
   const bleed = document.canvas.bleed;
@@ -78,6 +231,10 @@ export interface ExportChoice {
   print: boolean;
   /** A page set to export as one PDF, or `null` for the visible page only. */
   pageSet: string | null;
+  /** PDF mode. Used for PDF only; defaults to Raster. */
+  pdfMode?: api.PdfMode;
+  /** Physical PDF page size. Used for PDF only; defaults to Canvas points. */
+  pageSize?: api.PdfPageSize;
 }
 
 /**
@@ -85,7 +242,8 @@ export interface ExportChoice {
  *
  * PNG sends no format fields, so its request is the same as before the
  * other formats. Each field goes only with the format that can use it: the
- * engine refuses a quality, a page set or print with any other format.
+ * engine refuses a quality, a page set, print, pdfMode or pageSize with any
+ * other format.
  */
 export function exportOptionsFor(choice: ExportChoice, document: Document): api.ExportOptions {
   switch (choice.format) {
@@ -97,7 +255,11 @@ export function exportOptionsFor(choice: ExportChoice, document: Document): api.
     case "webp":
       return { format: "webp" };
     case "pdf": {
-      const options: api.ExportOptions = { format: "pdf" };
+      const options: api.ExportOptions = {
+        format: "pdf",
+        pdfMode: choice.pdfMode ?? DEFAULT_PDF_MODE,
+        pageSize: choice.pageSize ?? DEFAULT_PAGE_SIZE,
+      };
       if (choice.pageSet) options.pages = choice.pageSet;
       if (choice.print && hasBleed(document)) options.print = true;
       return options;
