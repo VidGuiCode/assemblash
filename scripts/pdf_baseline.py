@@ -60,8 +60,11 @@ BASELINE_1_16_6_PDF_SETS = {
     "three-print": "70ff666db535d013fe99ba08d9fd83705820fcdd74eae02efef5c4bcc1c97d79",
 }
 
+# Version-independent 1.16.6 single-project hashes for launch-card.
+# PNG embeds `assemblash:renderer=<version>` in a tEXt chunk (FR-11), so PNG
+# hashes are compared across all six targets for the current version rather
+# than against the 1.16.6 version string.
 BASELINE_1_16_6_LAUNCH_CARD = {
-    "png": "d87a52a6cf3eaff27972c098a1374fd35c1e7a55793cda8086201ed521fb8ed9",
     "svg": "b32bca7e932a26f7ec84ecd88e01f6983ad4cdaf8531df1b00ecbe8262e6075d",
     "jpeg": "6dc02f0297fbf40639ac756dc4cb94c9076976915314c2f651f81f7377c3398b",
     "webp": "c6e987d4cc5912c48ee62067d3950d09a98ee3ab9d3248ee474cbf457959b66b",

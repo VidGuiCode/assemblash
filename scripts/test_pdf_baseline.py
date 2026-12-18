@@ -36,8 +36,11 @@ def sample_manifest(vector_hash: str = "a" * 64) -> dict:
         "formats": {
             "launch-card": {
                 "formats": {
-                    fmt: {"identical": True, "sha256": digest}
-                    for fmt, digest in pdf_baseline.BASELINE_1_16_6_LAUNCH_CARD.items()
+                    "png": {"identical": True, "sha256": "d" * 64},
+                    **{
+                        fmt: {"identical": True, "sha256": digest}
+                        for fmt, digest in pdf_baseline.BASELINE_1_16_6_LAUNCH_CARD.items()
+                    },
                 }
             }
         },
