@@ -13,7 +13,7 @@ Each label uses Montserrat from [the example fonts](../fonts).
 
 ## Export the illustration
 
-Run this command from the repository root with Assemblash 1.16.6.
+Run this command from the repository root with Assemblash 1.17.0.
 
 ```sh
 assemblash export ./examples/readme-pipeline pipeline.png --scale 2 --font-dir ./examples/fonts

@@ -3191,6 +3191,28 @@ fn every_export_refusal_is_typed_and_writes_nothing() {
             "printNeedsPdf",
         ),
         (
+            json!({ "format": "pdf", "pdfMode": "hybrid" }),
+            422,
+            "pdfModeNotSupported",
+        ),
+        (json!({ "pdfMode": "vector" }), 422, "pdfModeNeedsPdf"),
+        (
+            json!({ "format": "png", "pdfMode": "raster" }),
+            422,
+            "pdfModeNeedsPdf",
+        ),
+        (
+            json!({ "format": "pdf", "pageSize": "a5" }),
+            422,
+            "pageSizeNotSupported",
+        ),
+        (json!({ "pageSize": "a4" }), 422, "pageSizeNeedsPdf"),
+        (
+            json!({ "format": "svg", "pageSize": "canvas" }),
+            422,
+            "pageSizeNeedsPdf",
+        ),
+        (
             json!({ "format": "pdf", "pages": "deck:x" }),
             422,
             "invalidPageSelection",
@@ -3314,6 +3336,45 @@ fn a_page_set_exports_to_one_pdf_whose_pages_are_the_png_exports() {
     assert_eq!(one.status, 200, "{}", one.json());
     assert_eq!(one.json()["path"], "exports/second.webp");
     assert_eq!(one.json()["pages"], 1);
+
+    // Explicit `pdfMode: "raster"` and `pageSize: "canvas"` produce the exact
+    // same bytes as omitting both.
+    let explicit_raster = post_export(
+        &harness,
+        "office",
+        json!({
+            "name": "deck-raster",
+            "format": "pdf",
+            "pages": "deck",
+            "pdfMode": "raster",
+            "pageSize": "canvas"
+        }),
+    );
+    assert_eq!(explicit_raster.status, 200, "{}", explicit_raster.json());
+    assert_eq!(
+        read_export(&harness, "office", "exports/deck-raster.pdf"),
+        read_export(&harness, "office", "exports/deck.pdf")
+    );
+
+    // Vector mode + physical A4 page size over HTTP (single-page and page-set).
+    let vec_deck = post_export(
+        &harness,
+        "office",
+        json!({
+            "name": "deck-vector-a4",
+            "format": "pdf",
+            "pages": "deck",
+            "pdfMode": "vector",
+            "pageSize": "a4"
+        }),
+    );
+    assert_eq!(vec_deck.status, 200, "{}", vec_deck.json());
+    assert_eq!(vec_deck.json()["pages"], 3);
+    let vec_bytes = read_export(&harness, "office", "exports/deck-vector-a4.pdf");
+    assert!(vec_bytes.starts_with(b"%PDF-1.7"));
+    // 120x80 is landscape, so A4 swaps to 297x210 mm (~841.89 x 595.28 pt).
+    let text = String::from_utf8_lossy(&vec_bytes);
+    assert!(text.contains("/MediaBox[0 0 841.88"), "{text}");
 }
 
 /// Rung exit test 4: crop marks with print, none without, and the PNG keeps
@@ -4398,4 +4459,78 @@ fn closing_a_project_drops_its_previews() {
     let again = preview(&harness, "poster", "scale=1");
     assert_eq!(again.body, first.body);
     assert_eq!(stats(&state).tree_builds, open.tree_builds + 1);
+}
+
+#[test]
+fn variants_as_a_vector_pdf_report_the_fallback_warnings_of_each_page() {
+    use assemblash_core::document::{Effect, Extras, ShapeKind, ShapeLayer, Transform};
+    use assemblash_core::{Color, Layer, LayerId};
+
+    let harness = Harness::start();
+    install_test_font(&harness);
+    write_template(&harness, "flyer", "Noto Sans");
+    // The template gets a layer with a drop shadow, which a vector PDF holds
+    // as an image.
+    let directory = harness.root().join(PROJECTS_DIR).join("flyer");
+    let mut document = assemblash_core::Session::open_read_only(&directory)
+        .unwrap()
+        .document()
+        .clone();
+    let mut card = Layer::new(
+        LayerId::new("layer_shadow_card"),
+        Transform::new(20.0, 100.0, 120.0, 60.0),
+        assemblash_core::LayerKind::Shape(ShapeLayer {
+            shape: ShapeKind::Rect {
+                corner_radius: 4.0,
+                extra: Extras::new(),
+            },
+            fill: Some(Color::new("#2563eb")),
+            stroke: None,
+            extra: Extras::new(),
+        }),
+    );
+    card.effects.push(Effect::DropShadow {
+        dx: 0.0,
+        dy: 4.0,
+        blur: 6.0,
+        color: Color::new("#00000044"),
+        extra: Extras::new(),
+    });
+    document.layers.push(card);
+    std::fs::remove_dir_all(&directory).unwrap();
+    std::fs::create_dir_all(&directory).unwrap();
+    drop(assemblash_core::Session::create(&directory, document, None).unwrap());
+
+    let variants = json!([
+        { "name": "one", "values": { "headline": "First" } },
+        { "name": "two", "values": { "headline": "Second" } }
+    ]);
+    let url = harness.url("/api/projects/flyer/variants");
+
+    let vector = http::post_json(
+        &url,
+        &json!({ "variants": variants, "format": "pdf", "pdfMode": "vector", "name": "vec" }),
+    );
+    assert_eq!(vector.status, 200, "{}", vector.json());
+    let body = vector.json();
+    let warnings = body["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    for (index, warning) in warnings.iter().enumerate() {
+        assert_eq!(warning["code"], "pdfVectorFallback");
+        assert_eq!(warning["layerId"], "layer_shadow_card");
+        assert!(warning["message"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("page {}, layer", index + 1)));
+    }
+
+    // Other batches keep the response they always had.
+    for body in [
+        json!({ "variants": variants, "format": "pdf", "name": "raster" }),
+        json!({ "variants": variants }),
+    ] {
+        let response = http::post_json(&url, &body);
+        assert_eq!(response.status, 200, "{}", response.json());
+        assert!(response.json().get("warnings").is_none());
+    }
 }

@@ -207,6 +207,11 @@ impl RenderTree {
         self.tree.size().height()
     }
 
+    /// The parsed `usvg` tree, for consumers such as the vector PDF writer.
+    pub fn usvg_tree(&self) -> &usvg::Tree {
+        &self.tree
+    }
+
     /// The length in bytes of the SVG text this tree was parsed from.
     ///
     /// An estimate of the memory the tree holds: the embedded images are the

@@ -20,6 +20,17 @@ pub enum EncodeError {
     /// A PDF page size or bleed that is not a finite value of zero or more.
     #[error("the PDF page geometry is not valid: {0}")]
     PageGeometry(String),
+    /// The raster fallbacks of one vector PDF are larger than the pixel budget.
+    #[error(
+        "the vector PDF needs {pixels} fallback pixels and the limit is {limit}; \
+         use fewer filter effects or select fewer pages"
+    )]
+    FallbackPixelLimit {
+        /// Fallback pixels that the export needs, counted so far.
+        pixels: u64,
+        /// The most fallback pixels one PDF may hold.
+        limit: u64,
+    },
     /// The encoder refused the image, for example because it is too large.
     #[error("the {format} encoder failed: {message}")]
     Encoder {

@@ -248,6 +248,24 @@ fn every_export_refusal_names_its_code_and_writes_nothing() {
         (vec!["--quality", "80"], "exportQualityNotApplicable"),
         (vec!["--print"], "printNeedsPdf"),
         (
+            vec!["--format", "pdf", "--pdf-mode", "hybrid"],
+            "pdfModeNotSupported",
+        ),
+        (vec!["--pdf-mode", "vector"], "pdfModeNeedsPdf"),
+        (
+            vec!["--format", "png", "--pdf-mode", "raster"],
+            "pdfModeNeedsPdf",
+        ),
+        (
+            vec!["--format", "pdf", "--page-size", "a5"],
+            "pageSizeNotSupported",
+        ),
+        (vec!["--page-size", "a4"], "pageSizeNeedsPdf"),
+        (
+            vec!["--format", "svg", "--page-size", "canvas"],
+            "pageSizeNeedsPdf",
+        ),
+        (
             vec!["--format", "pdf", "--timestamp", "2026-11-20T00:00:00Z"],
             "timestampNeedsPng",
         ),
@@ -582,4 +600,556 @@ fn variants_as_a_pdf_are_one_page_each_in_the_order_asked_for() {
     ]);
     assert!(complaint.contains("variantsNameNeedsPdf"), "{complaint}");
     assert!(!project.join("exports/batch2.pdf").exists());
+
+    // Variants supports --pdf-mode vector and --page-size a4 on PDF, and refuses them without PDF.
+    let (vec_variants, _) = run(&[
+        "variants",
+        text(&project),
+        "--values",
+        text(&values),
+        "--font-store",
+        text(&store_dir),
+        "--format",
+        "pdf",
+        "--pdf-mode",
+        "vector",
+        "--page-size",
+        "a4",
+        "--name",
+        "batch-vec",
+    ]);
+    assert!(
+        vec_variants
+            .lines()
+            .all(|line| line.contains("exports/batch-vec.pdf")),
+        "{vec_variants}"
+    );
+    let vec_bytes = std::fs::read(project.join("exports/batch-vec.pdf")).unwrap();
+    assert!(vec_bytes.starts_with(b"%PDF-1.7"));
+    assert_eq!(
+        vec_bytes
+            .windows(b"/FontFile2".len())
+            .filter(|w| *w == b"/FontFile2")
+            .count(),
+        1
+    );
+    let bad_var = run_failing(&[
+        "variants",
+        text(&project),
+        "--values",
+        text(&values),
+        "--font-store",
+        text(&store_dir),
+        "--pdf-mode",
+        "vector",
+    ]);
+    assert!(bad_var.contains("pdfModeNeedsPdf"), "{bad_var}");
+}
+
+#[test]
+fn variants_as_a_vector_pdf_say_which_parts_became_an_image() {
+    let scratch = tempfile::tempdir().unwrap();
+    let project = scratch.path().join("shadowed");
+    std::fs::create_dir_all(&project).unwrap();
+    let mut document = Document::new(&mut SequentialIdSource::new(), 400.0, 200.0);
+    document.canvas.background = Some(Color::new("#ffffff"));
+    let mut card = Layer::new(
+        LayerId::new("layer_shadow_card"),
+        Transform::new(20.0, 100.0, 120.0, 60.0),
+        assemblash_core::LayerKind::Shape(assemblash_core::document::ShapeLayer {
+            shape: assemblash_core::document::ShapeKind::Rect {
+                corner_radius: 4.0,
+                extra: Extras::new(),
+            },
+            fill: Some(Color::new("#2563eb")),
+            stroke: None,
+            extra: Extras::new(),
+        }),
+    );
+    card.effects
+        .push(assemblash_core::document::Effect::DropShadow {
+            dx: 0.0,
+            dy: 4.0,
+            blur: 6.0,
+            color: Color::new("#00000044"),
+            extra: Extras::new(),
+        });
+    document.layers.push(card);
+    document.layers.push(text_layer(
+        "layer_headline",
+        Transform::new(10.0, 10.0, 380.0, 80.0),
+        "placeholder",
+    ));
+    document.slots = vec![Slot {
+        name: "headline".to_owned(),
+        layer: LayerId::new("layer_headline"),
+        kind: SlotKind::Text,
+        description: None,
+        required: true,
+        extra: Extras::new(),
+    }];
+    assemblash_core::storage::save(&document, &project).unwrap();
+    let store_dir = scratch.path().join("fonts");
+    let mut store = assemblash_renderer::store::FontStore::open(&store_dir).unwrap();
+    store
+        .import_file(
+            &font_dir().join("NotoSans-Subset.ttf"),
+            None,
+            Some("OFL-1.1".into()),
+        )
+        .unwrap();
+    let values = scratch.path().join("values.json");
+    std::fs::write(
+        &values,
+        r#"[{"name":"one","values":{"headline":"First"}},
+            {"name":"two","values":{"headline":"Second"}}]"#,
+    )
+    .unwrap();
+    let base = [
+        "variants",
+        text(&project),
+        "--values",
+        text(&values),
+        "--font-store",
+        text(&store_dir),
+        "--format",
+        "pdf",
+    ];
+
+    // Vector mode: one line on standard error for each page.
+    let mut args = base.to_vec();
+    args.extend(["--pdf-mode", "vector", "--name", "vec"]);
+    let (stdout, stderr) = run(&args);
+    assert_eq!(stdout.lines().count(), 2, "{stdout}");
+    let lines: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.starts_with("pdfVectorFallback"))
+        .collect();
+    assert_eq!(lines.len(), 2, "{stderr}");
+    for (index, line) in lines.iter().enumerate() {
+        assert!(line.contains("layer_shadow_card"), "{line}");
+        assert!(
+            line.contains(&format!("page {}, layer layer_shadow_card", index + 1)),
+            "{line}"
+        );
+    }
+
+    // With --warnings-json they are one JSON array on standard output.
+    let mut args = base.to_vec();
+    args.extend([
+        "--pdf-mode",
+        "vector",
+        "--name",
+        "vec-json",
+        "--warnings-json",
+    ]);
+    let (stdout, stderr) = run(&args);
+    assert!(!stderr.contains("pdfVectorFallback"), "{stderr}");
+    let json_line = stdout.lines().last().unwrap();
+    let warnings: serde_json::Value = serde_json::from_str(json_line).unwrap();
+    assert_eq!(warnings.as_array().unwrap().len(), 2, "{warnings}");
+    assert_eq!(warnings[0]["code"], "pdfVectorFallback");
+
+    // A raster PDF batch says nothing.
+    let mut args = base.to_vec();
+    args.extend(["--name", "raster"]);
+    let (_, stderr) = run(&args);
+    assert!(!stderr.contains("pdfVectorFallback"), "{stderr}");
+}
+
+/// Step 6 parity: identical PDF bytes and warnings across CLI (direct and with
+/// running editor), HTTP, and MCP (direct and relayed through the editor), for
+/// both single-page and page-set vector PDF with physical page sizes.
+#[test]
+fn vector_pdf_bytes_and_warnings_match_across_cli_http_and_mcp_direct_and_forwarded() {
+    use std::io::{BufRead as _, Read as _, Write as _};
+    use std::net::TcpStream;
+    use std::process::Stdio;
+
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("workspace");
+    run(&["workspace", "--workspace", text(&root)]);
+    std::fs::write(
+        root.join("config.toml"),
+        "port = 0\nopen-browser = false\nbind = '127.0.0.1'\n",
+    )
+    .unwrap();
+    run(&[
+        "font",
+        "add",
+        text(&font_dir().join("NotoSans-Subset.ttf")),
+        "--license",
+        "OFL-1.1",
+        "--font-store",
+        text(&root.join("fonts")),
+    ]);
+
+    // Build two projects: p1 (shadowed rect + searchable text + bleed) and p2 (plain text + bleed).
+    let p1 = root.join("projects/p1");
+    let mut doc1 = Document::new(&mut SequentialIdSource::new(), 400.0, 200.0);
+    doc1.canvas.background = Some(Color::new("#ffffff"));
+    doc1.canvas.bleed = Some(assemblash_core::Insets {
+        top: 12.0,
+        right: 12.0,
+        bottom: 12.0,
+        left: 12.0,
+        extra: Extras::new(),
+    });
+    let mut shadowed = Layer::new(
+        LayerId::new("layer_shadow_card"),
+        Transform::new(20.0, 20.0, 140.0, 80.0),
+        assemblash_core::LayerKind::Shape(assemblash_core::document::ShapeLayer {
+            shape: assemblash_core::document::ShapeKind::Rect {
+                corner_radius: 6.0,
+                extra: Extras::new(),
+            },
+            fill: Some(Color::new("#1d4ed8")),
+            stroke: None,
+            extra: Extras::new(),
+        }),
+    );
+    shadowed
+        .effects
+        .push(assemblash_core::document::Effect::DropShadow {
+            dx: 0.0,
+            dy: 4.0,
+            blur: 6.0,
+            color: Color::new("#00000044"),
+            extra: Extras::new(),
+        });
+    doc1.layers.push(shadowed);
+    doc1.layers.push(text_layer(
+        "layer_p1_text",
+        Transform::new(180.0, 30.0, 180.0, 60.0),
+        "Page One",
+    ));
+    std::fs::create_dir_all(&p1).unwrap();
+    assemblash_core::storage::save(&doc1, &p1).unwrap();
+
+    let p2 = root.join("projects/p2");
+    let mut doc2 = Document::new(&mut SequentialIdSource::new(), 200.0, 320.0);
+    doc2.canvas.background = Some(Color::new("#f8fafc"));
+    doc2.canvas.bleed = Some(assemblash_core::Insets {
+        top: 12.0,
+        right: 12.0,
+        bottom: 12.0,
+        left: 12.0,
+        extra: Extras::new(),
+    });
+    doc2.layers.push(text_layer(
+        "layer_p2_text",
+        Transform::new(20.0, 30.0, 160.0, 60.0),
+        "Page Two",
+    ));
+    std::fs::create_dir_all(&p2).unwrap();
+    assemblash_core::storage::save(&doc2, &p2).unwrap();
+
+    let sets_dir = root.join("page-sets");
+    std::fs::create_dir_all(&sets_dir).unwrap();
+    std::fs::write(
+        sets_dir.join("pair.json"),
+        r#"{"pages":[{"project":"p1"},{"project":"p2"}]}"#,
+    )
+    .unwrap();
+
+    // 1. CLI direct (--no-forward): single-page and page-set.
+    let cli_single_direct = scratch.path().join("cli-single-direct.pdf");
+    let (_, cli_single_err) = run(&[
+        "--no-forward",
+        "export",
+        text(&p1),
+        text(&cli_single_direct),
+        "--format",
+        "pdf",
+        "--pdf-mode",
+        "vector",
+        "--page-size",
+        "a4",
+        "--print",
+        "--font-store",
+        text(&root.join("fonts")),
+    ]);
+    assert!(
+        cli_single_err.contains("pdfVectorFallback"),
+        "{cli_single_err}"
+    );
+    assert!(
+        cli_single_err.contains("layer_shadow_card"),
+        "{cli_single_err}"
+    );
+
+    let cli_set_direct = scratch.path().join("cli-set-direct.pdf");
+    let (_, cli_set_err) = run(&[
+        "--no-forward",
+        "export",
+        "--workspace",
+        text(&root),
+        "--pages",
+        "pair",
+        "--format",
+        "pdf",
+        "--pdf-mode",
+        "vector",
+        "--page-size",
+        "a4",
+        "--print",
+        text(&cli_set_direct),
+    ]);
+    assert!(cli_set_err.contains("pdfVectorFallback"), "{cli_set_err}");
+    assert!(cli_set_err.contains("p1"), "{cli_set_err}");
+
+    let direct_single_bytes = std::fs::read(&cli_single_direct).unwrap();
+    let direct_set_bytes = std::fs::read(&cli_set_direct).unwrap();
+
+    // Helper for simple HTTP POST to loopback server.
+    fn http_post(base: &str, path: &str, body: &serde_json::Value) -> (u16, serde_json::Value) {
+        let rest = base.strip_prefix("http://").unwrap();
+        let mut stream = TcpStream::connect(rest).unwrap();
+        let payload = serde_json::to_vec(body).unwrap();
+        write!(
+            stream,
+            "POST {path} HTTP/1.1\r\nHost: {rest}\r\nOrigin: {base}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            payload.len()
+        )
+        .unwrap();
+        stream.write_all(&payload).unwrap();
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).unwrap();
+        let sep = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let header = std::str::from_utf8(&raw[..sep]).unwrap();
+        let status: u16 = header
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&raw[sep + 4..]).unwrap();
+        (status, json)
+    }
+
+    // Helper to call MCP `export_document` via real stdio child process.
+    fn mcp_export(workspace: &Path, args: serde_json::Value) -> serde_json::Value {
+        let mut child = assemblash()
+            .args(["mcp", "--workspace", text(workspace)])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let mut reader = std::io::BufReader::new(child.stdout.take().unwrap());
+        let init = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": { "name": "test", "version": "1.0" }
+            }
+        });
+        writeln!(stdin, "{init}").unwrap();
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        writeln!(
+            stdin,
+            "{}",
+            serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        )
+        .unwrap();
+        let call = serde_json::json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": "export_document", "arguments": args }
+        });
+        writeln!(stdin, "{call}").unwrap();
+        stdin.flush().unwrap();
+        let mut resp = String::new();
+        let structured = loop {
+            resp.clear();
+            let n = reader.read_line(&mut resp).unwrap();
+            assert!(n > 0, "MCP closed before answering");
+            let msg: serde_json::Value = serde_json::from_str(&resp).unwrap();
+            if msg.get("id") == Some(&serde_json::json!(2)) {
+                break msg["result"]["structuredContent"].clone();
+            }
+        };
+        drop(stdin);
+        let _ = child.wait();
+        structured
+    }
+
+    // 2. MCP direct (no editor running).
+    let mcp_direct_single = mcp_export(
+        &root,
+        serde_json::json!({
+            "project": "p1",
+            "name": "mcp-direct-single",
+            "format": "pdf",
+            "pdfMode": "vector",
+            "pageSize": "a4",
+            "print": true
+        }),
+    );
+    let mcp_direct_set = mcp_export(
+        &root,
+        serde_json::json!({
+            "project": "p1",
+            "name": "mcp-direct-set",
+            "format": "pdf",
+            "pages": "pair",
+            "pdfMode": "vector",
+            "pageSize": "a4",
+            "print": true
+        }),
+    );
+    assert_eq!(
+        std::fs::read(p1.join("exports/mcp-direct-single.pdf")).unwrap(),
+        direct_single_bytes
+    );
+    assert_eq!(
+        std::fs::read(p1.join("exports/mcp-direct-set.pdf")).unwrap(),
+        direct_set_bytes
+    );
+
+    // 3. Start running editor (`assemblash serve`) — test HTTP, CLI without --no-forward,
+    //    and MCP relayed/forwarded through the running editor!
+    let mut editor = assemblash()
+        .args(["serve", "--port", "0", "--workspace", text(&root)])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut editor_stdout = std::io::BufReader::new(editor.stdout.take().unwrap());
+    let mut ready_line = String::new();
+    let base_url = loop {
+        ready_line.clear();
+        assert!(editor_stdout.read_line(&mut ready_line).unwrap() > 0);
+        if let Some(url) = ready_line
+            .split_whitespace()
+            .find(|tok| tok.starts_with("http://127.0.0.1:"))
+        {
+            break url.trim_end_matches('/').to_owned();
+        }
+    };
+
+    // HTTP single-page and page-set exports.
+    let (status, http_single) = http_post(
+        &base_url,
+        "/api/projects/p1/export",
+        &serde_json::json!({
+            "name": "http-single",
+            "format": "pdf",
+            "pdfMode": "vector",
+            "pageSize": "a4",
+            "print": true
+        }),
+    );
+    assert_eq!(status, 200, "{http_single}");
+    let (status, http_set) = http_post(
+        &base_url,
+        "/api/projects/p1/export",
+        &serde_json::json!({
+            "name": "http-set",
+            "format": "pdf",
+            "pages": "pair",
+            "pdfMode": "vector",
+            "pageSize": "a4",
+            "print": true
+        }),
+    );
+    assert_eq!(status, 200, "{http_set}");
+
+    // CLI without --no-forward while editor holds p1 open.
+    let cli_single_live = scratch.path().join("cli-single-live.pdf");
+    run(&[
+        "export",
+        text(&p1),
+        text(&cli_single_live),
+        "--format",
+        "pdf",
+        "--pdf-mode",
+        "vector",
+        "--page-size",
+        "a4",
+        "--print",
+        "--font-store",
+        text(&root.join("fonts")),
+    ]);
+    let cli_set_live = scratch.path().join("cli-set-live.pdf");
+    run(&[
+        "export",
+        "--workspace",
+        text(&root),
+        "--pages",
+        "pair",
+        "--format",
+        "pdf",
+        "--pdf-mode",
+        "vector",
+        "--page-size",
+        "a4",
+        "--print",
+        text(&cli_set_live),
+    ]);
+
+    // MCP relayed through the running editor (automatic relay via running.json).
+    let mcp_relayed_single = mcp_export(
+        &root,
+        serde_json::json!({
+            "project": "p1",
+            "name": "mcp-relayed-single",
+            "format": "pdf",
+            "pdfMode": "vector",
+            "pageSize": "a4",
+            "print": true
+        }),
+    );
+    let mcp_relayed_set = mcp_export(
+        &root,
+        serde_json::json!({
+            "project": "p1",
+            "name": "mcp-relayed-set",
+            "format": "pdf",
+            "pages": "pair",
+            "pdfMode": "vector",
+            "pageSize": "a4",
+            "print": true
+        }),
+    );
+
+    let _ = editor.kill();
+    let _ = editor.wait();
+
+    // Every single transport produced bit-identical PDF bytes!
+    assert_eq!(
+        std::fs::read(&cli_single_live).unwrap(),
+        direct_single_bytes
+    );
+    assert_eq!(
+        std::fs::read(p1.join("exports/http-single.pdf")).unwrap(),
+        direct_single_bytes
+    );
+    assert_eq!(
+        std::fs::read(p1.join("exports/mcp-relayed-single.pdf")).unwrap(),
+        direct_single_bytes
+    );
+    assert_eq!(std::fs::read(&cli_set_live).unwrap(), direct_set_bytes);
+    assert_eq!(
+        std::fs::read(p1.join("exports/http-set.pdf")).unwrap(),
+        direct_set_bytes
+    );
+    assert_eq!(
+        std::fs::read(p1.join("exports/mcp-relayed-set.pdf")).unwrap(),
+        direct_set_bytes
+    );
+
+    // Every single transport produced identical structured warnings!
+    assert_eq!(http_single["warnings"], mcp_direct_single["warnings"]);
+    assert_eq!(http_single["warnings"], mcp_relayed_single["warnings"]);
+    assert_eq!(http_set["warnings"], mcp_direct_set["warnings"]);
+    assert_eq!(http_set["warnings"], mcp_relayed_set["warnings"]);
+    assert_eq!(http_single["warnings"][0]["code"], "pdfVectorFallback");
+    assert_eq!(http_set["warnings"][0]["code"], "pdfVectorFallback");
+    assert_eq!(http_set["warnings"][0]["project"], "p1");
 }

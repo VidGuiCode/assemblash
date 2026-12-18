@@ -91,6 +91,32 @@ pub const TEXT_MISSING_GLYPH: &str = "textMissingGlyph";
 /// mistake it makes that nothing else would report.
 pub const TEXT_COVERED_BY_LAYER: &str = "textCoveredByLayer";
 
+/// A vector PDF export rasterized one layer or group to preserve an effect
+/// that PDF drawing operators cannot express directly (D38).
+pub const PDF_VECTOR_FALLBACK: &str = "pdfVectorFallback";
+
+/// Builds a structured warning for one vector PDF effect fallback.
+///
+/// Shared by single-page exports and multi-page sets so CLI, HTTP, MCP and
+/// Studio report identical wording and layer attribution.
+pub fn pdf_vector_fallback(
+    page_number: usize,
+    layer_id: Option<LayerId>,
+    reason: &str,
+    project: Option<String>,
+) -> ExportWarning {
+    let message = match &layer_id {
+        Some(layer) => format!("page {page_number}, layer {layer}: rasterized effect ({reason})"),
+        None => format!("page {page_number}: rasterized effect ({reason})"),
+    };
+    ExportWarning {
+        code: PDF_VECTOR_FALLBACK,
+        message,
+        layer_id,
+        project,
+    }
+}
+
 /// An imported SVG asset draws text in a family this render did not load.
 ///
 /// **Superseded in 1.5.0, and no longer reachable from any export.** This was
@@ -567,5 +593,31 @@ mod tests {
         // box sized exactly to its text does not warn anywhere.
         assert_eq!(rounded(100.000_000_4), rounded(100.0));
         assert!(rounded(100.000_002) > rounded(100.0));
+    }
+
+    #[test]
+    fn pdf_vector_fallback_warning_carries_page_layer_and_reason() {
+        let with_layer = pdf_vector_fallback(
+            2,
+            Some(LayerId::new("layer_shadow")),
+            "drop shadow",
+            Some("poster".to_owned()),
+        );
+        assert_eq!(with_layer.code, PDF_VECTOR_FALLBACK);
+        assert_eq!(
+            with_layer.message,
+            "page 2, layer layer_shadow: rasterized effect (drop shadow)"
+        );
+        assert_eq!(with_layer.layer_id, Some(LayerId::new("layer_shadow")));
+        assert_eq!(with_layer.project.as_deref(), Some("poster"));
+
+        let without_layer = pdf_vector_fallback(1, None, "SVG filter", None);
+        assert_eq!(without_layer.code, PDF_VECTOR_FALLBACK);
+        assert_eq!(
+            without_layer.message,
+            "page 1: rasterized effect (SVG filter)"
+        );
+        assert!(without_layer.layer_id.is_none());
+        assert!(without_layer.project.is_none());
     }
 }

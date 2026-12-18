@@ -26,6 +26,17 @@ mod filter_bounds;
 /// Resolving them is the caller's job — this crate does no I/O.
 pub type AssetHrefs = BTreeMap<AssetId, String>;
 
+/// An SVG document prepared for vector PDF export, together with direct
+/// searchable glyph overlays for styled-run and justified text layers (D54).
+#[derive(Debug, Clone)]
+pub struct VectorPdfSvg {
+    /// SVG markup ready to parse with [`crate::svg_to_tree`].
+    pub svg: String,
+    /// Direct glyph overlays keyed by placeholder SVG group ID
+    /// (`assemblash-styled-...`).
+    pub styled_text: BTreeMap<String, crate::text::vector_pdf::StyledTextLayerData>,
+}
+
 /// Renders a document to an SVG string.
 ///
 /// Fails, rather than guessing, when the document is invalid, a font family is
@@ -34,6 +45,33 @@ pub fn doc_to_svg(
     document: &Document,
     fonts: &FontSet,
     assets: &AssetHrefs,
+) -> Result<String, RenderError> {
+    doc_to_svg_inner(document, fonts, assets, None)
+}
+
+/// Renders a document to SVG plus direct glyph overlays for vector PDF export
+/// (D54).
+///
+/// Unfiltered styled-run and justified text layers are emitted as direct glyph
+/// overlays so PDF readers can search and extract their text while preserving
+/// exact paint order, transforms, clips, opacity and blend modes. Filtered
+/// styled text keeps its vector outlines so filter rasterization stays exact.
+/// Standard [`doc_to_svg`] output is unaffected and stays byte-identical.
+pub fn doc_to_vector_pdf_svg(
+    document: &Document,
+    fonts: &FontSet,
+    assets: &AssetHrefs,
+) -> Result<VectorPdfSvg, RenderError> {
+    let mut styled_text = BTreeMap::new();
+    let svg = doc_to_svg_inner(document, fonts, assets, Some(&mut styled_text))?;
+    Ok(VectorPdfSvg { svg, styled_text })
+}
+
+fn doc_to_svg_inner(
+    document: &Document,
+    fonts: &FontSet,
+    assets: &AssetHrefs,
+    mut vector_pdf: Option<&mut BTreeMap<String, crate::text::vector_pdf::StyledTextLayerData>>,
 ) -> Result<String, RenderError> {
     validate(document).map_err(RenderError::InvalidDocument)?;
 
@@ -143,13 +181,24 @@ pub fn doc_to_svg(
 
     let mut bounds = filter_bounds::BoundsPass::default();
     for layer in &document.layers {
-        write_layer(&mut out, layer, fonts, assets, document, 1, &mut bounds)?;
+        write_layer(
+            &mut out,
+            layer,
+            fonts,
+            assets,
+            document,
+            1,
+            &mut bounds,
+            vector_pdf.as_deref_mut(),
+            false,
+        )?;
     }
 
     out.push_str("</svg>\n");
     bounds.resolve(out, document, fonts, assets)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_layer(
     out: &mut String,
     layer: &Layer,
@@ -158,7 +207,10 @@ fn write_layer(
     document: &Document,
     depth: usize,
     bounds: &mut filter_bounds::BoundsPass,
+    mut vector_pdf: Option<&mut BTreeMap<String, crate::text::vector_pdf::StyledTextLayerData>>,
+    in_filter: bool,
 ) -> Result<(), RenderError> {
+    let layer_in_filter = in_filter || !layer.effects.is_empty();
     // An invisible layer contributes nothing, and leaving it out keeps the
     // output as small as what it draws.
     if !layer.visible {
@@ -231,12 +283,27 @@ fn write_layer(
     match &layer.kind {
         LayerKind::Text(text) if !text.runs.is_empty() || text.align == TextAlign::Justify => {
             let layout = crate::layout_text_layer(layer, t.width, fonts)?;
-            let content = crate::text::svg::render(layer, text, &layout)?;
-            let _ = write!(out, "{content_pad}<g{attributes}>");
-            let start = out.len();
-            out.push_str(&content);
-            bounds.styled_content(start..out.len(), &layout, text, layer);
-            out.push_str("</g>\n");
+            if let (Some(overlays), false) = (vector_pdf.as_deref_mut(), layer_in_filter) {
+                let overlay =
+                    crate::text::vector_pdf::build_styled_text_data(layer, text, &layout)?;
+                let placeholder_id = format!("assemblash-styled-{}", svg_id(layer.id.as_str()));
+                let (bx, by, bw, bh) = match layout.emission.metric_bounds {
+                    Some(rect) => (rect.x(), rect.y(), rect.width(), rect.height()),
+                    None => (0.0, 0.0, 1.0, 1.0),
+                };
+                let _ = writeln!(
+                    out,
+                    "{content_pad}<g id=\"{placeholder_id}\"{attributes}><rect x=\"{bx}\" y=\"{by}\" width=\"{bw}\" height=\"{bh}\" fill=\"#000000\"/></g>"
+                );
+                overlays.insert(placeholder_id, overlay);
+            } else {
+                let content = crate::text::svg::render(layer, text, &layout)?;
+                let _ = write!(out, "{content_pad}<g{attributes}>");
+                let start = out.len();
+                out.push_str(&content);
+                bounds.styled_content(start..out.len(), &layout, text, layer);
+                out.push_str("</g>\n");
+            }
         }
         LayerKind::Text(text) => {
             if !fonts.contains_face(&text.font_family, text.font_weight, text.font_style) {
@@ -487,11 +554,18 @@ fn write_layer(
                 );
                 let _ = writeln!(out, "{pad}</svg>");
             } else {
+                let svg_layer_id =
+                    if vector_pdf.is_some() && matches!(&layer.kind, LayerKind::Svg(_)) {
+                        format!(" id=\"assemblash-svg-layer-{}\"", svg_id(layer.id.as_str()))
+                    } else {
+                        String::new()
+                    };
                 let _ = writeln!(
                     out,
-                    "{pad}<image x=\"{x}\" y=\"{y}\" width=\"{w}\" height=\"{h}\" \
+                    "{pad}<image{svg_layer_id} x=\"{x}\" y=\"{y}\" width=\"{w}\" height=\"{h}\" \
                      preserveAspectRatio=\"{preserve}\" href=\"{href}\"{attributes}/>",
                     pad = content_pad,
+                    svg_layer_id = svg_layer_id,
                     x = number(t.x),
                     y = number(t.y),
                     w = number(t.width),
@@ -511,7 +585,17 @@ fn write_layer(
                 // and blend; the clip group masks the whole subtree, with the
                 // children keeping their own local coordinates.
                 for child in &group.children {
-                    write_layer(out, child, fonts, assets, document, content_depth, bounds)?;
+                    write_layer(
+                        out,
+                        child,
+                        fonts,
+                        assets,
+                        document,
+                        content_depth,
+                        bounds,
+                        vector_pdf.as_deref_mut(),
+                        layer_in_filter,
+                    )?;
                 }
             } else if t.flip_horizontal || t.flip_vertical {
                 // A mirrored group composes the mirror about its local centre,
@@ -536,6 +620,8 @@ fn write_layer(
                         document,
                         content_depth + 1,
                         bounds,
+                        vector_pdf.as_deref_mut(),
+                        layer_in_filter,
                     )?;
                 }
                 let _ = writeln!(out, "{pad}</g>", pad = content_pad);
@@ -573,6 +659,8 @@ fn write_layer(
                         document,
                         content_depth + if rotated { 2 } else { 1 },
                         bounds,
+                        vector_pdf.as_deref_mut(),
+                        layer_in_filter,
                     )?;
                 }
                 if rotated {
@@ -2532,7 +2620,7 @@ fn line_gradient_def(
     }
 }
 
-fn gradient_direction(angle_degrees: f64) -> Option<(f64, f64)> {
+pub(crate) fn gradient_direction(angle_degrees: f64) -> Option<(f64, f64)> {
     if !angle_degrees.is_finite() {
         return None;
     }
@@ -2543,7 +2631,7 @@ fn gradient_direction(angle_degrees: f64) -> Option<(f64, f64)> {
     (cos.is_finite() && sin.is_finite()).then_some((cos, sin))
 }
 
-fn ensure_finite_gradient_geometry(
+pub(crate) fn ensure_finite_gradient_geometry(
     layer: Option<&LayerId>,
     values: &[f64],
 ) -> Result<(), RenderError> {
@@ -2557,7 +2645,7 @@ fn ensure_finite_gradient_geometry(
     }
 }
 
-fn invalid_gradient_geometry(layer: Option<&LayerId>) -> RenderError {
+pub(crate) fn invalid_gradient_geometry(layer: Option<&LayerId>) -> RenderError {
     RenderError::InvalidGradientGeometry {
         layer: layer.cloned(),
     }

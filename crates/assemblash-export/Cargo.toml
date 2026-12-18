@@ -1,6 +1,6 @@
 [package]
 name = "assemblash-export"
-description = "Deterministic export encoders (raster PDF, JPEG, lossless WebP) and generators (charts, tables, QR codes)"
+description = "Deterministic export encoders (raster and vector PDF, JPEG, lossless WebP) and generators (charts, tables, QR codes)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -15,11 +15,15 @@ authors.workspace = true
 # Only the JPEG and WebP codecs. The JPEG encoder and the lossless WebP
 # encoder give the same bytes on all six release targets.
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "webp"] }
+# Vector PDF writer and font subsetter (D52, D53). No XMP or tagging.
+krilla = { version = "0.8.2", default-features = false, features = ["raster-images"] }
 # Flate for the PDF streams. The same version the renderer already uses.
 miniz_oxide = "0.8.9"
 # QR code matrices for the QR generator. Integer arithmetic only, no
 # dependencies.
 qrcodegen = "1.8.0"
+# Same SVG tree and filter rasterizer as assemblash-renderer (D53).
+resvg = "0.48.1"
 # Chart, table and QR specs are recorded on the layer as JSON.
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.151", features = ["preserve_order"] }

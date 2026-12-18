@@ -10,6 +10,52 @@ schema change is always noted explicitly.
 
 ## [Unreleased]
 
+## [1.17.0] — 2026-12-18
+
+**Vector PDF and physical page sizes**
+
+`schemaVersion` stays 1. The document format and operation API do not change.
+The oldest build that opens each document stays the same as for 1.16.6.
+The CLI commands and MCP tool names do not change. The new fields are optional and additive.
+
+### Added
+
+- A vector PDF. Use `--pdf-mode vector` on `export` and `variants`, `pdfMode: "vector"` in HTTP and MCP, or **PDF mode** in Studio.
+  Text is real PDF glyphs from the fonts that you loaded, so a PDF reader can select and search it. The PDF holds only the font subsets that it uses.
+  Paths, strokes, gradients, clips, blend modes, charts, tables and QR codes stay vector. Photos stay images.
+  A page set shares each font subset across its pages. Print boxes and crop marks work as in the raster PDF. The crop marks are vector lines.
+  The default stays `raster`. A request without the option, or with `pdfMode: "raster"`, gives the same PDF bytes as 1.16.6.
+- Raster fallback for effects that PDF cannot draw. A layer with a drop shadow, blur, grain, colour adjustment or SVG filter becomes an image by itself.
+  The rest of the page stays vector. The fallback uses a fixed resolution, so the bytes do not depend on `scale` or on the page size.
+  The export reports each one as a `pdfVectorFallback` warning with the page and the layer.
+  The CLI, HTTP, MCP and Studio give the same warnings in the same order.
+- `pageSize` (`--page-size`) for both PDF modes: `canvas` (the default), `a4`, `a3` and `letter`.
+  The artwork fits the page with one scale, centered, with white padding when the aspect ratio differs. It is never cropped.
+  The trim size is within 0.1 mm of 210 × 297 mm, 297 × 420 mm or 215.9 × 279.4 mm. A wider canvas gives a landscape page.
+  `print` scales the bleed with the artwork. The mark zone stays 18 pt.
+- A `warnings` list in the variants response for a vector PDF batch. The field is optional and absent for every other batch.
+  HTTP `POST .../variants`, MCP `render_variants` and `assemblash variants` report it. The CLI prints it on standard error, or as JSON with `--warnings-json`.
+- Studio export dialog: **PDF mode** (**Raster** or **Vector**) and **Page size** for PDF. The dialog shows the size in millimeters and the white padding.
+  After a vector export, it lists each rasterized layer. English, French and German texts are complete.
+- Refusals before any file write: `pdfModeNotSupported`, `pdfModeNeedsPdf`, `pageSizeNotSupported` and `pageSizeNeedsPdf`.
+- `pdfPixelLimitExceeded` also covers a vector PDF whose raster fallbacks use more than 400 000 000 pixels, all pages together.
+- The PDF baseline workflow and `scripts/pdf_baseline.py` compare PDF bytes on all six targets. Start the workflow by hand. It is not a required check.
+
+### Changed
+
+- A vector PDF page set is not checked against the raster pixel budget at `scale`. A vector PDF does not render a page at `scale`.
+  The page limit of 200 pages still applies.
+- The Resolution choices of the export dialog look disabled in both themes when the format is SVG or a vector PDF.
+  Before, they had the disabled attribute but looked like active choices.
+
+### Known limits
+
+- PDFium and `pypdf` do not extract the contextual ligatures of JetBrains Mono (`!=`, `->`) as source characters. MuPDF does.
+- A vector PDF of a page set keeps the parsed pages in memory until it writes the file. The engine has no memory limit for this.
+- `width` and `height` in an export result are the pixel size of the first image for a raster PDF, and the rounded canvas size for a vector PDF.
+- The automatic text extraction tests check the characters of a vector PDF. They do not check the position of each line.
+- The six-target PDF baseline does not compare PNG files with 1.16.6, because a PNG holds the version. It does not compare warnings.
+
 ## [1.16.6] — 2026-12-17
 
 **Defect sweep, installation, upgrade and recovery checks**

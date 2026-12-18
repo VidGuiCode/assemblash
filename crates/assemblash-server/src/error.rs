@@ -175,6 +175,36 @@ impl From<assemblash_export::ExportFormatNotSupported> for ApiError {
     }
 }
 
+impl From<assemblash_export::PdfModeNotSupported> for ApiError {
+    fn from(error: assemblash_export::PdfModeNotSupported) -> Self {
+        let supported: Vec<&str> = assemblash_export::PdfMode::ALL
+            .iter()
+            .map(|mode| mode.as_str())
+            .collect();
+        Self::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            assemblash_export::PdfModeNotSupported::CODE,
+            error.to_string(),
+        )
+        .with_details(json!({ "requested": error.requested, "supported": supported }))
+    }
+}
+
+impl From<assemblash_export::PageSizeNotSupported> for ApiError {
+    fn from(error: assemblash_export::PageSizeNotSupported) -> Self {
+        let supported: Vec<&str> = assemblash_export::PageSize::ALL
+            .iter()
+            .map(|size| size.as_str())
+            .collect();
+        Self::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            assemblash_export::PageSizeNotSupported::CODE,
+            error.to_string(),
+        )
+        .with_details(json!({ "requested": error.requested, "supported": supported }))
+    }
+}
+
 impl From<assemblash_export::QualityError> for ApiError {
     fn from(error: assemblash_export::QualityError) -> Self {
         use assemblash_export::QualityError;
@@ -194,6 +224,14 @@ impl From<assemblash_export::QualityError> for ApiError {
 
 impl From<assemblash_export::EncodeError> for ApiError {
     fn from(error: assemblash_export::EncodeError) -> Self {
+        if let assemblash_export::EncodeError::FallbackPixelLimit { pixels, limit } = &error {
+            return Self::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                crate::render::PDF_PIXEL_LIMIT_EXCEEDED,
+                error.to_string(),
+            )
+            .with_details(json!({ "pixels": pixels, "limit": limit }));
+        }
         Self::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             assemblash_export::EncodeError::CODE,

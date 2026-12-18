@@ -195,6 +195,7 @@ A warning reports a problem that did not stop the export. Each warning has a `co
 | `textCoveredByLayer` | A later sibling layer is opaque over the text, so the text may not be readable. |
 | `textMissingGlyph` | The font has no glyph for a character of a plain text layer. The message gives the first such character and its `U+` code. The renderer draws that character from another loaded font, or as an empty box. Layers with styled runs or justified text refuse the same character with `missingTextGlyph`. |
 | `cannotMeasureText` | The engine cannot measure the text with the available fonts or interpretation. |
+| `pdfVectorFallback` | A vector PDF holds a layer as an image, because PDF cannot draw its effect. The message gives the page, the layer, and the effect. See [Vector PDF](paint-and-rendering.md#vector-pdf). |
 | `lockReclaimed` | The server cleared a stale project lock before the export. HTTP and MCP only. |
 | `svgAssetTextWithoutFont` | A code from 1.3.0. This case now gives an error. |
 

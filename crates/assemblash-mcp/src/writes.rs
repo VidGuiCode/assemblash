@@ -113,28 +113,9 @@ pub struct ExportResult {
 }
 
 /// The shape of an [`ExportWarning`](assemblash_renderer::ExportWarning), for
-/// the tool's output schema.
-///
-/// The renderer's warning derives `Serialize` but not `JsonSchema`, and this
-/// crate does not change the renderer. Nothing constructs this type: it exists
-/// so an agent is told what the field holds, and
-/// `the_warning_shape_matches_the_warning_that_is_sent` keeps the two honest.
-///
-/// Inlined, with short descriptions (1.16.0, DEF-38): it is in the output
-/// schema of every write tool, and a shared `$defs` entry was copied into
-/// each one. The full list of codes is in `docs/text-and-fonts.md`.
-#[derive(Debug, Clone, JsonSchema)]
-#[schemars(rename_all = "camelCase", inline)]
-pub struct ExportWarningShape {
-    /// Code to switch on, for example `textOverflowsBox`.
-    pub code: String,
-    /// For a person.
-    pub message: String,
-    /// The layer, when one layer applies.
-    pub layer_id: Option<String>,
-    /// The page's project, in a page-set export only.
-    pub project: Option<String>,
-}
+/// the tool's output schema. It lives in `assemblash-server`, next to the
+/// variants response that uses it too.
+pub use assemblash_server::render::ExportWarningShape;
 
 /// What `import_asset` reports.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -723,14 +704,16 @@ impl Backend {
         let (project_dir, bytes, width, height, warnings, page_count) = match pages {
             None => {
                 let loaded = self.loaded(project)?;
-                let (bytes, width, height) = if settings.is_default() {
+                let (bytes, width, height, fallback_warnings) = if settings.is_default() {
                     let preview = loaded.preview(scale, self.cancel_token())?;
-                    (preview.png, preview.width, preview.height)
+                    (preview.png, preview.width, preview.height, Vec::new())
                 } else {
-                    let rendered = loaded.encode(scale, settings, self.cancel_token())?;
-                    (rendered.bytes, rendered.width, rendered.height)
+                    let (rendered, fallbacks) =
+                        loaded.encode(scale, settings, self.cancel_token())?;
+                    (rendered.bytes, rendered.width, rendered.height, fallbacks)
                 };
-                let warnings = loaded.warnings(warning_scale);
+                let mut warnings = loaded.warnings(warning_scale);
+                warnings.extend(fallback_warnings);
                 (loaded.directory, bytes, width, height, warnings, None)
             }
             Some(pages) => {

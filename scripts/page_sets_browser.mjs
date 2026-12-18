@@ -166,6 +166,8 @@ const dialogState = () => page.evaluate(`({
   quality: Boolean(document.querySelector("#export-quality")),
   print: Boolean(document.querySelector("#export-print")),
   pages: Boolean(document.querySelector("#export-pages")),
+  pdfMode: Boolean(document.querySelector("#export-pdf-mode")),
+  pageSize: Boolean(document.querySelector("#export-page-size")),
   confirm: document.querySelector("#export-confirm").textContent.trim(),
 })`);
 
@@ -231,14 +233,16 @@ try {
   // --- the dialog shows each control only with its format --------------------
   await switchTo("cover");
   await openExport();
-  await expectState(dialogState, { quality: false, print: false, pages: false, confirm: "Export PNG" }, "the PNG controls");
+  await expectState(dialogState, { quality: false, print: false, pages: false, pdfMode: false, pageSize: false, confirm: "Export PNG" }, "the PNG controls");
   await page.click('#export-formats [data-format="jpeg"]');
-  await expectState(dialogState, { quality: true, print: false, pages: false, confirm: "Export JPEG" }, "the JPEG controls");
+  await expectState(dialogState, { quality: true, print: false, pages: false, pdfMode: false, pageSize: false, confirm: "Export JPEG" }, "the JPEG controls");
   await page.click('#export-formats [data-format="pdf"]');
-  await expectState(dialogState, { quality: false, print: true, pages: true, confirm: "Export PDF" }, "the PDF controls");
+  await expectState(dialogState, { quality: false, print: true, pages: true, pdfMode: true, pageSize: true, confirm: "Export PDF" }, "the PDF controls");
   result.checks.controlsFollowTheFormat = true;
 
   result.singlePageContrast = await checkSelectedContrast(page, "#export-pages", "this");
+  result.pdfModeContrast = await checkSelectedContrast(page, "#export-pdf-mode", "raster");
+  result.pageSizeContrast = await checkSelectedContrast(page, "#export-page-size", "canvas");
 
   // --- one PDF of the whole set ----------------------------------------------
   await page.click('#export-pages [data-pages="set"]');
@@ -260,6 +264,29 @@ try {
   assert.match(pdfText, /\/TrimBox/, "print geometry for the page with bleed");
   result.checks.pageSetPdfExport = true;
   result.pdf = { bytes: pdf.length, sha256: hash(pdf), summary: pdfSummary };
+
+  // --- vector PDF at physical A4 page size -----------------------------------
+  await page.click('#export-pdf-mode [data-pdf-mode="vector"]');
+  await page.waitFor(`document.querySelector('#export-pdf-mode [data-pdf-mode="vector"][aria-checked="true"]')`, "vector PDF selected");
+  await page.click('#export-page-size [data-page-size="a4"]');
+  await page.waitFor(`document.querySelector('#export-page-size [data-page-size="a4"][aria-checked="true"]')`, "A4 page size selected");
+  await page.click('#export-pages [data-pages="this"]');
+  await page.click("#export-print");
+  await page.waitFor(`!document.querySelector("#export-print").checked`, "print marks off");
+  assert.match(await page.evaluate(`document.querySelector("#export-page-size-mm").textContent`), /297 × 210 mm/);
+  await setName("cover-vector-a4");
+  await settle();
+  await page.click("#export-confirm");
+  await page.waitFor(`!document.querySelector("#export-download").hidden`, "the vector A4 PDF download", 60000);
+  const vectorPdf = readFileSync(join(workspace, "projects", "cover", "exports", "cover-vector-a4.pdf"));
+  assert.equal(vectorPdf.toString("latin1").slice(0, 5), "%PDF-");
+  result.checks.vectorA4PdfExport = true;
+  // Restore deck set + print + raster + canvas for the refusal check below.
+  await page.click('#export-pdf-mode [data-pdf-mode="raster"]');
+  await page.click('#export-page-size [data-page-size="canvas"]');
+  await page.click('#export-pages [data-pages="set"]');
+  await page.click("#export-print");
+  await page.waitFor(`document.querySelector("#export-print").checked`, "print marks back on");
 
   // --- a refused export: the set changed into a loop after it opened ---------
   writeSet("deck", [...deck, { set: "deck" }]);
