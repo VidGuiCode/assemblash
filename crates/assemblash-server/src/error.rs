@@ -190,6 +190,21 @@ impl From<assemblash_export::PdfModeNotSupported> for ApiError {
     }
 }
 
+impl From<assemblash_export::PageSizeNotSupported> for ApiError {
+    fn from(error: assemblash_export::PageSizeNotSupported) -> Self {
+        let supported: Vec<&str> = assemblash_export::PageSize::ALL
+            .iter()
+            .map(|size| size.as_str())
+            .collect();
+        Self::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            assemblash_export::PageSizeNotSupported::CODE,
+            error.to_string(),
+        )
+        .with_details(json!({ "requested": error.requested, "supported": supported }))
+    }
+}
+
 impl From<assemblash_export::QualityError> for ApiError {
     fn from(error: assemblash_export::QualityError) -> Self {
         use assemblash_export::QualityError;

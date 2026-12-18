@@ -25,11 +25,13 @@ use assemblash_core::ids::{LayerId, SequentialIdSource};
 use assemblash_core::workspace::{ProjectId, Workspace};
 use assemblash_core::{Color, Document, FontStyle, Session, VerticalAlign};
 use assemblash_export::pdf;
+use assemblash_export::POINTS_PER_MM;
 use assemblash_renderer::raster::{font_files_in, LoadedFonts};
 use assemblash_renderer::warnings::PDF_VECTOR_FALLBACK;
 use assemblash_server::render::{
-    render_page_sources, ExportSettings, PageAssets, PageRequest, PageSource, PdfMode,
-    MAX_PDF_PAGES, PDF_PAGE_LIMIT_EXCEEDED, PDF_PIXEL_LIMIT_EXCEEDED,
+    encode_document_with_warnings, render_page_sources, ExportSettings, PageAssets, PageRequest,
+    PageSize, PageSource, PdfMode, MAX_PDF_PAGES, PAGE_SIZE_NEEDS_PDF, PDF_MODE_NEEDS_PDF,
+    PDF_PAGE_LIMIT_EXCEEDED, PDF_PIXEL_LIMIT_EXCEEDED,
 };
 
 fn repo_root() -> PathBuf {
@@ -651,4 +653,255 @@ fn three_ten_and_print_example_sets_are_deterministic_and_share_font_subsets() {
         [30.0, 30.0, 1230.0, 636.0]
     );
     assert_eq!(count_subslice(&print_vec.rendered.bytes, b"/FontFile2"), 3);
+}
+
+#[test]
+fn physical_page_sizes_fit_portrait_landscape_mixed_and_bleed_in_both_modes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let workspace = Workspace::open_or_create(tmp.path()).unwrap();
+
+    // Portrait canvas (2480 x 3508 — Print A4 preset dimensions; must NOT infer A4 under `canvas`).
+    let portrait_dir = make_text_project(
+        &workspace, "portrait", 2480.0, 3508.0, "#ffffff", "Portrait", false,
+    );
+    // Landscape wide banner (1200 x 500 — different aspect ratio from A4/A3/Letter -> needs padding).
+    let landscape_dir = make_text_project(
+        &workspace,
+        "landscape",
+        1200.0,
+        500.0,
+        "#f0f9ff",
+        "Landscape",
+        false,
+    );
+    // Portrait with 36 px uniform bleed.
+    let print_dir = make_text_project(
+        &workspace, "a4print", 1000.0, 1500.0, "#ffffff", "Print A4", false,
+    );
+    let mut print_doc = Session::open_read_only(&print_dir)
+        .unwrap()
+        .document()
+        .clone();
+    print_doc.canvas.bleed = Some(Insets {
+        top: 36.0,
+        right: 36.0,
+        bottom: 36.0,
+        left: 36.0,
+        extra: Extras::new(),
+    });
+    assemblash_core::storage::save(&print_doc, &print_dir).unwrap();
+
+    let sets_dir = workspace.page_sets_dir();
+    std::fs::create_dir_all(&sets_dir).unwrap();
+    std::fs::write(
+        sets_dir.join("mixed.json"),
+        r#"{"pages":[{"project":"portrait"},{"project":"landscape"}]}"#,
+    )
+    .unwrap();
+
+    let font_paths = font_files_in(&test_fonts_dir()).unwrap();
+    let fonts = LoadedFonts::from_files(&font_paths).unwrap();
+    let portrait_doc = Session::open_read_only(&portrait_dir)
+        .unwrap()
+        .document()
+        .clone();
+    let portrait_hrefs = assemblash_renderer::data_uris(&portrait_doc, &portrait_dir).unwrap();
+    let landscape_doc = Session::open_read_only(&landscape_dir)
+        .unwrap()
+        .document()
+        .clone();
+    let landscape_hrefs = assemblash_renderer::data_uris(&landscape_doc, &landscape_dir).unwrap();
+    let print_hrefs = assemblash_renderer::data_uris(&print_doc, &print_dir).unwrap();
+
+    // Omitted pageSize and explicit `canvas` keep 2480 x 3508 pt (never infer A4)
+    // and produce identical raster bytes.
+    let raster_default = ExportSettings::from_request(Some("pdf"), None, None).unwrap();
+    let raster_canvas = ExportSettings::from_request_with_pdf(
+        Some("pdf"),
+        None,
+        None,
+        Some("raster"),
+        Some("canvas"),
+    )
+    .unwrap();
+    let (r_def, _) = encode_document_with_warnings(
+        &portrait_doc,
+        &fonts,
+        &portrait_hrefs,
+        0.25,
+        raster_default,
+        &assemblash_renderer::raster::PngMetadata::for_document(&portrait_doc),
+    )
+    .unwrap();
+    let (r_can, _) = encode_document_with_warnings(
+        &portrait_doc,
+        &fonts,
+        &portrait_hrefs,
+        0.25,
+        raster_canvas,
+        &assemblash_renderer::raster::PngMetadata::for_document(&portrait_doc),
+    )
+    .unwrap();
+    assert_eq!(r_def.bytes, r_can.bytes);
+    assert_eq!(
+        extract_boxes(&r_def.bytes, "/MediaBox"),
+        vec![[0.0, 0.0, 2480.0, 3508.0]]
+    );
+
+    // Check A4, A3 and Letter nominal trim sizes within 0.1 mm in both raster and vector modes,
+    // for both portrait and landscape canvases.
+    let expectations = [
+        (PageSize::A4, 210.0, 297.0),
+        (PageSize::A3, 297.0, 420.0),
+        (PageSize::Letter, 215.9, 279.4),
+    ];
+    for (size, short_mm, long_mm) in expectations {
+        for mode in [PdfMode::Raster, PdfMode::Vector] {
+            let settings = ExportSettings::from_request(Some("pdf"), None, None)
+                .unwrap()
+                .with_pdf_mode(mode)
+                .with_page_size(size);
+
+            // Mixed portrait + landscape page set.
+            let sources = sources_for_request(&workspace, "mixed", settings);
+            let out = render_page_sources(
+                &sources,
+                |page| Ok::<_, assemblash_server::ApiError>(load_page_assets(page, &font_paths)),
+                0.25,
+                settings,
+            )
+            .unwrap();
+            let boxes = extract_boxes(&out.rendered.bytes, "/MediaBox");
+            assert_eq!(boxes.len(), 2, "{size:?} {mode:?}");
+
+            // Page 1 (portrait): short_mm x long_mm within 0.1 mm.
+            let p1_w_mm = (boxes[0][2] - boxes[0][0]) / POINTS_PER_MM;
+            let p1_h_mm = (boxes[0][3] - boxes[0][1]) / POINTS_PER_MM;
+            assert!(
+                (p1_w_mm - short_mm).abs() < 0.1 && (p1_h_mm - long_mm).abs() < 0.1,
+                "{size:?} {mode:?} portrait: got {p1_w_mm:.3}x{p1_h_mm:.3} mm"
+            );
+
+            // Page 2 (landscape): long_mm x short_mm within 0.1 mm.
+            let p2_w_mm = (boxes[1][2] - boxes[1][0]) / POINTS_PER_MM;
+            let p2_h_mm = (boxes[1][3] - boxes[1][1]) / POINTS_PER_MM;
+            assert!(
+                (p2_w_mm - long_mm).abs() < 0.1 && (p2_h_mm - short_mm).abs() < 0.1,
+                "{size:?} {mode:?} landscape: got {p2_w_mm:.3}x{p2_h_mm:.3} mm"
+            );
+
+            // Landscape wide banner (2.4:1) on physical paper needs white padding (never cropped/stretched).
+            if mode == PdfMode::Raster {
+                let streams = pdf::page_content_streams(&out.rendered.bytes).unwrap();
+                assert!(
+                    streams[1].contains("q 1 g 0 0 "),
+                    "{size:?} raster landscape expected white padding in: {}",
+                    streams[1]
+                );
+            }
+        }
+    }
+
+    // Changing raster resolution (scale 0.5 vs 1.0) changes image pixels but keeps exact trim & placement.
+    let raster_a4 = ExportSettings::from_request(Some("pdf"), None, None)
+        .unwrap()
+        .with_page_size(PageSize::A4);
+    let (scale_half, _) = encode_document_with_warnings(
+        &landscape_doc,
+        &fonts,
+        &landscape_hrefs,
+        0.5,
+        raster_a4,
+        &assemblash_renderer::raster::PngMetadata::for_document(&landscape_doc),
+    )
+    .unwrap();
+    let (scale_one, _) = encode_document_with_warnings(
+        &landscape_doc,
+        &fonts,
+        &landscape_hrefs,
+        1.0,
+        raster_a4,
+        &assemblash_renderer::raster::PngMetadata::for_document(&landscape_doc),
+    )
+    .unwrap();
+    assert_eq!(scale_half.width * 2, scale_one.width);
+    assert_eq!(scale_half.height * 2, scale_one.height);
+    assert_eq!(
+        extract_boxes(&scale_half.bytes, "/MediaBox"),
+        extract_boxes(&scale_one.bytes, "/MediaBox")
+    );
+    assert_eq!(
+        pdf::page_content_streams(&scale_half.bytes).unwrap(),
+        pdf::page_content_streams(&scale_one.bytes).unwrap()
+    );
+
+    // Physical A4 with print bleed: bleed scales with artwork scale, mark zone stays 18 pt,
+    // trim box stays 210 x 297 mm within 0.1 mm, and raster & vector boxes agree!
+    for mode in [PdfMode::Raster, PdfMode::Vector] {
+        let settings = ExportSettings::from_request(Some("pdf"), None, Some(true))
+            .unwrap()
+            .with_pdf_mode(mode)
+            .with_page_size(PageSize::A4);
+        let (out, _) = encode_document_with_warnings(
+            &print_doc,
+            &fonts,
+            &print_hrefs,
+            0.5,
+            settings,
+            &assemblash_renderer::raster::PngMetadata::for_document(&print_doc),
+        )
+        .unwrap();
+        let media = extract_boxes(&out.bytes, "/MediaBox")[0];
+        let bleed = extract_boxes(&out.bytes, "/BleedBox")[0];
+        let trim = extract_boxes(&out.bytes, "/TrimBox")[0];
+
+        // Trim box measures A4 (210 x 297 mm) within 0.1 mm.
+        let trim_w_mm = (trim[2] - trim[0]) / POINTS_PER_MM;
+        let trim_h_mm = (trim[3] - trim[1]) / POINTS_PER_MM;
+        assert!(
+            (trim_w_mm - 210.0).abs() < 0.1 && (trim_h_mm - 297.0).abs() < 0.1,
+            "{mode:?} A4 print trim: {trim_w_mm:.3}x{trim_h_mm:.3} mm"
+        );
+        // Mark zone stays 18 pt on every side.
+        assert!((bleed[0] - 18.0).abs() < 0.01);
+        assert!((bleed[1] - 18.0).abs() < 0.01);
+        assert!((media[2] - bleed[2] - 18.0).abs() < 0.01);
+        assert!((media[3] - bleed[3] - 18.0).abs() < 0.01);
+
+        // Bleed is 36 px * artwork_scale(1000x1500 -> A4).
+        let expected_bleed = f64::from(36.0 * PageSize::A4.artwork_scale(1000.0, 1500.0));
+        let actual_left_bleed = trim[0] - bleed[0];
+        assert!(
+            (actual_left_bleed - expected_bleed).abs() < 0.05,
+            "{mode:?} bleed {actual_left_bleed} != expected {expected_bleed}"
+        );
+    }
+}
+
+#[test]
+fn pdf_mode_and_page_size_validation_refuses_invalid_requests_with_typed_codes() {
+    let err = ExportSettings::from_request_with_pdf(Some("pdf"), None, None, Some("hybrid"), None)
+        .unwrap_err();
+    assert_eq!(err.code(), "pdfModeNotSupported");
+
+    let err = ExportSettings::from_request_with_pdf(Some("png"), None, None, Some("vector"), None)
+        .unwrap_err();
+    assert_eq!(err.code(), PDF_MODE_NEEDS_PDF);
+
+    // Even `pdfMode: "raster"` without PDF is refused (D51).
+    let err =
+        ExportSettings::from_request_with_pdf(None, None, None, Some("raster"), None).unwrap_err();
+    assert_eq!(err.code(), PDF_MODE_NEEDS_PDF);
+
+    let err = ExportSettings::from_request_with_pdf(Some("pdf"), None, None, None, Some("a5"))
+        .unwrap_err();
+    assert_eq!(err.code(), "pageSizeNotSupported");
+
+    let err = ExportSettings::from_request_with_pdf(Some("png"), None, None, None, Some("a4"))
+        .unwrap_err();
+    assert_eq!(err.code(), PAGE_SIZE_NEEDS_PDF);
+
+    let err =
+        ExportSettings::from_request_with_pdf(None, None, None, None, Some("canvas")).unwrap_err();
+    assert_eq!(err.code(), PAGE_SIZE_NEEDS_PDF);
 }

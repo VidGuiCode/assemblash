@@ -260,6 +260,94 @@ impl PdfPage {
         })
     }
 
+    /// Prepares one page whose source canvas (`src_w_pt × src_h_pt`) is fitted
+    /// uniformly and centred inside an explicit physical trim box
+    /// (`trim_w_pt × trim_h_pt`), with white padding when the aspect ratio
+    /// differs (D49, D50).
+    ///
+    /// Keeps [`PdfPage::new`] untouched so omitted/`canvas` PDF bytes remain
+    /// bit-identical to 1.16.6.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_fitted(
+        width_px: u32,
+        height_px: u32,
+        rgba_straight: &[u8],
+        src_w_pt: f32,
+        src_h_pt: f32,
+        trim_w_pt: f32,
+        trim_h_pt: f32,
+        print: Option<PrintGeometry>,
+    ) -> Result<Self, EncodeError> {
+        check_rgba(width_px, height_px, rgba_straight)?;
+        if !src_w_pt.is_finite() || src_w_pt <= 0.0 {
+            return Err(EncodeError::PageGeometry(format!(
+                "the source width must be a finite value greater than zero, not {src_w_pt}"
+            )));
+        }
+        if !src_h_pt.is_finite() || src_h_pt <= 0.0 {
+            return Err(EncodeError::PageGeometry(format!(
+                "the source height must be a finite value greater than zero, not {src_h_pt}"
+            )));
+        }
+        check_size("the trim width", trim_w_pt)?;
+        check_size("the trim height", trim_h_pt)?;
+        if let Some(print) = print {
+            for (side, value) in ["top", "right", "bottom", "left"].iter().zip(print.bleed) {
+                check_size(&format!("the {side} bleed"), value)?;
+            }
+        }
+
+        let pixels = rgba_straight.len() / 4;
+        let mut rgb = Vec::with_capacity(pixels * 3);
+        let mut alpha = Vec::with_capacity(pixels);
+        for pixel in rgba_straight.chunks_exact(4) {
+            rgb.extend_from_slice(&pixel[..3]);
+            alpha.push(pixel[3]);
+        }
+        let opaque = alpha.iter().all(|&value| value == 255);
+
+        let layout = Layout::new(trim_w_pt, trim_h_pt, print);
+        let scale = (layout.trim_w / src_w_pt).min(layout.trim_h / src_h_pt);
+        let drawn_w = src_w_pt * scale;
+        let drawn_h = src_h_pt * scale;
+        let offset_x = (layout.trim_w - drawn_w) / 2.0;
+        let offset_y = (layout.trim_h - drawn_h) / 2.0;
+        let needs_padding = offset_x.abs() > 1e-4 || offset_y.abs() > 1e-4;
+
+        let mut content = String::new();
+        if needs_padding {
+            let _ = writeln!(
+                content,
+                "q 1 g {} {} {} {} re f Q",
+                num(layout.trim_x),
+                num(layout.trim_y),
+                num(layout.trim_w),
+                num(layout.trim_h)
+            );
+        }
+        let _ = writeln!(
+            content,
+            "q {} 0 0 {} {} {} cm /Im0 Do Q",
+            num(drawn_w),
+            num(drawn_h),
+            num(layout.trim_x + offset_x),
+            num(layout.trim_y + offset_y)
+        );
+        if let Some(print) = print {
+            content.push_str(&crop_marks_ops(&layout, print));
+        }
+
+        Ok(Self {
+            width_px,
+            height_px,
+            print,
+            layout,
+            rgb_flate: flate(&rgb),
+            alpha_flate: (!opaque).then(|| flate(&alpha)),
+            content_flate: flate(content.as_bytes()),
+        })
+    }
+
     /// Number of PDF objects this page writes.
     fn object_count(&self) -> usize {
         if self.alpha_flate.is_some() {
@@ -755,5 +843,37 @@ mod tests {
         assert!(PdfPage::new(4, 4, &rgba, f32::NAN, 4.0, None).is_err());
         assert!(PdfPage::new(4, 4, &rgba, 4.0, -1.0, None).is_err());
         assert!(PdfPage::new(4, 4, &rgba, 4.0, 4.0, Some(PrintGeometry::uniform(-1.0))).is_err());
+    }
+
+    #[test]
+    fn fitted_page_centers_uniformly_with_white_padding_independent_of_raster_resolution() {
+        let rgba_1x = solid(200, 100, [30, 60, 180, 255]);
+        let rgba_2x = solid(400, 200, [30, 60, 180, 255]);
+        // Fit a 2:1 landscape canvas into a 400 x 300 trim box:
+        // scale = min(400/200, 300/100) = 2.0 -> drawn 400 x 200, centered at y offset 50.
+        let p1 = PdfPage::new_fitted(200, 100, &rgba_1x, 200.0, 100.0, 400.0, 300.0, None).unwrap();
+        let p2 = PdfPage::new_fitted(400, 200, &rgba_2x, 200.0, 100.0, 400.0, 300.0, None).unwrap();
+        let pdf1 = write_pdf(&[p1]);
+        let pdf2 = write_pdf(&[p2]);
+
+        let dict1 = &page_dictionaries(&pdf1).unwrap()[0];
+        let dict2 = &page_dictionaries(&pdf2).unwrap()[0];
+        assert!(dict1.contains("/MediaBox [0 0 400 300]"), "{dict1}");
+        assert!(dict2.contains("/MediaBox [0 0 400 300]"), "{dict2}");
+
+        let content1 = &page_content_streams(&pdf1).unwrap()[0];
+        let content2 = &page_content_streams(&pdf2).unwrap()[0];
+        assert_eq!(
+            content1, content2,
+            "raster resolution must not change placement"
+        );
+        assert!(
+            content1.contains("q 1 g 0 0 400 300 re f Q\n"),
+            "{content1}"
+        );
+        assert!(
+            content1.contains("q 400 0 0 200 0 50 cm /Im0 Do Q\n"),
+            "{content1}"
+        );
     }
 }

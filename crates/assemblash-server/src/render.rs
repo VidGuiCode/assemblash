@@ -432,12 +432,14 @@ pub fn export_file_name(stem: &str, format: ExportFormat) -> String {
     format!("{stem}.{}", format.extension())
 }
 
-pub use assemblash_export::{EncodeSettings, ExportFormat, PdfMode};
+pub use assemblash_export::{EncodeSettings, ExportFormat, PageSize, PdfMode};
 
 /// The code for `print` with a format other than PDF.
 pub const PRINT_NEEDS_PDF: &str = "printNeedsPdf";
 /// The code for `pdfMode` with a format other than PDF (D51).
 pub const PDF_MODE_NEEDS_PDF: &str = "pdfModeNeedsPdf";
+/// The code for `pageSize` with a format other than PDF (D55).
+pub const PAGE_SIZE_NEEDS_PDF: &str = "pageSizeNeedsPdf";
 /// The code for a page selection that cannot be used.
 pub const INVALID_PAGE_SELECTION: &str = "invalidPageSelection";
 /// The code for more than one page with a format that holds one image.
@@ -477,6 +479,9 @@ pub struct ExportSettings {
     pub print: bool,
     /// PDF rendering mode (`raster` or `vector`). PDF only; `raster` by default.
     pub pdf_mode: PdfMode,
+    /// Physical PDF page size (`canvas`, `a4`, `a3`, `letter`). PDF only;
+    /// `canvas` by default.
+    pub page_size: PageSize,
 }
 
 impl Default for ExportSettings {
@@ -486,6 +491,7 @@ impl Default for ExportSettings {
             encode: EncodeSettings::Png,
             print: false,
             pdf_mode: PdfMode::Raster,
+            page_size: PageSize::Canvas,
         }
     }
 }
@@ -500,6 +506,20 @@ impl ExportSettings {
         format: Option<&str>,
         quality: Option<u32>,
         print: Option<bool>,
+    ) -> Result<Self, ApiError> {
+        Self::from_request_with_pdf(format, quality, print, None, None)
+    }
+
+    /// Checks all export format fields of a request, including PDF mode (D51)
+    /// and physical PDF page size (D49, D55).
+    ///
+    /// Every refusal happens here, before anything is read or written.
+    pub fn from_request_with_pdf(
+        format: Option<&str>,
+        quality: Option<u32>,
+        print: Option<bool>,
+        pdf_mode: Option<&str>,
+        page_size: Option<&str>,
     ) -> Result<Self, ApiError> {
         let format = ExportFormat::from_request(format)?;
         let encode = assemblash_export::resolve_quality(format, quality)?;
@@ -516,16 +536,63 @@ impl ExportSettings {
             )
             .with_details(serde_json::json!({ "format": format.as_str() })));
         }
+        let parsed_pdf_mode = match pdf_mode {
+            Some(raw) => Some(PdfMode::parse(raw)?),
+            None => None,
+        };
+        if let Some(mode) = parsed_pdf_mode {
+            if format != ExportFormat::Pdf {
+                return Err(ApiError::new(
+                    axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                    PDF_MODE_NEEDS_PDF,
+                    format!(
+                        "pdfMode applies to PDF only; use format pdf, or omit pdfMode for format {}",
+                        format.as_str()
+                    ),
+                )
+                .with_details(serde_json::json!({
+                    "format": format.as_str(),
+                    "pdfMode": mode.as_str()
+                })));
+            }
+        }
+        let parsed_page_size = match page_size {
+            Some(raw) => Some(PageSize::parse(raw)?),
+            None => None,
+        };
+        if let Some(size) = parsed_page_size {
+            if format != ExportFormat::Pdf {
+                return Err(ApiError::new(
+                    axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                    PAGE_SIZE_NEEDS_PDF,
+                    format!(
+                        "pageSize applies to PDF only; use format pdf, or omit pageSize for format {}",
+                        format.as_str()
+                    ),
+                )
+                .with_details(serde_json::json!({
+                    "format": format.as_str(),
+                    "pageSize": size.as_str()
+                })));
+            }
+        }
         Ok(Self {
             encode,
             print,
-            pdf_mode: PdfMode::Raster,
+            pdf_mode: parsed_pdf_mode.unwrap_or_default(),
+            page_size: parsed_page_size.unwrap_or_default(),
         })
     }
 
     /// Returns a copy with `pdf_mode` set (for PDF settings).
     pub fn with_pdf_mode(mut self, pdf_mode: PdfMode) -> Self {
         self.pdf_mode = pdf_mode;
+        self
+    }
+
+    /// Returns a copy with `page_size` set (for PDF settings).
+    pub fn with_page_size(mut self, page_size: PageSize) -> Self {
+        self.page_size = page_size;
         self
     }
 
@@ -589,6 +656,26 @@ pub fn print_geometry(document: &Document) -> Option<assemblash_export::pdf::Pri
     })
 }
 
+/// The print geometry of a document for an explicit [`PageSize`].
+///
+/// * [`PageSize::Canvas`] keeps 1 canvas pixel = 1 point.
+/// * Physical page sizes (`a4`, `a3`, `letter`) scale canvas bleed by the
+///   uniform artwork scale while keeping the mark zone and crop-mark stroke
+///   widths in points (Step 5a, D49, D50).
+pub fn print_geometry_for_page_size(
+    document: &Document,
+    page_size: PageSize,
+) -> Option<assemblash_export::pdf::PrintGeometry> {
+    let base = print_geometry(document)?;
+    if page_size == PageSize::Canvas {
+        return Some(base);
+    }
+    let scale = page_size.artwork_scale(document.canvas.width, document.canvas.height);
+    Some(assemblash_export::pdf::PrintGeometry {
+        bleed: base.bleed.map(|side| side * scale),
+    })
+}
+
 /// One PDF page of a document, prepared, with its pixel size.
 fn pdf_page(
     document: &Document,
@@ -596,23 +683,43 @@ fn pdf_page(
     hrefs: &assemblash_renderer::AssetHrefs,
     scale: f32,
     print: bool,
+    page_size: PageSize,
 ) -> Result<(assemblash_export::pdf::PdfPage, u32, u32), ApiError> {
     let (width, height, rgba) = rgba_for(document, fonts, hrefs, scale)?;
     let geometry = if print {
-        print_geometry(document)
+        print_geometry_for_page_size(document, page_size)
     } else {
         None
     };
-    // The trim size is the canvas size in points, whatever the scale: the
-    // scale changes the image resolution only.
-    let page = assemblash_export::pdf::PdfPage::new(
-        width,
-        height,
-        &rgba,
-        document.canvas.width as f32,
-        document.canvas.height as f32,
-        geometry,
-    )?;
+    let page = match page_size {
+        PageSize::Canvas => {
+            // The trim size is the canvas size in points, whatever the scale: the
+            // scale changes the image resolution only. Calls `PdfPage::new`
+            // directly so omitted/`canvas` bytes stay bit-identical to 1.16.6.
+            assemblash_export::pdf::PdfPage::new(
+                width,
+                height,
+                &rgba,
+                document.canvas.width as f32,
+                document.canvas.height as f32,
+                geometry,
+            )?
+        }
+        _ => {
+            let (trim_w, trim_h) =
+                page_size.trim_size_pt(document.canvas.width, document.canvas.height);
+            assemblash_export::pdf::PdfPage::new_fitted(
+                width,
+                height,
+                &rgba,
+                document.canvas.width as f32,
+                document.canvas.height as f32,
+                trim_w,
+                trim_h,
+                geometry,
+            )?
+        }
+    };
     Ok((page, width, height))
 }
 
@@ -743,20 +850,23 @@ fn prepare_vector_page(
     fonts: &LoadedFonts,
     hrefs: &assemblash_renderer::AssetHrefs,
     print: bool,
+    page_size: PageSize,
 ) -> Result<PreparedVectorPage, ApiError> {
     let vector_svg = assemblash_renderer::doc_to_vector_pdf_svg(document, fonts.font_set(), hrefs)?;
     let tree = assemblash_renderer::svg_to_tree(&vector_svg.svg, fonts)?;
     let overlays = convert_styled_overlays(&vector_svg.styled_text);
+    let (trim_w_pt, trim_h_pt) =
+        page_size.trim_size_pt(document.canvas.width, document.canvas.height);
     let geometry = if print {
-        print_geometry(document)
+        print_geometry_for_page_size(document, page_size)
     } else {
         None
     };
     Ok(PreparedVectorPage {
         tree,
         overlays,
-        trim_w_pt: document.canvas.width as f32,
-        trim_h_pt: document.canvas.height as f32,
+        trim_w_pt,
+        trim_h_pt,
         print: geometry,
         width: document.canvas.width.round() as u32,
         height: document.canvas.height.round() as u32,
@@ -856,8 +966,14 @@ pub fn encode_document_with_warnings(
         }
         EncodeSettings::Pdf => match settings.pdf_mode {
             PdfMode::Raster => {
-                let (page, width, height) =
-                    pdf_page(document, fonts, hrefs, scale, settings.print)?;
+                let (page, width, height) = pdf_page(
+                    document,
+                    fonts,
+                    hrefs,
+                    scale,
+                    settings.print,
+                    settings.page_size,
+                )?;
                 Ok((
                     Rendered {
                         bytes: assemblash_export::pdf::write_pdf(&[page]),
@@ -868,7 +984,13 @@ pub fn encode_document_with_warnings(
                 ))
             }
             PdfMode::Vector => {
-                let page = prepare_vector_page(document, fonts, hrefs, settings.print)?;
+                let page = prepare_vector_page(
+                    document,
+                    fonts,
+                    hrefs,
+                    settings.print,
+                    settings.page_size,
+                )?;
                 let (rendered, mut per_page) = assemble_vector_pdf(&[page], None)?;
                 let warnings = per_page.pop().unwrap_or_default();
                 Ok((rendered, warnings))
@@ -922,6 +1044,7 @@ pub fn pages_to_pdf(
         encode: EncodeSettings::Pdf,
         print,
         pdf_mode: PdfMode::Raster,
+        page_size: PageSize::Canvas,
     };
     pages_to_pdf_as(pages, scale, settings).map(|(rendered, _)| rendered)
 }
@@ -937,7 +1060,14 @@ pub fn pages_to_pdf_as(
     match settings.pdf_mode {
         PdfMode::Raster => {
             let prepared = parallel_in_order(pages, |page| {
-                pdf_page(page.document, page.fonts, page.hrefs, scale, settings.print)
+                pdf_page(
+                    page.document,
+                    page.fonts,
+                    page.hrefs,
+                    scale,
+                    settings.print,
+                    settings.page_size,
+                )
             })?;
             let (width, height) = prepared
                 .first()
@@ -954,7 +1084,13 @@ pub fn pages_to_pdf_as(
         }
         PdfMode::Vector => {
             let prepared = parallel_in_order(pages, |page| {
-                prepare_vector_page(page.document, page.fonts, page.hrefs, settings.print)
+                prepare_vector_page(
+                    page.document,
+                    page.fonts,
+                    page.hrefs,
+                    settings.print,
+                    settings.page_size,
+                )
             })?;
             let (rendered, per_page) = assemble_vector_pdf(&prepared, None)?;
             let warnings = per_page.into_iter().flatten().collect();
@@ -1163,6 +1299,7 @@ where
                     &assets.fonts,
                     &assets.hrefs,
                     settings.print,
+                    settings.page_size,
                 )?;
                 let warnings = page_warnings(page, &assets, warning_scale);
                 Ok((vector, warnings))
@@ -1190,6 +1327,7 @@ where
                 &assets.hrefs,
                 scale,
                 settings.print,
+                settings.page_size,
             )?;
             let warnings = page_warnings(page, &assets, warning_scale);
             Ok((pdf, width, height, warnings))
