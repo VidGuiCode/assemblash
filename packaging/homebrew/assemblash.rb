@@ -29,7 +29,7 @@ class Assemblash < Formula
     end
     on_intel do
       url "https://github.com/VidGuiCode/assemblash/releases/download/v1.17.0/assemblash-v1.17.0-macos-x86_64.tar.gz"
-      sha256 "6f6199ccadd2501b0d184ddc63f706eb6d08d0ae559e3fc4f59c88eede6df670"
+      sha256 "31441321b7af186403170a8b960dc67db063c497a829298f4d7a54e28950a746"
     end
   end
 
@@ -40,7 +40,7 @@ class Assemblash < Formula
     end
     on_intel do
       url "https://github.com/VidGuiCode/assemblash/releases/download/v1.17.0/assemblash-v1.17.0-linux-x86_64.tar.gz"
-      sha256 "595a7877e4612c028fc91b6dc6b6b175ecbb431d44327e31318b45de61948cdf"
+      sha256 "38e9d8e056c25d73ca9e7112478761565c36cb5d140ed126dbbd9ebd03741ade"
     end
   end
 
