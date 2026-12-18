@@ -222,6 +222,10 @@ pub(super) struct WalkContext<'a> {
     pub(super) fallback_scale: f32,
     pub(super) page_index: usize,
     pub(super) enclosing_layer_id: Option<String>,
+    /// True inside an imported SVG asset. The IDs in an asset are data of the
+    /// asset: they never select a styled-text overlay and never rename the
+    /// layer that owns the asset.
+    pub(super) in_asset: bool,
     pub(super) fallbacks: Vec<VectorPdfFallback>,
 }
 
@@ -243,6 +247,7 @@ pub(super) fn draw_usvg_tree(
         fallback_scale,
         page_index,
         enclosing_layer_id: None,
+        in_asset: false,
         fallbacks: Vec::new(),
     };
 
@@ -274,7 +279,12 @@ pub(super) fn render_group(
         return render_filtered_group(group, surface, ctx);
     }
 
-    let previous_layer = if let Some(layer_id) = decode_svg_layer_id(group.id()) {
+    let layer_marker = if ctx.in_asset {
+        None
+    } else {
+        decode_svg_layer_id(group.id())
+    };
+    let previous_layer = if let Some(layer_id) = layer_marker {
         ctx.enclosing_layer_id.replace(layer_id)
     } else {
         ctx.enclosing_layer_id.clone()
@@ -307,7 +317,12 @@ pub(super) fn render_group(
         pop_count += 1;
     }
 
-    let body_result = if let Some(overlay) = ctx.styled_overlays.get(group.id()) {
+    let overlay = if ctx.in_asset {
+        None
+    } else {
+        ctx.styled_overlays.get(group.id())
+    };
+    let body_result = if let Some(overlay) = overlay {
         render_styled_text_overlay(overlay, surface, ctx)
     } else {
         let mut res = Ok(());
@@ -421,8 +436,11 @@ fn render_filtered_group(
         .first()
         .map(|f| f.id().to_owned())
         .unwrap_or_default();
-    let layer_id =
-        decode_layer_id_from_filter_id(&filter_id).or_else(|| ctx.enclosing_layer_id.clone());
+    let layer_id = if ctx.in_asset {
+        ctx.enclosing_layer_id.clone()
+    } else {
+        decode_layer_id_from_filter_id(&filter_id).or_else(|| ctx.enclosing_layer_id.clone())
+    };
     let reason = classify_filter_reason(group.filters());
 
     ctx.fallbacks.push(VectorPdfFallback {
@@ -613,6 +631,7 @@ fn render_image(
                 fallback_scale: ctx.fallback_scale,
                 page_index: ctx.page_index,
                 enclosing_layer_id: ctx.enclosing_layer_id.clone(),
+                in_asset: true,
                 fallbacks: Vec::new(),
             };
             let res = render_group(sub_tree.root(), surface, &mut sub_ctx);

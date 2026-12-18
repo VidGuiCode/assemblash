@@ -1694,3 +1694,105 @@ fn fallback_pixels_are_limited_across_the_whole_export_before_any_write() {
     };
     assert!(write_vector_pdf(&[plain_page, plain_page], zero).is_ok());
 }
+
+/// A document with a justified text layer and one imported SVG asset.
+fn doc_with_title_and_svg_asset(svg: &[u8]) -> (Document, AssetHrefs) {
+    let mut doc = make_doc(420.0, 260.0);
+    let mut title = text_layer(
+        "layer_title",
+        20.0,
+        20.0,
+        380.0,
+        100.0,
+        "First line of justified styled text.\nSecond line of the same title.",
+        "Noto Sans",
+        18.0,
+    );
+    if let LayerKind::Text(ref mut text) = title.kind {
+        text.align = TextAlign::Justify;
+    }
+    doc.layers.push(title);
+    let aid = AssetId::new("asset_marked_svg");
+    doc.assets.push(Asset {
+        id: aid.clone(),
+        path: "marked.svg".into(),
+        hash: hash_bytes(svg),
+        media_type: "image/svg+xml".into(),
+        width: Some(100),
+        height: Some(100),
+        extra: Extras::new(),
+    });
+    let mut hrefs = AssetHrefs::new();
+    hrefs.insert(
+        aid.clone(),
+        format!(
+            "data:image/svg+xml;base64,{}",
+            assemblash_renderer::base64(svg)
+        ),
+    );
+    doc.layers.push(Layer::new(
+        LayerId::new("layer_imported_svg"),
+        Transform::new(20.0, 140.0, 100.0, 100.0),
+        LayerKind::Svg(SvgLayer {
+            asset: aid,
+            fit: ImageFit::Contain,
+            extra: Extras::new(),
+        }),
+    ));
+    (doc, hrefs)
+}
+
+#[test]
+fn imported_svg_asset_cannot_take_the_styled_text_overlay_of_a_page_layer() {
+    let fonts = loaded_test_fonts();
+    let marked = br##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+        <g id="assemblash-styled-layer_title"><rect x="10" y="10" width="40" height="40" fill="#2563eb"/></g>
+    </svg>"##;
+    let control = br##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+        <g id="plain-group"><rect x="10" y="10" width="40" height="40" fill="#2563eb"/></g>
+    </svg>"##;
+
+    let render = |svg: &[u8]| {
+        let (doc, hrefs) = doc_with_title_and_svg_asset(svg);
+        render_doc_to_vector_pdf(&doc, &fonts, &hrefs).unwrap()
+    };
+    let with_marker = render(marked);
+    let with_control = render(control);
+    assert_eq!(
+        inflated_pdf_text_streams(&with_marker.bytes),
+        inflated_pdf_text_streams(&with_control.bytes),
+        "a group ID inside an imported asset must not draw the title glyphs a second time"
+    );
+    assert_eq!(with_marker.bytes, with_control.bytes);
+}
+
+#[test]
+fn imported_svg_asset_ids_cannot_rename_the_layer_in_a_fallback_warning() {
+    let fonts = loaded_test_fonts();
+    let layer_marker = br##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+        <defs><filter id="inner_blur"><feGaussianBlur stdDeviation="3"/></filter></defs>
+        <g id="assemblash-svg-layer-layer_other"><rect x="15" y="15" width="70" height="70" fill="#2563eb" filter="url(#inner_blur)"/></g>
+    </svg>"##;
+    let filter_marker = br##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+        <defs><filter id="fx-layer_other"><feGaussianBlur stdDeviation="3"/></filter></defs>
+        <rect x="15" y="15" width="70" height="70" fill="#2563eb" filter="url(#fx-layer_other)"/>
+    </svg>"##;
+
+    for (svg, filter_id) in [
+        (&layer_marker[..], "inner_blur"),
+        (&filter_marker[..], "fx-layer_other"),
+    ] {
+        let (doc, hrefs) = doc_with_title_and_svg_asset(svg);
+        let out = render_doc_to_vector_pdf(&doc, &fonts, &hrefs).unwrap();
+        assert_eq!(
+            out.fallbacks,
+            vec![VectorPdfFallback {
+                page_index: 0,
+                layer_id: Some("layer_imported_svg".to_owned()),
+                filter_id: filter_id.to_owned(),
+                reason: FallbackReason::Blur,
+            }],
+            "the warning must name the layer that owns the asset"
+        );
+    }
+}
