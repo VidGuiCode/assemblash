@@ -16,18 +16,22 @@ use std::io::Read as _;
 use std::path::PathBuf;
 
 use assemblash_core::document::{
-    Asset, BlendMode, Clip, Crop, Extras, FontStyle, GroupLayer, ImageFit, ImageLayer, Layer,
-    LayerKind, LineCap, LineJoin, LineMarker, ShapeKind, ShapeLayer, Stroke, TextAlign, TextLayer,
-    Transform, VerticalAlign,
+    Asset, BlendMode, Clip, Crop, Effect, Extras, FontStyle, GroupLayer, ImageFit, ImageLayer,
+    Layer, LayerKind, LineCap, LineJoin, LineMarker, ShapeKind, ShapeLayer, Stroke, SvgLayer,
+    TextAlign, TextLayer, Transform, VerticalAlign,
 };
 use assemblash_core::ids::{AssetId, LayerId, SequentialIdSource};
 use assemblash_core::storage::hash_bytes;
 use assemblash_core::{Color, Document, Session};
+use assemblash_export::generate::{Face, GeneratedSpec};
 use assemblash_export::vector_pdf::{
-    write_vector_pdf, StyledGlyph, StyledGlyphRun, StyledTextOverlay, VectorGradientStop,
-    VectorLineJoin, VectorPaint, VectorPdfOptions, VectorPdfOutput, VectorPdfPage, VectorStroke,
+    write_vector_pdf, FallbackReason, StyledGlyph, StyledGlyphRun, StyledTextOverlay,
+    VectorGradientStop, VectorLineJoin, VectorPaint, VectorPdfFallback, VectorPdfOptions,
+    VectorPdfOutput, VectorPdfPage, VectorStroke,
 };
+use assemblash_export::{encode_jpeg, encode_webp_lossless};
 use assemblash_renderer::raster::{font_files_in, LoadedFonts};
+use assemblash_renderer::warnings::{pdf_vector_fallback, PDF_VECTOR_FALLBACK};
 use assemblash_renderer::{
     doc_to_svg, doc_to_vector_pdf_svg, svg_to_tree, AssetHrefs, RenderError, StyledTextLayerData,
     StyledTextPaint, StyledTextStroke,
@@ -763,4 +767,814 @@ fn vector_pdf_export_leaves_document_journal_and_protected_layers_unchanged() {
         .collect();
     assert_eq!(history_after, history_before);
     assert!(session.document().layers[0].protected);
+}
+
+fn rect_layer(id: &str, x: f64, y: f64, w: f64, h: f64, fill: &str, radius: f64) -> Layer {
+    Layer::new(
+        LayerId::new(id),
+        Transform::new(x, y, w, h),
+        LayerKind::Shape(ShapeLayer {
+            shape: ShapeKind::Rect {
+                corner_radius: radius,
+                extra: Extras::new(),
+            },
+            fill: Some(Color::new(fill)),
+            stroke: None,
+            extra: Extras::new(),
+        }),
+    )
+}
+
+fn synthetic_rgba_8x8() -> Vec<u8> {
+    let mut pixels = Vec::with_capacity(8 * 8 * 4);
+    for y in 0..8u8 {
+        for x in 0..8u8 {
+            pixels.extend_from_slice(&[x * 28, y * 28, 160, 255]);
+        }
+    }
+    pixels
+}
+
+fn extract_image_dimensions(pdf: &[u8]) -> Vec<(usize, usize)> {
+    let text = String::from_utf8_lossy(pdf);
+    let mut dims = Vec::new();
+    let mut pos = 0;
+    while let Some(rel) = text[pos..].find("/Subtype/Image") {
+        let idx = pos + rel;
+        let dict_start = text[..idx].rfind("<<").unwrap_or(idx);
+        let dict_end = text[idx..]
+            .find(">>")
+            .map(|e| idx + e)
+            .unwrap_or(text.len());
+        let dict = &text[dict_start..dict_end];
+        let parse_num = |key: &str| -> Option<usize> {
+            let start = dict.find(key)? + key.len();
+            let digits: String = dict[start..]
+                .trim_start()
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            digits.parse().ok()
+        };
+        if let (Some(w), Some(h)) = (parse_num("/Width"), parse_num("/Height")) {
+            dims.push((w, h));
+        }
+        pos = idx + "/Subtype/Image".len();
+    }
+    dims
+}
+
+#[test]
+fn ordinary_photos_png_jpeg_webp_and_clean_svg_give_no_fallback_warning() {
+    let fonts = loaded_test_fonts();
+    let mut doc = make_doc(400.0, 200.0);
+    let mut hrefs = AssetHrefs::new();
+
+    let (png_bytes, png_uri) = synthetic_png_data_uri();
+    let rgba = synthetic_rgba_8x8();
+    let jpeg_bytes = encode_jpeg(8, 8, &rgba, 90).unwrap();
+    let webp_bytes = encode_webp_lossless(8, 8, &rgba).unwrap();
+    let clean_svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40"><circle cx="20" cy="20" r="16" fill="#0ea5e9"/></svg>"##;
+
+    struct MediaFixture<'a> {
+        id: &'a str,
+        path: &'a str,
+        mime: &'a str,
+        bytes: &'a [u8],
+        uri: String,
+        x: f64,
+        is_svg: bool,
+    }
+    let specs = [
+        MediaFixture {
+            id: "asset_png",
+            path: "photo.png",
+            mime: "image/png",
+            bytes: &png_bytes,
+            uri: png_uri,
+            x: 16.0,
+            is_svg: false,
+        },
+        MediaFixture {
+            id: "asset_jpg",
+            path: "photo.jpg",
+            mime: "image/jpeg",
+            bytes: &jpeg_bytes,
+            uri: format!(
+                "data:image/jpeg;base64,{}",
+                assemblash_renderer::base64(&jpeg_bytes)
+            ),
+            x: 110.0,
+            is_svg: false,
+        },
+        MediaFixture {
+            id: "asset_webp",
+            path: "photo.webp",
+            mime: "image/webp",
+            bytes: &webp_bytes,
+            uri: format!(
+                "data:image/webp;base64,{}",
+                assemblash_renderer::base64(&webp_bytes)
+            ),
+            x: 204.0,
+            is_svg: false,
+        },
+        MediaFixture {
+            id: "asset_svg",
+            path: "icon.svg",
+            mime: "image/svg+xml",
+            bytes: clean_svg,
+            uri: format!(
+                "data:image/svg+xml;base64,{}",
+                assemblash_renderer::base64(clean_svg)
+            ),
+            x: 298.0,
+            is_svg: true,
+        },
+    ];
+
+    for spec in &specs {
+        let aid = AssetId::new(spec.id);
+        doc.assets.push(Asset {
+            id: aid.clone(),
+            path: spec.path.into(),
+            hash: hash_bytes(spec.bytes),
+            media_type: spec.mime.into(),
+            width: Some(8),
+            height: Some(8),
+            extra: Extras::new(),
+        });
+        hrefs.insert(aid.clone(), spec.uri.clone());
+        let kind = if spec.is_svg {
+            LayerKind::Svg(SvgLayer {
+                asset: aid,
+                fit: ImageFit::Contain,
+                extra: Extras::new(),
+            })
+        } else {
+            LayerKind::Image(ImageLayer {
+                asset: aid,
+                fit: ImageFit::Cover,
+                crop: None,
+                extra: Extras::new(),
+            })
+        };
+        doc.layers.push(Layer::new(
+            LayerId::new(format!("layer_{}", spec.id)),
+            Transform::new(spec.x, 40.0, 80.0, 80.0),
+            kind,
+        ));
+    }
+
+    let out = render_doc_to_vector_pdf(&doc, &fonts, &hrefs).unwrap();
+    assert!(
+        out.fallbacks.is_empty(),
+        "ordinary photos and clean SVG must emit zero fallback warnings, got {:?}",
+        out.fallbacks
+    );
+    // PNG + JPEG + WebP = 3 raster images; clean SVG stays vector.
+    assert_eq!(count_bytes(&out.bytes, b"/Subtype/Image"), 3);
+}
+
+#[test]
+fn filtered_objects_isolate_effects_report_stable_warnings_and_keep_adjacent_text_searchable() {
+    let fonts = loaded_test_fonts();
+    let mut doc = make_doc(600.0, 300.0);
+
+    // 1. Drop shadow shape.
+    let mut shadow_box = rect_layer("layer_shadow", 20.0, 20.0, 100.0, 80.0, "#3b82f6", 8.0);
+    shadow_box.effects.push(Effect::DropShadow {
+        dx: 4.0,
+        dy: 6.0,
+        blur: 5.0,
+        color: Color::new("#00000080"),
+        extra: Extras::new(),
+    });
+    doc.layers.push(shadow_box);
+
+    // 2. Adjacent plain searchable text.
+    doc.layers.push(text_layer(
+        "layer_adjacent_plain",
+        150.0,
+        30.0,
+        420.0,
+        40.0,
+        "Adjacent Searchable Heading",
+        "Noto Sans",
+        20.0,
+    ));
+
+    // 3. Blur shape.
+    let mut blur_box = rect_layer("layer_blur", 20.0, 120.0, 100.0, 60.0, "#ef4444", 0.0);
+    blur_box.effects.push(Effect::Blur {
+        radius: 4.0,
+        extra: Extras::new(),
+    });
+    doc.layers.push(blur_box);
+
+    // 4. Adjacent styled-run searchable text.
+    let mut adjacent_styled = text_layer(
+        "layer_adjacent_styled",
+        150.0,
+        130.0,
+        420.0,
+        40.0,
+        "Mixed Style Neighbor",
+        "Noto Sans",
+        18.0,
+    );
+    if let LayerKind::Text(ref mut t) = adjacent_styled.kind {
+        t.runs = vec![
+            serde_json::json!({ "text": "Mixed " }),
+            serde_json::json!({ "text": "Style ", "fontWeight": 700, "color": "#dc2626" }),
+            serde_json::json!({ "text": "Neighbor" }),
+        ];
+    }
+    doc.layers.push(adjacent_styled);
+
+    // 5. Stacked blur + brightness effect on one layer.
+    let mut stacked = rect_layer("layer_stacked", 20.0, 200.0, 100.0, 60.0, "#10b981", 4.0);
+    stacked.effects.push(Effect::Blur {
+        radius: 2.0,
+        extra: Extras::new(),
+    });
+    stacked.effects.push(Effect::Brightness {
+        amount: 1.2,
+        extra: Extras::new(),
+    });
+    doc.layers.push(stacked);
+
+    // 6. Unfiltered vector path beside filtered shapes.
+    doc.layers.push(Layer::new(
+        LayerId::new("layer_clean_vector"),
+        Transform::new(150.0, 200.0, 200.0, 60.0),
+        LayerKind::Shape(ShapeLayer {
+            shape: ShapeKind::Path {
+                d: "M 0 50 C 50 0, 150 0, 200 50 Z".into(),
+                extra: Extras::new(),
+            },
+            fill: Some(Color::new("#fde68a")),
+            stroke: Some(solid_stroke("#92400e", 2.0)),
+            extra: Extras::new(),
+        }),
+    ));
+
+    let first = render_doc_to_vector_pdf(&doc, &fonts, &AssetHrefs::new()).unwrap();
+    let second = render_doc_to_vector_pdf(&doc, &fonts, &AssetHrefs::new()).unwrap();
+    assert_eq!(first, second);
+
+    assert_eq!(
+        first.fallbacks,
+        vec![
+            VectorPdfFallback {
+                page_index: 0,
+                layer_id: Some("layer_shadow".to_owned()),
+                filter_id: "fx-layer_shadow".to_owned(),
+                reason: FallbackReason::DropShadow,
+            },
+            VectorPdfFallback {
+                page_index: 0,
+                layer_id: Some("layer_blur".to_owned()),
+                filter_id: "fx-layer_blur".to_owned(),
+                reason: FallbackReason::Blur,
+            },
+            VectorPdfFallback {
+                page_index: 0,
+                layer_id: Some("layer_stacked".to_owned()),
+                filter_id: "fx-layer_stacked".to_owned(),
+                reason: FallbackReason::Composite(vec![
+                    FallbackReason::Blur,
+                    FallbackReason::ColorAdjust,
+                ]),
+            },
+        ]
+    );
+
+    // Adjacent plain & styled text remain searchable; vector path remains cubic vector.
+    let streams = inflated_pdf_text_streams(&first.bytes);
+    let mapped = extract_tounicode_chars(&streams);
+    for ch in ['A', 'S', 'H', 'M', 'N'] {
+        assert!(mapped.contains(ch), "adjacent text lost {ch:?}");
+    }
+    assert!(
+        streams.split_whitespace().any(|t| t == "c"),
+        "expected clean vector cubic path beside filtered shapes"
+    );
+}
+
+#[test]
+fn overlapping_groups_clip_opacity_blend_mode_and_filtered_styled_text_are_isolated() {
+    let fonts = loaded_test_fonts();
+    let mut doc = make_doc(560.0, 320.0);
+
+    // Bottom text.
+    doc.layers.push(text_layer(
+        "layer_bottom_text",
+        20.0,
+        24.0,
+        260.0,
+        36.0,
+        "Bottom Layer Text",
+        "Noto Sans",
+        18.0,
+    ));
+
+    // Overlapping filtered shape with clip + opacity + Multiply blend mode.
+    let mut mid_filtered = rect_layer("layer_overlap_fx", 40.0, 16.0, 140.0, 60.0, "#f59e0b", 0.0);
+    mid_filtered.opacity = 0.7;
+    mid_filtered.blend_mode = BlendMode::Multiply;
+    mid_filtered.clip = Some(Clip::Ellipse {
+        extra: Extras::new(),
+    });
+    mid_filtered.effects.push(Effect::DropShadow {
+        dx: 3.0,
+        dy: 4.0,
+        blur: 4.0,
+        color: Color::new("#00000066"),
+        extra: Extras::new(),
+    });
+    doc.layers.push(mid_filtered);
+
+    // Top text above the filtered shape.
+    doc.layers.push(text_layer(
+        "layer_top_text",
+        20.0,
+        52.0,
+        260.0,
+        36.0,
+        "Top Layer Text",
+        "Noto Sans",
+        18.0,
+    ));
+
+    // Unfiltered group containing one filtered child and one searchable sibling text.
+    let mut child_fx = rect_layer("layer_child_fx", 0.0, 0.0, 80.0, 50.0, "#6366f1", 6.0);
+    child_fx.effects.push(Effect::Blur {
+        radius: 3.0,
+        extra: Extras::new(),
+    });
+    let child_text = text_layer(
+        "layer_child_text",
+        100.0,
+        10.0,
+        200.0,
+        36.0,
+        "Group Sibling",
+        "Noto Sans",
+        16.0,
+    );
+    doc.layers.push(Layer::new(
+        LayerId::new("layer_unfiltered_group"),
+        Transform::new(20.0, 110.0, 320.0, 60.0),
+        LayerKind::Group(GroupLayer {
+            children: vec![child_fx, child_text],
+            extra: Extras::new(),
+        }),
+    ));
+
+    // Filtered group (rasterizes as one unit with group's layer ID).
+    let mut filtered_group = Layer::new(
+        LayerId::new("layer_filtered_group"),
+        Transform::new(20.0, 190.0, 220.0, 50.0),
+        LayerKind::Group(GroupLayer {
+            children: vec![
+                rect_layer("layer_inner_bg", 0.0, 0.0, 220.0, 50.0, "#e0f2fe", 6.0),
+                text_layer(
+                    "layer_inner_txt",
+                    10.0,
+                    10.0,
+                    200.0,
+                    30.0,
+                    "Inside",
+                    "Noto Sans",
+                    16.0,
+                ),
+            ],
+            extra: Extras::new(),
+        }),
+    );
+    filtered_group.effects.push(Effect::DropShadow {
+        dx: 2.0,
+        dy: 3.0,
+        blur: 3.0,
+        color: Color::new("#00000055"),
+        extra: Extras::new(),
+    });
+    doc.layers.push(filtered_group);
+
+    // Filtered styled-run text (must go through outline filter rasterization, not placeholder).
+    let mut filtered_styled = text_layer(
+        "layer_filtered_styled",
+        260.0,
+        190.0,
+        260.0,
+        50.0,
+        "Glow Bold",
+        "Noto Sans",
+        20.0,
+    );
+    if let LayerKind::Text(ref mut t) = filtered_styled.kind {
+        t.runs = vec![
+            serde_json::json!({ "text": "Glow " }),
+            serde_json::json!({ "text": "Bold", "fontWeight": 700, "color": "#dc2626" }),
+        ];
+    }
+    filtered_styled.effects.push(Effect::DropShadow {
+        dx: 2.0,
+        dy: 2.0,
+        blur: 3.0,
+        color: Color::new("#00000080"),
+        extra: Extras::new(),
+    });
+    doc.layers.push(filtered_styled);
+
+    let out = render_doc_to_vector_pdf(&doc, &fonts, &AssetHrefs::new()).unwrap();
+
+    // Exact 4 fallbacks in paint order.
+    let ids: Vec<Option<&str>> = out
+        .fallbacks
+        .iter()
+        .map(|f| f.layer_id.as_deref())
+        .collect();
+    assert_eq!(
+        ids,
+        vec![
+            Some("layer_overlap_fx"),
+            Some("layer_child_fx"),
+            Some("layer_filtered_group"),
+            Some("layer_filtered_styled"),
+        ]
+    );
+
+    // Blend mode on the filtered overlap shape is preserved in PDF ExtGState.
+    assert!(
+        find_bytes(&out.bytes, b"/BM/Multiply").is_some(),
+        "expected Multiply blend mode preserved on filtered fallback image"
+    );
+
+    // Bottom text, top text, and unfiltered group sibling text stay searchable.
+    let streams = inflated_pdf_text_streams(&out.bytes);
+    let mapped = extract_tounicode_chars(&streams);
+    for ch in ['B', 'T', 'G', 'S'] {
+        assert!(mapped.contains(ch), "expected searchable character {ch:?}");
+    }
+}
+
+#[test]
+fn imported_svg_asset_filter_attributes_to_owning_assemblash_layer() {
+    let fonts = loaded_test_fonts();
+    let mut doc = make_doc(320.0, 180.0);
+    let filtered_svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+        <defs>
+            <filter id="inner_blur"><feGaussianBlur stdDeviation="3"/></filter>
+        </defs>
+        <rect x="15" y="15" width="70" height="70" fill="#2563eb" filter="url(#inner_blur)"/>
+    </svg>"##;
+    let aid = AssetId::new("asset_filtered_svg");
+    doc.assets.push(Asset {
+        id: aid.clone(),
+        path: "filtered.svg".into(),
+        hash: hash_bytes(filtered_svg),
+        media_type: "image/svg+xml".into(),
+        width: Some(100),
+        height: Some(100),
+        extra: Extras::new(),
+    });
+    let mut hrefs = AssetHrefs::new();
+    hrefs.insert(
+        aid.clone(),
+        format!(
+            "data:image/svg+xml;base64,{}",
+            assemblash_renderer::base64(filtered_svg)
+        ),
+    );
+    doc.layers.push(Layer::new(
+        LayerId::new("layer_imported_svg"),
+        Transform::new(20.0, 20.0, 120.0, 120.0),
+        LayerKind::Svg(SvgLayer {
+            asset: aid,
+            fit: ImageFit::Contain,
+            extra: Extras::new(),
+        }),
+    ));
+
+    let out = render_doc_to_vector_pdf(&doc, &fonts, &hrefs).unwrap();
+    assert_eq!(
+        out.fallbacks,
+        vec![VectorPdfFallback {
+            page_index: 0,
+            layer_id: Some("layer_imported_svg".to_owned()),
+            filter_id: "inner_blur".to_owned(),
+            reason: FallbackReason::Blur,
+        }]
+    );
+}
+
+#[test]
+fn fallback_raster_bounds_and_resolution_are_fixed_across_trim_sizes() {
+    let fonts = loaded_test_fonts();
+    let mut doc = make_doc(400.0, 200.0);
+    let mut shadowed = rect_layer(
+        "layer_fixed_bounds",
+        40.0,
+        40.0,
+        120.0,
+        80.0,
+        "#1d4ed8",
+        8.0,
+    );
+    shadowed.effects.push(Effect::DropShadow {
+        dx: 6.0,
+        dy: 8.0,
+        blur: 6.0,
+        color: Color::new("#00000080"),
+        extra: Extras::new(),
+    });
+    doc.layers.push(shadowed);
+
+    let prepared = doc_to_vector_pdf_svg(&doc, fonts.font_set(), &AssetHrefs::new()).unwrap();
+    let tree = svg_to_tree(&prepared.svg, &fonts).unwrap();
+    let overlays = convert_overlays(&prepared.styled_text);
+
+    // Export at 1:1 canvas points (400 x 200 pt) vs A4 (595.28 x 841.89 pt).
+    let canvas_page = VectorPdfPage::from_tree(tree.usvg_tree(), &overlays);
+    let a4_page =
+        VectorPdfPage::from_tree(tree.usvg_tree(), &overlays).with_trim_size(595.28, 841.89);
+
+    let out_canvas = write_vector_pdf(&[canvas_page], VectorPdfOptions::default()).unwrap();
+    let out_a4 = write_vector_pdf(&[a4_page], VectorPdfOptions::default()).unwrap();
+
+    assert_eq!(out_canvas.fallbacks, out_a4.fallbacks);
+    let dims_canvas = extract_image_dimensions(&out_canvas.bytes);
+    let dims_a4 = extract_image_dimensions(&out_a4.bytes);
+    assert!(!dims_canvas.is_empty());
+    assert_eq!(
+        dims_canvas, dims_a4,
+        "fallback raster dimensions must stay fixed in canvas user space regardless of page trim scaling"
+    );
+}
+
+#[test]
+fn generated_chart_table_and_qr_remain_pure_vector_with_zero_fallbacks() {
+    let fonts = loaded_test_fonts();
+    let noto_bytes = std::fs::read(test_fonts_dir().join("NotoSans-Subset.ttf")).unwrap();
+    let face = Face {
+        family: "Noto Sans",
+        bytes: &noto_bytes,
+        index: 0,
+    };
+
+    let qr_spec: GeneratedSpec = serde_json::from_value(serde_json::json!({
+        "kind": "qr",
+        "data": "https://example.org/assemblash"
+    }))
+    .unwrap();
+    let qr_svg = qr_spec.to_svg(None).unwrap().svg;
+
+    let chart_spec: GeneratedSpec = serde_json::from_value(serde_json::json!({
+        "kind": "chart",
+        "type": "bar",
+        "title": "Sales",
+        "categories": ["A", "B", "C"],
+        "series": [{ "name": "Q1", "values": [10.0, 25.0, 18.0] }]
+    }))
+    .unwrap();
+    let chart_svg = chart_spec.to_svg(Some(&face)).unwrap().svg;
+
+    let table_spec: GeneratedSpec = serde_json::from_value(serde_json::json!({
+        "kind": "table",
+        "header": true,
+        "rows": [["Item", "Count"], ["One", "10"], ["Two", "20"]]
+    }))
+    .unwrap();
+    let table_svg = table_spec.to_svg(Some(&face)).unwrap().svg;
+
+    let mut doc = make_doc(660.0, 200.0);
+    let mut hrefs = AssetHrefs::new();
+    for (id, x, w, h, svg) in [
+        ("asset_qr", 16.0, 160.0, 160.0, qr_svg),
+        ("asset_chart", 190.0, 240.0, 160.0, chart_svg),
+        ("asset_table", 440.0, 210.0, 140.0, table_svg),
+    ] {
+        let aid = AssetId::new(id);
+        let bytes = svg.as_bytes();
+        doc.assets.push(Asset {
+            id: aid.clone(),
+            path: format!("{id}.svg"),
+            hash: hash_bytes(bytes),
+            media_type: "image/svg+xml".into(),
+            width: Some(w as u32),
+            height: Some(h as u32),
+            extra: Extras::new(),
+        });
+        hrefs.insert(
+            aid.clone(),
+            format!(
+                "data:image/svg+xml;base64,{}",
+                assemblash_renderer::base64(bytes)
+            ),
+        );
+        doc.layers.push(Layer::new(
+            LayerId::new(format!("layer_{id}")),
+            Transform::new(x, 20.0, w, h),
+            LayerKind::Svg(SvgLayer {
+                asset: aid,
+                fit: ImageFit::Contain,
+                extra: Extras::new(),
+            }),
+        ));
+    }
+
+    let out = render_doc_to_vector_pdf(&doc, &fonts, &hrefs).unwrap();
+    assert!(out.fallbacks.is_empty());
+    assert_eq!(count_bytes(&out.bytes, b"/Subtype/Image"), 0);
+}
+
+#[test]
+fn multi_page_fallbacks_keep_stable_order_share_fonts_and_map_to_export_warnings() {
+    let fonts = loaded_test_fonts();
+
+    let mut doc1 = make_doc(320.0, 180.0);
+    doc1.layers.push(text_layer(
+        "layer_p1_title",
+        16.0,
+        16.0,
+        280.0,
+        36.0,
+        "Page One",
+        "Noto Sans",
+        20.0,
+    ));
+    let mut p1_blur = rect_layer("layer_p1_blur", 16.0, 70.0, 100.0, 60.0, "#3b82f6", 6.0);
+    p1_blur.effects.push(Effect::Blur {
+        radius: 3.0,
+        extra: Extras::new(),
+    });
+    doc1.layers.push(p1_blur);
+
+    let mut doc2 = make_doc(320.0, 180.0);
+    doc2.layers.push(text_layer(
+        "layer_p2_title",
+        16.0,
+        16.0,
+        280.0,
+        36.0,
+        "Page Two",
+        "Noto Sans",
+        20.0,
+    ));
+    let mut p2_shadow = rect_layer("layer_p2_shadow", 16.0, 70.0, 100.0, 60.0, "#10b981", 6.0);
+    p2_shadow.effects.push(Effect::DropShadow {
+        dx: 3.0,
+        dy: 4.0,
+        blur: 4.0,
+        color: Color::new("#00000080"),
+        extra: Extras::new(),
+    });
+    doc2.layers.push(p2_shadow);
+
+    let prep1 = doc_to_vector_pdf_svg(&doc1, fonts.font_set(), &AssetHrefs::new()).unwrap();
+    let prep2 = doc_to_vector_pdf_svg(&doc2, fonts.font_set(), &AssetHrefs::new()).unwrap();
+    let tree1 = svg_to_tree(&prep1.svg, &fonts).unwrap();
+    let tree2 = svg_to_tree(&prep2.svg, &fonts).unwrap();
+    let ov1 = convert_overlays(&prep1.styled_text);
+    let ov2 = convert_overlays(&prep2.styled_text);
+
+    let pages = [
+        VectorPdfPage::from_tree(tree1.usvg_tree(), &ov1),
+        VectorPdfPage::from_tree(tree2.usvg_tree(), &ov2),
+    ];
+    let out = write_vector_pdf(&pages, VectorPdfOptions::default()).unwrap();
+
+    // Shared font subset across both pages (only 1 embedded font descriptor).
+    assert_eq!(count_bytes(&out.bytes, b"/Type/FontDescriptor"), 1);
+
+    // Deterministic fallback order across pages.
+    assert_eq!(out.fallbacks.len(), 2);
+    assert_eq!(out.fallbacks[0].page_index, 0);
+    assert_eq!(out.fallbacks[0].layer_id.as_deref(), Some("layer_p1_blur"));
+    assert_eq!(out.fallbacks[0].reason, FallbackReason::Blur);
+    assert_eq!(out.fallbacks[1].page_index, 1);
+    assert_eq!(
+        out.fallbacks[1].layer_id.as_deref(),
+        Some("layer_p2_shadow")
+    );
+    assert_eq!(out.fallbacks[1].reason, FallbackReason::DropShadow);
+
+    // Structured conversion into renderer ExportWarning for Steps 5–7.
+    let project_names = ["page-one", "page-two"];
+    let warnings: Vec<_> = out
+        .fallbacks
+        .iter()
+        .map(|fb| {
+            pdf_vector_fallback(
+                fb.page_number(),
+                fb.layer_id.as_ref().map(LayerId::new),
+                &fb.reason.label(),
+                Some(project_names[fb.page_index].to_owned()),
+            )
+        })
+        .collect();
+    assert_eq!(warnings[0].code, PDF_VECTOR_FALLBACK);
+    assert_eq!(
+        warnings[0].message,
+        "page 1, layer layer_p1_blur: rasterized effect (blur)"
+    );
+    assert_eq!(warnings[0].project.as_deref(), Some("page-one"));
+    assert_eq!(warnings[1].code, PDF_VECTOR_FALLBACK);
+    assert_eq!(
+        warnings[1].message,
+        "page 2, layer layer_p2_shadow: rasterized effect (drop shadow)"
+    );
+    assert_eq!(warnings[1].project.as_deref(), Some("page-two"));
+}
+
+#[test]
+fn failure_path_leaves_no_partial_file() {
+    let fonts = loaded_test_fonts();
+    let dir = tempfile::tempdir().unwrap();
+
+    let export_to_path = |doc: &Document,
+                          hrefs: &AssetHrefs,
+                          options: VectorPdfOptions,
+                          dest: &std::path::Path|
+     -> Result<(), String> {
+        let prepared =
+            doc_to_vector_pdf_svg(doc, fonts.font_set(), hrefs).map_err(|e| e.to_string())?;
+        let tree = svg_to_tree(&prepared.svg, &fonts).map_err(|e| e.to_string())?;
+        let overlays = convert_overlays(&prepared.styled_text);
+        let page = VectorPdfPage::from_tree(tree.usvg_tree(), &overlays);
+        let pdf = write_vector_pdf(&[page], options).map_err(|e| e.to_string())?;
+        std::fs::write(dest, &pdf.bytes).map_err(|e| e.to_string())?;
+        Ok(())
+    };
+
+    // Case 1: missing font refuses before any write.
+    let mut bad_font = make_doc(200.0, 100.0);
+    bad_font.layers.push(text_layer(
+        "missing",
+        10.0,
+        10.0,
+        180.0,
+        40.0,
+        "Hello",
+        "NoSuchFont",
+        18.0,
+    ));
+    let out1 = dir.path().join("missing-font.pdf");
+    assert!(export_to_path(
+        &bad_font,
+        &AssetHrefs::new(),
+        VectorPdfOptions::default(),
+        &out1
+    )
+    .is_err());
+    assert!(!out1.exists(), "failed export must leave no partial file");
+
+    // Case 2: corrupt PNG image (valid header + IHDR, truncated IDAT) fails inside
+    // write_vector_pdf before any write.
+    let mut corrupt_img = make_doc(200.0, 100.0);
+    let aid = AssetId::new("asset_corrupt");
+    corrupt_img.assets.push(Asset {
+        id: aid.clone(),
+        path: "corrupt.png".into(),
+        hash: hash_bytes(b"corrupt-png-payload"),
+        media_type: "image/png".into(),
+        width: Some(1),
+        height: Some(1),
+        extra: Extras::new(),
+    });
+    corrupt_img.layers.push(Layer::new(
+        LayerId::new("layer_corrupt"),
+        Transform::new(0.0, 0.0, 100.0, 100.0),
+        LayerKind::Image(ImageLayer {
+            asset: aid.clone(),
+            fit: ImageFit::Contain,
+            crop: None,
+            extra: Extras::new(),
+        }),
+    ));
+    let mut bad_hrefs = AssetHrefs::new();
+    bad_hrefs.insert(
+        aid,
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADUlEQVR4nGP4z8AAAAMBAQ=="
+            .to_owned(),
+    );
+    let out2 = dir.path().join("corrupt-image.pdf");
+    assert!(export_to_path(&corrupt_img, &bad_hrefs, VectorPdfOptions::default(), &out2).is_err());
+    assert!(!out2.exists(), "failed export must leave no partial file");
+
+    // Case 3: invalid fallback scale fails before any write.
+    let valid_doc = make_doc(200.0, 100.0);
+    let out3 = dir.path().join("bad-scale.pdf");
+    assert!(export_to_path(
+        &valid_doc,
+        &AssetHrefs::new(),
+        VectorPdfOptions {
+            fallback_scale: f32::NAN
+        },
+        &out3
+    )
+    .is_err());
+    assert!(!out3.exists(), "failed export must leave no partial file");
 }

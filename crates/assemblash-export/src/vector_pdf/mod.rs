@@ -717,4 +717,86 @@ mod tests {
             "page 1, layer layer_card: rasterized effect (drop shadow)"
         );
     }
+
+    #[test]
+    fn print_geometry_sets_media_bleed_trim_boxes_and_crop_marks() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50" viewBox="0 0 100 50">
+            <rect x="0" y="0" width="100" height="50" fill="#dbeafe"/>
+        </svg>"##;
+        let tree = parse_svg(svg);
+        let overlays = BTreeMap::new();
+        let page = VectorPdfPage::from_tree(&tree, &overlays)
+            .with_print(Some(PrintGeometry::uniform(9.0)));
+
+        let out = write_vector_pdf(&[page], VectorPdfOptions::default()).unwrap();
+        assert!(out.fallbacks.is_empty());
+        // MediaBox: 18 + 9 + 100 + 9 + 18 = 154, 18 + 9 + 50 + 9 + 18 = 104.
+        assert!(find(&out.bytes, b"/MediaBox[0 0 154 104]").is_some());
+        assert!(find(&out.bytes, b"/BleedBox[18 18 136 86]").is_some());
+        assert!(find(&out.bytes, b"/TrimBox[27 27 127 77]").is_some());
+    }
+
+    #[test]
+    fn corrupt_embedded_image_and_invalid_styled_font_return_error() {
+        // Valid 1x1 PNG header + IHDR chunk followed by a corrupt IDAT body:
+        // `usvg` reads the header dimensions and emits `Node::Image(PNG)`,
+        // then `krilla` refuses the corrupt stream during vector PDF conversion.
+        let corrupt_png_b64 =
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADUlEQVR4nGP4z8AAAAMBAQ==";
+        let bad_png_svg = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40">
+            <image x="0" y="0" width="40" height="40" href="data:image/png;base64,{corrupt_png_b64}"/>
+        </svg>"##
+        );
+        let tree = parse_svg(&bad_png_svg);
+        let overlays = BTreeMap::new();
+        let err = write_vector_pdf(
+            &[VectorPdfPage::from_tree(&tree, &overlays)],
+            VectorPdfOptions::default(),
+        )
+        .unwrap_err();
+        assert!(matches!(err, EncodeError::Encoder { format: "pdf", .. }));
+
+        // Invalid font bytes in a StyledGlyphRun must fail with EncodeError.
+        let styled_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40">
+            <g id="assemblash-styled-layer_1"><rect x="0" y="0" width="10" height="10" fill="#000000"/></g>
+        </svg>"##;
+        let styled_tree = parse_svg(styled_svg);
+        let mut bad_overlays = BTreeMap::new();
+        bad_overlays.insert(
+            "assemblash-styled-layer_1".to_owned(),
+            StyledTextOverlay {
+                runs: vec![StyledGlyphRun {
+                    face_sha256: "0".repeat(64),
+                    font_bytes: Arc::new(b"not a valid font file".to_vec()),
+                    face_index: 0,
+                    variations: Vec::new(),
+                    font_size: 12.0,
+                    origin_x: 0.0,
+                    origin_y: 12.0,
+                    text: "A".to_owned(),
+                    glyphs: vec![StyledGlyph {
+                        glyph_id: 1,
+                        x_advance: 0.5,
+                        x_offset: 0.0,
+                        y_offset: 0.0,
+                        text_range: 0..1,
+                    }],
+                    fill: Some(VectorPaint::Solid {
+                        r: 0,
+                        g: 0,
+                        b: 0,
+                        alpha: 1.0,
+                    }),
+                    stroke: None,
+                }],
+            },
+        );
+        let err = write_vector_pdf(
+            &[VectorPdfPage::from_tree(&styled_tree, &bad_overlays)],
+            VectorPdfOptions::default(),
+        )
+        .unwrap_err();
+        assert!(matches!(err, EncodeError::Encoder { format: "pdf", .. }));
+    }
 }
