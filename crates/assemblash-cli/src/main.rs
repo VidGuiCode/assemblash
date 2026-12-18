@@ -2183,7 +2183,9 @@ fn export_page_set(
         });
     }
     // The fonts and assets of a page are loaded on the thread that renders
-    // it, and let go when the page is done.
+    // it. A raster PDF lets go of them when the page is done. A vector PDF
+    // keeps the parsed page, with its fonts and images, until the whole PDF
+    // is written.
     let load = |page: &render::PageSource| -> Result<render::PageAssets, CliError> {
         let hrefs = assemblash_renderer::data_uris(&page.document, &page.directory)?;
         Ok(render::PageAssets {

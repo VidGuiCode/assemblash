@@ -1279,8 +1279,9 @@ pub struct RenderedPages {
 /// ([`check_pdf_limits`]) are checked before `load` runs for any page.
 ///
 /// `load` gives the fonts and assets of one page. For a PDF it runs on the
-/// thread that renders that page, and the page lets go of them when it is
-/// done.
+/// thread that renders that page. A raster PDF lets go of them when the page
+/// is done. A vector PDF keeps the parsed page, with its fonts and images,
+/// until the whole PDF is written.
 pub fn render_page_sources<L, E>(
     pages: &[PageSource],
     load: L,
