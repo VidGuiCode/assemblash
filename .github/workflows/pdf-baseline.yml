@@ -13,9 +13,9 @@ permissions:
 
 jobs:
   baseline:
-    name: PDF baseline 1.16.6 (${{ matrix.target-name }})
+    name: PDF 1.17.0 baseline and vector hashes (${{ matrix.target-name }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 135
+    timeout-minutes: 210
     strategy:
       fail-fast: false
       matrix:
@@ -36,56 +36,72 @@ jobs:
       - uses: actions/checkout@v4
         timeout-minutes: 10
 
+      - uses: dtolnay/rust-toolchain@master
+        timeout-minutes: 10
+        with:
+          toolchain: "1.92.0"
+
+      - uses: Swatinem/rust-cache@v2
+        timeout-minutes: 10
+        with:
+          key: pdf-baseline-${{ matrix.target-name }}-${{ matrix.os }}
+
       - uses: actions/setup-python@v5
         timeout-minutes: 10
         with:
           python-version: "3.13"
 
-      - name: Run 1.16.6 baseline on ${{ matrix.target-name }}
-        timeout-minutes: 15
+      - name: Build release binary on ${{ matrix.target-name }}
+        timeout-minutes: 90
+        run: cargo build --release --locked -p assemblash-cli
+
+      - name: Run raster baseline, vector PDF, and physical page-size checks
+        timeout-minutes: 30
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
           TARGET: ${{ matrix.target-name }}
         run: |
           set -eu
-          tag="v1.16.6"
-          published="$RUNNER_TEMP/published-$tag"
-          mkdir -p "$published"
           if [ "$RUNNER_OS" = Windows ]; then
-            asset="assemblash-$tag-$TARGET.exe"
-            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir "$published" \
-              -p "$asset" -p SHA256SUMS
-            binary="$published/$asset"
+            binary="target/release/assemblash.exe"
           else
-            asset="assemblash-$tag-$TARGET.tar.gz"
-            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir "$published" \
-              -p "$asset" -p SHA256SUMS
-            tar -xzf "$published/$asset" -C "$published"
-            binary="$published/assemblash-$tag-$TARGET/assemblash"
+            binary="target/release/assemblash"
           fi
-          python - "$published" "$asset" <<'PY'
-          import hashlib, pathlib, sys
-          root = pathlib.Path(sys.argv[1])
-          asset = sys.argv[2]
-          sums = {}
-          for line in (root / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
-              parts = line.split()
-              if len(parts) == 2:
-                  sums[parts[1]] = parts[0]
-          expected = sums[asset]
-          actual = hashlib.sha256((root / asset).read_bytes()).hexdigest()
-          assert actual == expected, f"checksum mismatch for {asset}: {actual} != {expected}"
-          print(f"Verified {asset}: {actual}")
-          PY
           python scripts/pdf_baseline.py \
             --binary "$binary" \
-            --out "$RUNNER_TEMP/pdf-baseline-$TARGET"
+            --out "$RUNNER_TEMP/pdf-baseline-$TARGET" \
+            --vector \
+            --check-1-16-6-baseline
 
-      - name: Upload baseline JSON
+      - name: Upload PDF baseline JSON
         timeout-minutes: 10
         uses: actions/upload-artifact@v4
         with:
           name: pdf-baseline-${{ matrix.target-name }}
           path: ${{ runner.temp }}/pdf-baseline-${{ matrix.target-name }}/pdf-baseline.json
           if-no-files-found: error
+
+  compare:
+    name: Compare PDF baseline and vector hashes on all six targets
+    needs: baseline
+    runs-on: ubuntu-latest
+    timeout-minutes: 130
+    steps:
+      - uses: actions/checkout@v4
+        timeout-minutes: 10
+
+      - uses: actions/setup-python@v5
+        timeout-minutes: 10
+        with:
+          python-version: "3.13"
+
+      - name: Download all six target reports
+        timeout-minutes: 10
+        uses: actions/download-artifact@v4
+        with:
+          pattern: pdf-baseline-*
+          path: pdf-baseline-reports
+
+      - name: Compare hashes across all six targets
+        timeout-minutes: 10
+        run: python scripts/pdf_baseline.py --compare pdf-baseline-reports
