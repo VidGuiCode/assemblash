@@ -21,7 +21,7 @@ pub mod pdf;
 pub mod vector_pdf;
 
 pub use format::{
-    resolve_quality, EncodeSettings, ExportFormat, ExportFormatNotSupported, QualityError,
-    DEFAULT_JPEG_QUALITY,
+    resolve_quality, EncodeSettings, ExportFormat, ExportFormatNotSupported, PdfMode,
+    PdfModeNotSupported, QualityError, DEFAULT_JPEG_QUALITY,
 };
 pub use raster::{encode_jpeg, encode_webp_lossless, flatten_onto_white, EncodeError};

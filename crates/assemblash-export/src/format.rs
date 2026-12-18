@@ -90,6 +90,60 @@ impl ExportFormat {
     }
 }
 
+/// How a PDF export writes its pages (D37).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum PdfMode {
+    /// Raster PDF: one image per page. The default, matching 1.16.6 output.
+    #[default]
+    Raster,
+    /// True vector PDF: searchable text with local font subsets and vector
+    /// drawing operators. Unsupported effects fall back per layer with
+    /// structured warnings.
+    Vector,
+}
+
+/// The error for a requested PDF mode that is not `raster` or `vector` (D51).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("PDF mode {requested:?} is not supported; use one of: raster, vector")]
+pub struct PdfModeNotSupported {
+    /// The PDF mode that was asked for, as written.
+    pub requested: String,
+}
+
+impl PdfModeNotSupported {
+    /// Stable machine-readable code.
+    pub const CODE: &'static str = "pdfModeNotSupported";
+}
+
+impl PdfMode {
+    /// All PDF modes, in a fixed order.
+    pub const ALL: [Self; 2] = [Self::Raster, Self::Vector];
+
+    /// The name of this mode in a request.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Raster => "raster",
+            Self::Vector => "vector",
+        }
+    }
+
+    /// Reads a requested PDF mode. Case and surrounding spaces do not matter.
+    pub fn parse(requested: &str) -> Result<Self, PdfModeNotSupported> {
+        let value = requested.trim();
+        Self::ALL
+            .into_iter()
+            .find(|mode| value.eq_ignore_ascii_case(mode.as_str()))
+            .ok_or_else(|| PdfModeNotSupported {
+                requested: requested.to_owned(),
+            })
+    }
+
+    /// Reads an optional request: no value is raster.
+    pub fn from_request(requested: Option<&str>) -> Result<Self, PdfModeNotSupported> {
+        requested.map_or(Ok(Self::Raster), Self::parse)
+    }
+}
+
 /// The JPEG quality when the request gives none.
 pub const DEFAULT_JPEG_QUALITY: u8 = 90;
 
@@ -299,6 +353,20 @@ mod tests {
             let error = resolve_quality(format, Some(80)).unwrap_err();
             assert_eq!(error.code(), "exportQualityNotApplicable");
             assert!(error.to_string().contains("JPEG only"), "{error}");
+        }
+    }
+
+    #[test]
+    fn pdf_mode_reads_raster_and_vector_and_refuses_unknown() {
+        assert_eq!(PdfMode::from_request(None).unwrap(), PdfMode::Raster);
+        assert_eq!(PdfMode::parse("raster").unwrap(), PdfMode::Raster);
+        assert_eq!(PdfMode::parse(" VECTOR ").unwrap(), PdfMode::Vector);
+        for bad in ["hybrid", "", "svg", "bitmap"] {
+            let err = PdfMode::parse(bad).unwrap_err();
+            assert_eq!(err.requested, bad);
+            assert_eq!(PdfModeNotSupported::CODE, "pdfModeNotSupported");
+            assert!(err.to_string().contains("raster"));
+            assert!(err.to_string().contains("vector"));
         }
     }
 }

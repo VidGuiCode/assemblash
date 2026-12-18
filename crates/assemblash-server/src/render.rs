@@ -338,7 +338,7 @@ pub fn export_into_project_as(
     settings: ExportSettings,
 ) -> Result<Exported, ApiError> {
     let stem = export_stem(name)?;
-    let rendered = encode_document(
+    let (rendered, fallback_warnings) = encode_document_with_warnings(
         document,
         fonts,
         hrefs,
@@ -348,6 +348,13 @@ pub fn export_into_project_as(
         &PngMetadata::for_document(document),
     )?;
     let path = write_export(project_dir, &stem, settings.format(), &rendered.bytes)?;
+    let mut warnings = assemblash_renderer::export_warnings_at(
+        document,
+        fonts.font_set(),
+        project_dir,
+        settings.warning_scale(scale),
+    );
+    warnings.extend(fallback_warnings);
     Ok(Exported {
         path,
         bytes: rendered.bytes.len(),
@@ -355,12 +362,7 @@ pub fn export_into_project_as(
         height: rendered.height,
         // Measured after the file is written, on purpose: an export that has
         // something to say is still an export that happened.
-        warnings: assemblash_renderer::export_warnings_at(
-            document,
-            fonts.font_set(),
-            project_dir,
-            settings.warning_scale(scale),
-        ),
+        warnings,
         pages: None,
     })
 }
@@ -430,10 +432,12 @@ pub fn export_file_name(stem: &str, format: ExportFormat) -> String {
     format!("{stem}.{}", format.extension())
 }
 
-pub use assemblash_export::{EncodeSettings, ExportFormat};
+pub use assemblash_export::{EncodeSettings, ExportFormat, PdfMode};
 
 /// The code for `print` with a format other than PDF.
 pub const PRINT_NEEDS_PDF: &str = "printNeedsPdf";
+/// The code for `pdfMode` with a format other than PDF (D51).
+pub const PDF_MODE_NEEDS_PDF: &str = "pdfModeNeedsPdf";
 /// The code for a page selection that cannot be used.
 pub const INVALID_PAGE_SELECTION: &str = "invalidPageSelection";
 /// The code for more than one page with a format that holds one image.
@@ -471,6 +475,8 @@ pub struct ExportSettings {
     pub encode: EncodeSettings,
     /// Print geometry: trim and bleed boxes and crop marks. PDF only.
     pub print: bool,
+    /// PDF rendering mode (`raster` or `vector`). PDF only; `raster` by default.
+    pub pdf_mode: PdfMode,
 }
 
 impl Default for ExportSettings {
@@ -479,6 +485,7 @@ impl Default for ExportSettings {
         Self {
             encode: EncodeSettings::Png,
             print: false,
+            pdf_mode: PdfMode::Raster,
         }
     }
 }
@@ -509,12 +516,27 @@ impl ExportSettings {
             )
             .with_details(serde_json::json!({ "format": format.as_str() })));
         }
-        Ok(Self { encode, print })
+        Ok(Self {
+            encode,
+            print,
+            pdf_mode: PdfMode::Raster,
+        })
+    }
+
+    /// Returns a copy with `pdf_mode` set (for PDF settings).
+    pub fn with_pdf_mode(mut self, pdf_mode: PdfMode) -> Self {
+        self.pdf_mode = pdf_mode;
+        self
     }
 
     /// The format of these settings.
     pub fn format(&self) -> ExportFormat {
         self.encode.format()
+    }
+
+    /// Whether this export writes a true vector PDF.
+    pub fn is_vector_pdf(&self) -> bool {
+        self.format() == ExportFormat::Pdf && self.pdf_mode == PdfMode::Vector
     }
 
     /// Whether these are the settings of a request without format fields.
@@ -524,9 +546,10 @@ impl ExportSettings {
 
     /// The scale the warnings are measured at.
     ///
-    /// SVG has no scale, so its warnings are measured at 1, as for `render`.
+    /// SVG and vector PDF have no raster scale, so their warnings are measured
+    /// at 1, as for `render`.
     pub fn warning_scale(&self, scale: f32) -> f32 {
-        if self.format() == ExportFormat::Svg {
+        if self.format() == ExportFormat::Svg || self.is_vector_pdf() {
             1.0
         } else {
             scale
@@ -593,11 +616,271 @@ fn pdf_page(
     Ok((page, width, height))
 }
 
-/// Renders a document to the bytes of one export format.
+/// One prepared vector PDF page ready for assembly in a single
+/// [`assemblash_export::vector_pdf::write_vector_pdf`] call.
+struct PreparedVectorPage {
+    tree: assemblash_renderer::RenderTree,
+    overlays: std::collections::BTreeMap<String, assemblash_export::vector_pdf::StyledTextOverlay>,
+    trim_w_pt: f32,
+    trim_h_pt: f32,
+    print: Option<assemblash_export::pdf::PrintGeometry>,
+    width: u32,
+    height: u32,
+}
+
+fn convert_vector_paint(
+    paint: &assemblash_renderer::StyledTextPaint,
+) -> assemblash_export::vector_pdf::VectorPaint {
+    use assemblash_export::vector_pdf::{VectorGradientStop, VectorPaint};
+    use assemblash_renderer::StyledTextPaint;
+    match paint {
+        StyledTextPaint::Solid { r, g, b, alpha } => VectorPaint::Solid {
+            r: *r,
+            g: *g,
+            b: *b,
+            alpha: *alpha,
+        },
+        StyledTextPaint::LinearGradient {
+            x1,
+            y1,
+            x2,
+            y2,
+            transform,
+            stops,
+        } => VectorPaint::LinearGradient {
+            x1: *x1,
+            y1: *y1,
+            x2: *x2,
+            y2: *y2,
+            transform: *transform,
+            stops: stops
+                .iter()
+                .map(|stop| VectorGradientStop {
+                    offset: stop.offset,
+                    r: stop.r,
+                    g: stop.g,
+                    b: stop.b,
+                    alpha: stop.alpha,
+                })
+                .collect(),
+        },
+        StyledTextPaint::RadialGradient {
+            cx,
+            cy,
+            r,
+            fx,
+            fy,
+            transform,
+            stops,
+        } => VectorPaint::RadialGradient {
+            cx: *cx,
+            cy: *cy,
+            r: *r,
+            fx: *fx,
+            fy: *fy,
+            transform: *transform,
+            stops: stops
+                .iter()
+                .map(|stop| VectorGradientStop {
+                    offset: stop.offset,
+                    r: stop.r,
+                    g: stop.g,
+                    b: stop.b,
+                    alpha: stop.alpha,
+                })
+                .collect(),
+        },
+    }
+}
+
+fn convert_styled_overlays(
+    styled: &std::collections::BTreeMap<String, assemblash_renderer::StyledTextLayerData>,
+) -> std::collections::BTreeMap<String, assemblash_export::vector_pdf::StyledTextOverlay> {
+    use assemblash_export::vector_pdf::{
+        StyledGlyph, StyledGlyphRun, StyledTextOverlay, VectorLineJoin, VectorStroke,
+    };
+    styled
+        .iter()
+        .map(|(id, data)| {
+            let runs = data
+                .runs
+                .iter()
+                .map(|run| StyledGlyphRun {
+                    face_sha256: run.face_sha256.clone(),
+                    font_bytes: std::sync::Arc::clone(&run.font_bytes),
+                    face_index: run.face_index,
+                    variations: run.variations.clone(),
+                    font_size: run.font_size,
+                    origin_x: run.origin_x,
+                    origin_y: run.origin_y,
+                    text: run.text.clone(),
+                    glyphs: run
+                        .glyphs
+                        .iter()
+                        .map(|glyph| StyledGlyph {
+                            glyph_id: glyph.glyph_id,
+                            x_advance: glyph.x_advance,
+                            x_offset: glyph.x_offset,
+                            y_offset: glyph.y_offset,
+                            text_range: glyph.text_range.clone(),
+                        })
+                        .collect(),
+                    fill: run.fill.as_ref().map(convert_vector_paint),
+                    stroke: run.stroke.as_ref().map(|stroke| VectorStroke {
+                        paint: convert_vector_paint(&stroke.paint),
+                        width: stroke.width,
+                        line_join: VectorLineJoin::Round,
+                    }),
+                })
+                .collect();
+            (id.clone(), StyledTextOverlay { runs })
+        })
+        .collect()
+}
+
+fn prepare_vector_page(
+    document: &Document,
+    fonts: &LoadedFonts,
+    hrefs: &assemblash_renderer::AssetHrefs,
+    print: bool,
+) -> Result<PreparedVectorPage, ApiError> {
+    let vector_svg = assemblash_renderer::doc_to_vector_pdf_svg(document, fonts.font_set(), hrefs)?;
+    let tree = assemblash_renderer::svg_to_tree(&vector_svg.svg, fonts)?;
+    let overlays = convert_styled_overlays(&vector_svg.styled_text);
+    let geometry = if print {
+        print_geometry(document)
+    } else {
+        None
+    };
+    Ok(PreparedVectorPage {
+        tree,
+        overlays,
+        trim_w_pt: document.canvas.width as f32,
+        trim_h_pt: document.canvas.height as f32,
+        print: geometry,
+        width: document.canvas.width.round() as u32,
+        height: document.canvas.height.round() as u32,
+    })
+}
+
+fn assemble_vector_pdf(
+    prepared: &[PreparedVectorPage],
+    projects: Option<&[String]>,
+) -> Result<(Rendered, Vec<Vec<ExportWarning>>), ApiError> {
+    use assemblash_export::vector_pdf::{write_vector_pdf, VectorPdfOptions, VectorPdfPage};
+    let vector_pages: Vec<VectorPdfPage<'_>> = prepared
+        .iter()
+        .map(|page| {
+            VectorPdfPage::from_tree(page.tree.usvg_tree(), &page.overlays)
+                .with_trim_size(page.trim_w_pt, page.trim_h_pt)
+                .with_print(page.print)
+        })
+        .collect();
+    let output = write_vector_pdf(&vector_pages, VectorPdfOptions::default())?;
+    let (width, height) = prepared
+        .first()
+        .map_or((0, 0), |page| (page.width, page.height));
+    let mut per_page_fallbacks: Vec<Vec<ExportWarning>> = vec![Vec::new(); prepared.len()];
+    for fb in output.fallbacks {
+        let project = projects.and_then(|names| names.get(fb.page_index).cloned());
+        let warning = assemblash_renderer::warnings::pdf_vector_fallback(
+            fb.page_number(),
+            fb.layer_id.as_ref().map(assemblash_core::LayerId::new),
+            &fb.reason.label(),
+            project,
+        );
+        if let Some(slot) = per_page_fallbacks.get_mut(fb.page_index) {
+            slot.push(warning);
+        }
+    }
+    Ok((
+        Rendered {
+            bytes: output.bytes,
+            width,
+            height,
+        },
+        per_page_fallbacks,
+    ))
+}
+
+/// Renders a document to the bytes of one export format, together with any
+/// encoder warnings (such as vector PDF effect fallbacks).
 ///
 /// The one function every transport encodes a single document with. A PNG
 /// goes through [`document_to_png`] with `metadata`, as it always did; the
 /// other raster formats start from the same pixels.
+pub fn encode_document_with_warnings(
+    document: &Document,
+    fonts: &LoadedFonts,
+    hrefs: &assemblash_renderer::AssetHrefs,
+    scale: f32,
+    settings: ExportSettings,
+    metadata: &PngMetadata,
+) -> Result<(Rendered, Vec<ExportWarning>), ApiError> {
+    match settings.encode {
+        EncodeSettings::Png => {
+            let png = document_to_png(document, fonts, hrefs, scale, metadata)?;
+            Ok((
+                Rendered {
+                    bytes: png,
+                    width: (f64::from(scale) * document.canvas.width).round() as u32,
+                    height: (f64::from(scale) * document.canvas.height).round() as u32,
+                },
+                Vec::new(),
+            ))
+        }
+        EncodeSettings::Svg => Ok((svg_for_loaded(document, fonts, hrefs)?, Vec::new())),
+        EncodeSettings::Jpeg { quality } => {
+            let (width, height, rgba) = rgba_for(document, fonts, hrefs, scale)?;
+            let bytes = assemblash_export::encode_jpeg(width, height, &rgba, quality)?;
+            Ok((
+                Rendered {
+                    bytes,
+                    width,
+                    height,
+                },
+                Vec::new(),
+            ))
+        }
+        EncodeSettings::WebpLossless => {
+            let (width, height, rgba) = rgba_for(document, fonts, hrefs, scale)?;
+            let bytes = assemblash_export::encode_webp_lossless(width, height, &rgba)?;
+            Ok((
+                Rendered {
+                    bytes,
+                    width,
+                    height,
+                },
+                Vec::new(),
+            ))
+        }
+        EncodeSettings::Pdf => match settings.pdf_mode {
+            PdfMode::Raster => {
+                let (page, width, height) =
+                    pdf_page(document, fonts, hrefs, scale, settings.print)?;
+                Ok((
+                    Rendered {
+                        bytes: assemblash_export::pdf::write_pdf(&[page]),
+                        width,
+                        height,
+                    },
+                    Vec::new(),
+                ))
+            }
+            PdfMode::Vector => {
+                let page = prepare_vector_page(document, fonts, hrefs, settings.print)?;
+                let (rendered, mut per_page) = assemble_vector_pdf(&[page], None)?;
+                let warnings = per_page.pop().unwrap_or_default();
+                Ok((rendered, warnings))
+            }
+        },
+    }
+}
+
+/// Renders a document to the bytes of one export format.
+///
+/// Use [`encode_document_with_warnings`] when the caller also reports export
+/// warnings (for example vector PDF effect fallbacks).
 pub fn encode_document(
     document: &Document,
     fonts: &LoadedFonts,
@@ -606,43 +889,8 @@ pub fn encode_document(
     settings: ExportSettings,
     metadata: &PngMetadata,
 ) -> Result<Rendered, ApiError> {
-    match settings.encode {
-        EncodeSettings::Png => {
-            let png = document_to_png(document, fonts, hrefs, scale, metadata)?;
-            Ok(Rendered {
-                bytes: png,
-                width: (f64::from(scale) * document.canvas.width).round() as u32,
-                height: (f64::from(scale) * document.canvas.height).round() as u32,
-            })
-        }
-        EncodeSettings::Svg => svg_for_loaded(document, fonts, hrefs),
-        EncodeSettings::Jpeg { quality } => {
-            let (width, height, rgba) = rgba_for(document, fonts, hrefs, scale)?;
-            let bytes = assemblash_export::encode_jpeg(width, height, &rgba, quality)?;
-            Ok(Rendered {
-                bytes,
-                width,
-                height,
-            })
-        }
-        EncodeSettings::WebpLossless => {
-            let (width, height, rgba) = rgba_for(document, fonts, hrefs, scale)?;
-            let bytes = assemblash_export::encode_webp_lossless(width, height, &rgba)?;
-            Ok(Rendered {
-                bytes,
-                width,
-                height,
-            })
-        }
-        EncodeSettings::Pdf => {
-            let (page, width, height) = pdf_page(document, fonts, hrefs, scale, settings.print)?;
-            Ok(Rendered {
-                bytes: assemblash_export::pdf::write_pdf(&[page]),
-                width,
-                height,
-            })
-        }
-    }
+    encode_document_with_warnings(document, fonts, hrefs, scale, settings, metadata)
+        .map(|(rendered, _)| rendered)
 }
 
 /// One page to render, by reference.
@@ -670,19 +918,49 @@ pub fn pages_to_pdf(
     scale: f32,
     print: bool,
 ) -> Result<Rendered, ApiError> {
+    let settings = ExportSettings {
+        encode: EncodeSettings::Pdf,
+        print,
+        pdf_mode: PdfMode::Raster,
+    };
+    pages_to_pdf_as(pages, scale, settings).map(|(rendered, _)| rendered)
+}
+
+/// Renders pages into one PDF using `settings` (raster or vector), sharing font
+/// subsets across pages in vector mode.
+pub fn pages_to_pdf_as(
+    pages: &[PageInput<'_>],
+    scale: f32,
+    settings: ExportSettings,
+) -> Result<(Rendered, Vec<ExportWarning>), ApiError> {
     check_pdf_limits(pages.iter().map(|page| page.document), scale)?;
-    let prepared = parallel_in_order(pages, |page| {
-        pdf_page(page.document, page.fonts, page.hrefs, scale, print)
-    })?;
-    let (width, height) = prepared
-        .first()
-        .map_or((0, 0), |(_, width, height)| (*width, *height));
-    let pdf_pages: Vec<_> = prepared.into_iter().map(|(page, ..)| page).collect();
-    Ok(Rendered {
-        bytes: assemblash_export::pdf::write_pdf(&pdf_pages),
-        width,
-        height,
-    })
+    match settings.pdf_mode {
+        PdfMode::Raster => {
+            let prepared = parallel_in_order(pages, |page| {
+                pdf_page(page.document, page.fonts, page.hrefs, scale, settings.print)
+            })?;
+            let (width, height) = prepared
+                .first()
+                .map_or((0, 0), |(_, width, height)| (*width, *height));
+            let pdf_pages: Vec<_> = prepared.into_iter().map(|(page, ..)| page).collect();
+            Ok((
+                Rendered {
+                    bytes: assemblash_export::pdf::write_pdf(&pdf_pages),
+                    width,
+                    height,
+                },
+                Vec::new(),
+            ))
+        }
+        PdfMode::Vector => {
+            let prepared = parallel_in_order(pages, |page| {
+                prepare_vector_page(page.document, page.fonts, page.hrefs, settings.print)
+            })?;
+            let (rendered, per_page) = assemble_vector_pdf(&prepared, None)?;
+            let warnings = per_page.into_iter().flatten().collect();
+            Ok((rendered, warnings))
+        }
+    }
 }
 
 /// Render threads not in use, shared by the whole process.
@@ -877,6 +1155,33 @@ where
     let warning_scale = settings.warning_scale(scale);
     if settings.format() == ExportFormat::Pdf {
         check_pdf_limits(pages.iter().map(|page| &page.document), scale)?;
+        if settings.is_vector_pdf() {
+            let prepared = parallel_in_order(pages, |page| -> Result<_, E> {
+                let assets = load(page)?;
+                let vector = prepare_vector_page(
+                    &page.document,
+                    &assets.fonts,
+                    &assets.hrefs,
+                    settings.print,
+                )?;
+                let warnings = page_warnings(page, &assets, warning_scale);
+                Ok((vector, warnings))
+            })?;
+            let mut vector_pages = Vec::with_capacity(prepared.len());
+            let mut per_page_warnings = Vec::with_capacity(prepared.len());
+            for (vector, found) in prepared {
+                vector_pages.push(vector);
+                per_page_warnings.push(found);
+            }
+            let projects: Vec<String> = pages.iter().map(|page| page.project.clone()).collect();
+            let (rendered, fallbacks) = assemble_vector_pdf(&vector_pages, Some(&projects))?;
+            let mut warnings = Vec::new();
+            for (page_warn, page_fb) in per_page_warnings.into_iter().zip(fallbacks) {
+                warnings.extend(page_warn);
+                warnings.extend(page_fb);
+            }
+            return Ok(RenderedPages { rendered, warnings });
+        }
         let prepared = parallel_in_order(pages, |page| -> Result<_, E> {
             let assets = load(page)?;
             let (pdf, width, height) = pdf_page(
@@ -1748,7 +2053,7 @@ pub fn render_variants_previewed(
                 hrefs: &hrefs,
             })
             .collect();
-        let pdf = pages_to_pdf(&inputs, scale, false)?;
+        let (pdf, _) = pages_to_pdf_as(&inputs, scale, settings)?;
         let path = write_export(project_dir, &pdf_stem, ExportFormat::Pdf, &pdf.bytes)?;
         let hash = assemblash_core::storage::hash_bytes(&pdf.bytes);
         let rendered = variants

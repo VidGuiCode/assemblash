@@ -464,6 +464,39 @@ pub fn write_vector_pdf(
     Ok(VectorPdfOutput { bytes, fallbacks })
 }
 
+/// Inflates all zlib-compressed PDF streams in `pdf` and returns the ones that
+/// decode as UTF-8 text (such as page content streams). Intended for tests that
+/// inspect vector drawing operators (for example crop marks).
+pub fn inflate_text_streams(pdf: &[u8]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut pos = 0;
+    let marker = b"stream\n";
+    let end_marker = b"\nendstream";
+    while pos < pdf.len() {
+        let Some(rel) = pdf[pos..]
+            .windows(marker.len())
+            .position(|window| window == marker)
+        else {
+            break;
+        };
+        let start = pos + rel + marker.len();
+        let Some(end_rel) = pdf[start..]
+            .windows(end_marker.len())
+            .position(|window| window == end_marker)
+        else {
+            break;
+        };
+        let raw = &pdf[start..start + end_rel];
+        if let Ok(decoded) = miniz_oxide::inflate::decompress_to_vec_zlib(raw) {
+            if let Ok(text) = String::from_utf8(decoded) {
+                out.push(text);
+            }
+        }
+        pos = start + end_rel + end_marker.len();
+    }
+    out
+}
+
 /// Top-down page layout in PDF points (matching `krilla`'s surface space).
 #[derive(Debug, Clone, Copy)]
 struct PageLayout {
@@ -734,6 +767,37 @@ mod tests {
         assert!(find(&out.bytes, b"/MediaBox[0 0 154 104]").is_some());
         assert!(find(&out.bytes, b"/BleedBox[18 18 136 86]").is_some());
         assert!(find(&out.bytes, b"/TrimBox[27 27 127 77]").is_some());
+    }
+
+    #[test]
+    fn unequal_bleeds_match_raster_pdf_boxes() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50" viewBox="0 0 100 50">
+            <rect x="0" y="0" width="100" height="50" fill="#dbeafe"/>
+        </svg>"##;
+        let tree = parse_svg(svg);
+        let overlays = BTreeMap::new();
+        let print = PrintGeometry {
+            // top, right, bottom, left — same test case as pdf.rs
+            bleed: [10.0, 6.0, 4.0, 2.5],
+        };
+        let page = VectorPdfPage::from_tree(&tree, &overlays).with_print(Some(print));
+        let out = write_vector_pdf(&[page], VectorPdfOptions::default()).unwrap();
+        assert!(out.fallbacks.is_empty());
+        // Width: 18 + 2.5 + 100 + 6 + 18 = 144.5; Height: 18 + 4 + 50 + 10 + 18 = 100.
+        // PDF y goes up: TrimBox [20.5 22 120.5 72], BleedBox [18 18 126.5 82].
+        let text = String::from_utf8_lossy(&out.bytes);
+        assert!(
+            find(&out.bytes, b"/MediaBox[0 0 144.5 100]").is_some(),
+            "unexpected MediaBox in {text}"
+        );
+        assert!(
+            find(&out.bytes, b"/BleedBox[18 18 126.5 82]").is_some(),
+            "unexpected BleedBox in {text}"
+        );
+        assert!(
+            find(&out.bytes, b"/TrimBox[20.5 22 120.5 72]").is_some(),
+            "unexpected TrimBox in {text}"
+        );
     }
 
     #[test]

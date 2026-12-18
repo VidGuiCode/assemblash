@@ -175,6 +175,21 @@ impl From<assemblash_export::ExportFormatNotSupported> for ApiError {
     }
 }
 
+impl From<assemblash_export::PdfModeNotSupported> for ApiError {
+    fn from(error: assemblash_export::PdfModeNotSupported) -> Self {
+        let supported: Vec<&str> = assemblash_export::PdfMode::ALL
+            .iter()
+            .map(|mode| mode.as_str())
+            .collect();
+        Self::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            assemblash_export::PdfModeNotSupported::CODE,
+            error.to_string(),
+        )
+        .with_details(json!({ "requested": error.requested, "supported": supported }))
+    }
+}
+
 impl From<assemblash_export::QualityError> for ApiError {
     fn from(error: assemblash_export::QualityError) -> Self {
         use assemblash_export::QualityError;
