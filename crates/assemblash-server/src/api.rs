@@ -2847,6 +2847,13 @@ struct ExportRequest {
     /// Trim and bleed boxes and crop marks. PDF only.
     #[serde(default)]
     print: Option<bool>,
+    /// PDF mode: `raster` (the default) or `vector`. PDF only.
+    #[serde(default)]
+    pdf_mode: Option<String>,
+    /// Physical PDF page size: `canvas` (the default), `a4`, `a3`, or `letter`.
+    /// PDF only.
+    #[serde(default)]
+    page_size: Option<String>,
 }
 
 /// Writes an export into the project's own `exports/` directory.
@@ -2857,10 +2864,12 @@ async fn export_document(
 ) -> Result<Json<render::Exported>, ApiError> {
     // Refused before anything is read or written.
     assemblash_core::color_space::ColorSpace::from_request(request.color_space.as_deref())?;
-    let settings = render::ExportSettings::from_request(
+    let settings = render::ExportSettings::from_request_with_pdf(
         request.format.as_deref(),
         request.quality,
         request.print,
+        request.pdf_mode.as_deref(),
+        request.page_size.as_deref(),
     )?;
     let pages = request
         .pages
@@ -3072,6 +3081,13 @@ struct VariantsRequest {
     /// variant, sent back in `previews` (1.16.0). Not for PDF.
     #[serde(default)]
     preview: Option<u32>,
+    /// PDF mode: `raster` (the default) or `vector`. PDF only.
+    #[serde(default)]
+    pdf_mode: Option<String>,
+    /// Physical PDF page size: `canvas` (the default), `a4`, `a3`, or `letter`.
+    /// PDF only.
+    #[serde(default)]
+    page_size: Option<String>,
 }
 
 /// The variants response: the rendered batch, and with `preview` one
@@ -3123,8 +3139,13 @@ async fn render_variants(
     ApiJson(request): ApiJson<VariantsRequest>,
 ) -> Result<Json<VariantsResponse>, ApiError> {
     // Refused before anything is read or written.
-    let settings =
-        render::ExportSettings::from_request(request.format.as_deref(), request.quality, None)?;
+    let settings = render::ExportSettings::from_request_with_pdf(
+        request.format.as_deref(),
+        request.quality,
+        None,
+        request.pdf_mode.as_deref(),
+        request.page_size.as_deref(),
+    )?;
     let name = render::variants_pdf_name(settings, request.name)?;
     let (document, directory) = read_for_render(&state, id)?;
     let variants = match (request.variants, request.csv) {

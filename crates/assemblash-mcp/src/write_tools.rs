@@ -871,6 +871,17 @@ pub struct ExportArgs {
     /// Trim and bleed boxes and crop marks, from the canvas bleed. PDF only.
     #[serde(default)]
     pub print: Option<bool>,
+    /// PDF mode: `raster` (the default) or `vector` (searchable text with local
+    /// font subsets and vector graphics). PDF only; unknown values are refused
+    /// with `pdfModeNotSupported` and non-PDF formats with `pdfModeNeedsPdf`.
+    #[serde(default)]
+    pub pdf_mode: Option<String>,
+    /// Physical PDF page size: `canvas` (the default, 1 px = 1 pt), `a4`, `a3`,
+    /// or `letter`. Landscape canvases swap dimensions; artwork fits uniformly
+    /// and centres with white padding. PDF only; unknown values are refused
+    /// with `pageSizeNotSupported` and non-PDF formats with `pageSizeNeedsPdf`.
+    #[serde(default)]
+    pub page_size: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -1824,8 +1835,9 @@ impl AssemblashMcp {
     #[tool(
         description = "Render the project to a file inside the project's exports directory \
                        and report the path. PNG by default; format also takes svg, pdf, jpeg \
-                       and webp, and pages exports pages of a page set as one PDF. The \
-                       directory is not yours to choose."
+                       and webp, and pages exports pages of a page set as one PDF. For PDF, \
+                       pdfMode selects raster (default) or vector, and pageSize selects \
+                       canvas (default), a4, a3 or letter. The directory is not yours to choose."
     )]
     async fn export_document(
         &self,
@@ -1833,10 +1845,12 @@ impl AssemblashMcp {
     ) -> Result<Json<ExportResult>, ErrorData> {
         assemblash_core::color_space::ColorSpace::from_request(args.color_space.as_deref())
             .map_err(|error| to_error(error.into()))?;
-        let settings = assemblash_server::render::ExportSettings::from_request(
+        let settings = assemblash_server::render::ExportSettings::from_request_with_pdf(
             args.format.as_deref(),
             args.quality,
             args.print,
+            args.pdf_mode.as_deref(),
+            args.page_size.as_deref(),
         )
         .map_err(to_error)?;
         let pages = args
@@ -2119,6 +2133,13 @@ pub struct RenderVariantsArgs {
     /// File stem of the PDF; `variants` when omitted. PDF only.
     #[serde(default)]
     pub name: Option<String>,
+    /// PDF mode: `raster` (the default) or `vector`. PDF only.
+    #[serde(default)]
+    pub pdf_mode: Option<String>,
+    /// Physical PDF page size: `canvas` (the default), `a4`, `a3`, or `letter`.
+    /// PDF only.
+    #[serde(default)]
+    pub page_size: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -2179,10 +2200,12 @@ impl AssemblashMcp {
                 ))
             }
         };
-        let settings = assemblash_server::render::ExportSettings::from_request(
+        let settings = assemblash_server::render::ExportSettings::from_request_with_pdf(
             args.format.as_deref(),
             args.quality,
             None,
+            args.pdf_mode.as_deref(),
+            args.page_size.as_deref(),
         )
         .map_err(to_error)?;
         let name =

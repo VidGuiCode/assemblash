@@ -450,6 +450,13 @@ enum Command {
         /// PDF only.
         #[arg(long)]
         print: bool,
+        /// PDF rendering mode: raster (the default) or vector. PDF only.
+        #[arg(long = "pdf-mode", value_name = "MODE")]
+        pdf_mode: Option<String>,
+        /// Physical PDF page size: canvas (the default), a4, a3, or letter.
+        /// PDF only.
+        #[arg(long = "page-size", value_name = "SIZE")]
+        page_size: Option<String>,
         /// Timestamp to record in the PNG metadata. Omitted by default so
         /// that two exports of the same document are byte-identical. PNG
         /// only.
@@ -602,6 +609,13 @@ enum Command {
         /// when omitted.
         #[arg(long)]
         name: Option<String>,
+        /// PDF rendering mode: raster (the default) or vector. PDF only.
+        #[arg(long = "pdf-mode", value_name = "MODE")]
+        pdf_mode: Option<String>,
+        /// Physical PDF page size: canvas (the default), a4, a3, or letter.
+        /// PDF only.
+        #[arg(long = "page-size", value_name = "SIZE")]
+        page_size: Option<String>,
         /// Font store to render with.
         #[arg(long = "font-store", env = "ASSEMBLASH_FONT_STORE")]
         font_store: PathBuf,
@@ -2867,6 +2881,8 @@ fn run(command: Command) -> Result<(), CliError> {
             pages,
             workspace,
             print,
+            pdf_mode,
+            page_size,
             timestamp,
             warnings,
             fonts,
@@ -2874,8 +2890,14 @@ fn run(command: Command) -> Result<(), CliError> {
             use assemblash_server::render::{ExportFormat, ExportSettings, PageRequest};
             // Refused before anything is read or written.
             assemblash_core::color_space::ColorSpace::from_request(color_space.as_deref())?;
-            let settings = ExportSettings::from_request(format.as_deref(), quality, Some(print))
-                .map_err(api_error)?;
+            let settings = ExportSettings::from_request_with_pdf(
+                format.as_deref(),
+                quality,
+                Some(print),
+                pdf_mode.as_deref(),
+                page_size.as_deref(),
+            )
+            .map_err(api_error)?;
             if timestamp.is_some() && settings.format() != ExportFormat::Png {
                 return Err(CliError::TimestampNeedsPng {
                     format: settings.format().as_str(),
@@ -2908,32 +2930,37 @@ fn run(command: Command) -> Result<(), CliError> {
             let document = Session::open_read_only(&project)?.document().clone();
             let hrefs = assemblash_renderer::data_uris(&document, &project)?;
             let loaded = load_fonts(&fonts, &document)?;
-            let bytes = if settings.format() == ExportFormat::Png {
+            let (bytes, fallback_warnings) = if settings.format() == ExportFormat::Png {
                 // The PNG path as it always was, timestamp included.
                 let svg = doc_to_svg(&document, loaded.font_set(), &hrefs)?;
                 let pixmap = svg_to_pixmap(&svg, &loaded, scale)?;
                 let mut metadata = PngMetadata::for_document(&document);
                 metadata.created = timestamp;
-                assemblash_renderer::pixmap_to_png(&pixmap, &metadata)?
-            } else {
-                assemblash_server::render::encode_document(
-                    &document,
-                    &loaded,
-                    &hrefs,
-                    scale,
-                    settings,
-                    &PngMetadata::for_document(&document),
+                (
+                    assemblash_renderer::pixmap_to_png(&pixmap, &metadata)?,
+                    Vec::new(),
                 )
-                .map_err(api_error)?
-                .bytes
+            } else {
+                let (rendered, fallbacks) =
+                    assemblash_server::render::encode_document_with_warnings(
+                        &document,
+                        &loaded,
+                        &hrefs,
+                        scale,
+                        settings,
+                        &PngMetadata::for_document(&document),
+                    )
+                    .map_err(api_error)?;
+                (rendered.bytes, fallbacks)
             };
             write_file(&out, &bytes)?;
-            let noticed = assemblash_renderer::export_warnings_at(
+            let mut noticed = assemblash_renderer::export_warnings_at(
                 &document,
                 loaded.font_set(),
                 &project,
                 settings.warning_scale(scale),
             );
+            noticed.extend(fallback_warnings);
             report_written(&out, &bytes, &noticed, &warnings)
         }
 
@@ -3120,12 +3147,20 @@ fn run(command: Command) -> Result<(), CliError> {
             format,
             quality,
             name,
+            pdf_mode,
+            page_size,
             font_store,
         } => {
             use assemblash_server::render;
             // Refused before anything is read or written.
-            let settings = render::ExportSettings::from_request(format.as_deref(), quality, None)
-                .map_err(api_error)?;
+            let settings = render::ExportSettings::from_request_with_pdf(
+                format.as_deref(),
+                quality,
+                None,
+                pdf_mode.as_deref(),
+                page_size.as_deref(),
+            )
+            .map_err(api_error)?;
             let name = render::variants_pdf_name(settings, name).map_err(api_error)?;
             // Read before the project, as before: a missing file is the
             // first thing to report.

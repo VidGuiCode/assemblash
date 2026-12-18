@@ -243,6 +243,24 @@ async fn export_document_refusals_are_typed_and_write_nothing() {
         (json!({ "quality": 80 }), "exportQualityNotApplicable"),
         (json!({ "format": "webp", "print": true }), "printNeedsPdf"),
         (
+            json!({ "format": "pdf", "pdfMode": "hybrid" }),
+            "pdfModeNotSupported",
+        ),
+        (json!({ "pdfMode": "vector" }), "pdfModeNeedsPdf"),
+        (
+            json!({ "format": "png", "pdfMode": "raster" }),
+            "pdfModeNeedsPdf",
+        ),
+        (
+            json!({ "format": "pdf", "pageSize": "a5" }),
+            "pageSizeNotSupported",
+        ),
+        (json!({ "pageSize": "a4" }), "pageSizeNeedsPdf"),
+        (
+            json!({ "format": "svg", "pageSize": "canvas" }),
+            "pageSizeNeedsPdf",
+        ),
+        (
             json!({ "format": "pdf", "pages": "deck:0" }),
             "invalidPageSelection",
         ),
@@ -449,6 +467,49 @@ async fn render_variants_as_a_pdf_is_one_page_each_in_order() {
     );
     assert_eq!(pdf["variants"][1]["path"], "exports/variants.pdf");
     assert_eq!(pdf["variants"][1]["page"], 2);
+
+    // Vector mode + A4 on render_variants preserves raster default above and
+    // embeds searchable font subset once across both variant pages.
+    let vec_pdf = structured(
+        &client
+            .call_tool(call(
+                "render_variants",
+                json!({
+                    "project": "flyer",
+                    "variants": variants,
+                    "format": "pdf",
+                    "name": "variants-vec",
+                    "pdfMode": "vector",
+                    "pageSize": "a4"
+                }),
+            ))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(vec_pdf["variants"][0]["path"], "exports/variants-vec.pdf");
+    assert_eq!(vec_pdf["variants"][1]["page"], 2);
+    let vec_bytes = std::fs::read(directory.join("exports/variants-vec.pdf")).unwrap();
+    assert!(vec_bytes.starts_with(b"%PDF-1.7"));
+    assert_eq!(
+        vec_bytes
+            .windows(b"/FontFile2".len())
+            .filter(|w| *w == b"/FontFile2")
+            .count(),
+        1
+    );
+
+    // Refused pdfMode without format pdf on render_variants writes nothing.
+    let refused = client
+        .call_tool(call(
+            "render_variants",
+            json!({
+                "project": "flyer",
+                "variants": variants,
+                "pdfMode": "vector"
+            }),
+        ))
+        .await;
+    assert!(format!("{refused:?}").contains("pdfModeNeedsPdf"));
     client.cancel().await.unwrap();
 
     let bytes = std::fs::read(directory.join("exports/variants.pdf")).unwrap();
@@ -458,4 +519,76 @@ async fn render_variants_as_a_pdf_is_one_page_each_in_order() {
         let png = std::fs::read(directory.join(format!("exports/{name}.png"))).unwrap();
         assert_eq!(images[index], decode_png(&png), "{name}");
     }
+}
+
+#[tokio::test]
+async fn export_document_vector_pdf_reports_fallback_warnings_and_supports_pages_and_page_size() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("workspace");
+    let workspace = workspace(&root);
+
+    let dir = workspace
+        .create_project_dir(&ProjectId::new("card").unwrap())
+        .unwrap();
+    let mut doc = Document::new(&mut SequentialIdSource::new(), 400.0, 200.0);
+    doc.canvas.background = Some(Color::new("#ffffff"));
+    let mut shadow_rect = Layer::new(
+        LayerId::new("layer_shadow"),
+        Transform::new(16.0, 16.0, 120.0, 60.0),
+        assemblash_core::LayerKind::Shape(assemblash_core::document::ShapeLayer {
+            shape: assemblash_core::document::ShapeKind::Rect {
+                corner_radius: 4.0,
+                extra: Extras::new(),
+            },
+            fill: Some(Color::new("#2563eb")),
+            stroke: None,
+            extra: Extras::new(),
+        }),
+    );
+    shadow_rect
+        .effects
+        .push(assemblash_core::document::Effect::DropShadow {
+            dx: 0.0,
+            dy: 4.0,
+            blur: 6.0,
+            color: Color::new("#00000044"),
+            extra: Extras::new(),
+        });
+    doc.layers.push(shadow_rect);
+    doc.layers.push(text_layer(
+        "layer_title",
+        Transform::new(160.0, 20.0, 200.0, 60.0),
+        "Searchable",
+    ));
+    assemblash_core::storage::save(&doc, &dir).unwrap();
+
+    let client = connect(&root).await;
+    let out = export(
+        &client,
+        json!({
+            "project": "card",
+            "name": "card-vec",
+            "format": "pdf",
+            "pdfMode": "vector",
+            "pageSize": "letter"
+        }),
+    )
+    .await;
+    assert_eq!(out["path"], "exports/card-vec.pdf");
+    let warnings = out["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert_eq!(warnings[0]["code"], "pdfVectorFallback");
+    assert_eq!(warnings[0]["layerId"], "layer_shadow");
+    assert!(warnings[0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("drop shadow"));
+
+    let bytes = std::fs::read(dir.join("exports/card-vec.pdf")).unwrap();
+    assert!(bytes.starts_with(b"%PDF-1.7"));
+    // 400x200 landscape Letter -> 792 x 612 pt.
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("/MediaBox[0 0 792 612]"), "{text}");
+
+    client.cancel().await.unwrap();
 }

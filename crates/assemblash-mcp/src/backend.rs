@@ -513,19 +513,20 @@ impl Loaded {
         Ok(Preview { png, width, height })
     }
 
-    /// The canvas in any export format, watched for `cancel` the same way
-    /// as [`Loaded::preview`].
+    /// The canvas in any export format, with encoder warnings (such as vector
+    /// PDF effect fallbacks), watched for `cancel` the same way as
+    /// [`Loaded::preview`].
     pub(crate) fn encode(
         &self,
         scale: f32,
         settings: assemblash_server::render::ExportSettings,
         cancel: &CancelToken,
-    ) -> Result<assemblash_server::render::Rendered, ApiError> {
+    ) -> Result<(assemblash_server::render::Rendered, Vec<ExportWarning>), ApiError> {
         let hrefs = assemblash_renderer::data_uris(&self.document, &self.directory)?;
         let document = self.document.clone();
         let fonts = self.fonts.clone();
         run_cancellable(cancel, move || {
-            assemblash_server::render::encode_document(
+            assemblash_server::render::encode_document_with_warnings(
                 &document,
                 &fonts,
                 &hrefs,

@@ -723,14 +723,16 @@ impl Backend {
         let (project_dir, bytes, width, height, warnings, page_count) = match pages {
             None => {
                 let loaded = self.loaded(project)?;
-                let (bytes, width, height) = if settings.is_default() {
+                let (bytes, width, height, fallback_warnings) = if settings.is_default() {
                     let preview = loaded.preview(scale, self.cancel_token())?;
-                    (preview.png, preview.width, preview.height)
+                    (preview.png, preview.width, preview.height, Vec::new())
                 } else {
-                    let rendered = loaded.encode(scale, settings, self.cancel_token())?;
-                    (rendered.bytes, rendered.width, rendered.height)
+                    let (rendered, fallbacks) =
+                        loaded.encode(scale, settings, self.cancel_token())?;
+                    (rendered.bytes, rendered.width, rendered.height, fallbacks)
                 };
-                let warnings = loaded.warnings(warning_scale);
+                let mut warnings = loaded.warnings(warning_scale);
+                warnings.extend(fallback_warnings);
                 (loaded.directory, bytes, width, height, warnings, None)
             }
             Some(pages) => {
