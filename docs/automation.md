@@ -61,7 +61,7 @@ cargo install --locked --path crates/assemblash-cli
 After publication, you can install the tagged version directly.
 
 ```sh
-cargo install --git https://github.com/VidGuiCode/assemblash --tag v1.16.6 assemblash-cli
+cargo install --git https://github.com/VidGuiCode/assemblash --tag v1.17.0 assemblash-cli
 ```
 
 The main commands:
@@ -108,6 +108,8 @@ Important flags:
 | `--pages <SET[:PAGES]>` | Export pages of a page set, for example `deck:1-3,5`. `export` only. |
 | `--workspace <DIR>` | The workspace that holds the page set. `export --pages` only. |
 | `--print` | Add trim and bleed boxes and crop marks to a PDF. `export` only. |
+| `--pdf-mode <MODE>` | `raster` (the default) or `vector`. PDF only. `export` and `variants`. |
+| `--page-size <SIZE>` | `canvas` (the default), `a4`, `a3`, or `letter`. PDF only. `export` and `variants`. |
 | `--name <NAME>` | The file stem of a variants PDF. `variants --format pdf` only. |
 
 `render` and `export` take the output path positionally as well as through `--out`. Both print the written path and its `sha256:` digest as one tab-separated line. A script can compare two interfaces without hashing the file itself.
@@ -140,6 +142,7 @@ assemblash project export ./poster --to ../brand-repo/poster
 assemblash export ./poster poster.jpg --format jpeg --quality 80 --font-store ./assemblash-fonts
 assemblash export ./poster poster.webp --format webp --font-store ./assemblash-fonts
 assemblash export ./poster poster.pdf --format pdf --print --font-store ./assemblash-fonts
+assemblash export ./poster poster-vector.pdf --format pdf --pdf-mode vector --page-size a4 --font-store ./assemblash-fonts
 assemblash export --workspace ./workspace --pages deck --format pdf deck.pdf
 assemblash export --workspace ./workspace --pages deck:2 --format png page-2.png
 ```
@@ -253,7 +256,9 @@ An export request has this shape. Every field is optional:
   "colorSpace": "srgb",
   "format": "pdf",
   "pages": "deck:1-3,5",
-  "print": false
+  "print": false,
+  "pdfMode": "vector",
+  "pageSize": "a4"
 }
 ```
 
@@ -261,6 +266,9 @@ An export request has this shape. Every field is optional:
 - `quality` is the JPEG quality, 1 to 100. The default is 90.
 - `pages` selects pages of a page set. The file goes to the `exports/` directory of the project in the URL.
 - `print` adds trim and bleed boxes and crop marks. PDF only.
+- `pdfMode` is `raster` (the default) or `vector`. PDF only. A vector PDF reports each rasterized layer as a `pdfVectorFallback` warning. See [Vector PDF](paint-and-rendering.md#vector-pdf).
+- `pageSize` is `canvas` (the default), `a4`, `a3`, or `letter`. PDF only. See [PDF page size](paint-and-rendering.md#pdf-page-size).
+- A request with `pdfMode` or `pageSize` and a format other than `pdf` is refused with `pdfModeNeedsPdf` or `pageSizeNeedsPdf`. An unknown value is refused with `pdfModeNotSupported` or `pageSizeNotSupported`. The engine writes no file.
 
 The response has `path`, `bytes`, `width`, `height`, and `warnings`. A page-set export also has `pages`, the number of pages. `width` and `height` are the pixel size of the first page.
 
@@ -273,7 +281,7 @@ curl -o deck.pdf http://127.0.0.1:8787/api/projects/cover/exports/deck.pdf
 
 `GET .../exports/{file}` serves the `.png`, `.svg`, `.pdf`, `.jpg`, and `.webp` files of the `exports/` directory, with the media type of the format. A JPEG export is always `<name>.jpg`.
 
-`POST .../variants` takes `variants` or `csv`, and `scale`, `format`, `quality`, `name`, and `preview`. A `pdf` batch writes one PDF with one page for each variant. See [Variants](paint-and-rendering.md#variants).
+`POST .../variants` takes `variants` or `csv`, and `scale`, `format`, `quality`, `name`, `preview`, `pdfMode`, and `pageSize`. A `pdf` batch writes one PDF with one page for each variant. A vector PDF batch has `warnings` in the response. See [Variants](paint-and-rendering.md#variants).
 
 ### Project gallery
 
@@ -473,7 +481,7 @@ In the `insert_layer_tree` input schema, the `children` of a group is an untyped
 
 `export_document` returns the same `warnings` array as the other interfaces. It refuses to replace a file of the same name unless the call passes `overwrite`. It takes an optional `colorSpace`. Only `srgb` is accepted.
 
-`export_document` also takes `format`, `quality`, `pages`, and `print`, with the same rules as HTTP. A page-set export writes to the exports of `project`. That project does not have to be a page of the set. `render_variants` takes `format`, `quality`, and `name`, and `variants` or `csv`.
+`export_document` also takes `format`, `quality`, `pages`, `print`, `pdfMode`, and `pageSize`, with the same rules as HTTP. A page-set export writes to the exports of `project`. That project does not have to be a page of the set. `render_variants` takes `format`, `quality`, `name`, `pdfMode`, and `pageSize`, and `variants` or `csv`.
 
 ```json
 { "project": "cover", "format": "pdf", "pages": "deck:1,3", "name": "deck" }

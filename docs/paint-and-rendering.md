@@ -132,7 +132,7 @@ Use `assemblash styles --json`, `GET /api/capabilities`, or MCP `list_capabiliti
 
 1. A pure function converts the document to SVG.
 2. `resvg` and `tiny-skia` convert the SVG to pixels.
-3. PNG export writes those pixels. SVG export writes the intermediate SVG. The PDF, JPEG, and WebP exports start from the same pixels as the PNG export. `assemblash-export` encodes them.
+3. PNG export writes those pixels. SVG export writes the intermediate SVG. The raster PDF, JPEG, and WebP exports start from the same pixels as the PNG export. `assemblash-export` encodes them. A vector PDF (`pdfMode: "vector"`) converts the parsed SVG tree to PDF drawing operators. It does not use the pixels. See [Vector PDF](#vector-pdf).
 
 The output size is the canvas size multiplied by the export scale. The pipeline is pure Rust, including text shaping. It has no platform-specific code path.
 
@@ -147,7 +147,7 @@ The same document, assets, and pinned font files give bit-identical PNGs on all 
 - Font files are hash-pinned. A changed font file changes the pixels and the recorded hash.
 - The fourteen blend modes are the modes that pass the determinism check on every target.
 - `export` writes no PNG timestamp by default. Two exports of the same document are byte-identical. Use `--timestamp` to record a time.
-- The same promise applies to every export format: PNG, SVG, raster PDF, JPEG, and lossless WebP. Lossy WebP does not give the same bytes on all targets, so the engine refuses it.
+- The same promise applies to every export format: PNG, SVG, raster PDF, vector PDF, JPEG, and lossless WebP. Lossy WebP does not give the same bytes on all targets, so the engine refuses it.
 
 ## Export formats
 
@@ -157,7 +157,7 @@ An export writes one of five formats. PNG is the default.
 | --- | --- | --- | --- |
 | PNG | `png` | `.png` | The pixels, with transparency. |
 | SVG | `svg` | `.svg` | The intermediate SVG of the renderer. |
-| PDF | `pdf` | `.pdf` | A raster PDF: one image for each page. |
+| PDF | `pdf` | `.pdf` | A raster PDF (one image for each page) or, with `pdfMode: "vector"`, a vector PDF. |
 | JPEG | `jpeg` or `jpg` | `.jpg` | The pixels, flattened onto white. |
 | WebP | `webp` | `.webp` | The pixels, lossless, with transparency. |
 
@@ -185,13 +185,51 @@ The PDF holds one image for each page. Each image is the PNG pixels of that page
 - The text is part of the image. A PDF reader cannot select or search it.
 - A PDF of the same pages is byte-identical on each export.
 
+### Vector PDF
+
+`pdfMode: "vector"` writes a PDF with searchable text and vector drawing. `pdfMode: "raster"` is the default. It gives the raster PDF above, byte for byte as 1.16.6 did.
+
+- Plain text, text with styled runs, and justified text are real PDF glyphs. A PDF reader can select and search them. The PDF holds only the font subsets that the pages use, from the fonts that you loaded. The engine reads no other font.
+- Paths, strokes, dashes, markers, gradients, clips, blend modes, charts, tables, and QR codes stay vector drawing. Photos stay images.
+- A layer with an effect that PDF cannot draw is rasterized by itself. These effects are drop shadow, blur, grain, colour adjustment, and an SVG filter. The rest of the page stays vector. Text next to such a layer stays searchable. Text inside the layer is part of its image.
+- The engine renders a rasterized layer at a fixed scale of 2 canvas pixels for each canvas unit. A side of the image is at most 5000 pixels. The result does not depend on `scale` or on the page size.
+- Each rasterized layer gives one warning with the code `pdfVectorFallback`. The message is `page <N>, layer <id>: rasterized effect (<reason>)`. The reason is `drop shadow`, `blur`, `grain`, `color adjustment`, or `SVG filter`. A layer with more than one effect lists them. The warning has `layerId`, and `project` for a page set. The order is the page order, then the paint order. HTTP, MCP, the CLI, and Studio report the same warnings.
+- `scale` does not change a vector PDF. `width` and `height` in the result are the canvas size in pixels, rounded. For a raster PDF they are the size of the first image, which includes `scale`.
+- The file has no creation date, no modification date, and no XMP metadata. Its producer is `Assemblash`. A vector PDF of the same pages is byte-identical on each export and on all six release targets.
+- `pdfMode` with a format other than `pdf` is refused with `pdfModeNeedsPdf`. A value other than `raster` or `vector` is refused with `pdfModeNotSupported`.
+
+Known limits of the vector PDF in 1.17.0:
+
+- PDFium and `pypdf` do not extract the contextual ligatures of JetBrains Mono (`calt`, for example `!=` and `->`) as the source characters. MuPDF extracts them correctly. Ordinary ligatures such as `fi` and `ffi` extract correctly in all three readers.
+- The engine keeps the parsed page of every page of a set in memory until it writes the PDF. Memory use grows with the page count and with the size of the images. The raster PDF keeps only the compressed page. The engine has no memory limit for this in 1.17.0.
+- The raster fallbacks of one PDF, all pages together, are limited. See [Page sets](#page-sets).
+
+### PDF page size
+
+`pageSize` sets the physical size of each PDF page. It applies to the raster PDF and to the vector PDF.
+
+| Value | Page (portrait) |
+| --- | --- |
+| `canvas` | The default. One canvas pixel is one PDF point. |
+| `a4` | 210 × 297 mm |
+| `a3` | 297 × 420 mm |
+| `letter` | 215.9 × 279.4 mm |
+
+- A canvas that is wider than it is tall gives a landscape page. The engine swaps the two sides. A square canvas gives a portrait page.
+- The engine never infers the paper size from the pixel size of the canvas.
+- The artwork fits the page with one scale for both axes. The engine centers it. When the aspect ratio differs, the rest of the page is white. The engine never crops or stretches the artwork.
+- The measured trim size is within 0.1 mm of the nominal size. `scale` does not change it.
+- With `print`, the engine converts the bleed with the artwork scale. The mark zone stays 18 pt. The crop marks stay 0.25 pt lines.
+- A `pageSize` with a format other than `pdf` is refused with `pageSizeNeedsPdf`. An unknown value is refused with `pageSizeNotSupported`.
+
 ### Print PDF
 
 `print` adds print geometry to a PDF. It reads `canvas.bleed`. See [Print geometry](document-model.md#print-geometry).
 
 - The page gets a `/TrimBox` and a `/BleedBox`. The trim box is the canvas.
 - The page gets an 18 pt mark zone outside the bleed on each side, and crop marks in that zone. Each crop mark is a 0.25 pt line on a trim line.
-- The image covers the trim box only. The bleed area holds no rendered content in this release. Content that crosses the trim edge is cut at the trim edge.
+- The artwork covers the trim box only. The bleed area holds no rendered content in this release. Content that crosses the trim edge is cut at the trim edge.
+- A vector PDF has the same boxes. Its crop marks are vector lines.
 - A document without `bleed`, or with a bleed of `0` on all sides, gives a plain page.
 - `print` with a format other than `pdf` is refused with `printNeedsPdf`.
 
@@ -212,7 +250,8 @@ For a canvas of 1080 × 1350 with a bleed of 9, the page is 1134 × 1404 points.
 A page-set PDF and a variants PDF have these limits. The engine checks them before it renders a page.
 
 - One PDF holds at most 200 pages. More pages are refused with `pdfPageLimitExceeded`.
-- One PDF renders at most 400 000 000 output pixels, all pages together. The pixels of a page are `round(width × scale) × round(height × scale)`. More pixels are refused with `pdfPixelLimitExceeded`. For example, 200 pages of 1414 × 1414 at scale 1 are in the limit.
+- A raster PDF renders at most 400 000 000 output pixels, all pages together. The pixels of a page are `round(width × scale) × round(height × scale)`. More pixels are refused with `pdfPixelLimitExceeded`. For example, 200 pages of 1414 × 1414 at scale 1 are in the limit.
+- A vector PDF does not render a page at `scale`, so this check does not apply to it. The raster fallbacks of the whole PDF, all pages together, use at most 400 000 000 pixels. A request over this limit is refused with `pdfPixelLimitExceeded` before the engine writes a file. This also applies to a vector PDF of one page.
 - At most 4 threads render PDF pages at one time in one process. Two exports at the same time share these threads. Each thread loads the fonts and assets of its page when it renders the page.
 
 The CLI writes the file to the path that you give. HTTP and MCP write the file to the `exports/` directory of the project in the request. That project does not have to be a page of the set.
@@ -225,6 +264,7 @@ A batch of variants takes `format` and `quality`, with the same rules.
 - `pdf` writes one PDF, `exports/<name>.pdf`, with one page for each variant in the order of the request. Without `name`, the file is `exports/variants.pdf`. Each variant in the result has its `page` number and the hash of the PDF.
 - `name` applies to `pdf` only. `name` with another format is refused with `variantsNameNeedsPdf`.
 - A variants PDF has no print geometry.
+- A variants PDF takes `pdfMode` and `pageSize`. In vector mode, the response has `warnings` with one `pdfVectorFallback` warning for each rasterized layer. Page `n` is the variant at position `n`. The field is absent when no layer is rasterized and for every other batch. HTTP, MCP `render_variants`, and the CLI report it. The CLI prints the warnings on standard error, or as JSON with `--warnings-json`.
 - A `pdf` batch with no variant is refused with `invalidPageSelection`, and no file is written.
 
 From 1.16.0, a batch can come from CSV text instead of a list. Use `assemblash variants <PROJECT> --csv <FILE>`, or send `csv` instead of `variants` to `POST /api/projects/{id}/variants` or MCP `render_variants`. In the editor, open the template panel and click "Load JSON or CSV…", then select a `.csv` file.
@@ -259,7 +299,11 @@ A refused export writes no file. The engine checks the format fields before it r
 | `invalidPageSelection` | The page selection cannot be used. |
 | `pagesNeedPdf` | More than one page with a format other than `pdf`. |
 | `pdfPageLimitExceeded` | A page-set or variants PDF with more than 200 pages. |
-| `pdfPixelLimitExceeded` | A page-set or variants PDF with more than 400 000 000 output pixels. |
+| `pdfPixelLimitExceeded` | A raster PDF with more than 400 000 000 output pixels, or a vector PDF whose raster fallbacks use more than 400 000 000 pixels. |
+| `pdfModeNotSupported` | A `pdfMode` other than `raster` or `vector`. |
+| `pdfModeNeedsPdf` | `pdfMode` with a format other than `pdf`. |
+| `pageSizeNotSupported` | A `pageSize` other than `canvas`, `a4`, `a3`, or `letter`. |
+| `pageSizeNeedsPdf` | `pageSize` with a format other than `pdf`. |
 | `variantsNameNeedsPdf` | A variants `name` with a format other than `pdf`. |
 | `timestampNeedsPng` | CLI only. `--timestamp` with a format other than `png`. |
 | `exportEncodingFailed` | The encoder cannot write the image, for example because it is too large. |
@@ -328,6 +372,7 @@ The 1.3.0 warning code `svgAssetTextWithoutFont` still exists. This case now giv
 - Unknown fields survive inside `clip`, `crop`, `stroke`, `shape`, and the effect stack.
 - Release 1.12.0 keeps `hueRotate` and `invert` as unknown effects and refuses to render them. HTTP returns `422 renderFailed`. Use 1.13.0 to render them.
 - The PDF, JPEG, and WebP exports, `print`, and `pages` need 1.14.0. They add no document field. Release 1.13.1 opens every exported project unchanged.
+- `pdfMode` and `pageSize` need 1.17.0 to write a vector PDF or a physical page size. They add no document field. An older release opens every project unchanged.
 - Release 1.13.1 has no `--format`, `--quality`, `--pages`, or `--print` on `export`. Its HTTP export refuses the new body fields with `400 malformedRequest`. Its MCP `export_document` ignores the new arguments and writes a PNG.
 - The schema version stays at `1`.
 

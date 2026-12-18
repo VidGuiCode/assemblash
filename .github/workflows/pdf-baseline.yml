@@ -2,7 +2,7 @@ name: PDF baseline
 
 on:
   push:
-    branches: ['release/1.17.0-vector-pdf']
+    branches: ['release/1.17.*']
     paths:
       - 'scripts/pdf_baseline.py'
       - '.github/workflows/pdf-baseline.yml'

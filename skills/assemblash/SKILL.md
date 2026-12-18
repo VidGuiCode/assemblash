@@ -427,15 +427,31 @@ prints the whole array as JSON on stdout instead and leaves stderr quiet.
   `webp`. The format never comes from the file extension. A JPEG file is
   always `<name>.jpg`.
 - Every format is byte-identical on every run and every target: PNG, SVG,
-  raster PDF, JPEG, and lossless WebP.
+  raster PDF, vector PDF, JPEG, and lossless WebP.
 - `quality` is for JPEG only: 1 to 100, 90 when omitted. WebP is lossless
   only. `webp` with a `quality` is refused with `lossyWebpNotSupported`. For a
   lossy file, use `jpeg` with a quality.
 - JPEG has no transparency. Transparent pixels become white.
-- The PDF is a raster PDF: one image for each page, the PNG pixels of that
-  page. 1 canvas pixel is 1 point. `scale` changes the image resolution, not
-  the page size. The text is part of the image and cannot be selected. The
-  file has no date.
+- The default PDF is a raster PDF: one image for each page, the PNG pixels of
+  that page. 1 canvas pixel is 1 point. `scale` changes the image resolution,
+  not the page size. The text is part of the image and cannot be selected.
+  The file has no date.
+- `pdfMode: "vector"` (`--pdf-mode vector`, 1.17.0 and newer) writes a vector
+  PDF: the text is real glyphs from the fonts you loaded, so a reader can
+  select and search it, and paths, charts, tables, and QR codes stay vector.
+  A layer with a drop shadow, blur, grain, colour adjustment, or SVG filter
+  becomes an image by itself, at a fixed resolution. Each one gives a
+  `pdfVectorFallback` warning with the page and the layer. `scale` does not
+  change a vector PDF. Do not promise that a reader extracts every ligature:
+  PDFium and `pypdf` do not extract the JetBrains Mono contextual ligatures.
+  `pdfMode` with a format other than `pdf` is refused with `pdfModeNeedsPdf`.
+  An unknown mode is refused with `pdfModeNotSupported`.
+- `pageSize` (`--page-size`, 1.17.0 and newer) is for PDF only, in both modes:
+  `canvas` (the default), `a4` (210 × 297 mm), `a3` (297 × 420 mm), or
+  `letter` (215.9 × 279.4 mm). A wider canvas gives a landscape page. The
+  artwork fits with one scale, centered, with white padding when the aspect
+  ratio differs. It is never cropped. The refusals are `pageSizeNeedsPdf` and
+  `pageSizeNotSupported`.
 - `print` (`--print`) is for PDF only. It adds a trim box, a bleed box from
   `canvas.bleed`, an 18 pt mark zone, and crop marks. The image covers the
   trim box only. Nothing is rendered into the bleed in this release.
@@ -444,24 +460,29 @@ prints the whole array as JSON on stdout instead and leaves stderr quiet.
   holds every selected page. Any other format needs exactly one page, or the
   export is refused with `pagesNeedPdf`.
 - A page-set or variants PDF holds at most 200 pages (`pdfPageLimitExceeded`)
-  and 400 000 000 output pixels, all pages together
-  (`pdfPixelLimitExceeded`). An empty `pdf` variants batch is refused with
+  and a raster PDF renders at most 400 000 000 output pixels, all pages
+  together (`pdfPixelLimitExceeded`). A vector PDF has no pixel check at
+  `scale`. The pixels of its raster fallbacks have the same total limit. An empty `pdf` variants batch is refused with
   `invalidPageSelection`. A refused export writes no file.
 - The CLI writes a page-set export to the path you give:
   `assemblash export --workspace ./ws --pages deck --format pdf deck.pdf`.
   HTTP and MCP write it to the `exports/` of the project in the request. That
   project need not be a page of the set.
 - Variants (`variants`, `POST .../variants`, MCP `render_variants`) take
-  `format`, `quality`, and `name`. `pdf` writes one PDF, `exports/<name>.pdf`
-  (`variants.pdf` without a name), one page for each variant in order. `name`
-  with another format is refused with `variantsNameNeedsPdf`.
+  `format`, `quality`, `name`, `pdfMode`, and `pageSize`. `pdf` writes one
+  PDF, `exports/<name>.pdf` (`variants.pdf` without a name), one page for each
+  variant in order. `name` with another format is refused with
+  `variantsNameNeedsPdf`. A vector PDF batch has `warnings` in its result: one
+  `pdfVectorFallback` for each layer that became an image.
 - From 1.16.0 a batch can be CSV: `--csv <FILE>`, or `csv` instead of
   `variants` in HTTP and MCP. Row 1 holds the column names: `name` for the
   file name, and one column for each slot. An empty cell gives no value. A
   column that is not a slot name is refused with `templateRefused`, and
   `details.column` names it.
 - Other refusals: `exportFormatNotSupported`, `exportQualityOutOfRange`,
-  `exportQualityNotApplicable`, `printNeedsPdf`, `invalidPageSelection`,
+  `exportQualityNotApplicable`, `printNeedsPdf`, `pdfModeNotSupported`,
+  `pdfModeNeedsPdf`, `pageSizeNotSupported`, `pageSizeNeedsPdf`,
+  `invalidPageSelection`,
   `timestampNeedsPng` (CLI), and `exportEncodingFailed`. HTTP answers `422`.
   A refused export writes no file.
 - A page-set export reports the warnings of each page in page order. Each has
