@@ -224,6 +224,14 @@ impl From<assemblash_export::QualityError> for ApiError {
 
 impl From<assemblash_export::EncodeError> for ApiError {
     fn from(error: assemblash_export::EncodeError) -> Self {
+        if let assemblash_export::EncodeError::FallbackPixelLimit { pixels, limit } = &error {
+            return Self::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                crate::render::PDF_PIXEL_LIMIT_EXCEEDED,
+                error.to_string(),
+            )
+            .with_details(json!({ "pixels": pixels, "limit": limit }));
+        }
         Self::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             assemblash_export::EncodeError::CODE,

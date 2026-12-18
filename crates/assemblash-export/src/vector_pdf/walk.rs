@@ -185,9 +185,38 @@ impl KrillaFontCache {
     }
 }
 
+/// Running total of raster fallback pixels across all pages of one PDF.
+pub(super) struct FallbackBudget {
+    used: u64,
+    limit: u64,
+}
+
+impl FallbackBudget {
+    pub(super) fn new(limit: u64) -> Self {
+        Self { used: 0, limit }
+    }
+
+    /// Counts one fallback of `width` x `height` pixels. Fails before the
+    /// caller allocates the image when the total is above the limit.
+    fn charge(&mut self, width: u32, height: u32) -> Result<(), EncodeError> {
+        let total = self
+            .used
+            .saturating_add(u64::from(width) * u64::from(height));
+        if total > self.limit {
+            return Err(EncodeError::FallbackPixelLimit {
+                pixels: total,
+                limit: self.limit,
+            });
+        }
+        self.used = total;
+        Ok(())
+    }
+}
+
 pub(super) struct WalkContext<'a> {
     pub(super) db: &'a fontdb::Database,
     pub(super) font_cache: &'a mut KrillaFontCache,
+    pub(super) budget: &'a mut FallbackBudget,
     pub(super) page_faces: BTreeMap<fontdb::ID, Option<FaceKey>>,
     pub(super) styled_overlays: &'a BTreeMap<String, StyledTextOverlay>,
     pub(super) fallback_scale: f32,
@@ -203,10 +232,12 @@ pub(super) fn draw_usvg_tree(
     styled_overlays: &BTreeMap<String, StyledTextOverlay>,
     surface: &mut Surface<'_>,
     font_cache: &mut KrillaFontCache,
+    budget: &mut FallbackBudget,
 ) -> Result<Vec<VectorPdfFallback>, EncodeError> {
     let mut ctx = WalkContext {
         db: tree.fontdb(),
         font_cache,
+        budget,
         page_faces: BTreeMap::new(),
         styled_overlays,
         fallback_scale,
@@ -411,6 +442,8 @@ fn render_filtered_group(
     let width = (layer_bbox.width() * raster_scale).round().max(1.0) as u32;
     let height = (layer_bbox.height() * raster_scale).round().max(1.0) as u32;
 
+    ctx.budget.charge(width, height)?;
+
     let mut pixmap = tiny_skia::Pixmap::new(width, height).ok_or_else(|| EncodeError::Encoder {
         format: "pdf",
         message: format!(
@@ -574,6 +607,7 @@ fn render_image(
             let mut sub_ctx = WalkContext {
                 db: sub_tree.fontdb(),
                 font_cache: ctx.font_cache,
+                budget: ctx.budget,
                 page_faces: BTreeMap::new(),
                 styled_overlays: ctx.styled_overlays,
                 fallback_scale: ctx.fallback_scale,

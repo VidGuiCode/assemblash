@@ -886,7 +886,11 @@ fn assemble_vector_pdf(
                 .with_print(page.print)
         })
         .collect();
-    let output = write_vector_pdf(&vector_pages, VectorPdfOptions::default())?;
+    let options = VectorPdfOptions {
+        max_fallback_pixels: MAX_PDF_PIXELS,
+        ..VectorPdfOptions::default()
+    };
+    let output = write_vector_pdf(&vector_pages, options)?;
     let (width, height) = prepared
         .first()
         .map_or((0, 0), |page| (page.width, page.height));

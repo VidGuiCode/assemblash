@@ -35,7 +35,7 @@ use crate::pdf::{PrintGeometry, CROP_MARK_WIDTH_PT, MARK_ZONE_PT};
 use crate::raster::EncodeError;
 
 use self::paint::rect_to_clip_path;
-use self::walk::{draw_usvg_tree, KrillaFontCache};
+use self::walk::{draw_usvg_tree, FallbackBudget, KrillaFontCache};
 
 /// Fixed fallback rasterization scale for filtered groups, in canvas user
 /// units (D53).
@@ -44,6 +44,11 @@ pub const DEFAULT_FALLBACK_SCALE: f32 = 2.0;
 /// Maximum pixel dimension per side for a rasterized filter fallback bitmap,
 /// bounding memory deterministically.
 pub const MAX_FALLBACK_SIDE_PX: f32 = 5000.0;
+
+/// Default limit for the total pixels of all raster fallbacks in one PDF.
+///
+/// The server passes its own PDF pixel limit in [`VectorPdfOptions`].
+pub const DEFAULT_MAX_FALLBACK_PIXELS: u64 = 400_000_000;
 
 /// SVG group ID prefix used for styled-run and justified text placeholders
 /// (D54).
@@ -59,12 +64,18 @@ pub struct VectorPdfOptions {
     /// Fixed scale factor for filtered-group raster fallback, in canvas user
     /// units. Defaults to [`DEFAULT_FALLBACK_SCALE`] (`2.0`).
     pub fallback_scale: f32,
+    /// The most pixels that all raster fallbacks of the whole PDF may use
+    /// together (all pages). The export fails with
+    /// [`EncodeError::FallbackPixelLimit`] before it renders the fallback that
+    /// would exceed the limit. Defaults to [`DEFAULT_MAX_FALLBACK_PIXELS`].
+    pub max_fallback_pixels: u64,
 }
 
 impl Default for VectorPdfOptions {
     fn default() -> Self {
         Self {
             fallback_scale: DEFAULT_FALLBACK_SCALE,
+            max_fallback_pixels: DEFAULT_MAX_FALLBACK_PIXELS,
         }
     }
 }
@@ -379,6 +390,7 @@ pub fn write_vector_pdf(
     kdoc.set_metadata(Metadata::new().producer("Assemblash".to_owned()));
 
     let mut font_cache = KrillaFontCache::new();
+    let mut budget = FallbackBudget::new(options.max_fallback_pixels);
     let mut fallbacks = Vec::new();
 
     for (page_index, page) in pages.iter().enumerate() {
@@ -443,6 +455,7 @@ pub fn write_vector_pdf(
             page.styled_overlays,
             &mut surface,
             &mut font_cache,
+            &mut budget,
         );
         surface.pop();
         let page_fallbacks = page_fallbacks?;
@@ -696,7 +709,8 @@ mod tests {
             write_vector_pdf(
                 &[VectorPdfPage::from_tree(&tree, &overlays)],
                 VectorPdfOptions {
-                    fallback_scale: 0.0
+                    fallback_scale: 0.0,
+                    ..VectorPdfOptions::default()
                 }
             ),
             Err(EncodeError::PageGeometry(_))

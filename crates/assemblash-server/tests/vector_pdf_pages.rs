@@ -29,9 +29,9 @@ use assemblash_export::POINTS_PER_MM;
 use assemblash_renderer::raster::{font_files_in, LoadedFonts};
 use assemblash_renderer::warnings::PDF_VECTOR_FALLBACK;
 use assemblash_server::render::{
-    encode_document_with_warnings, render_page_sources, ExportSettings, PageAssets, PageRequest,
-    PageSize, PageSource, PdfMode, MAX_PDF_PAGES, PAGE_SIZE_NEEDS_PDF, PDF_MODE_NEEDS_PDF,
-    PDF_PAGE_LIMIT_EXCEEDED, PDF_PIXEL_LIMIT_EXCEEDED,
+    encode_document_with_warnings, render_page_sources, ExportSettings,
+    PageAssets, PageRequest, PageSize, PageSource, PdfMode, MAX_PDF_PAGES, PAGE_SIZE_NEEDS_PDF,
+    PDF_MODE_NEEDS_PDF, PDF_PAGE_LIMIT_EXCEEDED, PDF_PIXEL_LIMIT_EXCEEDED,
 };
 
 fn repo_root() -> PathBuf {
@@ -519,6 +519,18 @@ fn separate_projects_never_share_private_fonts_and_limits_apply_to_vector_mode()
     .unwrap_err();
     assert_eq!(err.code(), PDF_PIXEL_LIMIT_EXCEEDED);
     assert!(!loaded.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+/// The fallback pixel limit of the writer reaches the caller as the existing
+/// `pdfPixelLimitExceeded` refusal, with the pixel counts as details.
+#[test]
+fn a_fallback_pixel_overrun_is_the_pdf_pixel_limit_refusal() {
+    let error =
+        assemblash_server::ApiError::from(assemblash_export::EncodeError::FallbackPixelLimit {
+            pixels: 450_000_000,
+            limit: 400_000_000,
+        });
+    assert_eq!(error.code(), PDF_PIXEL_LIMIT_EXCEEDED);
 }
 
 #[test]

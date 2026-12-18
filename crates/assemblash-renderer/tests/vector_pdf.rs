@@ -1571,7 +1571,8 @@ fn failure_path_leaves_no_partial_file() {
         &valid_doc,
         &AssetHrefs::new(),
         VectorPdfOptions {
-            fallback_scale: f32::NAN
+            fallback_scale: f32::NAN,
+            ..VectorPdfOptions::default()
         },
         &out3
     )
@@ -1620,4 +1621,76 @@ fn styled_text_runs_share_font_bytes_without_copying() {
             "run {idx} must share the FontFaceData Arc<Vec<u8>> allocation instead of copying the font file"
         );
     }
+}
+
+/// Builds one vector page from `doc` and returns the prepared tree data.
+fn prepare_page_data(
+    doc: &Document,
+    fonts: &LoadedFonts,
+    hrefs: &AssetHrefs,
+) -> (
+    assemblash_renderer::RenderTree,
+    BTreeMap<String, StyledTextOverlay>,
+) {
+    let prepared = doc_to_vector_pdf_svg(doc, fonts.font_set(), hrefs).unwrap();
+    let tree = svg_to_tree(&prepared.svg, fonts).unwrap();
+    let overlays = convert_overlays(&prepared.styled_text);
+    (tree, overlays)
+}
+
+#[test]
+fn fallback_pixels_are_limited_across_the_whole_export_before_any_write() {
+    use assemblash_export::EncodeError;
+
+    let fonts = loaded_test_fonts();
+    let mut doc = make_doc(300.0, 200.0);
+    let mut blurred = rect_layer("layer_blur", 20.0, 20.0, 100.0, 60.0, "#ef4444", 0.0);
+    blurred.effects.push(Effect::Blur {
+        radius: 4.0,
+        extra: Extras::new(),
+    });
+    doc.layers.push(blurred);
+    let (tree, overlays) = prepare_page_data(&doc, &fonts, &AssetHrefs::new());
+    let page = VectorPdfPage::from_tree(tree.usvg_tree(), &overlays);
+
+    let baseline = write_vector_pdf(&[page], VectorPdfOptions::default()).unwrap();
+    let dims = extract_image_dimensions(&baseline.bytes);
+    let (width, height) = *dims.first().expect("the blur is rasterized");
+    let pixels = (width * height) as u64;
+
+    // One fallback fits a limit of exactly its own size.
+    let exact = VectorPdfOptions {
+        max_fallback_pixels: pixels,
+        ..VectorPdfOptions::default()
+    };
+    assert!(write_vector_pdf(&[page], exact).is_ok());
+
+    // The same fallback on two pages is counted twice, across the whole export.
+    match write_vector_pdf(&[page, page], exact) {
+        Err(EncodeError::FallbackPixelLimit { pixels: got, limit }) => {
+            assert_eq!(limit, pixels);
+            assert_eq!(got, 2 * pixels);
+        }
+        other => panic!("two pages must exceed the total fallback budget, got {other:?}"),
+    }
+
+    // A single vector page is checked too.
+    let below = VectorPdfOptions {
+        max_fallback_pixels: pixels - 1,
+        ..VectorPdfOptions::default()
+    };
+    assert!(matches!(
+        write_vector_pdf(&[page], below),
+        Err(EncodeError::FallbackPixelLimit { .. })
+    ));
+
+    // Pages without a fallback never use the budget.
+    let plain = make_doc(300.0, 200.0);
+    let (plain_tree, plain_overlays) = prepare_page_data(&plain, &fonts, &AssetHrefs::new());
+    let plain_page = VectorPdfPage::from_tree(plain_tree.usvg_tree(), &plain_overlays);
+    let zero = VectorPdfOptions {
+        max_fallback_pixels: 0,
+        ..VectorPdfOptions::default()
+    };
+    assert!(write_vector_pdf(&[plain_page, plain_page], zero).is_ok());
 }
