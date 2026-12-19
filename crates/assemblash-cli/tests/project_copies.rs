@@ -424,3 +424,74 @@ fn new_from_and_project_export_copy_every_page() {
         );
     }
 }
+
+fn page_layer_ids(project: &Path, page: &str, root: &str) -> Vec<String> {
+    if page == root {
+        return layer_ids(&document(project));
+    }
+    let path = project.join("pages").join(page).join("document.json");
+    layer_ids(&serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap())
+}
+
+#[test]
+fn page_option_sends_edits_and_undo_through_the_project_pages() {
+    let scratch = tempfile::tempdir().unwrap();
+    let (project, order) = paged_project(scratch.path());
+    let project_arg = project.to_str().unwrap();
+    let root = document(&project)["id"].as_str().unwrap().to_owned();
+    let blank = order[0].clone();
+    let root_before = page_layer_ids(&project, &root, &root);
+    assert!(page_layer_ids(&project, &blank, &root).is_empty());
+
+    let rect = [
+        "add-rect",
+        project_arg,
+        "--x",
+        "1",
+        "--y",
+        "1",
+        "--width",
+        "5",
+        "--height",
+        "5",
+    ];
+    let mut on_blank = rect.to_vec();
+    on_blank.extend(["--page", blank.as_str()]);
+    run(&on_blank);
+    assert_eq!(page_layer_ids(&project, &blank, &root).len(), 1);
+    assert_eq!(page_layer_ids(&project, &root, &root), root_before);
+
+    // Without --page, an operation that names no layer goes to the root page.
+    run(&rect);
+    assert_eq!(
+        page_layer_ids(&project, &root, &root).len(),
+        root_before.len() + 1
+    );
+
+    // Undo steps back through the project, newest edit first, on any page.
+    run(&["undo", project_arg]);
+    assert_eq!(page_layer_ids(&project, &root, &root), root_before);
+    assert_eq!(page_layer_ids(&project, &blank, &root).len(), 1);
+    run(&["undo", project_arg]);
+    assert!(page_layer_ids(&project, &blank, &root).is_empty());
+    run(&["redo", project_arg]);
+    assert_eq!(page_layer_ids(&project, &blank, &root).len(), 1);
+
+    // An id that cannot name a page is refused before the project opens.
+    let output = Command::new(binary())
+        .args(["add-rect", project_arg, "--page", "../escape"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    // A valid id that is not a page of the project is refused too.
+    let output = Command::new(binary())
+        .args([&rect[..], &["--page", "doc_NOSUCHPAGE"]].concat())
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("doc_NOSUCHPAGE"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

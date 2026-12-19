@@ -39,9 +39,16 @@ impl Backend {
         envelope: &WriteEnvelope,
         values: &assemblash_core::SlotValues,
     ) -> Result<WriteOutcome, ApiError> {
-        let state = self.document_state(envelope.project.as_deref())?;
-        let operations = assemblash_core::templates::fill_operations(&state.document, values)
-            .map_err(|error| {
+        let (document, version) = if envelope.page_id.is_some() {
+            let document = self.page_document(envelope)?;
+            let version = document.version;
+            (document, version)
+        } else {
+            let state = self.document_state(envelope.project.as_deref())?;
+            (state.document, state.version)
+        };
+        let operations =
+            assemblash_core::templates::fill_operations(&document, values).map_err(|error| {
                 ApiError::new(
                     assemblash_server::StatusCode::UNPROCESSABLE_ENTITY,
                     "templateRefused",
@@ -50,12 +57,13 @@ impl Backend {
             })?;
 
         let mut outcome = WriteOutcome {
-            version: state.version,
+            version,
             dry_run: envelope.dry_run,
             transaction: None,
             created: Vec::new(),
             changed: Vec::new(),
             removed: Vec::new(),
+            page_id: envelope.page_id.clone(),
             warnings: Vec::new(),
         };
         for operation in operations {
@@ -66,6 +74,7 @@ impl Backend {
             outcome.version = step.version;
             outcome.transaction = step.transaction.or(outcome.transaction);
             outcome.changed.extend(step.changed);
+            outcome.page_id = step.page_id.or(outcome.page_id);
         }
         Ok(outcome)
     }

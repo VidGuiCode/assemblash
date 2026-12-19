@@ -853,27 +853,40 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         page: Option<&DocumentId>,
         operations: &[Operation],
     ) -> Result<DocumentId, PagesError> {
+        let layers: Vec<LayerId> = operations
+            .iter()
+            .flat_map(Operation::layer_refs)
+            .cloned()
+            .collect();
+        self.target_page_of(page, &layers)
+    }
+
+    /// [`ProjectPages::target_page`] for a write that names its layers
+    /// directly, such as a layer tree inserted into a group.
+    pub fn target_page_of(
+        &mut self,
+        page: Option<&DocumentId>,
+        layers: &[LayerId],
+    ) -> Result<DocumentId, PagesError> {
         if let Some(page) = page {
             self.require_current(page)?;
         }
         let mut found: Vec<DocumentId> = Vec::new();
-        for operation in operations {
-            for layer in operation.layer_refs() {
-                let Some(on) = self.page_of_layer(layer)? else {
-                    continue;
-                };
-                if let Some(page) = page {
-                    if on != *page {
-                        return Err(PagesError::LayerOnOtherPage {
-                            layer: layer.clone(),
-                            page: page.clone(),
-                            on,
-                        });
-                    }
+        for layer in layers {
+            let Some(on) = self.page_of_layer(layer)? else {
+                continue;
+            };
+            if let Some(page) = page {
+                if on != *page {
+                    return Err(PagesError::LayerOnOtherPage {
+                        layer: layer.clone(),
+                        page: page.clone(),
+                        on,
+                    });
                 }
-                if !found.contains(&on) {
-                    found.push(on);
-                }
+            }
+            if !found.contains(&on) {
+                found.push(on);
             }
         }
         if let Some(page) = page {
@@ -1048,6 +1061,20 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
             Ok(())
         })?;
         Ok(asset)
+    }
+
+    /// Lists an asset already imported into the shared `assets/` in one
+    /// page. For a caller that imported the file itself.
+    pub fn register_asset(
+        &mut self,
+        page: &DocumentId,
+        asset: crate::Asset,
+    ) -> Result<(), PagesError> {
+        self.require_current(page)?;
+        self.with_page_session(page, |session| {
+            session.register_asset(asset)?;
+            Ok(())
+        })
     }
 
     /// Undoes the newest entry of the project journal.

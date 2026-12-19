@@ -1524,14 +1524,32 @@ async fn duplicate_project(
     Ok((StatusCode::CREATED, Json(summary)))
 }
 
+/// `GET …/document?pageId=`: one page of a project with several pages.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PageQuery {
+    #[serde(default)]
+    page_id: Option<String>,
+}
+
 async fn get_document(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(query): Query<PageQuery>,
 ) -> Result<Json<Document>, ApiError> {
     let id = ProjectId::new(id)?;
+    let page = parse_page_id(query.page_id)?;
     let project = state.project(&id, now_millis())?;
-    let session = lock_project(&project)?;
-    Ok(Json(session.document().clone()))
+    let mut session = lock_project(&project)?;
+    let Some(page) = page else {
+        return Ok(Json(session.document().clone()));
+    };
+    let directory = session.project_dir().to_path_buf();
+    let pages = ProjectPages::attach(&mut *session, &directory, now_millis())?;
+    if !pages.pages().contains(&page) {
+        return Err(assemblash_core::pages::PagesError::UnknownPage(page).into());
+    }
+    Ok(Json(pages.page_document(&page)?))
 }
 
 #[derive(Debug, Serialize)]
@@ -2475,6 +2493,9 @@ async fn history_step(
 struct AssetUpload {
     /// Name the file arrived under. Only its extension is used.
     filename: String,
+    /// The page whose document lists the asset. The root page when absent.
+    #[serde(default)]
+    page_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -2500,6 +2521,7 @@ async fn upload_asset(
     let body = uploaded(body, limits.asset)?;
     let id = ProjectId::new(id)?;
     let extension = extension_of(&upload.filename)?;
+    let page_id = parse_page_id(upload.page_id)?;
 
     let project = state.project(&id, now_millis())?;
     let mut session = lock_project(&project)?;
@@ -2536,15 +2558,20 @@ async fn upload_asset(
     let _ = std::fs::remove_file(&scratch);
 
     let asset = import?;
-    session.register_asset(asset.clone())?;
+    let version = match page_id {
+        None => {
+            session.register_asset(asset.clone())?;
+            session.version()
+        }
+        Some(page) => {
+            let directory = session.project_dir().to_path_buf();
+            let mut pages = ProjectPages::attach(&mut *session, &directory, now_millis())?;
+            pages.register_asset(&page, asset.clone())?;
+            pages.page_document(&page)?.version
+        }
+    };
     state.notify_assets(id.as_str(), &session);
-    Ok((
-        StatusCode::CREATED,
-        Json(AssetResponse {
-            asset,
-            version: session.version(),
-        }),
-    ))
+    Ok((StatusCode::CREATED, Json(AssetResponse { asset, version })))
 }
 
 /// The extension of an uploaded name, with anything path-shaped refused.

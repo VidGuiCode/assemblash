@@ -1610,3 +1610,132 @@ async fn paint_tools_accept_gradient_objects_and_preserve_dry_run() {
 
     client.cancel().await.unwrap();
 }
+
+/// 1.17.1: a write goes to the page it names, or to the page of its layers.
+/// Undo steps back through the whole project.
+#[tokio::test]
+async fn writes_reach_the_page_they_name_or_the_page_of_their_layers() {
+    use assemblash_core::history::{Actor, ActorKind};
+    use assemblash_core::ids::UlidIdSource;
+    use assemblash_core::pages::ProjectPages;
+
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("workspace");
+    workspace_with_project(&root);
+    let project = root.join("projects/poster");
+    let (root_page, blank) = {
+        let mut pages = ProjectPages::open(&project, None).unwrap();
+        let actor = Actor::named(ActorKind::Human, "test");
+        let blank = pages
+            .insert_blank(1, 400.0, 300.0, &actor, None, &mut UlidIdSource)
+            .unwrap();
+        (
+            pages.root_id().as_str().to_owned(),
+            blank.as_str().to_owned(),
+        )
+    };
+    let blank_layers = || {
+        let path = project.join("pages").join(&blank).join("document.json");
+        let document: Document =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        document.layers.len()
+    };
+
+    let client = connect(&root).await;
+    client
+        .call_tool(call("open_project", args(json!({ "project": "poster" }))))
+        .await
+        .unwrap();
+
+    let text = |page: Option<&str>| {
+        let mut value = json!({
+            "x": 20.0, "y": 20.0, "width": 200.0, "height": 40.0,
+            "text": "on a page",
+            "fontFamily": "Noto Sans",
+            "fontSize": 20.0
+        });
+        if let Some(page) = page {
+            value["pageId"] = json!(page);
+        }
+        args(value)
+    };
+
+    // A dry run on the named page changes nothing and names the page.
+    let mut dry = text(Some(&blank)).unwrap();
+    dry.insert("dryRun".into(), json!(true));
+    let dry = structured(
+        &client
+            .call_tool(call("add_text_layer", Some(dry)))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(dry["pageId"], blank.as_str());
+    assert_eq!(dry["version"], 0);
+    assert_eq!(blank_layers(), 0);
+
+    let added = structured(
+        &client
+            .call_tool(call("add_text_layer", text(Some(&blank))))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(added["pageId"], blank.as_str());
+    assert_eq!(added["version"], 1);
+    assert_eq!(blank_layers(), 1);
+    let created = added["created"][0].as_str().unwrap().to_owned();
+
+    // Without a page, the page of the layer the write names.
+    let moved = structured(
+        &client
+            .call_tool(call(
+                "move_layer",
+                args(json!({ "layerId": created, "dx": 5.0, "dy": 5.0 })),
+            ))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(moved["pageId"], blank.as_str());
+    let moved_root = structured(
+        &client
+            .call_tool(call(
+                "move_layer",
+                args(json!({ "layerId": PLAIN, "dx": 5.0, "dy": 5.0 })),
+            ))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(moved_root["pageId"], root_page.as_str());
+
+    // A layer on another page than the one named is refused.
+    let refused = client
+        .call_tool(call(
+            "move_layer",
+            args(json!({ "layerId": created, "dx": 1.0, "dy": 1.0, "pageId": root_page })),
+        ))
+        .await
+        .expect_err("a layer on another page must be refused");
+    assert!(
+        format!("{refused:?}").contains("layerOnOtherPage"),
+        "{refused:?}"
+    );
+    let refused = client
+        .call_tool(call("add_text_layer", text(Some("../escape"))))
+        .await
+        .expect_err("an id that cannot name a page must be refused");
+    assert!(
+        format!("{refused:?}").contains("invalidPageId"),
+        "{refused:?}"
+    );
+
+    // Undo steps back through the project, newest first, on any page.
+    let undone = structured(&client.call_tool(call("undo", None)).await.unwrap());
+    assert_eq!(undone["pageId"], root_page.as_str());
+    let undone = structured(&client.call_tool(call("undo", None)).await.unwrap());
+    assert_eq!(undone["pageId"], blank.as_str());
+    let undone = structured(&client.call_tool(call("undo", None)).await.unwrap());
+    assert_eq!(undone["pageId"], blank.as_str());
+    assert_eq!(undone["version"], 0);
+    assert_eq!(blank_layers(), 0);
+
+    client.cancel().await.unwrap();
+}

@@ -981,6 +981,11 @@ pub struct ImportAssetArgs {
     /// The file's bytes in standard base64 (RFC 4648, with or without `=`
     /// padding). Whitespace is ignored. At most 64 MiB after decoding.
     pub data_base64: String,
+    /// The page whose document lists the asset, in a project with more than
+    /// one page. Omit it for the root page, the page in `document.json`.
+    /// All pages share the stored file.
+    #[serde(default)]
+    pub page_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -2031,7 +2036,12 @@ impl AssemblashMcp {
         })?;
         let project = self.resolve_project(args.project);
         self.backend()
-            .import_asset(project.as_deref(), &args.filename, bytes)
+            .import_asset(
+                project.as_deref(),
+                args.page_id.as_deref(),
+                &args.filename,
+                bytes,
+            )
             .map(Json)
             .map_err(to_error)
     }

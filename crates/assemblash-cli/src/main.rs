@@ -45,6 +45,11 @@ struct Cli {
     /// has open then fails with `projectLocked`, as before 1.16.0.
     #[arg(long, global = true)]
     no_forward: bool,
+    /// The page to read and change, in a project with several pages. Without
+    /// it, a change goes to the page of the layers it names, or to the first
+    /// page; a read shows the first page.
+    #[arg(long, global = true, value_name = "PAGE_ID")]
+    page: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -2230,6 +2235,10 @@ fn main() -> ExitCode {
     assemblash_renderer::update::remove_old_binary();
     let cli = Cli::parse();
     forward::set_no_forward(cli.no_forward);
+    if let Err(error) = forward::set_page(cli.page.clone()) {
+        eprintln!("error: {error}");
+        return ExitCode::from(2);
+    }
     let command = cli.command.unwrap_or(Command::Serve {
         workspace: None,
         port: None,
@@ -2290,6 +2299,8 @@ enum CliError {
     PaintJson { source: serde_json::Error },
     #[error(transparent)]
     Session(#[from] SessionError),
+    #[error(transparent)]
+    Pages(assemblash_core::pages::PagesError),
     #[error("{locked} (projectLocked); {hint}")]
     NotForwarded { locked: String, hint: String },
     #[error("{message}")]
@@ -2371,6 +2382,19 @@ enum CliError {
          (for example `winget upgrade assemblash` or `brew upgrade assemblash`)"
     )]
     ManagedInstall { manager: &'static str },
+}
+
+impl From<assemblash_core::pages::PagesError> for CliError {
+    /// Keeps session and storage errors as they were, so their messages and
+    /// codes do not change for a project without pages.
+    fn from(error: assemblash_core::pages::PagesError) -> Self {
+        use assemblash_core::pages::PagesError;
+        match error {
+            PagesError::Session(session) => Self::Session(session),
+            PagesError::Storage(storage) => Self::Storage(storage),
+            other => Self::Pages(other),
+        }
+    }
 }
 
 /// The release feed endpoint, or the test override of it.
@@ -2825,7 +2849,7 @@ fn run(command: Command) -> Result<(), CliError> {
             // The editor draws with its own workspace fonts.
             let refuse = (!fonts.names_nothing()).then_some("a font option is set");
             let mut session = match forward::open_target_unless(&project, true, refuse)? {
-                Target::Local(session) => session,
+                Target::Local(local) => local.session,
                 Target::Remote(mut remote) => {
                     let (layer, asset_hash) = remote.regenerate(
                         &layer,
@@ -2852,6 +2876,10 @@ fn run(command: Command) -> Result<(), CliError> {
                 &who.actor(),
                 who.expect_version,
             )?;
+            // Generated layers are on the root page. In a project with
+            // several pages, this adopts the edit into the project journal.
+            let directory = session.project_dir().to_path_buf();
+            assemblash_core::pages::ProjectPages::attach(&mut session, &directory, now_millis())?;
             println!("{}\t{}", outcome.layer, outcome.asset_hash);
             Ok(())
         }
@@ -3980,15 +4008,16 @@ fn add_generated(
         None
     };
     let (layer, asset_hash) = match forward::open_target_unless(project, true, refuse)? {
-        Target::Local(mut session) => {
+        Target::Local(mut local) => {
             let outcome = assemblash_server::generated::add(
-                &mut session,
+                &mut local.session,
                 spec,
                 loaded.font_set(),
                 placement,
                 &who.actor(),
                 who.expect_version,
             )?;
+            local.adopt_root_edit()?;
             (outcome.layer.to_string(), outcome.asset_hash)
         }
         Target::Remote(mut remote) => {
