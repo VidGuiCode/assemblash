@@ -558,3 +558,45 @@ fn page_commands_add_duplicate_move_remove_and_undo() {
         .unwrap();
     assert!(!output.status.success());
 }
+
+#[test]
+fn page_option_reads_and_exports_one_page_and_a_pdf_holds_every_page() {
+    let scratch = tempfile::tempdir().unwrap();
+    let project = source_project(scratch.path());
+    let p = project.to_str().unwrap();
+    let small = run(&["page", "add", p, "--width", "30", "--height", "20"])
+        .trim()
+        .to_owned();
+    run(&[
+        "add-rect", p, "--x", "1", "--y", "2", "--width", "3", "--height", "4", "--page", &small,
+    ]);
+
+    let shown: Value = serde_json::from_str(&run(&["show", p, "--page", &small])).unwrap();
+    assert_eq!(shown["id"], small.as_str());
+    assert_eq!(shown["canvas"]["width"], 30.0);
+    let root: Value = serde_json::from_str(&run(&["show", p])).unwrap();
+    assert_eq!(root["canvas"]["width"], 120.0);
+    assert_eq!(run(&["bounds", p, "--page", &small]).trim(), "1 2 3 4");
+
+    let png = scratch.path().join("small.png");
+    run(&["export", p, png.to_str().unwrap(), "--page", &small]);
+    let decoder = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(&png).unwrap()));
+    let info = decoder.read_info().unwrap();
+    assert_eq!((info.info().width, info.info().height), (30, 20));
+
+    let pdf = scratch.path().join("all.pdf");
+    run(&["export", p, pdf.to_str().unwrap(), "--format", "pdf"]);
+    let bytes = std::fs::read(&pdf).unwrap();
+    assert!(String::from_utf8_lossy(&bytes).contains("/Count 2"));
+    let one = scratch.path().join("one.pdf");
+    run(&[
+        "export",
+        p,
+        one.to_str().unwrap(),
+        "--format",
+        "pdf",
+        "--page",
+        &small,
+    ]);
+    assert!(String::from_utf8_lossy(&std::fs::read(&one).unwrap()).contains("/Count 1"));
+}

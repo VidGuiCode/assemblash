@@ -45,9 +45,11 @@ struct Cli {
     /// has open then fails with `projectLocked`, as before 1.16.0.
     #[arg(long, global = true)]
     no_forward: bool,
-    /// The page to read and change, in a project with several pages. Without
-    /// it, a change goes to the page of the layers it names, or to the first
-    /// page; a read shows the first page.
+    /// The page to read, change or export, in a project with several pages
+    /// (ids from `page list`). Without it, a change goes to the page of the
+    /// layers it names, or to the root page (the page in `document.json`); a
+    /// read and a PNG, JPEG, WebP or SVG export use the root page; a PDF
+    /// export holds every page.
     #[arg(long, global = true, value_name = "PAGE_ID")]
     page: Option<String>,
 }
@@ -2358,6 +2360,63 @@ fn export_page_set(
     report_written(out, &rendered.rendered.bytes, &rendered.warnings, warnings)
 }
 
+/// The documents of a project that a read-only command uses, read without
+/// the lock: the page `--page` names, or the root page (D63). With
+/// `every_page`, for a PDF export without `--page`: every page, in order.
+fn read_documents(project: &Path, every_page: bool) -> Result<Vec<Document>, CliError> {
+    let root = Session::open_read_only(project)?.document().clone();
+    let list = assemblash_core::pages::read_page_list(project, &root)?;
+    Ok(assemblash_server::pages::select_documents(
+        &root,
+        &list,
+        |page| {
+            Ok(assemblash_core::pages::read_page_document(
+                project, &root, page,
+            )?)
+        },
+        forward::page().map(|page| page.as_str()),
+        every_page,
+    )?)
+}
+
+/// [`read_documents`] for one page.
+fn read_document(project: &Path) -> Result<Document, CliError> {
+    let mut documents = read_documents(project, false)?;
+    Ok(documents.remove(0))
+}
+
+/// `export` of a PDF that holds every page of a project.
+fn export_project_pages(
+    project: &Path,
+    documents: Vec<Document>,
+    settings: assemblash_server::render::ExportSettings,
+    scale: f32,
+    out: &Path,
+    fonts: FontArgs,
+    warnings: &WarningArgs,
+) -> Result<(), CliError> {
+    use assemblash_server::render;
+    let name = project.display().to_string();
+    let sources: Vec<render::PageSource> = documents
+        .into_iter()
+        .map(|document| render::PageSource {
+            project: name.clone(),
+            document,
+            directory: project.to_path_buf(),
+        })
+        .collect();
+    let load = |page: &render::PageSource| -> Result<render::PageAssets, CliError> {
+        let hrefs = assemblash_renderer::data_uris(&page.document, &page.directory)?;
+        Ok(render::PageAssets {
+            fonts: load_fonts(&fonts, &page.document)?,
+            hrefs: std::sync::Arc::new(hrefs),
+        })
+    };
+    let rendered = render::render_page_sources(&sources, load, scale, settings)?;
+    write_file(out, &rendered.rendered.bytes)?;
+    report_written(out, &rendered.rendered.bytes, &rendered.warnings, warnings)
+}
+
 /// Reads a file a flag named, saying which path failed and what it was for.
 fn read_text_file(path: &Path) -> Result<String, CliError> {
     std::fs::read_to_string(path).map_err(|source| CliError::Read {
@@ -3047,7 +3106,7 @@ fn run(command: Command) -> Result<(), CliError> {
             fonts,
         } => {
             let out = output.or(out).ok_or(CliError::NoOutput)?;
-            let document = Session::open_read_only(&project)?.document().clone();
+            let document = read_document(&project)?;
             let hrefs = assemblash_renderer::data_uris(&document, &project)?;
             let loaded = load_fonts(&fonts, &document)?;
             let svg = doc_to_svg(&document, loaded.font_set(), &hrefs)?;
@@ -3102,6 +3161,13 @@ fn run(command: Command) -> Result<(), CliError> {
                 .transpose()
                 .map_err(api_error)?;
             if let Some(pages) = pages {
+                if forward::page().is_some() {
+                    return Err(CliError::Rendering {
+                        code: "pageWithPageSet",
+                        message: "--pages (a page set) and --page cannot be used together"
+                            .to_owned(),
+                    });
+                }
                 let out = match (project, output.or(out)) {
                     (Some(_), Some(_)) => return Err(CliError::ProjectAndPages),
                     (Some(out), None) | (None, Some(out)) => out,
@@ -3120,7 +3186,13 @@ fn run(command: Command) -> Result<(), CliError> {
 
             let project = project.ok_or(CliError::NoOutput)?;
             let out = output.or(out).ok_or(CliError::NoOutput)?;
-            let document = Session::open_read_only(&project)?.document().clone();
+            let mut documents = read_documents(&project, settings.format() == ExportFormat::Pdf)?;
+            if documents.len() > 1 {
+                return export_project_pages(
+                    &project, documents, settings, scale, &out, fonts, &warnings,
+                );
+            }
+            let document = documents.remove(0);
             let hrefs = assemblash_renderer::data_uris(&document, &project)?;
             let loaded = load_fonts(&fonts, &document)?;
             let (bytes, fallback_warnings) = if settings.format() == ExportFormat::Png {
@@ -3158,8 +3230,10 @@ fn run(command: Command) -> Result<(), CliError> {
         }
 
         Command::Show { project } => {
-            let session = Session::open_read_only(&project)?;
-            println!("{}", serde_json::to_string_pretty(session.document())?);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&read_document(&project)?)?
+            );
             Ok(())
         }
 
@@ -3287,9 +3361,9 @@ fn run(command: Command) -> Result<(), CliError> {
         }
 
         Command::Bounds { project, layers } => {
-            let session = Session::open_read_only(&project)?;
-            let ids = chosen_or_all(session.document(), &layers);
-            let bounds = layout::bounding_box(session.document(), &ids)
+            let document = read_document(&project)?;
+            let ids = chosen_or_all(&document, &layers);
+            let bounds = layout::bounding_box(&document, &ids)
                 .map_err(assemblash_core::ops::OpError::from)
                 .map_err(SessionError::from)?;
             println!(
@@ -3300,9 +3374,9 @@ fn run(command: Command) -> Result<(), CliError> {
         }
 
         Command::Overlaps { project, layers } => {
-            let session = Session::open_read_only(&project)?;
-            let ids = chosen_or_all(session.document(), &layers);
-            let overlaps = layout::find_overlaps(session.document(), &ids)
+            let document = read_document(&project)?;
+            let ids = chosen_or_all(&document, &layers);
+            let overlaps = layout::find_overlaps(&document, &ids)
                 .map_err(assemblash_core::ops::OpError::from)
                 .map_err(SessionError::from)?;
             for (first, second) in overlaps {

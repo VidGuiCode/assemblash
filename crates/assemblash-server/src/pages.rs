@@ -8,7 +8,7 @@
 use assemblash_core::history::Actor;
 use assemblash_core::ids::{AssetId, DocumentId, UlidIdSource};
 use assemblash_core::pages::{PagesError, ProjectPages};
-use assemblash_core::Session;
+use assemblash_core::{Document, Session};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -334,5 +334,88 @@ fn check(
             pages.check_removable(&page)?;
             Ok(vec![page])
         }
+    }
+}
+
+/// The document of one page, for a read: the page `page` names, or the
+/// root page.
+pub fn read_page(session: &mut Session, page: Option<&str>) -> Result<Document, ApiError> {
+    let Some(page) = page else {
+        return Ok(session.document().clone());
+    };
+    let pages = attach(session)?;
+    let page = require_page(&pages, page)?;
+    Ok(pages.page_document(&page)?)
+}
+
+/// The documents an export of a project renders, in order (D63).
+///
+/// * With `page`: that page only, in any format.
+/// * A PDF without `page`: every page, one PDF page each.
+/// * Any other format without `page`: the root page, as every build before
+///   1.17.1 exports. If the root page was removed from the page list, the
+///   first page.
+pub fn export_documents(
+    session: &mut Session,
+    page: Option<&str>,
+    every_page: bool,
+) -> Result<Vec<Document>, ApiError> {
+    let pages = attach(session)?;
+    let root = pages.root_session().document().clone();
+    select_documents(
+        &root,
+        &pages.pages(),
+        |page| Ok(pages.page_document(page)?),
+        page,
+        every_page,
+    )
+}
+
+/// [`export_documents`] over any page reader: `root` is the document in
+/// `document.json`, `list` the page list, and `load` reads one page.
+pub fn select_documents(
+    root: &Document,
+    list: &[DocumentId],
+    load: impl Fn(&DocumentId) -> Result<Document, ApiError>,
+    page: Option<&str>,
+    every_page: bool,
+) -> Result<Vec<Document>, ApiError> {
+    if let Some(page) = page {
+        let page = page_id(page)?;
+        if !list.contains(&page) {
+            return Err(PagesError::UnknownPage(page).into());
+        }
+        return Ok(vec![load(&page)?]);
+    }
+    if every_page {
+        return list.iter().map(load).collect();
+    }
+    if list.contains(&root.id) {
+        return Ok(vec![root.clone()]);
+    }
+    match list.first() {
+        Some(first) => Ok(vec![load(first)?]),
+        None => Ok(vec![root.clone()]),
+    }
+}
+
+/// The document of the page a layer is on, for a read that names a layer:
+/// the page `page` names, or the page that holds `layer`, or the root page.
+pub fn read_page_of_layer(
+    session: &mut Session,
+    page: Option<&str>,
+    layer: &str,
+) -> Result<Document, ApiError> {
+    if page.is_some() {
+        return read_page(session, page);
+    }
+    let layer = assemblash_core::LayerId::new(layer);
+    if session.document().find_layer(&layer).is_some() {
+        return Ok(session.document().clone());
+    }
+    let mut pages = attach(session)?;
+    match pages.page_of_layer(&layer)? {
+        Some(on) => Ok(pages.page_document(&on)?),
+        None => Ok(pages.root_session().document().clone()),
     }
 }

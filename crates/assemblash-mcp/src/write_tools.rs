@@ -834,6 +834,10 @@ pub struct ExportArgs {
     /// Project to export. Omit to use the one in use.
     #[serde(default)]
     pub project: Option<String>,
+    /// The page to export, from `list_pages`. Without it, a PDF holds every
+    /// page of the project and any other format holds the root page.
+    #[serde(default)]
+    pub page_id: Option<String>,
     /// Multiplier on the canvas size.
     #[serde(default)]
     pub scale: Option<f32>,
@@ -1383,7 +1387,11 @@ impl AssemblashMcp {
         let envelope = self.resolved(&args.write);
         let layer = self
             .backend()
-            .get_layer(envelope.project.as_deref(), &args.layer_id)
+            .get_layer(
+                envelope.project.as_deref(),
+                envelope.page_id.as_deref(),
+                &args.layer_id,
+            )
             .map_err(to_error)?;
         let id = LayerId::new(args.layer_id.clone());
 
@@ -1896,6 +1904,7 @@ impl AssemblashMcp {
                 args.overwrite.unwrap_or(false),
                 settings,
                 pages.as_ref(),
+                args.page_id.as_deref(),
             )
             .map(Json)
             .map_err(to_error)

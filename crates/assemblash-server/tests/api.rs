@@ -4799,3 +4799,84 @@ fn page_routes_list_insert_duplicate_move_and_remove_pages() {
     let unknown = http::post_json(&url, &json!({ "action": "spin" }));
     assert_eq!(unknown.status, 400);
 }
+
+#[test]
+fn previews_and_exports_reach_one_page_and_a_pdf_holds_every_page() {
+    let harness = Harness::start();
+    let pages = paged_project(&harness, "deck");
+    let small = http::post_json(
+        &harness.url("/api/projects/deck/pages"),
+        &json!({ "action": "insert", "width": 100.0, "height": 50.0 }),
+    );
+    assert_eq!(small.status, 200, "{}", small.json());
+    let small = small.json()["pageIds"][0].as_str().unwrap().to_owned();
+    let rect = http::post_json(
+        &harness.url("/api/projects/deck/operations"),
+        &json!({ "pageId": small, "operation": {
+            "op": "create", "position": { "at": "root" },
+            "transform": { "x": 0, "y": 0, "width": 60, "height": 50 },
+            "type": "shape", "shape": { "kind": "rect" }, "fill": "#ff0000"
+        }}),
+    );
+    assert_eq!(rect.status, 200, "{}", rect.json());
+    let layer = rect.json()["created"][0].as_str().unwrap().to_owned();
+
+    // Previews: the page asked for, or the root page.
+    let preview =
+        http::get(&harness.url(&format!("/api/projects/deck/preview.png?pageId={small}")));
+    assert_eq!(preview.status, 200);
+    let (width, height, pixels) = decode_png(&preview.body);
+    assert_eq!((width, height), (100, 50));
+    assert_eq!(&pixels[..4], &[255, 0, 0, 255]);
+    let root = http::get(&harness.url("/api/projects/deck/preview.png"));
+    assert_eq!(decode_png(&root.body).0, 400);
+    let svg = http::get(&harness.url(&format!("/api/projects/deck/preview.svg?pageId={small}")));
+    assert_eq!(svg.status, 200);
+    assert!(String::from_utf8_lossy(&svg.body).contains("100"));
+    let overlaps = http::get(&harness.url(&format!(
+        "/api/projects/deck/overlaps?pageId={small}&layers={layer}"
+    )));
+    assert_eq!(overlaps.status, 200, "{}", overlaps.json());
+    let unknown = http::get(&harness.url("/api/projects/deck/preview.png?pageId=doc_NOSUCHPAGE"));
+    assert_eq!(unknown.status, 404);
+    assert_eq!(error_code(&unknown), "noSuchPage");
+
+    let export = |body: Value| {
+        let response = http::post_json(&harness.url("/api/projects/deck/export"), &body);
+        assert_eq!(response.status, 200, "{}", response.json());
+        response.json()
+    };
+    // PNG: the page asked for, or the root page.
+    let png = export(json!({ "name": "small", "pageId": small }));
+    assert_eq!(
+        (png["width"].as_u64(), png["height"].as_u64()),
+        (Some(100), Some(50))
+    );
+    let png = export(json!({ "name": "first" }));
+    assert_eq!(png["width"], 400);
+    let svg = export(json!({ "name": "small", "format": "svg", "pageId": small }));
+    assert_eq!(svg["width"], 100);
+
+    // PDF: every page, in order, in both PDF modes; or the page asked for.
+    for mode in ["raster", "vector"] {
+        let pdf =
+            export(json!({ "name": format!("all-{mode}"), "format": "pdf", "pdfMode": mode }));
+        assert_eq!(pdf["pages"], 4, "{pdf}");
+        let bytes = std::fs::read(
+            harness
+                .root()
+                .join(format!("projects/deck/exports/all-{mode}.pdf")),
+        )
+        .unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("/Count 4"), "the page tree holds four pages");
+    }
+    let one = export(json!({ "name": "one", "format": "pdf", "pageId": pages[1] }));
+    assert!(one["pages"].is_null(), "{one}");
+
+    let refused = http::post_json(
+        &harness.url("/api/projects/deck/export"),
+        &json!({ "pages": "deck", "pageId": small }),
+    );
+    assert_eq!(refused.status, 400);
+}

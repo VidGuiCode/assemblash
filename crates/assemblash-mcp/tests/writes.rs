@@ -1847,3 +1847,125 @@ async fn change_pages_inserts_moves_and_removes_pages_with_the_safeguards() {
 
     client.cancel().await.unwrap();
 }
+
+/// 1.17.1: the read tools and the export read one page, and a PDF export
+/// holds every page (D63).
+#[tokio::test]
+async fn reads_and_exports_reach_one_page_and_a_pdf_holds_every_page() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("workspace");
+    workspace_with_project(&root);
+    let client = connect(&root).await;
+    client
+        .call_tool(call("open_project", args(json!({ "project": "poster" }))))
+        .await
+        .unwrap();
+    let small = structured(
+        &client
+            .call_tool(call(
+                "change_pages",
+                args(json!({ "change": { "action": "insert", "width": 40.0, "height": 30.0 } })),
+            ))
+            .await
+            .unwrap(),
+    )["pageIds"][0]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let added = structured(
+        &client
+            .call_tool(call(
+                "apply_operations",
+                args(json!({
+                    "label": "a box",
+                    "pageId": small,
+                    "operations": [{
+                        "op": "create", "position": { "at": "root" },
+                        "transform": { "x": 1, "y": 2, "width": 3, "height": 4 },
+                        "type": "shape", "shape": { "kind": "rect" }, "fill": "#ff0000"
+                    }]
+                })),
+            ))
+            .await
+            .unwrap(),
+    );
+    let layer = added["created"][0].as_str().unwrap().to_owned();
+
+    let state = structured(
+        &client
+            .call_tool(call("get_document_state", args(json!({ "pageId": small }))))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(state["document"]["canvas"]["width"], 40.0);
+    let root_state = structured(
+        &client
+            .call_tool(call("get_document_state", None))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(root_state["document"]["canvas"]["width"], 400.0);
+    let layers = structured(
+        &client
+            .call_tool(call("list_layers", args(json!({ "pageId": small }))))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(layers["layers"].as_array().unwrap().len(), 1);
+    // Without a pageId, get_layer finds the layer on its page.
+    let found = structured(
+        &client
+            .call_tool(call("get_layer", args(json!({ "layerId": layer }))))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(found["id"], layer.as_str());
+    // set_layer_box reads the layer on its page too.
+    let boxed = structured(
+        &client
+            .call_tool(call(
+                "set_layer_box",
+                args(json!({ "layerId": layer, "x": 5.0 })),
+            ))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(boxed["pageId"], small.as_str());
+    let svg = structured(
+        &client
+            .call_tool(call("render_document", args(json!({ "pageId": small }))))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(svg["width"], 40);
+
+    let export = |value: Value| call("export_document", args(value));
+    let png = structured(
+        &client
+            .call_tool(export(json!({ "name": "small", "pageId": small })))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        (png["width"].as_u64(), png["height"].as_u64()),
+        (Some(40), Some(30))
+    );
+    let pdf = structured(
+        &client
+            .call_tool(export(json!({ "name": "all", "format": "pdf" })))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(pdf["pages"], 2, "{pdf}");
+    let one = structured(
+        &client
+            .call_tool(export(
+                json!({ "name": "one", "format": "pdf", "pageId": small }),
+            ))
+            .await
+            .unwrap(),
+    );
+    assert!(one["pages"].is_null(), "{one}");
+
+    client.cancel().await.unwrap();
+}

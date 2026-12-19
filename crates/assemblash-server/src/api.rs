@@ -2710,6 +2710,9 @@ struct PreviewQuery {
     /// file. Absent, the bytes are the ones the PNG export writes.
     #[serde(default)]
     encode: Option<String>,
+    /// The page to render. The root page when absent.
+    #[serde(default)]
+    page_id: Option<String>,
 }
 
 fn one() -> f32 {
@@ -2749,7 +2752,7 @@ async fn preview(
     // Before the project is read: a render that ends after the project
     // closed then leaves nothing in the caches.
     let generation = state.previews().generation(&id);
-    let (document, directory) = read_for_render(&state, id.clone())?;
+    let (document, directory) = read_page_for_render(&state, id.clone(), query.page_id.as_deref())?;
     let document = filtered_preview(document, query.only.as_deref(), query.exclude.as_deref())?;
     // The output limits, before the fonts, the assets, and the parse.
     match &region {
@@ -2924,8 +2927,9 @@ fn exclude_preview_layer(layer: &mut Layer, ids: &std::collections::BTreeSet<Str
 async fn preview_svg(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(query): Query<PageQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let (document, directory) = read_for_render(&state, id)?;
+    let (document, directory) = read_page_for_render(&state, id, query.page_id.as_deref())?;
     let fonts = state.fonts_for(&document)?;
     let hrefs = state.asset_hrefs(&document, &directory)?;
     let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, ApiError> {
@@ -2957,6 +2961,9 @@ async fn get_capabilities() -> Json<assemblash_core::capabilities::Capabilities>
 struct TextLayoutQuery {
     id: String,
     width: f64,
+    /// The page the layer is on. The root page when absent.
+    #[serde(default)]
+    page_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -2981,7 +2988,7 @@ async fn text_layout(
             "text width must be a finite positive number",
         ));
     }
-    let (document, _) = read_for_render(&state, id)?;
+    let (document, _) = read_page_for_render(&state, id, query.page_id.as_deref())?;
     let layer_id = assemblash_core::LayerId::new(query.id.clone());
     let layer = document.find_layer(&layer_id).ok_or_else(|| {
         ApiError::new(
@@ -3027,7 +3034,11 @@ async fn overlaps(
     Path(id): Path<String>,
     Query(query): Query<Vec<(String, String)>>,
 ) -> Result<Json<OverlapsResponse>, ApiError> {
-    let (document, _) = read_for_render(&state, id)?;
+    let page = query
+        .iter()
+        .find(|(key, _)| key == "pageId")
+        .map(|(_, value)| value.as_str());
+    let (document, _) = read_page_for_render(&state, id, page)?;
     let chosen = query
         .iter()
         .filter(|(key, _)| key == "layers")
@@ -3081,6 +3092,10 @@ struct ExportRequest {
     /// PDF only.
     #[serde(default)]
     page_size: Option<String>,
+    /// The page to export, in a project with several pages. Without it, a
+    /// PDF holds every page and any other format holds the root page.
+    #[serde(default)]
+    page_id: Option<String>,
 }
 
 /// Writes an export into the project's own `exports/` directory.
@@ -3104,10 +3119,38 @@ async fn export_document(
         .map(render::PageRequest::parse)
         .transpose()?;
     if let Some(pages) = pages {
+        if request.page_id.is_some() {
+            return Err(ApiError::bad_request(
+                "pages (a page set) and pageId cannot be used together",
+            ));
+        }
         return export_page_set(&state, id, &pages, settings, request.scale, request.name).await;
     }
     let project = id.clone();
-    let (document, directory) = read_for_render(&state, id)?;
+    let (mut documents, directory) = {
+        let project_id = ProjectId::new(id.clone())?;
+        let opened = state.project(&project_id, now_millis())?;
+        let mut session = lock_project(&opened)?;
+        let documents = crate::pages::export_documents(
+            &mut session,
+            request.page_id.as_deref(),
+            settings.format() == assemblash_export::ExportFormat::Pdf,
+        )?;
+        (documents, session.project_dir().to_path_buf())
+    };
+    if documents.len() > 1 {
+        return export_project_pages(
+            &state,
+            id,
+            documents,
+            directory,
+            settings,
+            request.scale,
+            request.name,
+        )
+        .await;
+    }
+    let document = documents.remove(0);
     let fonts = state.fonts_for(&document)?;
     let hrefs = state.asset_hrefs(&document, &directory)?;
     let scale = request.scale;
@@ -3129,6 +3172,46 @@ async fn export_document(
     // Peeked, not taken. The project summary is where the notice is consumed,
     // so exporting first does not rob the interface of it — and a second
     // export after the summary has read it says nothing, which is right.
+    if let Some(event) = state.reclaim_event(&project) {
+        render::note_lock_reclaimed(&mut exported, event.pid, &event.host);
+    }
+    Ok(Json(exported))
+}
+
+/// Writes a PDF of every page of a project (D63) into its `exports/`.
+async fn export_project_pages(
+    state: &AppState,
+    id: String,
+    documents: Vec<Document>,
+    directory: std::path::PathBuf,
+    settings: render::ExportSettings,
+    scale: f32,
+    name: Option<String>,
+) -> Result<Json<render::Exported>, ApiError> {
+    render::export_stem(name.as_deref())?;
+    let project = id.clone();
+    let loader = state.clone();
+    let mut exported =
+        tokio::task::spawn_blocking(move || -> Result<render::Exported, ApiError> {
+            let sources: Vec<render::PageSource> = documents
+                .into_iter()
+                .map(|document| render::PageSource {
+                    project: id.clone(),
+                    document,
+                    directory: directory.clone(),
+                })
+                .collect();
+            render::export_pages_into_project(
+                &directory,
+                &sources,
+                |page| loader.page_assets(page),
+                scale,
+                name.as_deref(),
+                settings,
+            )
+        })
+        .await
+        .map_err(join_error)??;
     if let Some(event) = state.reclaim_event(&project) {
         render::note_lock_reclaimed(&mut exported, event.pid, &event.host);
     }
@@ -3416,6 +3499,23 @@ fn project_directory(state: &AppState, id: String) -> Result<std::path::PathBuf,
 }
 
 /// The document and its directory, with the lock held only for the read.
+/// [`read_for_render`] for one page: the page `page` names, or the root
+/// page. All pages share the project directory, where the assets are.
+fn read_page_for_render(
+    state: &AppState,
+    id: String,
+    page: Option<&str>,
+) -> Result<(Document, std::path::PathBuf), ApiError> {
+    if page.is_none() {
+        return read_for_render(state, id);
+    }
+    let id = ProjectId::new(id)?;
+    let project = state.project(&id, now_millis())?;
+    let mut session = lock_project(&project)?;
+    let document = crate::pages::read_page(&mut session, page)?;
+    Ok((document, session.project_dir().to_path_buf()))
+}
+
 fn read_for_render(
     state: &AppState,
     id: String,

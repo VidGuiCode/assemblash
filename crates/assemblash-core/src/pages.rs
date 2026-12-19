@@ -394,6 +394,37 @@ pub fn page_dir(project_dir: &Path, page: &DocumentId) -> PathBuf {
 }
 
 /// Reads `pages.json`, if the project has one.
+/// The page list of a project, read without the project lock: the page
+/// index, or the root page alone. `root` is the document in
+/// `document.json`. For read-only commands; a writer uses [`ProjectPages`].
+pub fn read_page_list(project_dir: &Path, root: &Document) -> Result<Vec<DocumentId>, PagesError> {
+    Ok(match read_index(project_dir)? {
+        Some(index) => index.pages,
+        None => vec![root.id.clone()],
+    })
+}
+
+/// One page of the list [`read_page_list`] reads, without the lock.
+pub fn read_page_document(
+    project_dir: &Path,
+    root: &Document,
+    page: &DocumentId,
+) -> Result<Document, PagesError> {
+    if !is_valid_page_id(page) {
+        return Err(PagesError::InvalidPageId(page.as_str().to_owned()));
+    }
+    if page == &root.id {
+        return Ok(root.clone());
+    }
+    if !read_page_list(project_dir, root)?.contains(page) {
+        return Err(PagesError::UnknownPage(page.clone()));
+    }
+    Ok(storage::load_with_assets(
+        &page_dir(project_dir, page),
+        project_dir,
+    )?)
+}
+
 pub fn read_index(project_dir: &Path) -> Result<Option<PageIndex>, PagesError> {
     let path = project_dir.join(PAGE_INDEX_FILE);
     let text = match std::fs::read_to_string(&path) {

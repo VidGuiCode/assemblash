@@ -64,6 +64,9 @@ pub struct LayerArgs {
     /// Project to read. Omit when this server holds a single project.
     #[serde(default)]
     pub project: Option<String>,
+    /// The page the layer is on. Omit it to find the layer on any page.
+    #[serde(default)]
+    pub page_id: Option<String>,
     /// Layer id, as reported by `list_layers`.
     #[serde(alias = "layer_id")]
     pub layer_id: String,
@@ -79,6 +82,9 @@ pub struct PreviewArgs {
     /// Multiplier on the canvas size. 1 renders at the document's own size.
     #[serde(default)]
     pub scale: Option<f32>,
+    /// The page to render, from `list_pages`. Omit it for the root page.
+    #[serde(default)]
+    pub page_id: Option<String>,
 }
 
 /// Which layers to ask about.
@@ -92,6 +98,23 @@ pub struct OverlapArgs {
     /// every layer in the document.
     #[serde(default)]
     pub layer_ids: Option<Vec<String>>,
+    /// The page to read, from `list_pages`. Omit it for the root page.
+    #[serde(default)]
+    pub page_id: Option<String>,
+}
+
+/// Which project and page to read.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PageReadArgs {
+    /// Project to read, as reported by `list_projects`. Omit when this server
+    /// was started for a single project.
+    #[serde(default)]
+    pub project: Option<String>,
+    /// The page to read, from `list_pages`. Omit it for the root page, the
+    /// page in `document.json`.
+    #[serde(default)]
+    pub page_id: Option<String>,
 }
 
 /// The MCP server.
@@ -360,11 +383,14 @@ impl AssemblashMcp {
     )]
     async fn get_document_state(
         &self,
-        Parameters(args): Parameters<ProjectArgs>,
+        Parameters(args): Parameters<PageReadArgs>,
     ) -> Result<rmcp::model::CallToolResult, ErrorData> {
         let state = self
             .backend
-            .document_state(self.read_project(args.project).as_deref())
+            .page_document_state(
+                self.read_project(args.project).as_deref(),
+                args.page_id.as_deref(),
+            )
             .map_err(to_error)?;
         structured(&state)
     }
@@ -377,10 +403,13 @@ impl AssemblashMcp {
     )]
     async fn list_layers(
         &self,
-        Parameters(args): Parameters<ProjectArgs>,
+        Parameters(args): Parameters<PageReadArgs>,
     ) -> Result<Json<LayerList>, ErrorData> {
         self.backend
-            .list_layers(self.read_project(args.project).as_deref())
+            .list_layers(
+                self.read_project(args.project).as_deref(),
+                args.page_id.as_deref(),
+            )
             .map(Json)
             .map_err(to_error)
     }
@@ -392,7 +421,11 @@ impl AssemblashMcp {
         Parameters(args): Parameters<LayerArgs>,
     ) -> Result<Json<LayerSummary>, ErrorData> {
         self.backend
-            .get_layer(self.read_project(args.project).as_deref(), &args.layer_id)
+            .get_layer(
+                self.read_project(args.project).as_deref(),
+                args.page_id.as_deref(),
+                &args.layer_id,
+            )
             .map(Json)
             .map_err(to_error)
     }
@@ -458,7 +491,11 @@ impl AssemblashMcp {
         let scale = args.scale.unwrap_or(1.0);
         let preview = self
             .backend
-            .preview(self.read_project(args.project).as_deref(), scale)
+            .preview(
+                self.read_project(args.project).as_deref(),
+                args.page_id.as_deref(),
+                scale,
+            )
             .map_err(to_error)?;
 
         Ok(CallToolResult::success(vec![
@@ -476,10 +513,13 @@ impl AssemblashMcp {
     )]
     async fn render_document(
         &self,
-        Parameters(args): Parameters<ProjectArgs>,
+        Parameters(args): Parameters<PageReadArgs>,
     ) -> Result<Json<SvgRender>, ErrorData> {
         self.backend
-            .svg(self.read_project(args.project).as_deref())
+            .svg(
+                self.read_project(args.project).as_deref(),
+                args.page_id.as_deref(),
+            )
             .map(Json)
             .map_err(to_error)
     }
@@ -498,6 +538,7 @@ impl AssemblashMcp {
         self.backend
             .overlaps(
                 self.read_project(args.project).as_deref(),
+                args.page_id.as_deref(),
                 &args.layer_ids.unwrap_or_default(),
             )
             .map(Json)

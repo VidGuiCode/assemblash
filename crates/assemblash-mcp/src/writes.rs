@@ -841,6 +841,7 @@ impl Backend {
             overwrite,
             assemblash_server::render::ExportSettings::default(),
             None,
+            None,
         )
     }
 
@@ -850,6 +851,7 @@ impl Backend {
     /// With the default settings and no pages this is exactly
     /// [`Backend::export`] as it always was. With `pages`, the pages come from
     /// the workspace and the file goes into the exports of `project`.
+    #[allow(clippy::too_many_arguments)]
     pub fn export_as(
         &self,
         project: Option<&str>,
@@ -858,7 +860,13 @@ impl Backend {
         overwrite: bool,
         settings: assemblash_server::render::ExportSettings,
         pages: Option<&assemblash_server::render::PageRequest>,
+        page: Option<&str>,
     ) -> Result<ExportResult, ApiError> {
+        if pages.is_some() && page.is_some() {
+            return Err(ApiError::bad_request(
+                "pages (a page set) and pageId cannot be used together",
+            ));
+        }
         let stem = match name {
             Some(name) => safe_stem(name)?,
             None => "export".to_owned(),
@@ -869,9 +877,58 @@ impl Backend {
             return Err(crate::backend::cancelled());
         }
         let warning_scale = settings.warning_scale(scale);
-        let (project_dir, bytes, width, height, warnings, page_count) = match pages {
+        // The documents of the project an export renders (D63): the page
+        // asked for, every page for a PDF, or the root page.
+        let documents = match pages {
+            Some(_) => None,
             None => {
-                let loaded = self.loaded(project)?;
+                let opened = self.open(project)?;
+                let mut session = lock_project(&opened)?;
+                let documents = assemblash_server::pages::export_documents(
+                    &mut session,
+                    page,
+                    settings.format() == assemblash_server::render::ExportFormat::Pdf,
+                )?;
+                Some((documents, session.project_dir().to_path_buf()))
+            }
+        };
+        let (project_dir, bytes, width, height, warnings, page_count) = match (pages, documents) {
+            (None, Some((documents, directory))) if documents.len() > 1 => {
+                let name = self.project_name(project);
+                let sources: Vec<assemblash_server::render::PageSource> = documents
+                    .into_iter()
+                    .map(|document| assemblash_server::render::PageSource {
+                        project: name.clone(),
+                        document,
+                        directory: directory.clone(),
+                    })
+                    .collect();
+                let count = sources.len();
+                let rendered = assemblash_server::render::render_page_sources(
+                    &sources,
+                    |source| -> Result<assemblash_server::render::PageAssets, ApiError> {
+                        Ok(assemblash_server::render::PageAssets {
+                            fonts: self.fonts_for(&source.document)?,
+                            hrefs: std::sync::Arc::new(assemblash_renderer::data_uris(
+                                &source.document,
+                                &source.directory,
+                            )?),
+                        })
+                    },
+                    scale,
+                    settings,
+                )?;
+                (
+                    directory,
+                    rendered.rendered.bytes,
+                    rendered.rendered.width,
+                    rendered.rendered.height,
+                    rendered.warnings,
+                    Some(count),
+                )
+            }
+            (None, Some((mut documents, directory))) => {
+                let loaded = self.loaded_document(documents.remove(0), directory)?;
                 let (bytes, width, height, fallback_warnings) = if settings.is_default() {
                     let preview = loaded.preview(scale, self.cancel_token())?;
                     (preview.png, preview.width, preview.height, Vec::new())
@@ -884,7 +941,10 @@ impl Backend {
                 warnings.extend(fallback_warnings);
                 (loaded.directory, bytes, width, height, warnings, None)
             }
-            Some(pages) => {
+            (None, None) => {
+                return Err(ApiError::bad_request("the project export read no page"));
+            }
+            (Some(pages), _) => {
                 let (sources, loader) = self.export_pages(pages, settings)?;
                 let target = {
                     let opened = self.open(project)?;
