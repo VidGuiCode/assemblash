@@ -16,6 +16,7 @@
 //! and it does not change when a message is reworded.
 
 use assemblash_core::page_sets::PageSetError;
+use assemblash_core::pages::PagesError;
 use assemblash_core::session::SessionError;
 use assemblash_core::storage::StorageError;
 use assemblash_core::workspace::WorkspaceError;
@@ -342,6 +343,18 @@ impl From<StorageError> for ApiError {
             StorageError::AssetHashMismatch { .. } | StorageError::MissingAssetFile { .. } => {
                 Self::new(StatusCode::UNPROCESSABLE_ENTITY, "assetChanged", message)
             }
+            StorageError::Pages(pages) => match *pages {
+                PagesError::CorruptIndex { .. }
+                | PagesError::CorruptJournal { .. }
+                | PagesError::NewerIndex { .. }
+                | PagesError::RootMismatch { .. }
+                | PagesError::InvalidPageId(_) => Self::new(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "invalidPageIndex",
+                    message,
+                ),
+                _ => Self::new(StatusCode::INTERNAL_SERVER_ERROR, "storage", message),
+            },
             _ => Self::new(StatusCode::INTERNAL_SERVER_ERROR, "storage", message),
         }
     }

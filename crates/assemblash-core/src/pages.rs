@@ -284,6 +284,17 @@ pub enum PagesError {
     Interrupted(&'static str),
 }
 
+impl From<PagesError> for StorageError {
+    /// Keeps a storage error as it is, so a caller that only knows
+    /// [`StorageError`] still sees, for example, a missing asset file.
+    fn from(error: PagesError) -> Self {
+        match error {
+            PagesError::Storage(inner) | PagesError::Session(SessionError::Storage(inner)) => inner,
+            other => StorageError::Pages(Box::new(other)),
+        }
+    }
+}
+
 impl PagesError {
     fn io(operation: &'static str, path: impl Into<PathBuf>, source: std::io::Error) -> Self {
         Self::Storage(StorageError::Io {
@@ -1253,12 +1264,13 @@ pub fn export_pages(
             copy_dir(
                 &from.join(crate::history::HISTORY_DIR),
                 &to.join(crate::history::HISTORY_DIR),
+                &format!(
+                    "{PAGES_DIR}/{}/{}",
+                    page.as_str(),
+                    crate::history::HISTORY_DIR
+                ),
+                &mut written,
             )?;
-            written.push(format!(
-                "{PAGES_DIR}/{}/{}/",
-                page.as_str(),
-                crate::history::HISTORY_DIR
-            ));
         }
     }
     if history {
@@ -1280,7 +1292,12 @@ pub fn export_pages(
     Ok(written)
 }
 
-fn copy_dir(from: &Path, to: &Path) -> Result<(), PagesError> {
+fn copy_dir(
+    from: &Path,
+    to: &Path,
+    relative: &str,
+    written: &mut Vec<String>,
+) -> Result<(), PagesError> {
     let Ok(entries) = std::fs::read_dir(from) else {
         return Ok(());
     };
@@ -1289,12 +1306,15 @@ fn copy_dir(from: &Path, to: &Path) -> Result<(), PagesError> {
         let Ok(kind) = entry.file_type() else {
             continue;
         };
-        let target = to.join(entry.file_name());
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let target = to.join(&name);
+        let child = format!("{relative}/{name}");
         if kind.is_dir() {
-            copy_dir(&entry.path(), &target)?;
+            copy_dir(&entry.path(), &target, &child, written)?;
         } else if kind.is_file() {
             std::fs::copy(entry.path(), &target)
                 .map_err(|e| PagesError::io("copying", entry.path(), e))?;
+            written.push(child);
         }
     }
     Ok(())

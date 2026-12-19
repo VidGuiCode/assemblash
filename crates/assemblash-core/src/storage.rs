@@ -73,6 +73,10 @@ pub enum StorageError {
         source: ValidationErrors,
     },
 
+    /// The pages of a multi-page project could not be read or copied.
+    #[error(transparent)]
+    Pages(Box<crate::pages::PagesError>),
+
     /// An asset entry has no file behind it.
     #[error("asset {asset} is missing its file at {path}")]
     MissingAssetFile {

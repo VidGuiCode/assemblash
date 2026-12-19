@@ -525,9 +525,18 @@ fn a_copy_made_by_an_older_build_reports_its_missing_pages() {
         .unwrap();
     drop(pages);
 
-    // `copy::duplicate` without page support is exactly what 1.17.0 runs.
+    // What `copy::duplicate` did up to 1.17.0: the root page only.
     let copy = dir.path().join("copy");
-    let copied = crate::copy::duplicate(&source, &copy, None, None, ids).unwrap();
+    let copied = {
+        let document = crate::storage::load(&source).unwrap();
+        let copied = crate::copy::duplicate_document(&document, ids).unwrap();
+        std::fs::create_dir_all(&copy).unwrap();
+        crate::copy::copy_assets(&copied, &source, &copy).unwrap();
+        Session::create(&copy, copied, None)
+            .unwrap()
+            .document()
+            .clone()
+    };
     assert_ne!(copied.id, root);
 
     let mut pages = ProjectPages::open(&copy, None).unwrap();
@@ -589,7 +598,6 @@ fn duplicating_a_project_copies_every_page_with_fresh_ids() {
 
     let target = dir.path().join("copy");
     crate::copy::duplicate(&source, &target, None, None, ids).unwrap();
-    duplicate_pages(&source, &target, None, ids).unwrap();
 
     let original = ProjectPages::open(&source, None).unwrap();
     let copy = ProjectPages::open(&target, None).unwrap();
@@ -633,7 +641,6 @@ fn exporting_a_project_copies_every_page_with_the_same_ids() {
             },
         )
         .unwrap();
-        export_pages(&source, &target, history).unwrap();
 
         let original = ProjectPages::open(&source, None).unwrap();
         let mut copy = ProjectPages::open(&target, None).unwrap();

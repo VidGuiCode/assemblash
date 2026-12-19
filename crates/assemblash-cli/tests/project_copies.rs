@@ -329,3 +329,98 @@ fn project_export_refuses_a_folder_inside_the_project_and_cleans_up_a_failure() 
     ]);
     assert!(target.join("document.json").is_file());
 }
+
+/// A project with three pages, made through the core page API, because no
+/// command adds a page yet.
+fn paged_project(scratch: &Path) -> (PathBuf, Vec<String>) {
+    use assemblash_core::history::{Actor, ActorKind};
+    use assemblash_core::ids::UlidIdSource;
+    use assemblash_core::pages::ProjectPages;
+
+    let project = source_project(scratch);
+    let actor = Actor::named(ActorKind::Human, "test");
+    let mut pages = ProjectPages::open(&project, None).unwrap();
+    let root = pages.root_id().clone();
+    let second = pages
+        .insert_blank(1, 120.0, 80.0, &actor, None, &mut UlidIdSource)
+        .unwrap();
+    pages
+        .duplicate_page(&root, &actor, None, &mut UlidIdSource)
+        .unwrap();
+    pages
+        .move_page(&second, 0, &actor, None, &mut UlidIdSource)
+        .unwrap();
+    let order = pages
+        .pages()
+        .iter()
+        .map(|p| p.as_str().to_owned())
+        .collect();
+    (project, order)
+}
+
+fn page_order(project: &Path) -> Vec<String> {
+    let index: Value =
+        serde_json::from_str(&std::fs::read_to_string(project.join("pages.json")).unwrap())
+            .unwrap();
+    index["pages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p.as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn new_from_and_project_export_copy_every_page() {
+    let scratch = tempfile::tempdir().unwrap();
+    let (source, order) = paged_project(scratch.path());
+    assert_eq!(order.len(), 3);
+
+    let copy = scratch.path().join("copy");
+    run(&[
+        "new",
+        copy.to_str().unwrap(),
+        "--from",
+        source.to_str().unwrap(),
+    ]);
+    let copied = page_order(&copy);
+    assert_eq!(copied.len(), 3);
+    for page in &copied {
+        assert!(!order.contains(page), "the copy has fresh page ids");
+    }
+    // The root page keeps its place: second, after the moved page.
+    let source_root = document(&source)["id"].as_str().unwrap().to_owned();
+    let root = document(&copy)["id"].as_str().unwrap().to_owned();
+    assert_eq!(order[1], source_root);
+    assert_eq!(copied[1], root);
+    for page in [&copied[0], &copied[2]] {
+        assert!(copy
+            .join("pages")
+            .join(page)
+            .join("document.json")
+            .is_file());
+    }
+    assert_eq!(page_order(&source), order, "the source is unchanged");
+
+    for history in [false, true] {
+        let out = scratch.path().join(format!("export-{history}"));
+        let mut args = vec![
+            "project",
+            "export",
+            source.to_str().unwrap(),
+            "--to",
+            out.to_str().unwrap(),
+        ];
+        if history {
+            args.push("--history");
+        }
+        let listed = run(&args);
+        assert_eq!(page_order(&out), order);
+        assert!(listed.contains("pages.json"), "{listed}");
+        assert_eq!(
+            out.join("pages/journal.jsonl").is_file(),
+            history,
+            "the project journal travels with --history only"
+        );
+    }
+}

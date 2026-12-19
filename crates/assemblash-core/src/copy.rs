@@ -5,10 +5,11 @@
 //! * [`duplicate`] makes a new project from an existing one: fresh document,
 //!   layer and asset ids, an empty history, the assets copied and checked
 //!   against their hashes. The copy renders exactly as the source does and
-//!   shares no id with it, so both can live in one workspace (1.16.0).
+//!   shares no id with it, so both can live in one workspace (1.16.0). A
+//!   project with several pages is copied with all of them (1.17.1).
 //! * [`export_copy`] writes a plain copy with the same ids, for a folder that
 //!   is kept outside the workspace, for example in Git. It never copies the
-//!   lock file.
+//!   lock file. It copies every page of a multi-page project (1.17.1).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -98,16 +99,30 @@ pub fn duplicate(
             .map_err(|error| StorageError::io("writing", &claim, error))?;
     }
     let assets = copy.assets.clone();
+    let paged = source_dir.join(crate::pages::PAGE_INDEX_FILE).is_file();
     let result = copy_assets(&copy, source_dir, target_dir)
         .map_err(crate::SessionError::from)
         .and_then(|()| crate::Session::create(target_dir, copy, now))
-        .map(|session| session.document().clone());
+        // The session, and with it the lock, ends here: the pages are
+        // copied under a lock of their own.
+        .map(|session| session.document().clone())
+        .and_then(|document| {
+            if !paged {
+                return Ok(document);
+            }
+            crate::pages::duplicate_pages(source_dir, target_dir, now, ids)
+                .map_err(StorageError::from)?;
+            Ok(storage::load(target_dir)?)
+        });
     if result.is_err() {
         if existed {
             // The folder was there and had no project: remove only this
-            // copy's files.
+            // copy's files. Asset files that only other pages use can stay
+            // behind in `assets/` as unlisted files; nothing reads them.
             let _ = std::fs::remove_file(&claim);
             let _ = std::fs::remove_dir_all(target_dir.join(HISTORY_DIR));
+            let _ = std::fs::remove_file(target_dir.join(crate::pages::PAGE_INDEX_FILE));
+            let _ = std::fs::remove_dir_all(target_dir.join(crate::pages::PAGES_DIR));
             for asset in &assets {
                 let _ = std::fs::remove_file(storage::asset_path(target_dir, asset));
             }
@@ -290,6 +305,11 @@ fn export_into(
     if options.history {
         copy_tree(source_dir, target_dir, Path::new(HISTORY_DIR), &mut written)?;
     }
+    written.extend(crate::pages::export_pages(
+        source_dir,
+        target_dir,
+        options.history,
+    )?);
     written.sort();
     written.dedup();
     Ok(written)
