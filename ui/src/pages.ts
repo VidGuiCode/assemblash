@@ -128,3 +128,68 @@ export function setPageActions(next: PageActions): void {
 export function runPageAction(name: keyof PageActions): void {
   actions?.[name]();
 }
+
+/** The space between two pages in the stack, in CSS pixels: the label and the page actions. */
+export const PAGE_GAP = 72;
+/** The space below the last page for **+ Add page**, in CSS pixels. */
+export const ADD_PAGE_SPACE = 76;
+
+/** One page in the stack, in CSS pixels from the top-left corner of the active page. */
+export interface StackSlot {
+  pageId: string;
+  index: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** The stack of pages around the active page. */
+export interface PageStack {
+  slots: StackSlot[];
+  /** The space the stack needs past the active page, in CSS pixels. */
+  extents: { top: number; bottom: number; side: number };
+  /** The top of **+ Add page**, below the last page. */
+  addY: number;
+}
+
+/**
+ * Stacks the pages vertically in their order, centred on the active page.
+ *
+ * All pages use the same `scale` (CSS pixels for each document unit), so a
+ * larger page shows larger. The active page has the size the canvas has
+ * (`active`); the canvas rounds its size to whole pixels. The extents are the
+ * space above, below and to the side of the active page that the other pages
+ * and **+ Add page** need. A project with one page needs none.
+ */
+export function stackLayout(
+  pages: readonly { pageId: string; width: number; height: number }[],
+  activePage: string,
+  active: { width: number; height: number },
+  scale: number,
+): PageStack {
+  const at = Math.max(0, pages.findIndex((page) => page.pageId === activePage));
+  const size = (index: number): { width: number; height: number } =>
+    index === at ? active : { width: pages[index]!.width * scale, height: pages[index]!.height * scale };
+  const slots: StackSlot[] = pages.map((page, index) => ({ pageId: page.pageId, index, x: 0, y: 0, ...size(index) }));
+  for (let index = at + 1; index < slots.length; index += 1) {
+    const before = slots[index - 1]!;
+    slots[index]!.y = before.y + before.height + PAGE_GAP;
+  }
+  for (let index = at - 1; index >= 0; index -= 1) {
+    slots[index]!.y = slots[index + 1]!.y - PAGE_GAP - slots[index]!.height;
+  }
+  for (const slot of slots) slot.x = (active.width - slot.width) / 2;
+  const last = slots[slots.length - 1];
+  const addY = (last ? last.y + last.height : active.height) + 20;
+  if (slots.length <= 1) return { slots, extents: { top: 0, bottom: 0, side: 0 }, addY };
+  return {
+    slots,
+    addY,
+    extents: {
+      top: Math.max(0, -slots[0]!.y),
+      bottom: Math.max(0, last!.y + last!.height - active.height) + ADD_PAGE_SPACE,
+      side: Math.max(0, ...slots.map((slot) => -slot.x)),
+    },
+  };
+}

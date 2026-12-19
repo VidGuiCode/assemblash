@@ -926,4 +926,9 @@ export const fr: Record<keyof typeof en, string> = {
   "pages.removed": "Page supprimée. Annuler la restaure.",
   "pages.removeConfirm": "Supprimer la page {index} ? Annuler la restaure.",
   "pages.generatedRootOnly": "Les graphiques, tableaux et codes QR vont uniquement sur la page d’origine du projet.",
+  "pages.pageName": "Page {index}",
+  "pages.showPage": "Afficher la page {index}",
+  "pages.addAfter": "Ajouter une page vierge après la page {index}",
+  "pages.duplicateNumbered": "Dupliquer la page {index}",
+  "pages.insertHere": "Insérer une page vierge ici",
 };

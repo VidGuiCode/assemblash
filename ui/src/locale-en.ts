@@ -924,4 +924,9 @@ export const en = {
   "pages.removed": "Page removed. Undo restores it.",
   "pages.removeConfirm": "Remove page {index}? Undo restores it.",
   "pages.generatedRootOnly": "Charts, tables and QR codes go on the original page of the project only.",
+  "pages.pageName": "Page {index}",
+  "pages.showPage": "Show page {index}",
+  "pages.addAfter": "Add a blank page after page {index}",
+  "pages.duplicateNumbered": "Duplicate page {index}",
+  "pages.insertHere": "Insert a blank page here",
 } as const;

@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  activeIndex, chooseActivePage, isMultiPage, pageAfterRemoval, pageView, rememberPage, rememberedPage,
+  ADD_PAGE_SPACE, PAGE_GAP, activeIndex, chooseActivePage, isMultiPage, pageAfterRemoval, pageView, rememberPage, rememberedPage,
+  stackLayout,
   runPageAction, setPageActions, setPageView, subscribePageView,
 } from "./.test-dist/pages.js";
 
@@ -63,4 +64,28 @@ test("the page view notifies only on a change, and actions run once set", () => 
   ));
   runPageAction("add");
   assert.deepEqual(ran, ["add"]);
+});
+
+test("the stack puts pages in order around the active page", () => {
+  const pages = [
+    { pageId: "doc_A", width: 100, height: 50 },
+    { pageId: "doc_B", width: 200, height: 100 },
+    { pageId: "doc_C", width: 100, height: 50 },
+  ];
+  const stack = stackLayout(pages, "doc_B", { width: 400, height: 200 }, 2);
+  assert.deepEqual(stack.slots.map((slot) => [slot.pageId, slot.x, slot.y, slot.width, slot.height]), [
+    ["doc_A", 100, -PAGE_GAP - 100, 200, 100],
+    ["doc_B", 0, 0, 400, 200],
+    ["doc_C", 100, 200 + PAGE_GAP, 200, 100],
+  ]);
+  assert.deepEqual(stack.extents, { top: PAGE_GAP + 100, bottom: PAGE_GAP + 100 + ADD_PAGE_SPACE, side: 0 });
+  assert.equal(stack.addY, 300 + PAGE_GAP + 20);
+  // A wider page needs space to the side.
+  assert.equal(stackLayout(pages, "doc_A", { width: 200, height: 100 }, 2).extents.side, 100);
+});
+
+test("one page needs no extra space, and Add page is below it", () => {
+  const stack = stackLayout([{ pageId: "doc_A", width: 100, height: 50 }], "doc_A", { width: 100, height: 50 }, 1);
+  assert.deepEqual(stack.extents, { top: 0, bottom: 0, side: 0 });
+  assert.equal(stack.addY, 70);
 });

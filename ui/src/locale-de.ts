@@ -930,4 +930,9 @@ export const de: Record<keyof typeof en, string> = {
   "pages.removed": "Seite entfernt. Rückgängig stellt sie wieder her.",
   "pages.removeConfirm": "Seite {index} entfernen? Rückgängig stellt sie wieder her.",
   "pages.generatedRootOnly": "Diagramme, Tabellen und QR-Codes kommen nur auf die ursprüngliche Seite des Projekts.",
+  "pages.pageName": "Seite {index}",
+  "pages.showPage": "Seite {index} anzeigen",
+  "pages.addAfter": "Leere Seite nach Seite {index} hinzufügen",
+  "pages.duplicateNumbered": "Seite {index} duplizieren",
+  "pages.insertHere": "Hier eine leere Seite einfügen",
 } as const;

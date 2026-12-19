@@ -2,8 +2,10 @@
 // embedded Rust server.
 //
 // The page controls add a page in one click, the indicator changes from
-// 1 / 1 to 2 / 2, a studio edit goes to the shown page only, undo shows the
-// page it changed, and a reload shows the same page again. Run it once:
+// 1 / 1 to 2 / 2, a studio edit goes to the shown page only, the other pages
+// show in a stack around the canvas, undo shows the page it changed, a reload
+// shows the same page again, and + Add page and the plus between pages insert
+// pages at their place. Run it once:
 //
 //   node scripts/project_pages_browser.mjs --binary target/debug/assemblash \
 //     --workspace <fresh folder> --output <result.json>
@@ -120,9 +122,29 @@ try {
   await page.waitFor(`document.querySelectorAll("#layers .layer[data-id]").length === 1`, "the layer list of page 2");
   result.checks.editGoesToShownPage = true;
 
-  // The previous page shows page 1 and its own layer.
-  await page.click("#page-previous");
+  // The stack shows page 1 above the canvas, with a label above each page.
+  await page.waitFor(`document.querySelectorAll("#page-stack .page-name").length === 2`, "two page labels");
+  await page.waitFor(`document.querySelector('#page-stack .page-ghost[data-page-id="${first}"]')`, "page 1 in the stack");
+  const ghost = await page.evaluate(`(() => {
+    const ghost = document.querySelector('#page-stack .page-ghost[data-page-id="${first}"]').getBoundingClientRect();
+    const canvas = document.querySelector("#canvas").getBoundingClientRect();
+    return { above: ghost.bottom < canvas.top, width: Math.round(ghost.width), canvasWidth: Math.round(canvas.width) };
+  })()`);
+  assert.ok(ghost.above, "page 1 is above page 2");
+  assert.equal(ghost.width, ghost.canvasWidth, "pages of one size show at one size");
+  result.checks.stackShowsOtherPages = true;
+
+  // A click on page 1 in the stack shows page 1.
+  await page.click(`#page-stack .page-ghost[data-page-id="${first}"]`);
   await page.waitFor(`document.querySelector("#page-indicator")?.textContent.trim() === "1 / 2"`, "1 / 2");
+  await page.waitFor(`document.querySelector('#page-stack .page-ghost[data-page-id="${second}"] img')?.naturalWidth > 0`, "the page 2 preview loads");
+  result.checks.stackClickShowsPage = true;
+
+  // The previous and next controls go through the pages too.
+  await page.click("#page-next");
+  await page.waitFor(`document.querySelector("#page-indicator")?.textContent.trim() === "2 / 2"`, "2 / 2 after next");
+  await page.click("#page-previous");
+  await page.waitFor(`document.querySelector("#page-indicator")?.textContent.trim() === "1 / 2"`, "1 / 2 after previous");
   result.checks.previousPage = true;
 
   // Undo shows the page it changed.
@@ -138,6 +160,26 @@ try {
   await page.waitFor(`document.querySelector("#canvas-image")?.naturalWidth > 0`, "preview after reload", 15000);
   await page.waitFor(`document.querySelector("#page-indicator")?.textContent.trim() === "2 / 2"`, "the same page after reload");
   result.checks.reloadKeepsPage = true;
+
+  // + Add page below the last page adds page 3 at the end.
+  await page.waitFor(`document.querySelector("#page-stack .page-add-below")`, "+ Add page below the last page");
+  await page.click("#page-stack .page-add-below");
+  await page.waitFor(`document.querySelector("#page-indicator")?.textContent.trim() === "3 / 3"`, "3 / 3 after + Add page");
+  const third = (await pages())[2];
+  // The plus between page 1 and page 2 inserts a page at position 2.
+  await page.waitFor(`document.querySelectorAll("#page-stack .page-insert").length === 2`, "a plus between each two pages");
+  await page.click("#page-stack .page-insert");
+  await page.waitFor(`document.querySelector("#page-indicator")?.textContent.trim() === "2 / 4"`, "2 / 4 after the plus");
+  const order = await pages();
+  assert.equal(order.length, 4);
+  assert.equal(order[0], first);
+  assert.equal(order[2], second);
+  assert.equal(order[3], third);
+  assert.equal(await layersOn(first), 1, "page 1 is unchanged");
+  result.checks.stackInsertsPages = true;
+  // A picture of the stack, for a person to look at.
+  const picture = await page.send("Page.captureScreenshot", { format: "png" });
+  writeFileSync(join(dirname(output), "stack.png"), Buffer.from(picture.data, "base64"));
   result.indicator = await indicator();
   result.ok = true;
 } catch (error) {

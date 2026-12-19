@@ -927,7 +927,12 @@ const s = {
   "pages.moved": "Page moved to position {index}.",
   "pages.removed": "Page removed. Undo restores it.",
   "pages.removeConfirm": "Remove page {index}? Undo restores it.",
-  "pages.generatedRootOnly": "Charts, tables and QR codes go on the original page of the project only."
+  "pages.generatedRootOnly": "Charts, tables and QR codes go on the original page of the project only.",
+  "pages.pageName": "Page {index}",
+  "pages.showPage": "Show page {index}",
+  "pages.addAfter": "Add a blank page after page {index}",
+  "pages.duplicateNumbered": "Duplicate page {index}",
+  "pages.insertHere": "Insert a blank page here"
 }, y = {
   "updates.title": "Mises à jour",
   "updates.installed": "Version installée",
@@ -1857,7 +1862,12 @@ const s = {
   "pages.moved": "Page déplacée à la position {index}.",
   "pages.removed": "Page supprimée. Annuler la restaure.",
   "pages.removeConfirm": "Supprimer la page {index} ? Annuler la restaure.",
-  "pages.generatedRootOnly": "Les graphiques, tableaux et codes QR vont uniquement sur la page d’origine du projet."
+  "pages.generatedRootOnly": "Les graphiques, tableaux et codes QR vont uniquement sur la page d’origine du projet.",
+  "pages.pageName": "Page {index}",
+  "pages.showPage": "Afficher la page {index}",
+  "pages.addAfter": "Ajouter une page vierge après la page {index}",
+  "pages.duplicateNumbered": "Dupliquer la page {index}",
+  "pages.insertHere": "Insérer une page vierge ici"
 }, S = {
   "updates.title": "Updates",
   "updates.installed": "Installiert",
@@ -2787,7 +2797,12 @@ const s = {
   "pages.moved": "Seite an Position {index} verschoben.",
   "pages.removed": "Seite entfernt. Rückgängig stellt sie wieder her.",
   "pages.removeConfirm": "Seite {index} entfernen? Rückgängig stellt sie wieder her.",
-  "pages.generatedRootOnly": "Diagramme, Tabellen und QR-Codes kommen nur auf die ursprüngliche Seite des Projekts."
+  "pages.generatedRootOnly": "Diagramme, Tabellen und QR-Codes kommen nur auf die ursprüngliche Seite des Projekts.",
+  "pages.pageName": "Seite {index}",
+  "pages.showPage": "Seite {index} anzeigen",
+  "pages.addAfter": "Leere Seite nach Seite {index} hinzufügen",
+  "pages.duplicateNumbered": "Seite {index} duplizieren",
+  "pages.insertHere": "Hier eine leere Seite einfügen"
 }, f = "assemblash.language", k = {
   en: s,
   fr: y,
@@ -2854,8 +2869,8 @@ function m(e = document) {
       for (const d of l.split(";")) {
         const c = d.indexOf(":");
         if (c < 0) continue;
-        const h = d.slice(0, c).trim(), g = d.slice(c + 1).trim();
-        C.has(h) && Object.hasOwn(s, g) && n.setAttribute(h, u(g));
+        const g = d.slice(0, c).trim(), h = d.slice(c + 1).trim();
+        C.has(g) && Object.hasOwn(s, h) && n.setAttribute(g, u(h));
       }
   }
 }

@@ -18,6 +18,8 @@ function CanvasSurface() {
     <div id="canvas" hidden tabIndex={0} aria-label={t("canvas.label")}>
       <img id="canvas-image" alt="" />
       <div id="overlay" />
+      {/* The other pages of the project, their labels and the page actions. The controller fills it. */}
+      <div id="page-stack" />
     </div>
   </>;
 }
