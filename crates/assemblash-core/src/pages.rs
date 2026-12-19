@@ -300,6 +300,29 @@ pub enum PagesError {
     /// list, so there is no default page.
     #[error("give a pageId: the first page of this project was removed")]
     PageIdRequired,
+    /// The page list is not the one the caller read.
+    #[error("the page list changed since it was read")]
+    PageListChanged {
+        /// The list the caller expected.
+        expected: Vec<DocumentId>,
+        /// The list now.
+        actual: Vec<DocumentId>,
+    },
+    /// A page that holds a protected or locked layer cannot be removed, as
+    /// the layer itself cannot be deleted.
+    #[error("page {page} holds the protected or locked layer {layer}")]
+    PageHasProtectedLayer {
+        /// The page.
+        page: DocumentId,
+        /// The first such layer found.
+        layer: LayerId,
+    },
+    /// An image page needs a size, and the asset has none.
+    #[error("asset {0} has no pixel size; an SVG cannot become a page in this release")]
+    AssetWithoutSize(crate::ids::AssetId),
+    /// No current page lists the asset.
+    #[error("no page of this project lists asset {0}")]
+    UnknownAsset(crate::ids::AssetId),
     /// A test stopped the write at a named point, as a crash would.
     #[error("interrupted at {0}")]
     Interrupted(&'static str),
@@ -808,13 +831,37 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         actor: &Actor,
         now: Option<u64>,
         ids: &mut dyn IdSource,
-    ) -> Result<(), PagesError> {
+    ) -> Result<TransactionId, PagesError> {
         self.require_current(page)?;
         let pages: Vec<DocumentId> = self.pages().into_iter().filter(|p| p != page).collect();
         if pages.is_empty() {
             return Err(PagesError::LastPage);
         }
+        self.check_removable(page)?;
         self.commit_structure("removePage", pages, actor, now, ids)
+    }
+
+    /// Refuses to remove a page that holds a protected or locked layer:
+    /// removing a page removes its layers from the project, so it is
+    /// refused where deleting one of those layers would be.
+    pub fn check_removable(&self, page: &DocumentId) -> Result<(), PagesError> {
+        self.require_current(page)?;
+        if self.pages().len() < 2 {
+            return Err(PagesError::LastPage);
+        }
+        let mut kept = None;
+        self.page_document(page)?.walk_layers(&mut |layer| {
+            if kept.is_none() && (layer.protected || layer.locked) {
+                kept = Some(layer.id.clone());
+            }
+        });
+        match kept {
+            Some(layer) => Err(PagesError::PageHasProtectedLayer {
+                page: page.clone(),
+                layer,
+            }),
+            None => Ok(()),
+        }
     }
 
     /// Moves a page to position `to` in the page list.
@@ -825,7 +872,7 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         actor: &Actor,
         now: Option<u64>,
         ids: &mut dyn IdSource,
-    ) -> Result<(), PagesError> {
+    ) -> Result<TransactionId, PagesError> {
         self.require_current(page)?;
         let mut pages: Vec<DocumentId> = self.pages().into_iter().filter(|p| p != page).collect();
         if to > pages.len() {
@@ -836,6 +883,66 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         }
         pages.insert(to, page.clone());
         self.commit_structure("movePage", pages, actor, now, ids)
+    }
+
+    /// Refuses a change written against another page list than the one
+    /// now: the version check of a page list change.
+    pub fn check_pages(&self, expected: &[DocumentId]) -> Result<(), PagesError> {
+        let actual = self.pages();
+        if actual == expected {
+            Ok(())
+        } else {
+            Err(PagesError::PageListChanged {
+                expected: expected.to_vec(),
+                actual,
+            })
+        }
+    }
+
+    /// The asset with this id, from the first current page that lists it.
+    pub fn find_asset(&self, asset: &crate::ids::AssetId) -> Result<crate::Asset, PagesError> {
+        for page in self.pages() {
+            let document = self.page_document(&page)?;
+            if let Some(found) = document.assets.iter().find(|a| &a.id == asset) {
+                return Ok(found.clone());
+            }
+        }
+        Err(PagesError::UnknownAsset(asset.clone()))
+    }
+
+    /// Inserts one page for each image asset at `at`, in the given order,
+    /// as one undo step (D64). Each page has the pixel size of its image,
+    /// and one image layer that fills it. Answers the new page ids.
+    pub fn insert_image_pages(
+        &mut self,
+        at: usize,
+        assets: Vec<crate::Asset>,
+        actor: &Actor,
+        now: Option<u64>,
+        ids: &mut dyn IdSource,
+    ) -> Result<Vec<DocumentId>, PagesError> {
+        let mut documents = Vec::with_capacity(assets.len());
+        for asset in assets {
+            let (Some(width), Some(height)) = (asset.width, asset.height) else {
+                return Err(PagesError::AssetWithoutSize(asset.id));
+            };
+            let (width, height) = (f64::from(width), f64::from(height));
+            let mut document = Document::new(ids, width, height);
+            let layer = crate::Layer::new(
+                LayerId::generate(ids),
+                crate::document::Transform::new(0.0, 0.0, width, height),
+                crate::LayerKind::Image(crate::document::ImageLayer {
+                    asset: asset.id.clone(),
+                    fit: crate::document::ImageFit::Fill,
+                    crop: None,
+                    extra: Extras::new(),
+                }),
+            );
+            document.assets.push(asset);
+            document.layers.push(layer);
+            documents.push(document);
+        }
+        self.insert_documents(at, documents, actor, now, ids)
     }
 
     /// The page an operation goes to (D61).
@@ -1363,11 +1470,12 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         actor: &Actor,
         now: Option<u64>,
         ids: &mut dyn IdSource,
-    ) -> Result<(), PagesError> {
+    ) -> Result<TransactionId, PagesError> {
         self.ensure_journal(now)?;
         let position = self.position() + 1;
+        let transaction = TransactionId::generate(ids);
         self.append(PageJournalEntry {
-            transaction: TransactionId::generate(ids),
+            transaction: transaction.clone(),
             position,
             pages: pages.clone(),
             actor: actor.clone(),
@@ -1378,7 +1486,8 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
             page_state: None,
         })?;
         step("page-journal-appended")?;
-        self.publish(pages, position)
+        self.publish(pages, position)?;
+        Ok(transaction)
     }
 
     /// Writes the index and the marker for the state at `position`.

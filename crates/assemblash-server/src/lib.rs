@@ -20,6 +20,7 @@ pub mod error;
 pub mod events;
 pub mod generated;
 pub mod instance;
+pub mod pages;
 pub mod preview;
 pub mod render;
 pub mod site;

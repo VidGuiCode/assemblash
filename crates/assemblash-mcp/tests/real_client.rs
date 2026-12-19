@@ -538,9 +538,10 @@ async fn every_new_tool_is_advertised_and_callable() {
     // `add_chart_layer`, `add_table_layer`, `add_qr_layer`,
     // `regenerate_layer` — and `set_layer_meta`: 60. 1.16.0 added
     // `import_asset`, `apply_operations` and `duplicate_project`: 63.
+    // 1.17.1 added `list_pages` and `change_pages`: 65.
     assert_eq!(
         tools.len(),
-        63,
+        65,
         "the tool count is a deliberate number, not an accident: {names:?}"
     );
 
@@ -986,7 +987,7 @@ async fn no_tool_schema_has_a_ref_cycle() {
     let client = ().serve(TokioChildProcess::new(command).unwrap()).await.unwrap();
 
     let tools = client.list_all_tools().await.unwrap();
-    assert_eq!(tools.len(), 63, "the tool surface holds 63 tools");
+    assert_eq!(tools.len(), 65, "the tool surface holds 65 tools");
     for tool in &tools {
         assert_eq!(
             ref_cycle(&tool.input_schema),

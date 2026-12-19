@@ -361,6 +361,41 @@ impl From<PagesError> for ApiError {
                 "invalidPageIndex",
                 message,
             ),
+            PagesError::DuplicatePage(page) => {
+                Self::new(StatusCode::CONFLICT, "duplicatePage", message)
+                    .with_details(json!({ "pageId": page.as_str() }))
+            }
+            PagesError::LastPage => {
+                Self::new(StatusCode::UNPROCESSABLE_ENTITY, "lastPage", message)
+            }
+            PagesError::PositionOutOfRange { at, len } => Self::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "positionOutOfRange",
+                message,
+            )
+            .with_details(json!({ "at": at, "pageCount": len })),
+            PagesError::PageListChanged { expected, actual } => {
+                Self::new(StatusCode::CONFLICT, "pageListChanged", message).with_details(json!({
+                    "expected": expected.iter().map(|p| p.as_str()).collect::<Vec<_>>(),
+                    "actual": actual.iter().map(|p| p.as_str()).collect::<Vec<_>>(),
+                }))
+            }
+            PagesError::PageHasProtectedLayer { page, layer } => Self::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "pageHasProtectedLayer",
+                message,
+            )
+            .with_details(json!({ "pageId": page.as_str(), "layer": layer.as_str() })),
+            PagesError::AssetWithoutSize(asset) => Self::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "assetWithoutSize",
+                message,
+            )
+            .with_details(json!({ "asset": asset.as_str() })),
+            PagesError::UnknownAsset(asset) => {
+                Self::new(StatusCode::NOT_FOUND, "noSuchAsset", message)
+                    .with_details(json!({ "asset": asset.as_str() }))
+            }
             _ => Self::new(StatusCode::INTERNAL_SERVER_ERROR, "pages", message),
         }
     }

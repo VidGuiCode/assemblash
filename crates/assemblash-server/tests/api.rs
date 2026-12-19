@@ -4535,8 +4535,8 @@ fn variants_as_a_vector_pdf_report_the_fallback_warnings_of_each_page() {
     }
 }
 
-/// A three-page project made on disk through the core page API, because no
-/// route adds a page yet. Answers the page ids in order.
+/// A three-page project made on disk through the core page API. Answers the
+/// page ids in order.
 fn paged_project(harness: &Harness, id: &str) -> Vec<String> {
     use assemblash_core::history::{Actor, ActorKind};
     use assemblash_core::ids::UlidIdSource;
@@ -4688,4 +4688,114 @@ fn a_batch_goes_to_one_page_and_a_single_page_project_answers_as_before() {
     let directory = harness.root().join(PROJECTS_DIR).join("single");
     assert!(!directory.join("pages.json").exists());
     assert!(!directory.join("pages").exists());
+}
+
+#[test]
+fn page_routes_list_insert_duplicate_move_and_remove_pages() {
+    let harness = Harness::start();
+    create_project(&harness, "deck");
+    let url = harness.url("/api/projects/deck/pages");
+
+    // A single-page project lists its one page.
+    let list = http::get(&url);
+    assert_eq!(list.status, 200, "{}", list.json());
+    let list = list.json();
+    let root = list["root"].as_str().unwrap().to_owned();
+    assert_eq!(list["pages"].as_array().unwrap().len(), 1);
+    assert_eq!(list["pages"][0]["pageId"], root.as_str());
+
+    // Insert at the end, with the size of the page before it.
+    let added = http::post_json(
+        &url,
+        &json!({ "action": "insert", "expectedPages": [root] }),
+    );
+    assert_eq!(added.status, 200, "{}", added.json());
+    let added = added.json();
+    let blank = added["pageIds"][0].as_str().unwrap().to_owned();
+    assert_eq!(added["pages"], json!([root, blank]));
+    assert!(added["transaction"].as_str().unwrap().starts_with("txn_"));
+    let list = http::get(&url).json();
+    assert_eq!(list["pages"][1]["width"], list["pages"][0]["width"]);
+
+    // A stale page list is refused.
+    let stale = http::post_json(
+        &url,
+        &json!({ "action": "insert", "expectedPages": [root] }),
+    );
+    assert_eq!(stale.status, 409);
+    assert_eq!(error_code(&stale), "pageListChanged");
+
+    // Duplicate and move.
+    let copy = http::post_json(&url, &json!({ "action": "duplicate", "pageId": root }));
+    assert_eq!(copy.status, 200, "{}", copy.json());
+    let copy = copy.json()["pageIds"][0].as_str().unwrap().to_owned();
+    assert_eq!(http::get(&url).json()["pages"][1]["pageId"], copy.as_str());
+    let moved = http::post_json(&url, &json!({ "action": "move", "pageId": blank, "to": 0 }));
+    assert_eq!(moved.status, 200, "{}", moved.json());
+    assert_eq!(moved.json()["pages"], json!([blank, root, copy]));
+    let out = http::post_json(&url, &json!({ "action": "move", "pageId": blank, "to": 9 }));
+    assert_eq!(out.status, 422);
+    assert_eq!(error_code(&out), "positionOutOfRange");
+
+    // Images as pages: one page per asset, in order, one undo step.
+    let upload = |name: &str| {
+        let response = http::post_bytes(
+            &harness.url(&format!("/api/projects/deck/assets?filename={name}")),
+            "image/png",
+            &solid_png(),
+        );
+        assert_eq!(response.status, 201, "{}", response.json());
+        response.json()["asset"]["id"].as_str().unwrap().to_owned()
+    };
+    let (first, second) = (upload("a.png"), upload("b.png"));
+    let images = http::post_json(
+        &url,
+        &json!({ "action": "insertImages", "assets": [first, second], "at": 1 }),
+    );
+    assert_eq!(images.status, 200, "{}", images.json());
+    let image_pages = images.json()["pageIds"].clone();
+    assert_eq!(image_pages.as_array().unwrap().len(), 2);
+    let list = http::get(&url).json();
+    assert_eq!(list["pages"].as_array().unwrap().len(), 5);
+    assert_eq!(list["pages"][1]["pageId"], image_pages[0]);
+    assert_eq!(list["pages"][1]["width"], 1.0);
+    assert_eq!(list["pages"][1]["layers"], 1);
+    let unknown = http::post_json(
+        &url,
+        &json!({ "action": "insertImages", "assets": ["asset_00000000000000000000000000"] }),
+    );
+    assert_eq!(unknown.status, 404);
+    assert_eq!(error_code(&unknown), "noSuchAsset");
+    let undo = http::post_json(&harness.url("/api/projects/deck/undo"), &json!({}));
+    assert_eq!(undo.status, 200, "{}", undo.json());
+    assert_eq!(http::get(&url).json()["pages"].as_array().unwrap().len(), 3);
+
+    // Remove: the root page leaves the list, and undo brings it back.
+    let removed = http::post_json(&url, &json!({ "action": "remove", "pageId": root }));
+    assert_eq!(removed.status, 200, "{}", removed.json());
+    assert_eq!(removed.json()["pages"], json!([blank, copy]));
+    let undo = http::post_json(&harness.url("/api/projects/deck/undo"), &json!({}));
+    assert_eq!(undo.status, 200, "{}", undo.json());
+    assert_eq!(http::get(&url).json()["pages"].as_array().unwrap().len(), 3);
+
+    // A page with a protected layer stays.
+    let created = http::post_json(
+        &harness.url("/api/projects/deck/operations"),
+        &json!({ "operation": text_create("logo"), "pageId": copy }),
+    );
+    assert_eq!(created.status, 200, "{}", created.json());
+    let layer = created.json()["created"][0].as_str().unwrap().to_owned();
+    let locked = http::post_json(
+        &harness.url("/api/projects/deck/operations"),
+        &json!({ "operation": { "op": "setLocked", "id": layer, "locked": true } }),
+    );
+    assert_eq!(locked.status, 200, "{}", locked.json());
+    let kept = http::post_json(&url, &json!({ "action": "remove", "pageId": copy }));
+    assert_eq!(kept.status, 422);
+    assert_eq!(error_code(&kept), "pageHasProtectedLayer");
+
+    let bad = http::post_json(&url, &json!({ "action": "remove", "pageId": "../x" }));
+    assert_eq!(bad.status, 400);
+    let unknown = http::post_json(&url, &json!({ "action": "spin" }));
+    assert_eq!(unknown.status, 400);
 }

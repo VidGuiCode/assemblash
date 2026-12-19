@@ -160,6 +160,10 @@ pub fn router_with_limits(
             "/api/projects/{id}/generated-layers/{layer}",
             axum::routing::put(regenerate_layer),
         )
+        .route(
+            "/api/projects/{id}/pages",
+            get(list_pages).post(change_pages),
+        )
         .route("/api/projects/{id}/undo", post(undo))
         .route("/api/projects/{id}/redo", post(redo))
         // A photograph is megabytes, and axum's default is 2 MB: without
@@ -2337,6 +2341,69 @@ async fn regenerate_layer(
 
 // Reject incomplete or null guards. A malformed agent undo must never
 // fall through to an unconditional undo.
+/// `GET /api/projects/{id}/pages`: the pages, in order.
+async fn list_pages(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<crate::pages::PageList>, ApiError> {
+    let id = ProjectId::new(id)?;
+    let list = tokio::task::spawn_blocking(move || -> Result<_, ApiError> {
+        let project = state.project(&id, now_millis())?;
+        let mut session = lock_project(&project)?;
+        crate::pages::list(&mut session)
+    })
+    .await
+    .map_err(join_error)??;
+    Ok(Json(list))
+}
+
+/// The body of `POST /api/projects/{id}/pages`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PageChangeRequest {
+    #[serde(flatten)]
+    change: crate::pages::PageChange,
+    /// The page list the change was written against.
+    #[serde(default)]
+    expected_pages: Option<Vec<String>>,
+    /// Make every check and change nothing.
+    #[serde(default)]
+    dry_run: bool,
+    #[serde(default)]
+    actor: ActorRequest,
+}
+
+/// `POST /api/projects/{id}/pages`: one page list change, one undo step.
+async fn change_pages(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: axum::body::Bytes,
+) -> Result<Json<crate::pages::PageChangeOutcome>, ApiError> {
+    let id = ProjectId::new(id)?;
+    let request: PageChangeRequest = serde_json::from_slice(&body)
+        .map_err(|source| ApiError::bad_request(source.to_string()))?;
+    let actor = request.actor.actor()?;
+    // A page list change journals with an fsync and writes page files.
+    let outcome = tokio::task::spawn_blocking(move || -> Result<_, ApiError> {
+        let project = state.project(&id, now_millis())?;
+        let mut session = lock_project(&project)?;
+        let outcome = crate::pages::change(
+            &mut session,
+            request.change,
+            &actor,
+            request.expected_pages.as_deref(),
+            request.dry_run,
+        )?;
+        if !outcome.dry_run {
+            state.notify_workspace();
+        }
+        Ok(outcome)
+    })
+    .await
+    .map_err(join_error)??;
+    Ok(Json(outcome))
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(untagged, rename_all_fields = "camelCase", deny_unknown_fields)]
 enum HistoryStepRequest {

@@ -291,6 +291,41 @@ impl Backend {
         }
     }
 
+    /// `list_pages`: the pages of a project, in order.
+    pub fn list_pages(
+        &self,
+        project: Option<&str>,
+    ) -> Result<assemblash_server::pages::PageList, ApiError> {
+        let opened = self.open(project)?;
+        let mut session = lock_project(&opened)?;
+        assemblash_server::pages::list(&mut session)
+    }
+
+    /// `change_pages`: one page list change, one undo step. The same code
+    /// as `POST /api/projects/{id}/pages` and the CLI `page` commands.
+    pub fn change_pages(
+        &self,
+        envelope: &WriteEnvelope,
+        change: assemblash_server::pages::PageChange,
+        expected_pages: Option<&[String]>,
+    ) -> Result<assemblash_server::pages::PageChangeOutcome, ApiError> {
+        let opened = self.open(envelope.project.as_deref())?;
+        let mut session = lock_project(&opened)?;
+        let outcome = assemblash_server::pages::change(
+            &mut session,
+            change,
+            &actor_of(envelope),
+            expected_pages,
+            envelope.dry_run,
+        )?;
+        if !outcome.dry_run {
+            if let Some(editor) = self.editor() {
+                editor.notify_workspace();
+            }
+        }
+        Ok(outcome)
+    }
+
     /// The document of the page `envelope` names, as it is now.
     pub(crate) fn page_document(&self, envelope: &WriteEnvelope) -> Result<Document, ApiError> {
         let opened = self.open(envelope.project.as_deref())?;

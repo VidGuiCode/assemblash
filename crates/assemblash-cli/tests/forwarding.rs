@@ -648,3 +648,44 @@ fn a_change_goes_to_an_editor_that_requires_the_token() {
     assert_eq!(snapshot["activity"][0]["actor"]["detail"], "build card");
     assert!(!snapshot.to_string().contains(token));
 }
+
+#[test]
+fn page_commands_and_the_page_option_go_to_the_editor() {
+    let scratch = tempfile::tempdir().unwrap();
+    let (workspace, project) = workspace(scratch.path());
+    let editor = Editor::start(&workspace);
+    editor.document("demo");
+    let path = project.to_str().unwrap();
+
+    let (stdout, stderr) = succeeds(&["page", "add", path]);
+    assert!(stderr.contains("the change is sent there"), "{stderr}");
+    let page = stdout.trim().to_owned();
+    let pages = get(&format!("{}/api/projects/demo/pages", editor.url));
+    assert_eq!(pages["pages"][1]["pageId"], page.as_str());
+    assert_eq!(pages["pages"][1]["width"], 400.0);
+
+    let image = scratch.path().join("dot.png");
+    png_file(&image);
+    let (stdout, _) = succeeds(&["page", "add-images", path, image.to_str().unwrap()]);
+    assert_eq!(stdout.lines().count(), 1);
+
+    let (stdout, _) = succeeds(&[
+        "add-rect", path, "--x", "1", "--y", "1", "--width", "5", "--height", "5", "--page", &page,
+    ]);
+    let layer = stdout.trim().to_owned();
+    let on_page = get(&format!(
+        "{}/api/projects/demo/document?pageId={page}",
+        editor.url
+    ));
+    assert_eq!(layer_ids(&on_page), vec![layer]);
+    assert!(layer_ids(&editor.document("demo")).is_empty());
+
+    let (stdout, _) = succeeds(&["page", "list", path]);
+    assert_eq!(stdout.lines().count(), 3, "{stdout}");
+    succeeds(&["undo", path]);
+    let on_page = get(&format!(
+        "{}/api/projects/demo/document?pageId={page}",
+        editor.url
+    ));
+    assert!(layer_ids(&on_page).is_empty());
+}

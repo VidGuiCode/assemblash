@@ -729,6 +729,13 @@ enum Command {
     #[command(subcommand, name = "page-set")]
     PageSet(PageSetCommand),
 
+    /// Lists and changes the pages of a project.
+    ///
+    /// Each change is one undo step. Page ids come from `page list`. A
+    /// project starts with one page, the root page in `document.json`.
+    #[command(subcommand)]
+    Page(PageCommand),
+
     /// Copies a project out of the workspace.
     #[command(subcommand)]
     Project(ProjectCommand),
@@ -1344,6 +1351,84 @@ enum TokenCommand {
         /// Workspace to change. Defaults to this machine's.
         #[arg(long, env = "ASSEMBLASH_WORKSPACE")]
         workspace: Option<PathBuf>,
+    },
+}
+
+/// Lists and changes the pages of a project.
+#[derive(Debug, Subcommand)]
+enum PageCommand {
+    /// Prints the pages in order, one on each line: the page id, a tab, the
+    /// width, `x`, the height, and `root` for the page in `document.json`.
+    List {
+        /// Project directory.
+        project: PathBuf,
+        /// Print the JSON that `GET /api/projects/{id}/pages` serves.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Adds a blank page and prints its id.
+    Add {
+        /// Project directory.
+        project: PathBuf,
+        /// Position in the page list; 0 is before the first page. Defaults
+        /// to the end.
+        #[arg(long)]
+        at: Option<usize>,
+        /// Canvas width. Defaults to the width of the page before it.
+        #[arg(long)]
+        width: Option<f64>,
+        /// Canvas height. Defaults to the height of the page before it.
+        #[arg(long)]
+        height: Option<f64>,
+        #[command(flatten)]
+        who: ActorArgs,
+    },
+    /// Adds one page for each image file, in the given order, as one undo
+    /// step. Each page has the pixel size of its image. Prints the new page
+    /// ids, one on each line.
+    AddImages {
+        /// Project directory.
+        project: PathBuf,
+        /// Raster image files (PNG, JPEG, WebP, GIF).
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// Position in the page list. Defaults to the end.
+        #[arg(long)]
+        at: Option<usize>,
+        #[command(flatten)]
+        who: ActorArgs,
+    },
+    /// Copies a page, with fresh ids, directly after it. Prints the id of
+    /// the copy.
+    Duplicate {
+        /// Project directory.
+        project: PathBuf,
+        /// The page to copy.
+        page_id: String,
+        #[command(flatten)]
+        who: ActorArgs,
+    },
+    /// Moves a page to another position in the page list.
+    Move {
+        /// Project directory.
+        project: PathBuf,
+        /// The page to move.
+        page_id: String,
+        /// The new position, counted without the page.
+        #[arg(long)]
+        to: usize,
+        #[command(flatten)]
+        who: ActorArgs,
+    },
+    /// Removes a page from the page list. Its files stay, and `undo`
+    /// restores it. A page with a protected or locked layer stays.
+    Remove {
+        /// Project directory.
+        project: PathBuf,
+        /// The page to remove.
+        page_id: String,
+        #[command(flatten)]
+        who: ActorArgs,
     },
 }
 
@@ -2137,6 +2222,76 @@ fn print_warnings(noticed: &[ExportWarning], args: &WarningArgs) -> Result<(), C
 
 /// A refusal of the shared render module, in the CLI's `message (code)`
 /// shape.
+fn run_page_command(command: PageCommand) -> Result<(), CliError> {
+    use assemblash_server::pages::PageChange;
+
+    let (project, change, who) = match command {
+        PageCommand::List { project, json } => {
+            let list = open_target(&project, true)?.page_list()?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&list)?);
+            } else {
+                for page in &list.pages {
+                    let root = if page.page_id == list.root {
+                        "\troot"
+                    } else {
+                        ""
+                    };
+                    println!("{}\t{}x{}{root}", page.page_id, page.width, page.height);
+                }
+            }
+            return Ok(());
+        }
+        PageCommand::Add {
+            project,
+            at,
+            width,
+            height,
+            who,
+        } => (project, PageChange::Insert { at, width, height }, who),
+        PageCommand::AddImages {
+            project,
+            files,
+            at,
+            who,
+        } => {
+            let mut target = open_target(&project, true)?;
+            let mut assets = Vec::with_capacity(files.len());
+            for file in &files {
+                let (asset, _) = target.import(file)?;
+                assets.push(asset.to_string());
+            }
+            let outcome =
+                target.change_pages(PageChange::InsertImages { assets, at }, &who.actor())?;
+            for page in outcome.page_ids {
+                println!("{page}");
+            }
+            return Ok(());
+        }
+        PageCommand::Duplicate {
+            project,
+            page_id,
+            who,
+        } => (project, PageChange::Duplicate { page_id }, who),
+        PageCommand::Move {
+            project,
+            page_id,
+            to,
+            who,
+        } => (project, PageChange::Move { page_id, to }, who),
+        PageCommand::Remove {
+            project,
+            page_id,
+            who,
+        } => (project, PageChange::Remove { page_id }, who),
+    };
+    let outcome = open_target(&project, true)?.change_pages(change, &who.actor())?;
+    for page in outcome.page_ids {
+        println!("{page}");
+    }
+    Ok(())
+}
+
 fn api_error(error: assemblash_server::ApiError) -> CliError {
     CliError::Rendering {
         code: error.code(),
@@ -3007,6 +3162,8 @@ fn run(command: Command) -> Result<(), CliError> {
             println!("{}", serde_json::to_string_pretty(session.document())?);
             Ok(())
         }
+
+        Command::Page(command) => run_page_command(command),
 
         Command::Undo { project, who } => {
             let mut target = open_target(&project, true)?;

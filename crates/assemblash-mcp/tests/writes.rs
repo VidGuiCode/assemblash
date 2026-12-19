@@ -1739,3 +1739,111 @@ async fn writes_reach_the_page_they_name_or_the_page_of_their_layers() {
 
     client.cancel().await.unwrap();
 }
+
+/// 1.17.1: `list_pages` and `change_pages`, with a dry run, the page-list
+/// check, protection and undo.
+#[tokio::test]
+async fn change_pages_inserts_moves_and_removes_pages_with_the_safeguards() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("workspace");
+    workspace_with_project(&root);
+    let client = connect(&root).await;
+    client
+        .call_tool(call("open_project", args(json!({ "project": "poster" }))))
+        .await
+        .unwrap();
+    let list = || async { structured(&client.call_tool(call("list_pages", None)).await.unwrap()) };
+    let change = |value: Value| call("change_pages", args(value));
+
+    let listed = list().await;
+    let first = listed["root"].as_str().unwrap().to_owned();
+    assert_eq!(listed["pages"].as_array().unwrap().len(), 1);
+
+    // A dry run changes nothing.
+    let dry = structured(
+        &client
+            .call_tool(change(
+                json!({ "change": { "action": "insert" }, "dryRun": true }),
+            ))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(dry["dryRun"], true);
+    assert!(dry["transaction"].is_null());
+    assert_eq!(list().await["pages"].as_array().unwrap().len(), 1);
+    assert!(!root.join("projects/poster/pages.json").exists());
+
+    let added = structured(
+        &client
+            .call_tool(change(json!({
+                "change": { "action": "insert", "width": 200.0, "height": 100.0 },
+                "expectedPages": [first]
+            })))
+            .await
+            .unwrap(),
+    );
+    let blank = added["pageIds"][0].as_str().unwrap().to_owned();
+    assert_eq!(added["pages"], json!([first, blank]));
+    let listed = list().await;
+    assert_eq!(listed["pages"][1]["width"], 200.0);
+
+    // A stale page list is refused.
+    let stale = client
+        .call_tool(change(json!({
+            "change": { "action": "move", "pageId": blank, "to": 0 },
+            "expectedPages": [first]
+        })))
+        .await
+        .expect_err("a stale page list must be refused");
+    assert!(
+        format!("{stale:?}").contains("pageListChanged"),
+        "{stale:?}"
+    );
+
+    // The first page holds a protected and a locked layer: it stays, also
+    // in a dry run.
+    for dry_run in [true, false] {
+        let kept = client
+            .call_tool(change(json!({
+                "change": { "action": "remove", "pageId": first },
+                "dryRun": dry_run
+            })))
+            .await
+            .expect_err("a page with a protected layer must stay");
+        assert!(
+            format!("{kept:?}").contains("pageHasProtectedLayer"),
+            "{kept:?}"
+        );
+    }
+
+    let moved = structured(
+        &client
+            .call_tool(change(
+                json!({ "change": { "action": "move", "pageId": blank, "to": 0 } }),
+            ))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(moved["pages"], json!([blank, first]));
+    let removed = structured(
+        &client
+            .call_tool(change(
+                json!({ "change": { "action": "remove", "pageId": blank } }),
+            ))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(removed["pages"], json!([first]));
+
+    // Undo steps back over the removal, then the move.
+    client.call_tool(call("undo", None)).await.unwrap();
+    let pages: Vec<Value> = list().await["pages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|page| page["pageId"].clone())
+        .collect();
+    assert_eq!(pages, vec![json!(blank), json!(first)]);
+
+    client.cancel().await.unwrap();
+}

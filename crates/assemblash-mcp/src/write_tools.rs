@@ -969,6 +969,29 @@ pub struct ApplyOperationsArgs {
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChangePagesArgs {
+    /// Project to change. Omit to use the one `open_project` selected, or
+    /// the single project this server holds.
+    #[serde(default)]
+    pub project: Option<String>,
+    /// The change, tagged by `action`: `insert` (`at`, `width`, `height`,
+    /// all optional), `insertImages` (`assets`, `at`), `duplicate`
+    /// (`pageId`), `move` (`pageId`, `to`) or `remove` (`pageId`).
+    pub change: assemblash_server::pages::PageChange,
+    /// The page ids, in order, as `list_pages` reported them. If the page
+    /// list has changed since, the change is refused (`pageListChanged`).
+    #[serde(default)]
+    pub expected_pages: Option<Vec<String>>,
+    /// Make every check and change nothing.
+    #[serde(default)]
+    pub dry_run: bool,
+    /// Who to record in the audit trail. Recorded as an agent either way.
+    #[serde(default)]
+    pub actor: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ImportAssetArgs {
     /// Project to import into. Omit to use the one `open_project` selected,
     /// or the single project this server holds.
@@ -2042,6 +2065,32 @@ impl AssemblashMcp {
                 &args.filename,
                 bytes,
             )
+            .map(Json)
+            .map_err(to_error)
+    }
+
+    /// Changes the page list.
+    #[tool(
+        description = "Change the pages of a project: insert a blank page, insert one page for \
+                       each imported image (in order, each the size of its image), duplicate, \
+                       move or remove a page. One change is one undo step; undo and redo step \
+                       through the whole project. Removing a page keeps its files, and a page \
+                       with a protected or locked layer cannot be removed. Supports dryRun and \
+                       expectedPages. Page ids come from list_pages; give one as pageId to \
+                       other write tools to change that page."
+    )]
+    async fn change_pages(
+        &self,
+        Parameters(args): Parameters<ChangePagesArgs>,
+    ) -> Result<Json<assemblash_server::pages::PageChangeOutcome>, ErrorData> {
+        let envelope = self.resolved(&WriteEnvelope {
+            project: args.project,
+            dry_run: args.dry_run,
+            actor: args.actor,
+            ..WriteEnvelope::default()
+        });
+        self.backend()
+            .change_pages(&envelope, args.change, args.expected_pages.as_deref())
             .map(Json)
             .map_err(to_error)
     }

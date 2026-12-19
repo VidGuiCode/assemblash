@@ -412,6 +412,23 @@ impl AssemblashMcp {
             .map_err(to_error)
     }
 
+    /// The pages of a project.
+    #[tool(
+        description = "List the pages of a project in order: page id, size, version and layer \
+                       count. The root page is the page in document.json, which older builds \
+                       open. A project starts with one page. Give a page id as pageId to the \
+                       write tools to change that page. Read-only."
+    )]
+    async fn list_pages(
+        &self,
+        Parameters(args): Parameters<ProjectArgs>,
+    ) -> Result<Json<assemblash_server::pages::PageList>, ErrorData> {
+        self.backend
+            .list_pages(self.read_project(args.project).as_deref())
+            .map(Json)
+            .map_err(to_error)
+    }
+
     /// The journal.
     #[tool(
         description = "Read a project's history: what was done, by whom, and where the \

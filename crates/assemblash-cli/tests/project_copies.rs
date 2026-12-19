@@ -330,8 +330,7 @@ fn project_export_refuses_a_folder_inside_the_project_and_cleans_up_a_failure() 
     assert!(target.join("document.json").is_file());
 }
 
-/// A project with three pages, made through the core page API, because no
-/// command adds a page yet.
+/// A project with three pages, made through the core page API.
 fn paged_project(scratch: &Path) -> (PathBuf, Vec<String>) {
     use assemblash_core::history::{Actor, ActorKind};
     use assemblash_core::ids::UlidIdSource;
@@ -494,4 +493,68 @@ fn page_option_sends_edits_and_undo_through_the_project_pages() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+fn page_commands_add_duplicate_move_remove_and_undo() {
+    let scratch = tempfile::tempdir().unwrap();
+    let project = source_project(scratch.path());
+    let p = project.to_str().unwrap();
+    let root = document(&project)["id"].as_str().unwrap().to_owned();
+
+    let listed = run(&["page", "list", p]);
+    assert_eq!(listed.trim(), format!("{root}\t120x80\troot"));
+
+    let blank = run(&["page", "add", p, "--width", "300", "--height", "200"]);
+    let blank = blank.trim().to_owned();
+    assert_eq!(page_order(&project), vec![root.clone(), blank.clone()]);
+    let copy = run(&["page", "duplicate", p, &root]).trim().to_owned();
+    assert_eq!(
+        page_order(&project),
+        vec![root.clone(), copy.clone(), blank.clone()]
+    );
+    run(&["page", "move", p, &blank, "--to", "0"]);
+    assert_eq!(
+        page_order(&project),
+        vec![blank.clone(), root.clone(), copy.clone()]
+    );
+
+    // Images as pages: one page per file, in order, one undo step.
+    let image = scratch.path().join("photo.png");
+    {
+        let file = std::fs::File::create(&image).unwrap();
+        let mut encoder = png::Encoder::new(file, 4, 3);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&[200; 4 * 4 * 3]).unwrap();
+    }
+    let image_arg = image.to_str().unwrap();
+    let added = run(&["page", "add-images", p, image_arg, image_arg, "--at", "1"]);
+    let added: Vec<&str> = added.lines().collect();
+    assert_eq!(added.len(), 2);
+    assert_eq!(page_order(&project)[1..3], [added[0], added[1]]);
+    let listed = run(&["page", "list", p]);
+    assert!(listed.contains(&format!("{}\t4x3", added[0])), "{listed}");
+    run(&["undo", p]);
+    assert_eq!(page_order(&project).len(), 3);
+
+    let json: Value = serde_json::from_str(&run(&["page", "list", p, "--json"])).unwrap();
+    assert_eq!(json["root"], root.as_str());
+    assert_eq!(json["pages"].as_array().unwrap().len(), 3);
+
+    run(&["page", "remove", p, &root]);
+    assert_eq!(page_order(&project), vec![blank.clone(), copy.clone()]);
+    assert!(
+        project.join("document.json").is_file(),
+        "the root file stays"
+    );
+    run(&["undo", p]);
+    assert_eq!(page_order(&project), vec![blank, root, copy]);
+
+    let output = Command::new(binary())
+        .args(["page", "remove", p, "doc_NOSUCHPAGE"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
 }

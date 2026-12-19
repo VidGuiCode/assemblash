@@ -315,6 +315,45 @@ impl Target {
         }
     }
 
+    /// The pages of the project, in order.
+    pub(crate) fn page_list(&mut self) -> Result<assemblash_server::pages::PageList, CliError> {
+        match self {
+            Self::Local(local) => Ok(assemblash_server::pages::list(&mut local.session)?),
+            Self::Remote(remote) => {
+                let answer = remote.send("GET", &remote.url("pages"), None)?;
+                Ok(serde_json::from_value(answer)?)
+            }
+        }
+    }
+
+    /// Applies one page list change as one undo step.
+    pub(crate) fn change_pages(
+        &mut self,
+        change: assemblash_server::pages::PageChange,
+        actor: &Actor,
+    ) -> Result<assemblash_server::pages::PageChangeOutcome, CliError> {
+        match self {
+            Self::Local(local) => {
+                local.page_document = None;
+                Ok(assemblash_server::pages::change(
+                    &mut local.session,
+                    change,
+                    actor,
+                    None,
+                    false,
+                )?)
+            }
+            Self::Remote(remote) => {
+                remote.document = None;
+                remote.read_version = None;
+                let mut body = serde_json::to_value(&change)?;
+                body["actor"] = serde_json::to_value(actor)?;
+                let answer = remote.post_json("pages", &body)?;
+                Ok(serde_json::from_value(answer)?)
+            }
+        }
+    }
+
     /// Imports an asset file and records it on the document: the page
     /// `--page` names, or the root page.
     ///
