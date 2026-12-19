@@ -48,6 +48,7 @@
 //! stops there with [`PagesError::PageHistoryChanged`] instead of undoing
 //! someone else's work.
 
+use std::borrow::BorrowMut;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -55,7 +56,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::document::{Document, Extras};
 use crate::history::Actor;
-use crate::ids::{DocumentId, IdSource, TransactionId};
+use crate::ids::{DocumentId, IdSource, LayerId, TransactionId};
 use crate::ops::{OpOutcome, Operation};
 use crate::session::{Session, SessionError};
 use crate::storage::{self, StorageError, DOCUMENT_FILE};
@@ -279,6 +280,26 @@ pub enum PagesError {
         /// The page.
         page: DocumentId,
     },
+    /// An operation names a layer that is on another page than the one asked for.
+    #[error("layer {layer} is on page {on}, not on page {page}")]
+    LayerOnOtherPage {
+        /// The layer.
+        layer: LayerId,
+        /// The page asked for.
+        page: DocumentId,
+        /// The page the layer is on.
+        on: DocumentId,
+    },
+    /// An operation without a page names layers on more than one page.
+    #[error("the operation names layers on several pages; give a pageId")]
+    LayersOnSeveralPages {
+        /// The pages, in the order found.
+        pages: Vec<DocumentId>,
+    },
+    /// The operation names no layer, and the root page is not in the page
+    /// list, so there is no default page.
+    #[error("give a pageId: the first page of this project was removed")]
+    PageIdRequired,
     /// A test stopped the write at a named point, as a crash would.
     #[error("interrupted at {0}")]
     Interrupted(&'static str),
@@ -456,12 +477,21 @@ fn effective(entries: &[PageJournalEntry], position: u64) -> Option<&PageJournal
         .find(|entry| entry.position == position && entry.is_applied())
 }
 
-/// An open project with its pages. Holds the project lock.
+/// An open project with its pages.
+///
+/// `R` is the root page's session: owned ([`ProjectPages::open`]), or
+/// borrowed from a caller that already holds the project open
+/// ([`ProjectPages::attach`]), for example the HTTP server. The root
+/// session holds the project lock either way.
 #[derive(Debug)]
-pub struct ProjectPages {
+pub struct ProjectPages<R = Session> {
     project_dir: PathBuf,
-    /// The root page. Its session holds the project lock.
-    root: Session,
+    /// The root page.
+    root: R,
+    /// Which page each layer of the other pages is on. Built when an
+    /// operation without a page names a layer the root page does not have,
+    /// and dropped when another page changes.
+    layer_pages: Option<std::collections::BTreeMap<LayerId, DocumentId>>,
     /// `None` while the project has never had a second page.
     index: Option<PageIndex>,
     journal: Vec<PageJournalEntry>,
@@ -473,8 +503,19 @@ impl ProjectPages {
     /// missing and orphaned pages.
     pub fn open(project_dir: &Path, now: Option<u64>) -> Result<Self, PagesError> {
         let root = Session::open(project_dir, now)?;
+        Self::attach(root, project_dir, now)
+    }
+}
+
+impl<R: BorrowMut<Session>> ProjectPages<R> {
+    /// [`ProjectPages::open`] on a root page session the caller already has.
+    ///
+    /// Reads the page index and the project journal again, repairs them if
+    /// needed, and adopts one trailing page edit. Cheap for a project
+    /// without pages: it reads two absent files.
+    pub fn attach(root: R, project_dir: &Path, now: Option<u64>) -> Result<Self, PagesError> {
         let mut report = OpenReport::default();
-        let root_id = root.document().id.clone();
+        let root_id = root.borrow().document().id.clone();
 
         let journal_path = project_dir.join(PAGES_DIR).join(PAGE_JOURNAL_FILE);
         let (journal, torn) = read_journal(&journal_path)?;
@@ -516,6 +557,7 @@ impl ProjectPages {
         let mut pages = Self {
             project_dir: project_dir.to_path_buf(),
             root,
+            layer_pages: None,
             index,
             journal,
             report,
@@ -546,7 +588,7 @@ impl ProjectPages {
                 pages.update_marker()?;
             }
             None => {
-                if let Some(marker) = marker_of(pages.root.document()) {
+                if let Some(marker) = marker_of(pages.root.borrow().document()) {
                     let missing: Vec<DocumentId> = marker
                         .pages
                         .into_iter()
@@ -571,13 +613,13 @@ impl ProjectPages {
     pub fn pages(&self) -> Vec<DocumentId> {
         match &self.index {
             Some(index) => index.pages.clone(),
-            None => vec![self.root.document().id.clone()],
+            None => vec![self.root.borrow().document().id.clone()],
         }
     }
 
     /// The root page: the one in `document.json`.
     pub fn root_id(&self) -> &DocumentId {
-        &self.root.document().id
+        &self.root.borrow().document().id
     }
 
     /// The project journal position.
@@ -596,12 +638,18 @@ impl ProjectPages {
 
     /// Whether [`ProjectPages::undo`] has an entry to undo.
     pub fn can_undo(&self) -> bool {
+        if self.index.is_none() {
+            return self.root.borrow().history().can_undo();
+        }
         effective(&self.journal, self.position())
             .is_some_and(|entry| !matches!(entry.kind, PageEntryKind::Base))
     }
 
     /// Whether [`ProjectPages::redo`] has an entry to redo.
     pub fn can_redo(&self) -> bool {
+        if self.index.is_none() {
+            return self.root.borrow().history().can_redo();
+        }
         self.position() < self.head()
     }
 
@@ -616,7 +664,7 @@ impl ProjectPages {
     /// Reads one page.
     pub fn page_document(&self, page: &DocumentId) -> Result<Document, PagesError> {
         if page == self.root_id() {
-            return Ok(self.root.document().clone());
+            return Ok(self.root.borrow().document().clone());
         }
         self.require_known(page)?;
         Ok(storage::load_with_assets(
@@ -763,6 +811,87 @@ impl ProjectPages {
         self.commit_structure("movePage", pages, actor, now, ids)
     }
 
+    /// The page an operation goes to (D61).
+    ///
+    /// * With `page`: that page. A layer the operations name that is on
+    ///   another page is refused with [`PagesError::LayerOnOtherPage`].
+    /// * Without: the page of the layers the operations name. Layers on more
+    ///   than one page are refused with [`PagesError::LayersOnSeveralPages`].
+    /// * Without, and no named layer is found: the root page, which is what
+    ///   every build before 1.17.1 changes. An unknown layer then fails in
+    ///   the operation itself, as before. If the root page was removed from
+    ///   the page list, [`PagesError::PageIdRequired`].
+    pub fn target_page(
+        &mut self,
+        page: Option<&DocumentId>,
+        operations: &[Operation],
+    ) -> Result<DocumentId, PagesError> {
+        if let Some(page) = page {
+            self.require_current(page)?;
+        }
+        let mut found: Vec<DocumentId> = Vec::new();
+        for operation in operations {
+            for layer in operation.layer_refs() {
+                let Some(on) = self.page_of_layer(layer)? else {
+                    continue;
+                };
+                if let Some(page) = page {
+                    if on != *page {
+                        return Err(PagesError::LayerOnOtherPage {
+                            layer: layer.clone(),
+                            page: page.clone(),
+                            on,
+                        });
+                    }
+                }
+                if !found.contains(&on) {
+                    found.push(on);
+                }
+            }
+        }
+        if let Some(page) = page {
+            return Ok(page.clone());
+        }
+        match found.len() {
+            0 => {
+                let root = self.root_id().clone();
+                if self.pages().contains(&root) {
+                    Ok(root)
+                } else {
+                    Err(PagesError::PageIdRequired)
+                }
+            }
+            1 => Ok(found.remove(0)),
+            _ => Err(PagesError::LayersOnSeveralPages { pages: found }),
+        }
+    }
+
+    /// The page a layer is on, among the current pages.
+    pub fn page_of_layer(&mut self, layer: &LayerId) -> Result<Option<DocumentId>, PagesError> {
+        let root = self.root_id().clone();
+        if self.pages().contains(&root) && self.root.borrow().document().find_layer(layer).is_some()
+        {
+            return Ok(Some(root));
+        }
+        if self.layer_pages.is_none() {
+            let mut map = std::collections::BTreeMap::new();
+            for page in self.pages() {
+                if page == root {
+                    continue;
+                }
+                let document = self.page_document(&page)?;
+                document.walk_layers(&mut |found| {
+                    map.insert(found.id.clone(), page.clone());
+                });
+            }
+            self.layer_pages = Some(map);
+        }
+        Ok(self
+            .layer_pages
+            .as_ref()
+            .and_then(|map| map.get(layer).cloned()))
+    }
+
     /// Applies an operation to one page and records it in the project
     /// journal, so that [`ProjectPages::undo`] can undo it in order.
     pub fn apply(
@@ -774,11 +903,84 @@ impl ProjectPages {
         expected_version: Option<u64>,
         ids: &mut dyn IdSource,
     ) -> Result<(OpOutcome, TransactionId), PagesError> {
+        self.record_edit(page, actor, now, ids, |session, ids| {
+            session.apply(operation, actor, now, expected_version, ids)
+        })
+    }
+
+    /// [`ProjectPages::apply`] on the page [`ProjectPages::target_page`]
+    /// chooses. Answers the page too.
+    pub fn apply_to(
+        &mut self,
+        page: Option<&DocumentId>,
+        operation: &Operation,
+        actor: &Actor,
+        now: Option<u64>,
+        expected_version: Option<u64>,
+        ids: &mut dyn IdSource,
+    ) -> Result<(DocumentId, OpOutcome, TransactionId), PagesError> {
+        let page = self.target_page(page, std::slice::from_ref(operation))?;
+        let (outcome, transaction) =
+            self.apply(&page, operation, actor, now, expected_version, ids)?;
+        Ok((page, outcome, transaction))
+    }
+
+    /// Applies several operations to one page as one undo step. The page is
+    /// chosen as for [`ProjectPages::apply_to`], for all of them together.
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_batch(
+        &mut self,
+        page: Option<&DocumentId>,
+        label: &str,
+        operations: &[Operation],
+        actor: &Actor,
+        now: Option<u64>,
+        expected_version: Option<u64>,
+        ids: &mut dyn IdSource,
+    ) -> Result<(DocumentId, OpOutcome, TransactionId), PagesError> {
+        let page = self.target_page(page, operations)?;
+        let (outcome, transaction) = self.record_edit(&page, actor, now, ids, |session, ids| {
+            session.apply_batch(label, operations, actor, now, expected_version, ids)
+        })?;
+        Ok((page, outcome, transaction))
+    }
+
+    /// Reports what an operation would do on the page it would go to.
+    pub fn dry_run(
+        &mut self,
+        page: Option<&DocumentId>,
+        operation: &Operation,
+        expected_version: Option<u64>,
+        ids: &mut dyn IdSource,
+    ) -> Result<(DocumentId, OpOutcome), PagesError> {
+        let page = self.target_page(page, std::slice::from_ref(operation))?;
+        let outcome = self.with_page_session(&page, |session| {
+            Ok(session.dry_run(operation, expected_version, ids)?)
+        })?;
+        Ok((page, outcome))
+    }
+
+    /// Runs one edit on a page's session and records it.
+    ///
+    /// A project that never had a second page keeps its single history: the
+    /// edit goes to the root page and the project journal is not started.
+    fn record_edit(
+        &mut self,
+        page: &DocumentId,
+        actor: &Actor,
+        now: Option<u64>,
+        ids: &mut dyn IdSource,
+        edit: impl FnOnce(
+            &mut Session,
+            &mut dyn IdSource,
+        ) -> Result<(OpOutcome, TransactionId), SessionError>,
+    ) -> Result<(OpOutcome, TransactionId), PagesError> {
         self.require_current(page)?;
-        self.ensure_journal(now)?;
+        if self.index.is_none() {
+            return Ok(edit(self.root.borrow_mut(), ids)?);
+        }
         let (outcome, transaction, state) = self.with_page_session(page, |session| {
-            let (outcome, transaction) =
-                session.apply(operation, actor, now, expected_version, ids)?;
+            let (outcome, transaction) = edit(session, ids)?;
             Ok((outcome, transaction, state_of(page, session.history())))
         })?;
         let page_position = state.position;
@@ -828,6 +1030,9 @@ impl ProjectPages {
         now: Option<u64>,
         ids: &mut dyn IdSource,
     ) -> Result<TransactionId, PagesError> {
+        if self.index.is_none() {
+            return Ok(self.root.borrow_mut().undo(actor, now, ids)?);
+        }
         if !self.can_undo() {
             return Err(PagesError::NothingToUndo);
         }
@@ -884,6 +1089,9 @@ impl ProjectPages {
         now: Option<u64>,
         ids: &mut dyn IdSource,
     ) -> Result<TransactionId, PagesError> {
+        if self.index.is_none() {
+            return Ok(self.root.borrow_mut().redo(actor, now, ids)?);
+        }
         if !self.can_redo() {
             return Err(PagesError::NothingToRedo);
         }
@@ -959,7 +1167,7 @@ impl ProjectPages {
             let page = state.page.clone();
             let history;
             let history = if page == *self.root_id() {
-                self.root.history()
+                self.root.borrow().history()
             } else {
                 let dir = page_dir(&self.project_dir, &page);
                 if !dir.join(DOCUMENT_FILE).is_file() {
@@ -1009,7 +1217,7 @@ impl ProjectPages {
     /// an ordinary single-page project. The person decides this.
     pub fn accept_single_page(&mut self) -> Result<(), PagesError> {
         if self.index.is_none() {
-            self.root.set_extra(PAGE_MARKER_KEY, None)?;
+            self.root.borrow_mut().set_extra(PAGE_MARKER_KEY, None)?;
             self.report.incomplete_copy = false;
             self.report.missing.clear();
         }
@@ -1022,7 +1230,7 @@ impl ProjectPages {
         f: impl FnOnce(&mut Session) -> Result<T, PagesError>,
     ) -> Result<T, PagesError> {
         if page == self.root_id() {
-            let result = f(&mut self.root);
+            let result = f(self.root.borrow_mut());
             if result.is_ok() {
                 // An undo of the root page can rebuild a state from before
                 // the marker. Put it back.
@@ -1043,7 +1251,23 @@ impl ProjectPages {
             return Ok(());
         }
         let root = self.root_id().clone();
-        self.append(PageJournalEntry {
+        // The root page's undo steps so far become the first project steps,
+        // so that undo after the first new page still reaches them.
+        let imported: Vec<(u64, crate::history::JournalEntry)> = {
+            let history = self.root.borrow().history();
+            (1..=history.position())
+                .filter_map(|position| {
+                    history
+                        .entries()
+                        .iter()
+                        .rev()
+                        .find(|e| e.position == position && !e.operations().is_empty())
+                        .map(|e| (position, e.clone()))
+                })
+                .collect()
+        };
+        let state = state_of(&root, self.root.borrow().history());
+        let mut entries = vec![PageJournalEntry {
             transaction: TransactionId::new("txn_base_0"),
             position: 0,
             pages: vec![root.clone()],
@@ -1051,7 +1275,30 @@ impl ProjectPages {
             recorded_at: now,
             kind: PageEntryKind::Base,
             page_state: None,
-        })?;
+        }];
+        let last = imported.len();
+        for (count, (position, entry)) in imported.into_iter().enumerate() {
+            entries.push(PageJournalEntry {
+                transaction: TransactionId::new(format!(
+                    "txn_imported_{}",
+                    entry.transaction.as_str().trim_start_matches("txn_")
+                )),
+                position,
+                pages: vec![root.clone()],
+                actor: entry.actor,
+                recorded_at: entry.recorded_at,
+                kind: PageEntryKind::PageEdit {
+                    page: root.clone(),
+                    page_transaction: entry.transaction,
+                    page_position: position,
+                },
+                // Only the newest step says where the root history stands.
+                page_state: (count + 1 == last).then(|| state.clone()),
+            });
+        }
+        for entry in entries {
+            self.append(entry)?;
+        }
         Ok(())
     }
 
@@ -1108,11 +1355,12 @@ impl ProjectPages {
             pages: index.pages.clone(),
         };
         let value = serde_json::to_value(marker).ok();
-        self.root.set_extra(PAGE_MARKER_KEY, value)?;
+        self.root.borrow_mut().set_extra(PAGE_MARKER_KEY, value)?;
         Ok(())
     }
 
     fn append(&mut self, entry: PageJournalEntry) -> Result<(), PagesError> {
+        self.layer_pages = None;
         let path = self.project_dir.join(PAGES_DIR).join(PAGE_JOURNAL_FILE);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| PagesError::io("creating", parent, e))?;
@@ -1200,7 +1448,7 @@ pub fn duplicate_pages(
     target.rebase(now)
 }
 
-impl ProjectPages {
+impl<R: BorrowMut<Session>> ProjectPages<R> {
     /// Replaces the project journal with one base entry at the current state.
     /// For a new copy: its history starts empty, like a duplicated root page.
     fn rebase(&mut self, now: Option<u64>) -> Result<(), PagesError> {

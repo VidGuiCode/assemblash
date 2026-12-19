@@ -722,3 +722,216 @@ fn read_fixture_after_an_older_build() {
     let undo = pages.undo(&human(), None, &mut UlidIdSource);
     println!("first undo: {undo:?}");
 }
+
+// --- choosing the page of an operation (D61) ------------------------------
+
+fn move_layer(id: &crate::LayerId) -> Operation {
+    Operation::Move {
+        id: id.clone(),
+        dx: 5.0,
+        dy: 0.0,
+    }
+}
+
+/// Root and page 2, each with one rectangle. Answers both layer ids.
+fn two_pages_with_layers(
+    dir: &Path,
+) -> (
+    ProjectPages,
+    DocumentId,
+    DocumentId,
+    crate::LayerId,
+    crate::LayerId,
+) {
+    let root = single_page(dir);
+    let ids = &mut UlidIdSource;
+    let mut pages = ProjectPages::open(dir, None).unwrap();
+    let p2 = pages
+        .insert_blank(1, A4_W, A4_H, &human(), None, ids)
+        .unwrap();
+    let (on_root, _) = pages
+        .apply(&root, &rect(1.0), &human(), None, None, ids)
+        .unwrap();
+    let (on_p2, _) = pages
+        .apply(&p2, &rect(2.0), &human(), None, None, ids)
+        .unwrap();
+    (
+        pages,
+        root,
+        p2,
+        on_root.created[0].clone(),
+        on_p2.created[0].clone(),
+    )
+}
+
+#[test]
+fn an_operation_without_a_page_goes_to_the_page_of_its_layer() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut pages, root, p2, on_root, on_p2) = two_pages_with_layers(dir.path());
+    let ids = &mut UlidIdSource;
+    let (page, ..) = pages
+        .apply_to(None, &move_layer(&on_p2), &agent(), None, None, ids)
+        .unwrap();
+    assert_eq!(page, p2);
+    let (page, ..) = pages
+        .apply_to(None, &move_layer(&on_root), &agent(), None, None, ids)
+        .unwrap();
+    assert_eq!(page, root);
+    // A create names no layer: the root page, as before 1.17.1.
+    let (page, ..) = pages
+        .apply_to(None, &rect(3.0), &agent(), None, None, ids)
+        .unwrap();
+    assert_eq!(page, root);
+    // After a move of page 2 to the front, its layer still finds it.
+    pages.move_page(&p2, 0, &human(), None, ids).unwrap();
+    let (page, ..) = pages
+        .apply_to(None, &move_layer(&on_p2), &agent(), None, None, ids)
+        .unwrap();
+    assert_eq!(page, p2);
+}
+
+#[test]
+fn a_page_id_is_checked_against_the_layers_the_operation_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut pages, root, p2, on_root, on_p2) = two_pages_with_layers(dir.path());
+    let ids = &mut UlidIdSource;
+    let (page, ..) = pages
+        .apply_to(Some(&p2), &rect(4.0), &agent(), None, None, ids)
+        .unwrap();
+    assert_eq!(page, p2);
+    let refused = pages.apply_to(Some(&p2), &move_layer(&on_root), &agent(), None, None, ids);
+    assert!(matches!(
+        refused,
+        Err(PagesError::LayerOnOtherPage { layer, page, on })
+            if layer == on_root && page == p2 && on == root
+    ));
+    let both = Operation::Align {
+        ids: vec![on_root, on_p2],
+        edge: crate::ops::AlignEdge::Left,
+    };
+    assert!(matches!(
+        pages.apply_to(None, &both, &agent(), None, None, ids),
+        Err(PagesError::LayersOnSeveralPages { pages }) if pages == vec![root.clone(), p2.clone()]
+    ));
+    let unknown = DocumentId::new("doc_0000");
+    assert!(matches!(
+        pages.apply_to(Some(&unknown), &rect(1.0), &agent(), None, None, ids),
+        Err(PagesError::UnknownPage(_))
+    ));
+}
+
+#[test]
+fn an_unknown_layer_fails_in_the_operation_on_the_root_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut pages, ..) = two_pages_with_layers(dir.path());
+    let missing = crate::LayerId::new("layer_0000");
+    let result = pages.apply_to(
+        None,
+        &move_layer(&missing),
+        &agent(),
+        None,
+        None,
+        &mut UlidIdSource,
+    );
+    assert!(matches!(
+        result,
+        Err(PagesError::Session(SessionError::Operation(_)))
+    ));
+}
+
+#[test]
+fn a_create_needs_a_page_id_when_the_root_page_was_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut pages, root, p2, ..) = two_pages_with_layers(dir.path());
+    let ids = &mut UlidIdSource;
+    pages.remove_page(&root, &human(), None, ids).unwrap();
+    assert!(matches!(
+        pages.apply_to(None, &rect(1.0), &agent(), None, None, ids),
+        Err(PagesError::PageIdRequired)
+    ));
+    let (page, ..) = pages
+        .apply_to(Some(&p2), &rect(1.0), &agent(), None, None, ids)
+        .unwrap();
+    assert_eq!(page, p2);
+}
+
+#[test]
+fn a_batch_goes_to_one_page_as_one_undo_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut pages, _root, p2, _on_root, on_p2) = two_pages_with_layers(dir.path());
+    let ids = &mut UlidIdSource;
+    let (page, outcome, _) = pages
+        .apply_batch(
+            None,
+            "two moves and a rectangle",
+            &[move_layer(&on_p2), move_layer(&on_p2), rect(7.0)],
+            &agent(),
+            None,
+            None,
+            ids,
+        )
+        .unwrap();
+    assert_eq!(page, p2);
+    assert_eq!(outcome.created.len(), 1);
+    assert_eq!(layer_count(&pages, &p2), 2);
+    pages.undo(&human(), None, ids).unwrap();
+    assert_eq!(layer_count(&pages, &p2), 1);
+    let x = pages.page_document(&p2).unwrap().layers[0].transform.x;
+    assert!((x - 2.0).abs() < f64::EPSILON, "both moves undone, x = {x}");
+}
+
+#[test]
+fn a_single_page_project_edited_through_pages_stays_single_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = single_page(dir.path());
+    let ids = &mut UlidIdSource;
+    let mut pages = ProjectPages::open(dir.path(), None).unwrap();
+    let (page, ..) = pages
+        .apply_to(None, &rect(1.0), &agent(), None, None, ids)
+        .unwrap();
+    assert_eq!(page, root);
+    pages.dry_run(None, &rect(2.0), None, ids).unwrap();
+    pages.undo(&human(), None, ids).unwrap();
+    pages.redo(&human(), None, ids).unwrap();
+    drop(pages);
+    assert!(!dir.path().join(PAGE_INDEX_FILE).exists());
+    assert!(!dir.path().join(PAGES_DIR).exists());
+    let document = crate::storage::load(dir.path()).unwrap();
+    assert!(!document.extra.contains_key(PAGE_MARKER_KEY));
+    assert_eq!(document.layers.len(), 1);
+}
+
+#[test]
+fn undo_after_the_first_new_page_reaches_earlier_root_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = single_page(dir.path());
+    let ids = &mut UlidIdSource;
+    {
+        // Edits before the project had pages, through a plain session.
+        let mut session = Session::open(dir.path(), None).unwrap();
+        session
+            .apply(&rect(1.0), &human(), None, None, ids)
+            .unwrap();
+        session
+            .apply(&rect(2.0), &human(), None, None, ids)
+            .unwrap();
+    }
+    let mut pages = ProjectPages::open(dir.path(), None).unwrap();
+    pages
+        .insert_blank(1, A4_W, A4_H, &human(), None, ids)
+        .unwrap();
+    pages.undo(&human(), None, ids).unwrap();
+    assert_eq!(pages.pages(), vec![root.clone()]);
+    pages.undo(&human(), None, ids).unwrap();
+    pages.undo(&human(), None, ids).unwrap();
+    assert_eq!(layer_count(&pages, &root), 0);
+    assert!(matches!(
+        pages.undo(&human(), None, ids),
+        Err(PagesError::NothingToUndo)
+    ));
+    for _ in 0..3 {
+        pages.redo(&human(), None, ids).unwrap();
+    }
+    assert_eq!(layer_count(&pages, &root), 2);
+    assert_eq!(pages.pages().len(), 2);
+}
