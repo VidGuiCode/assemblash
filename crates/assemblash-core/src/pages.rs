@@ -617,6 +617,33 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         }
     }
 
+    /// Whether the project has a page index: it had a second page once.
+    pub fn is_paged(&self) -> bool {
+        self.index.is_some()
+    }
+
+    /// The root page's session.
+    pub fn root_session(&self) -> &Session {
+        self.root.borrow()
+    }
+
+    /// The project journal entry that [`ProjectPages::undo`] would undo
+    /// next. `None` for a project without a page index, or at the start.
+    pub fn latest_entry(&self) -> Option<&PageJournalEntry> {
+        self.index.as_ref()?;
+        effective(&self.journal, self.position())
+            .filter(|entry| !matches!(entry.kind, PageEntryKind::Base))
+    }
+
+    /// The project journal entry that [`ProjectPages::redo`] would redo
+    /// next.
+    pub fn next_redo_entry(&self) -> Option<&PageJournalEntry> {
+        if self.index.is_none() || !self.can_redo() {
+            return None;
+        }
+        effective(&self.journal, self.position() + 1)
+    }
+
     /// The root page: the one in `document.json`.
     pub fn root_id(&self) -> &DocumentId {
         &self.root.borrow().document().id

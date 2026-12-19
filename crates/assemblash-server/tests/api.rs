@@ -4534,3 +4534,158 @@ fn variants_as_a_vector_pdf_report_the_fallback_warnings_of_each_page() {
         assert!(response.json().get("warnings").is_none());
     }
 }
+
+/// A three-page project made on disk through the core page API, because no
+/// route adds a page yet. Answers the page ids in order.
+fn paged_project(harness: &Harness, id: &str) -> Vec<String> {
+    use assemblash_core::history::{Actor, ActorKind};
+    use assemblash_core::ids::UlidIdSource;
+    use assemblash_core::pages::ProjectPages;
+
+    let directory = harness.root().join(PROJECTS_DIR).join(id);
+    let document = assemblash_core::Document::new(&mut UlidIdSource, 400.0, 200.0);
+    drop(assemblash_core::Session::create(&directory, document, None).unwrap());
+    let actor = Actor::named(ActorKind::Human, "test");
+    let mut pages = ProjectPages::open(&directory, None).unwrap();
+    pages
+        .insert_blank(1, 400.0, 200.0, &actor, None, &mut UlidIdSource)
+        .unwrap();
+    pages
+        .insert_blank(2, 400.0, 200.0, &actor, None, &mut UlidIdSource)
+        .unwrap();
+    pages
+        .pages()
+        .iter()
+        .map(|page| page.as_str().to_owned())
+        .collect()
+}
+
+fn text_create(text: &str) -> Value {
+    json!({
+        "op": "create",
+        "position": { "at": "root" },
+        "transform": { "x": 10.0, "y": 10.0, "width": 300.0, "height": 40.0 },
+        "type": "text",
+        "text": text,
+        "fontFamily": "Noto Sans",
+        "fontSize": 16.0
+    })
+}
+
+fn page_layers(harness: &Harness, project: &str, page: &str) -> usize {
+    let directory = harness.root().join(PROJECTS_DIR).join(project);
+    let file = if directory.join("pages").join(page).is_dir() {
+        directory.join("pages").join(page).join("document.json")
+    } else {
+        directory.join("document.json")
+    };
+    let document: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+    document["layers"].as_array().unwrap().len()
+}
+
+#[test]
+fn operations_reach_the_page_they_name_or_the_page_of_their_layer() {
+    let harness = Harness::start();
+    let pages = paged_project(&harness, "deck");
+    let url = harness.url("/api/projects/deck/operations");
+
+    // With a pageId: that page, reported back.
+    let response = http::post_json(
+        &url,
+        &json!({ "operation": text_create("on page 3"), "pageId": pages[2], "actor": { "kind": "agent" } }),
+    );
+    assert_eq!(response.status, 200, "{}", response.json());
+    let body = response.json();
+    assert_eq!(body["pageId"], pages[2]);
+    assert_eq!(body["version"], 1);
+    let layer = body["created"][0].as_str().unwrap().to_owned();
+    assert_eq!(page_layers(&harness, "deck", &pages[2]), 1);
+    assert_eq!(page_layers(&harness, "deck", &pages[0]), 0);
+
+    // Without a pageId: a create goes to the first page, as before 1.17.1.
+    let response = http::post_json(&url, &json!({ "operation": text_create("on page 1") }));
+    assert_eq!(response.status, 200, "{}", response.json());
+    assert_eq!(response.json()["pageId"], pages[0]);
+
+    // Without a pageId: an operation on a layer finds the layer's page.
+    let response = http::post_json(
+        &url,
+        &json!({ "operation": { "op": "move", "id": layer, "dx": 5.0, "dy": 0.0 } }),
+    );
+    assert_eq!(response.status, 200, "{}", response.json());
+    assert_eq!(response.json()["pageId"], pages[2]);
+    assert_eq!(response.json()["version"], 2);
+
+    // A pageId that does not hold the layer is refused, typed.
+    let response = http::post_json(
+        &url,
+        &json!({ "operation": { "op": "move", "id": layer, "dx": 5.0, "dy": 0.0 }, "pageId": pages[1] }),
+    );
+    assert_eq!(response.status, 422);
+    assert_eq!(error_code(&response), "layerOnOtherPage");
+    assert_eq!(response.json()["error"]["details"]["onPageId"], pages[2]);
+
+    let response = http::post_json(
+        &url,
+        &json!({ "operation": text_create("x"), "pageId": "doc_unknown0" }),
+    );
+    assert_eq!(response.status, 404);
+    assert_eq!(error_code(&response), "noSuchPage");
+    let response = http::post_json(
+        &url,
+        &json!({ "operation": text_create("x"), "pageId": "../escape" }),
+    );
+    assert_eq!(response.status, 400);
+    assert_eq!(error_code(&response), "invalidPageId");
+
+    // Undo goes back across pages, newest first, and names the page.
+    let undo = http::post_json(&harness.url("/api/projects/deck/undo"), &json!({}));
+    assert_eq!(undo.status, 200, "{}", undo.json());
+    assert_eq!(undo.json()["pageId"], pages[2]);
+    let undo = http::post_json(&harness.url("/api/projects/deck/undo"), &json!({}));
+    assert_eq!(undo.json()["pageId"], pages[0]);
+    assert_eq!(page_layers(&harness, "deck", &pages[0]), 0);
+    let redo = http::post_json(&harness.url("/api/projects/deck/redo"), &json!({}));
+    assert_eq!(redo.json()["pageId"], pages[0]);
+    assert_eq!(page_layers(&harness, "deck", &pages[0]), 1);
+}
+
+#[test]
+fn a_batch_goes_to_one_page_and_a_single_page_project_answers_as_before() {
+    let harness = Harness::start();
+    let pages = paged_project(&harness, "deck");
+    let response = http::post_json(
+        &harness.url("/api/projects/deck/operation-batches"),
+        &json!({
+            "expectedVersion": 0,
+            "label": "two texts",
+            "pageId": pages[1],
+            "commands": [text_create("a"), text_create("b")]
+        }),
+    );
+    assert_eq!(response.status, 200, "{}", response.json());
+    assert_eq!(response.json()["pageId"], pages[1]);
+    assert_eq!(page_layers(&harness, "deck", &pages[1]), 2);
+    // The version is the page's own.
+    let stale = http::post_json(
+        &harness.url("/api/projects/deck/operation-batches"),
+        &json!({ "expectedVersion": 0, "label": "x", "pageId": pages[1], "commands": [text_create("c")] }),
+    );
+    assert_eq!(stale.status, 409);
+
+    create_project(&harness, "single");
+    let response = http::post_json(
+        &harness.url("/api/projects/single/operations"),
+        &json!({ "operation": text_create("plain") }),
+    );
+    assert_eq!(response.status, 200);
+    assert!(
+        response.json().get("pageId").is_none(),
+        "no new field for one page"
+    );
+    let undo = http::post_json(&harness.url("/api/projects/single/undo"), &json!({}));
+    assert!(undo.json().get("pageId").is_none());
+    let directory = harness.root().join(PROJECTS_DIR).join("single");
+    assert!(!directory.join("pages.json").exists());
+    assert!(!directory.join("pages").exists());
+}

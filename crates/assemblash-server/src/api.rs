@@ -8,9 +8,10 @@
 //! transport that reached around it would quietly lose every one of them.
 
 use assemblash_core::history::{Actor, ActorKind};
-use assemblash_core::ids::UlidIdSource;
+use assemblash_core::ids::{DocumentId, UlidIdSource};
 use assemblash_core::index::ProjectOrder;
 use assemblash_core::ops::{LayerPosition, OpOutcome};
+use assemblash_core::pages::{PageEntryKind, ProjectPages};
 use assemblash_core::storage;
 use assemblash_core::workspace::ProjectId;
 use assemblash_core::{
@@ -1659,6 +1660,24 @@ struct OperationRequest {
     expected_version: Option<u64>,
     #[serde(default)]
     dry_run: bool,
+    /// The page to change, in a project with several pages. Without it the
+    /// page is the one of the layers the operation names, or the first page
+    /// for an operation that names none (1.17.1).
+    #[serde(default)]
+    page_id: Option<String>,
+}
+
+/// Checks a `pageId` from a request.
+fn parse_page_id(page: Option<String>) -> Result<Option<DocumentId>, ApiError> {
+    page.map(|page| {
+        let page = DocumentId::new(page);
+        if assemblash_core::pages::is_valid_page_id(&page) {
+            Ok(page)
+        } else {
+            Err(assemblash_core::pages::PagesError::InvalidPageId(page.as_str().to_owned()).into())
+        }
+    })
+    .transpose()
 }
 
 /// Checks an operation's property names, then parses it.
@@ -1684,6 +1703,10 @@ fn parse_operation(value: serde_json::Value) -> Result<Operation, ApiError> {
 struct OperationResponse {
     version: u64,
     dry_run: bool,
+    /// The page the operation changed. Present for a project with several
+    /// pages, and when the request named a page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    page_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     transaction: Option<String>,
     #[serde(flatten)]
@@ -1749,15 +1772,29 @@ async fn apply_operation(
     // with an fsync and rewrites the document, and a project lock is a
     // `std::sync` mutex that must never sit across an await. The work runs on
     // the blocking pool, so reads and previews behind it keep moving.
+    let page_id = parse_page_id(request.page_id)?;
     let response = tokio::task::spawn_blocking(move || -> Result<OperationResponse, ApiError> {
         let project = state.project(&id, now_millis())?;
         let mut session = lock_project(&project)?;
+        let directory = session.project_dir().to_path_buf();
+        let named = page_id.is_some();
+        let mut pages = ProjectPages::attach(&mut *session, &directory, now_millis())?;
+        let report_page = |pages: &ProjectPages<&mut assemblash_core::Session>,
+                           page: &DocumentId| {
+            (named || pages.is_paged()).then(|| page.as_str().to_owned())
+        };
 
         if dry_run {
-            let outcome = session.dry_run(&operation, expected_version, &mut UlidIdSource)?;
+            let (page, outcome) = pages.dry_run(
+                page_id.as_ref(),
+                &operation,
+                expected_version,
+                &mut UlidIdSource,
+            )?;
             return Ok(OperationResponse {
-                version: session.version(),
+                version: pages.page_document(&page)?.version,
                 dry_run: true,
+                page_id: report_page(&pages, &page),
                 transaction: None,
                 outcome,
                 warnings: Vec::new(),
@@ -1765,22 +1802,33 @@ async fn apply_operation(
             });
         }
 
-        let (outcome, transaction) = session.apply(
+        let (page, outcome, transaction) = pages.apply_to(
+            page_id.as_ref(),
             &operation,
             &actor,
             now_millis(),
             expected_version,
             &mut UlidIdSource,
         )?;
-        state.notify_write(id.as_str(), &session, source);
-        let touched = [outcome.created.clone(), outcome.changed.clone()].concat();
-        let version = session.version();
-        let document = session.document().clone();
+        let document = pages.page_document(&page)?;
+        let reported = report_page(&pages, &page);
+        let on_root = page == *pages.root_id();
+        drop(pages);
+        if on_root {
+            state.notify_write(id.as_str(), &session, source);
+        } else {
+            // The activity feed describes the root page's history. A change
+            // to another page invalidates the workspace views instead.
+            state.notify_workspace();
+        }
         drop(session);
+        let touched = [outcome.created.clone(), outcome.changed.clone()].concat();
+        let version = document.version;
         let warnings = write_warnings(&state, &document, &touched);
         Ok(OperationResponse {
             version,
             dry_run: false,
+            page_id: reported,
             transaction: Some(transaction.to_string()),
             outcome,
             warnings,
@@ -1864,12 +1912,19 @@ struct OperationBatchRequest {
     commands: Vec<serde_json::Value>,
     #[serde(default)]
     actor: ActorRequest,
+    /// The page to change, as for [`OperationRequest::page_id`]. One batch
+    /// changes one page.
+    #[serde(default)]
+    page_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct OperationBatchResponse {
     version: u64,
+    /// The page the batch changed, as in [`OperationResponse`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    page_id: Option<String>,
     transaction_id: String,
     #[serde(flatten)]
     outcome: OpOutcome,
@@ -1914,6 +1969,7 @@ async fn apply_operation_batch(
     let actor = request.actor.actor()?;
     let expected_version = request.expected_version;
     let include_document = write.include_document.unwrap_or(false);
+    let page_id = parse_page_id(request.page_id.clone())?;
 
     // Blocking from the project open onward, for the same reason as
     // [`apply_operation`]: the journal fsync and the document rewrite are
@@ -1922,15 +1978,32 @@ async fn apply_operation_batch(
         tokio::task::spawn_blocking(move || -> Result<OperationBatchResponse, ApiError> {
             let project = state.project(&id, now_millis())?;
             let mut session = lock_project(&project)?;
-            if expected_version != session.version() {
+            let directory = session.project_dir().to_path_buf();
+            let named = page_id.is_some();
+            let mut pages = ProjectPages::attach(&mut *session, &directory, now_millis())?;
+
+            // The page comes from the plain operations; a paste macro reads
+            // its source layers from that same page.
+            let plain: Vec<Operation> = request
+                .commands
+                .iter()
+                .filter_map(|command| {
+                    match serde_json::from_value::<OperationBatchCommand>(command.clone()) {
+                        Ok(OperationBatchCommand::Operation(operation)) => Some(*operation),
+                        _ => None,
+                    }
+                })
+                .collect();
+            let page = pages.target_page(page_id.as_ref(), &plain)?;
+            let mut candidate = pages.page_document(&page)?;
+            if expected_version != candidate.version {
                 return Err(SessionError::VersionConflict {
                     expected: expected_version,
-                    actual: session.version(),
+                    actual: candidate.version,
                 }
                 .into());
             }
 
-            let mut candidate = session.document().clone();
             let mut compiled = Vec::new();
             let mut generated = RecordingIds::default();
             for command in request.commands {
@@ -1979,7 +2052,8 @@ async fn apply_operation_batch(
             }
 
             let mut replay = ReplayThenUlid::new(generated.raws);
-            let (outcome, transaction) = session.apply_batch(
+            let (page, outcome, transaction) = pages.apply_batch(
+                Some(&page),
                 &label,
                 &compiled,
                 &actor,
@@ -1987,12 +2061,21 @@ async fn apply_operation_batch(
                 Some(expected_version),
                 &mut replay,
             )?;
-            state.notify_write(id.as_str(), &session, source);
+            let document = pages.page_document(&page)?;
+            let reported = (named || pages.is_paged()).then(|| page.as_str().to_owned());
+            let on_root = page == *pages.root_id();
+            drop(pages);
+            if on_root {
+                state.notify_write(id.as_str(), &session, source);
+            } else {
+                state.notify_workspace();
+            }
             Ok(OperationBatchResponse {
-                version: session.version(),
+                version: document.version,
+                page_id: reported,
                 transaction_id: transaction.to_string(),
                 outcome,
-                document: include_document.then(|| session.document().clone()),
+                document: include_document.then_some(document),
             })
         })
         .await
@@ -2172,6 +2255,11 @@ async fn add_generated_layer(
                 )
             },
         )?;
+        // A generated layer goes to the root page. In a project with several
+        // pages, attaching adopts this one edit into the project journal, so
+        // project undo reaches it.
+        let directory = session.project_dir().to_path_buf();
+        ProjectPages::attach(&mut *session, &directory, now_millis())?;
         state.notify_write(id.as_str(), &session, source);
         Ok::<_, ApiError>(outcome)
     })
@@ -2216,6 +2304,11 @@ async fn regenerate_layer(
                 )
             },
         )?;
+        // A generated layer goes to the root page. In a project with several
+        // pages, attaching adopts this one edit into the project journal, so
+        // project undo reaches it.
+        let directory = session.project_dir().to_path_buf();
+        ProjectPages::attach(&mut *session, &directory, now_millis())?;
         state.notify_write(id.as_str(), &session, source);
         Ok::<_, ApiError>(outcome)
     })
@@ -2246,6 +2339,10 @@ enum HistoryStepRequest {
 struct HistoryStepResponse {
     transaction: String,
     version: u64,
+    /// The page the step changed, for a project with several pages. A page
+    /// list change reports the root page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    page_id: Option<String>,
 }
 
 async fn undo(
@@ -2302,18 +2399,46 @@ async fn history_step(
     let response = tokio::task::spawn_blocking(move || -> Result<HistoryStepResponse, ApiError> {
         let project = state.project(&id, now_millis())?;
         let mut session = lock_project(&project)?;
+        let directory = session.project_dir().to_path_buf();
+        let mut pages = ProjectPages::attach(&mut *session, &directory, now_millis())?;
+
+        // The page the step changes: the page of a page edit, or the root
+        // page for a page list change and for a project without pages.
+        let step = if undoing {
+            pages.latest_entry()
+        } else {
+            pages.next_redo_entry()
+        };
+        let (page, page_edit) = match step.map(|entry| &entry.kind) {
+            Some(PageEntryKind::PageEdit { page, .. }) => (page.clone(), true),
+            _ => (pages.root_id().clone(), false),
+        };
+        // The activity feed follows the root page's own history: a root
+        // page edit, or any step of a project without pages.
+        let root_history_step = !pages.is_paged() || (page_edit && page == *pages.root_id());
 
         // Check the journal and undo under the same lock. Versions can be
         // reused after an undo. A version match alone is insufficient.
         if let Some((version, target)) = guard {
-            let latest = session.history().entries().last();
-            if session.version() != version
-                || !latest.is_some_and(|entry| {
+            let newest_agent_edit = if pages.is_paged() {
+                pages.latest_entry().is_some_and(|entry| {
                     entry.actor.kind == ActorKind::Agent
-                        && entry.transaction.as_str() == target
-                        && !entry.operations().is_empty()
-                })
-            {
+                        && matches!(
+                            &entry.kind,
+                            PageEntryKind::PageEdit { page_transaction, .. }
+                                if page_transaction.as_str() == target
+                        )
+                }) && pages.page_document(&page)?.version == version
+            } else {
+                let root = pages.root_session();
+                root.version() == version
+                    && root.history().entries().last().is_some_and(|entry| {
+                        entry.actor.kind == ActorKind::Agent
+                            && entry.transaction.as_str() == target
+                            && !entry.operations().is_empty()
+                    })
+            };
+            if !newest_agent_edit {
                 return Err(ApiError::new(
                     StatusCode::CONFLICT,
                     "agentStepChanged",
@@ -2322,14 +2447,22 @@ async fn history_step(
             }
         }
         let transaction = if undoing {
-            session.undo(&actor, now_millis(), &mut UlidIdSource)?
+            pages.undo(&actor, now_millis(), &mut UlidIdSource)?
         } else {
-            session.redo(&actor, now_millis(), &mut UlidIdSource)?
+            pages.redo(&actor, now_millis(), &mut UlidIdSource)?
         };
-        state.notify_write(id.as_str(), &session, source);
+        let version = pages.page_document(&page)?.version;
+        let paged = pages.is_paged();
+        drop(pages);
+        if root_history_step {
+            state.notify_write(id.as_str(), &session, source);
+        } else {
+            state.notify_workspace();
+        }
         Ok(HistoryStepResponse {
             transaction: transaction.to_string(),
-            version: session.version(),
+            version,
+            page_id: paged.then(|| page.as_str().to_owned()),
         })
     })
     .await
