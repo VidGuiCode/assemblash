@@ -493,6 +493,11 @@ body.stopped .topbar-actions { opacity: 0.45; pointer-events: none; }
 #zoom-value { min-width: 3.5rem; font-variant-numeric: tabular-nums; font-weight: 700; }
 .zoom-document { color: var(--color-ink-soft); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
 .zoom-document .mantine-Button-label { gap: var(--space-2); }
+/* Page controls (1.17.1): in the zoom pill, after a thin separator. */
+.page-controls { display: flex; align-items: center; gap: 2px; margin-left: 3px; padding-left: 5px;
+  border-left: 1px solid var(--color-line, rgba(127, 127, 127, 0.35)); }
+.page-indicator { min-width: 3.25rem; text-align: center; font-size: var(--text-sm); font-weight: 700;
+  font-variant-numeric: tabular-nums; color: var(--color-ink-soft); }
 .structure {
   position: absolute; z-index: 11; top: var(--float-gap); right: var(--float-gap); bottom: var(--float-gap);
   width: var(--structure-width); min-width: 0; min-height: 0; overflow: hidden;

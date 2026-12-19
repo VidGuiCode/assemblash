@@ -90,6 +90,10 @@ import { HomeThumbnails } from "./home-thumbnails.js";
 import { mountStudioHome } from "./studio-home.js";
 import { setPanelsHidden as setCanvasPanelsHidden } from "./canvas-surface.js";
 import {
+  activeIndex, chooseActivePage, isMultiPage, pageAfterRemoval, rememberPage, rememberedPage,
+  setPageActions, setPageView,
+} from "./pages.js";
+import {
   mountAgentIndicator,
   mountStatusChrome,
   currentStatusKind,
@@ -720,6 +724,7 @@ const knownApiErrors = {
   unknownFontFamily: "errors.unknownFontFamily",
   layerNotFound: "errors.layerNotFound",
   invalidExportName: "errors.invalidExportName",
+  pageNotSupported: "pages.generatedRootOnly",
 } as const;
 
 function apiErrorMessage(error: api.ApiError): string {
@@ -1120,9 +1125,177 @@ async function refresh(): Promise<void> {
   cancelResizeGesture();
   if (!state.project) return;
   const sequence = ++refreshSequence;
+  await syncPages(state.project);
+  if (sequence !== refreshSequence || !state.project) return;
   const doc = await api.getDocument(state.project);
   if (sequence !== refreshSequence || !state.project) return;
   applyDocument(doc);
+  drawPageControls();
+}
+
+// --- pages (1.17.1) ---------------------------------------------------------
+//
+// The studio shows one page of a project at a time: the active page. `api.ts`
+// sends every read and write of the project to it. A project with one page
+// has no active page, so it sends the same requests as 1.17.0.
+
+/** The page list of each open project, as last read. */
+const pageLists = new Map<string, api.PageList | null>();
+let pagesBusy = false;
+
+/**
+ * Reads the page list of a project and chooses its active page. Answers
+ * whether the active page changed.
+ */
+async function syncPages(project: string): Promise<boolean> {
+  const list = await api.listPages(project);
+  pageLists.set(project, list);
+  api.setPageRoot(project, list?.root ?? null);
+  const before = api.activePage(project);
+  const active = chooseActivePage(list, before ?? rememberedPage(project));
+  api.setActivePage(project, active);
+  if (project === state.project) drawPageControls();
+  return active !== before;
+}
+
+/** The page ids of the visible project, in order. One id for one page. */
+function visiblePageIds(): string[] {
+  const list = state.project ? pageLists.get(state.project) : null;
+  if (list) return list.pages.map((page) => page.pageId);
+  return state.document ? [state.document.id] : [];
+}
+
+/** The page shown now: the active page, or the only page. */
+function shownPage(): string | null {
+  if (!state.project) return null;
+  return api.activePage(state.project) ?? pageLists.get(state.project)?.root ?? state.document?.id ?? null;
+}
+
+function drawPageControls(): void {
+  const list = state.project ? pageLists.get(state.project) ?? null : null;
+  const active = state.project ? api.activePage(state.project) : null;
+  setPageView({
+    index: activeIndex(list, active),
+    count: list ? Math.max(list.pages.length, 1) : 1,
+    busy: pagesBusy,
+    open: Boolean(state.project && state.document),
+  });
+}
+
+/** Shows another page of the visible project. */
+async function showPage(page: string): Promise<void> {
+  const project = state.project;
+  if (!project) return;
+  const list = pageLists.get(project) ?? null;
+  // A project that has only its root page again goes back to plain requests.
+  const multi = isMultiPage(list);
+  api.setActivePage(project, multi ? page : null);
+  rememberPage(project, multi ? page : null);
+  if (state.document?.id !== page) {
+    state.selection = [];
+    unmountDragPreview();
+  }
+  await refresh();
+  const ids = visiblePageIds();
+  say(translate("pages.shown", { index: ids.indexOf(shownPage() ?? "") + 1, count: ids.length }));
+}
+
+/** Applies one page list change, then shows `show(result)` when it names a page. */
+async function changePages(
+  change: api.PageChange,
+  show: (result: api.PageChangeResult) => string | null,
+  message: (result: api.PageChangeResult) => string,
+): Promise<void> {
+  const project = state.project;
+  if (!project) return;
+  pagesBusy = true;
+  drawPageControls();
+  try {
+    const result = await api.changePages(project, change, visiblePageIds());
+    await syncPages(project);
+    const next = show(result);
+    if (next) await showPage(next);
+    else await refresh();
+    say(message(result));
+  } finally {
+    pagesBusy = false;
+    drawPageControls();
+  }
+}
+
+/** The position of a page id in a page list change result, for messages. */
+function pageNumber(result: api.PageChangeResult, page: string | undefined): number {
+  return page ? result.pages.indexOf(page) + 1 : 0;
+}
+
+const pageImagesInput = document.createElement("input");
+pageImagesInput.type = "file";
+pageImagesInput.multiple = true;
+pageImagesInput.accept = "image/png,image/jpeg,image/webp,image/gif";
+pageImagesInput.hidden = true;
+document.body.append(pageImagesInput);
+pageImagesInput.addEventListener("change", () => {
+  const files = [...(pageImagesInput.files ?? [])];
+  pageImagesInput.value = "";
+  if (!files.length) return;
+  void guard("add images as pages", async () => {
+    const project = state.project;
+    if (!project) return;
+    const assets: string[] = [];
+    for (const file of files) assets.push((await api.uploadAsset(project, file)).asset.id);
+    const at = visiblePageIds().indexOf(shownPage() ?? "") + 1;
+    await changePages({ action: "insertImages", assets, at },
+      (result) => result.pageIds[0] ?? null,
+      (result) => formatCount("pages.imagesAdded", result.pageIds.length));
+  });
+});
+
+setPageActions({
+  previous: () => {
+    const ids = visiblePageIds();
+    const previous = ids[ids.indexOf(shownPage() ?? "") - 1];
+    if (previous) void guard("show page", () => showPage(previous));
+  },
+  next: () => {
+    const ids = visiblePageIds();
+    const next = ids[ids.indexOf(shownPage() ?? "") + 1];
+    if (next) void guard("show page", () => showPage(next));
+  },
+  add: () => void guard("add page", async () => {
+    const at = visiblePageIds().indexOf(shownPage() ?? "") + 1;
+    await changePages({ action: "insert", at },
+      (result) => result.pageIds[0] ?? null,
+      (result) => translate("pages.added", { index: pageNumber(result, result.pageIds[0]) }));
+  }),
+  duplicate: () => void guard("duplicate page", async () => {
+    const page = shownPage();
+    if (!page) return;
+    await changePages({ action: "duplicate", pageId: page },
+      (result) => result.pageIds[0] ?? null,
+      (result) => translate("pages.duplicated", { index: pageNumber(result, result.pageIds[0]) }));
+  }),
+  addImages: () => pageImagesInput.click(),
+  moveUp: () => void guard("move page", () => movePage(-1)),
+  moveDown: () => void guard("move page", () => movePage(1)),
+  remove: () => void guard("remove page", async () => {
+    const page = shownPage();
+    const list = state.project ? pageLists.get(state.project) : null;
+    if (!page || !list) return;
+    const index = visiblePageIds().indexOf(page);
+    if (!window.confirm(translate("pages.removeConfirm", { index: index + 1 }))) return;
+    const after = pageAfterRemoval(list, page);
+    await changePages({ action: "remove", pageId: page }, () => after,
+      () => translate("pages.removed"));
+  }),
+});
+
+async function movePage(step: number): Promise<void> {
+  const page = shownPage();
+  if (!page) return;
+  const to = visiblePageIds().indexOf(page) + step;
+  if (to < 0 || to >= visiblePageIds().length) return;
+  await changePages({ action: "move", pageId: page, to }, () => page,
+    () => translate("pages.moved", { index: to + 1 }));
 }
 
 /**
@@ -5282,6 +5455,7 @@ async function restoreOpenTabs(available: ReadonlySet<string> | null, record: un
     // A truncated workspace list cannot prove that a saved id is gone.
     if (tabs.has(project) || (available && available.size <= HOME_PAGE_SIZE && !available.has(project))) continue;
     try {
+      await syncPages(project);
       const document = await api.getDocument(project);
       const { entry } = tabs.open(project, () => newTabRecord(project));
       entry.record.state.document = document;
@@ -5747,7 +5921,7 @@ dom.undo.addEventListener("click", () => {
     if (!state.project) return;
     const result = await api.undo(state.project);
     say(translate("status.undoDone", { version: result.version }));
-    await refresh();
+    await showStepPage(result);
   });
 });
 
@@ -5756,9 +5930,26 @@ dom.redo.addEventListener("click", () => {
     if (!state.project) return;
     const result = await api.redo(state.project);
     say(translate("status.redoDone", { version: result.version }));
-    await refresh();
+    await showStepPage(result);
   });
 });
+
+/**
+ * After an undo or a redo: the page the step changed, so the person sees
+ * what changed. A page list change names the root page and keeps the page.
+ */
+async function showStepPage(result: api.OperationResult): Promise<void> {
+  const project = state.project;
+  if (!project) return;
+  const before = visiblePageIds().join("\n");
+  await syncPages(project);
+  const listChanged = visiblePageIds().join("\n") !== before;
+  const list = pageLists.get(project) ?? null;
+  const page = result.pageId;
+  const known = page && list?.pages.some((entry) => entry.pageId === page);
+  if (!listChanged && known && page !== shownPage()) await showPage(page);
+  else await refresh();
+}
 
 dom.exportButton.addEventListener("click", () => exporter.open());
 
@@ -6901,6 +7092,13 @@ function receiveEvent(event: ServerEvent): void {
       requestFollow(false, event);
       break;
     case "workspace":
+      // Another client may have added, moved or removed a page.
+      if (state.project) {
+        const project = state.project;
+        void syncPages(project).then((changed) => {
+          if (changed && project === state.project) void guard("follow pages", refresh);
+        }).catch((error: unknown) => report("pages", error));
+      }
       void readActivity();
       // This also covers a project whose IDs exceed the event size limit.
       requestFollow(true);

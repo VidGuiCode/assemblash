@@ -1,9 +1,10 @@
 import { useSyncExternalStore } from "react";
-import { ActionIcon, Button } from "@mantine/core";
+import { ActionIcon, Button, Menu } from "@mantine/core";
 import { mountMantinePortal, useLocaleRevision } from "./mantine-root.js";
 import { t } from "./i18n.js";
 import { DocumentDimensions } from "./status-chrome.js";
 import { shortcutHint } from "./shortcuts.js";
+import { pageView, runPageAction, subscribePageView } from "./pages.js";
 
 const icon = (name: string) => <i className={`ph ${name}`} aria-hidden="true" />;
 
@@ -35,6 +36,50 @@ function subscribePanels(listener: () => void): () => void {
   return () => { panelsListeners.delete(listener); };
 }
 
+/**
+ * The page controls: the shown page and the total, the previous and next
+ * page, one-click **Add page**, and a menu with the other page actions.
+ */
+function PageControls() {
+  useLocaleRevision();
+  const page = useSyncExternalStore(subscribePageView, pageView);
+  const last = page.index >= page.count - 1;
+  const disabled = page.busy || !page.open;
+  return <div className="page-controls" role="group" aria-label={t("pages.label")}>
+    <ActionIcon id="page-previous" type="button" size={36} variant="subtle" color="gray"
+      disabled={disabled || page.index === 0} onClick={() => runPageAction("previous")}
+      title={t("pages.previous")} aria-label={t("pages.previous")}>{icon("ph-caret-up")}</ActionIcon>
+    <span id="page-indicator" className="page-indicator" aria-live="polite"
+      title={t("pages.shown", { index: page.index + 1, count: page.count })}>
+      {t("pages.position", { index: page.index + 1, count: page.count })}
+    </span>
+    <ActionIcon id="page-next" type="button" size={36} variant="subtle" color="gray"
+      disabled={disabled || last} onClick={() => runPageAction("next")}
+      title={t("pages.next")} aria-label={t("pages.next")}>{icon("ph-caret-down")}</ActionIcon>
+    <Button id="page-add" type="button" variant="subtle" color="gray" disabled={disabled}
+      onClick={() => runPageAction("add")} title={t("pages.addTitle")}
+      leftSection={icon("ph-plus")}>{t("pages.add")}</Button>
+    <Menu position="top-end" shadow="md" withinPortal>
+      <Menu.Target>
+        <ActionIcon id="page-menu" type="button" size={36} variant="subtle" color="gray" disabled={disabled}
+          title={t("pages.more")} aria-label={t("pages.more")}>{icon("ph-dots-three")}</ActionIcon>
+      </Menu.Target>
+      <Menu.Dropdown>
+        <Menu.Item leftSection={icon("ph-copy")} onClick={() => runPageAction("duplicate")}>{t("pages.duplicate")}</Menu.Item>
+        <Menu.Item leftSection={icon("ph-images")} onClick={() => runPageAction("addImages")}>{t("pages.addImages")}</Menu.Item>
+        <Menu.Divider />
+        <Menu.Item leftSection={icon("ph-arrow-up")} disabled={page.index === 0}
+          onClick={() => runPageAction("moveUp")}>{t("pages.moveUp")}</Menu.Item>
+        <Menu.Item leftSection={icon("ph-arrow-down")} disabled={last}
+          onClick={() => runPageAction("moveDown")}>{t("pages.moveDown")}</Menu.Item>
+        <Menu.Divider />
+        <Menu.Item leftSection={icon("ph-trash")} color="red" disabled={page.count <= 1}
+          onClick={() => runPageAction("remove")}>{t("pages.remove")}</Menu.Item>
+      </Menu.Dropdown>
+    </Menu>
+  </div>;
+}
+
 /** The zoom pill: document size, zoom controls, Fit, and the hide-panels button. */
 function CanvasControls() {
   useLocaleRevision();
@@ -53,6 +98,7 @@ function CanvasControls() {
       <ActionIcon id="zoom-fit" type="button" size={36} variant="subtle" color="gray" title={t("canvas.zoomFitButton")} aria-label={t("canvas.zoomFitButton")}>{icon("ph-corners-out")}</ActionIcon>
       <ActionIcon id="panels-toggle" type="button" size={36} variant="subtle" color="gray" aria-pressed={hidden}
         title={panelsLabel} aria-label={panelsLabel}>{icon(hidden ? "ph-eye-slash" : "ph-eye")}</ActionIcon>
+      <PageControls />
     </div>
     <p id="canvas-hints" className="canvas-hints" hidden>{icon("ph-hand-grabbing")}<span>{t("canvas.panHint")}</span></p>
   </>;

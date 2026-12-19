@@ -1,0 +1,154 @@
+// Native acceptance for the pages of one project (1.17.1) against the
+// embedded Rust server.
+//
+// The page controls add a page in one click, the indicator changes from
+// 1 / 1 to 2 / 2, a studio edit goes to the shown page only, undo shows the
+// page it changed, and a reload shows the same page again. Run it once:
+//
+//   node scripts/project_pages_browser.mjs --binary target/debug/assemblash \
+//     --workspace <fresh folder> --output <result.json>
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { dirname, join, resolve } from "node:path";
+import { startBrowser } from "../ui/browser-harness.mjs";
+
+const options = Object.fromEntries(process.argv.slice(2).reduce((all, value, index, args) => {
+  if (value.startsWith("--")) all.push([value.slice(2), args[index + 1]]);
+  return all;
+}, []));
+for (const key of ["binary", "workspace", "output"]) assert.ok(options[key], `Require --${key}`);
+const binary = resolve(options.binary);
+const workspace = resolve(options.workspace);
+const output = resolve(options.output);
+assert.ok(!existsSync(join(workspace, "projects")), "Use a fresh workspace");
+mkdirSync(dirname(output), { recursive: true });
+const env = { ...process.env };
+for (const key of ["ASSEMBLASH_WORKSPACE", "ASSEMBLASH_FONT_STORE", "ASSEMBLASH_BIND", "ASSEMBLASH_TOKEN"]) delete env[key];
+const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+
+function cliOk(...args) {
+  const run = spawnSync(binary, args, { env, encoding: "utf8", windowsHide: true, timeout: 30000 });
+  assert.equal(run.status, 0, `${args[0]}: ${run.stderr}`);
+  return (run.stdout ?? "").trim();
+}
+async function until(probe, name, ms = 15000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (await probe()) return;
+    await pause(50);
+  }
+  throw new Error(`Timeout: ${name}`);
+}
+async function freePort() {
+  const probe = createServer();
+  await new Promise((done) => probe.listen(0, "127.0.0.1", done));
+  const port = probe.address().port;
+  await new Promise((done) => probe.close(done));
+  return port;
+}
+
+cliOk("workspace", "--workspace", workspace);
+writeFileSync(join(workspace, "config.toml"), "open-browser = false\nbind = '127.0.0.1'\n");
+const project = join(workspace, "projects", "deck");
+cliOk("new", project, "--width", "400", "--height", "300", "--background", "#ffffff", "--name", "Deck");
+cliOk("add-rect", project, "--fill", "#cc3333", "--x", "20", "--y", "20", "--width", "200", "--height", "150");
+
+const result = { check: "projectPages", ok: false, checks: {} };
+let server;
+let base;
+let browser;
+
+async function startServer() {
+  const port = await freePort();
+  base = `http://127.0.0.1:${port}`;
+  server = spawn(binary, ["serve", "--workspace", workspace, "--port", String(port), "--reclaim-stale-locks"], { env, stdio: "ignore", windowsHide: true });
+  await until(async () => {
+    if (server.exitCode !== null) throw new Error(`server exited ${server.exitCode}`);
+    try { return (await fetch(`${base}/api/version`)).ok; } catch { return false; }
+  }, "server startup");
+}
+async function stopServer() {
+  try {
+    await fetch(`${base}/api/shutdown`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+  } catch { /* already gone */ }
+  await until(() => server.exitCode !== null, "server exit").catch(() => server.kill());
+}
+async function api(path) {
+  const response = await fetch(base + path);
+  const body = await response.json();
+  assert.ok(response.ok, `${path}: ${JSON.stringify(body)}`);
+  return body;
+}
+const pages = async () => (await api("/api/projects/deck/pages")).pages.map((page) => page.pageId);
+const layersOn = async (page) => (await api(`/api/projects/deck/document?pageId=${page}`)).layers.length;
+
+let page;
+const indicator = () => page.evaluate(`document.querySelector("#page-indicator")?.textContent.trim() ?? null`);
+const layerCount = () => page.evaluate(`document.querySelectorAll("#layers .layer[data-id]").length`);
+async function openDeck() {
+  await page.click("#project-add");
+  await page.waitFor(`document.querySelector('#project-options [data-project-id="deck"]')`, "deck in the picker");
+  await page.click(`#project-options [data-project-id="deck"]`);
+  await page.waitFor(`document.querySelector("#canvas-image")?.naturalWidth > 0`, "deck preview", 15000);
+}
+
+try {
+  await startServer();
+  browser = await startBrowser(base);
+  assert.ok(browser, "Chrome or Chromium is required");
+  page = browser.page;
+
+  await openDeck();
+  await page.waitFor(`document.querySelector("#page-indicator")?.textContent.trim() === "1 / 1"`, "1 / 1 for one page");
+  assert.equal(await layerCount(), 1);
+  result.checks.onePage = true;
+
+  // One click adds a blank page after the shown page and shows it.
+  await page.click("#page-add");
+  await page.waitFor(`document.querySelector("#page-indicator")?.textContent.trim() === "2 / 2"`, "2 / 2 after Add page");
+  const [first, second] = await pages();
+  assert.ok(second, "the server lists two pages");
+  await page.waitFor(`document.querySelectorAll("#layers .layer[data-id]").length === 0`, "the new page is blank");
+  result.checks.addPage = true;
+
+  // A studio edit goes to the shown page only.
+  await page.click(`.shape-preset[data-shape="rect"]`);
+  await until(async () => (await layersOn(second)) === 1, "the rectangle on page 2");
+  assert.equal(await layersOn(first), 1, "page 1 is unchanged");
+  await page.waitFor(`document.querySelectorAll("#layers .layer[data-id]").length === 1`, "the layer list of page 2");
+  result.checks.editGoesToShownPage = true;
+
+  // The previous page shows page 1 and its own layer.
+  await page.click("#page-previous");
+  await page.waitFor(`document.querySelector("#page-indicator")?.textContent.trim() === "1 / 2"`, "1 / 2");
+  result.checks.previousPage = true;
+
+  // Undo shows the page it changed.
+  await page.waitFor(`!document.querySelector("#undo").disabled`, "undo available");
+  await page.click("#undo");
+  await until(async () => (await layersOn(second)) === 0, "undo removes the rectangle on page 2");
+  await page.waitFor(`document.querySelector("#page-indicator")?.textContent.trim() === "2 / 2"`, "undo shows page 2");
+  assert.equal(await layersOn(first), 1, "undo leaves page 1 alone");
+  result.checks.undoShowsItsPage = true;
+
+  // A reload shows the same page again.
+  await page.evaluate(`location.reload()`);
+  await page.waitFor(`document.querySelector("#canvas-image")?.naturalWidth > 0`, "preview after reload", 15000);
+  await page.waitFor(`document.querySelector("#page-indicator")?.textContent.trim() === "2 / 2"`, "the same page after reload");
+  result.checks.reloadKeepsPage = true;
+  result.indicator = await indicator();
+  result.ok = true;
+} catch (error) {
+  result.error = String(error.stack ?? error);
+  if (browser) {
+    const shot = await browser.page.send("Page.captureScreenshot", { format: "png" }).catch(() => null);
+    if (shot) writeFileSync(join(dirname(output), "failure.png"), Buffer.from(shot.data, "base64"));
+  }
+  throw error;
+} finally {
+  writeFileSync(output, JSON.stringify(result, null, 2) + "\n");
+  try { await browser?.close(); } finally { if (server) await stopServer(); }
+}
+console.log(JSON.stringify(result));
