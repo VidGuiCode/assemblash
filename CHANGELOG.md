@@ -8,12 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 The document schema version is tracked separately from the release version; a
 schema change is always noted explicitly.
 
-## [Unreleased]
+## [1.17.1] — 2026-12-20
 
 **Pages of a project**
 
 `schemaVersion` stays 1. The operation API changes only by optional, additive fields.
 A project with one page has the same files and gives the same results as in 1.17.0.
+The oldest build that opens such a project stays the same as for 1.17.0.
+A project with more than one page needs 1.17.1 to show and edit every page. An older build opens its root page only.
 
 ### Added
 

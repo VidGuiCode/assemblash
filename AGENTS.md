@@ -16,7 +16,7 @@ refuses to become — scope, requirements, safety model, and the phase plan.
 Both apply to you. This file only adds what is specific to agents and stated
 nowhere else.
 
-The version in this branch is **1.17.0**.
+The version in this branch is **1.17.1**.
 It contains a Rust workspace of eight crates and a reference interface in `ui/`.
 The crates are `assemblash-core`, `assemblash-renderer`, `assemblash-export`,
 `assemblash-server`, `assemblash-mcp`, `assemblash-cli`, `assemblash-liveness`
