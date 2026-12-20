@@ -150,6 +150,34 @@ The browser saves your panel layout when local storage is available.
 </details>
 
 <details>
+<summary>Pages of a project</summary>
+
+From 1.17.1, one project can hold more than one page.
+
+- Select **Add page** beside the zoom controls, or **+ Add page** below the last page.
+  The new page is blank. It has the size of the page before it.
+- The pages are stacked vertically in one scroll. Click a page to edit it.
+  The page number and the page count show beside the zoom, for example **2 / 3**.
+- Use the arrows beside the page number to go to the previous page or the next page.
+- Above each page at the right, select the copy icon to duplicate the page.
+  Select the plus to add a page after it.
+  Select the small plus between two pages to insert a page there.
+- Open **More page options** beside **Add page** to duplicate, move or remove the page that you edit.
+  **Add images as pages** adds one page for each image, in the order that you select.
+- Edits, uploads and exports go to the page that you edit.
+  **Export → PDF** holds all pages of the project.
+- Undo reverses the newest step on any page and shows that page.
+  Undo also restores a removed page.
+- Studio remembers the page that you edit.
+- Charts, tables and QR codes go on the root page only.
+  The root page is the first page of a project, unless you moved it.
+
+A build before 1.17.1 opens the root page only. It keeps the other pages unchanged.
+See [Pages of a project](docs/document-model.md#pages-of-a-project).
+
+</details>
+
+<details>
 <summary>Projects, templates and page sets</summary>
 
 Select **Home** to return to the gallery. Your tabs stay open.
@@ -239,6 +267,7 @@ Use `assemblash history ./poster` to inspect the changes.
 - **Data** — Create [charts, tables and QR codes](docs/charts-tables-and-qr.md).
   Update the source values to generate a new version.
 - **Templates** — Define slots, apply presets and [export variants](docs/paint-and-rendering.md#variants).
+- **Pages** — Stack [more than one page](docs/document-model.md#pages-of-a-project) in one project. Export all pages as one PDF.
 
 ## Connect an AI agent
 

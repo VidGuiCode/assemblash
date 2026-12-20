@@ -397,6 +397,38 @@ array. The CLI prints one line per warning on stderr as
 `code<TAB>layerId<TAB>message`; `--warnings-json` on `render` and `export`
 prints the whole array as JSON on stdout instead and leaves stderr quiet.
 
+## Pages of a project (1.17.1 and newer)
+
+- A project can hold more than one page. Each page is a document with its
+  own canvas, layers and history. All pages share `assets/`. The root page
+  is `document.json`; other pages are `pages/<pageId>/document.json`, and
+  `pages.json` gives the order. A page id is the document id, `doc_<ULID>`.
+- Read the pages with `list_pages` (MCP), `GET /api/projects/{id}/pages`, or
+  `assemblash page list <P> --json`. Keep the page ids; positions change.
+- Change the page list with `change_pages` (MCP), `POST
+  /api/projects/{id}/pages`, or `assemblash page add|add-images|duplicate|move|remove`.
+  `action` is `insert` (`at`, `width`, `height`), `insertImages` (`assets`,
+  `at`), `duplicate` (`pageId`), `move` (`pageId`, `to`) or `remove`
+  (`pageId`). Send `expectedPages` (the page ids as you read them): a list
+  that changed is refused with `pageListChanged`. Each change is one undo
+  step. Remove keeps the files, and undo restores the page.
+- Send `pageId` (CLI `--page`) on every change and read of a page that is
+  not the root page. Without it, a change goes to the page of the layers it
+  names, and a create goes to the root page. `expectedVersion` is the
+  version of that page. The result has `pageId` in a project with several
+  pages.
+- Undo and redo take no page. They reverse the newest step of the whole
+  project, on any page. `pageHistoryChanged` means that another program
+  edited that page since; undo stops there.
+- A PDF export without `pageId` holds every page in order. PNG, SVG, JPEG
+  and WebP without `pageId` hold the root page. `pageId` selects one page.
+  Do not combine `pageId` with `pages` (page sets).
+- Charts, tables and QR codes go on the root page only (`pageNotSupported`).
+  `get_history`, `validate_document`, slots, presets lists and variants read
+  the root page.
+- A build before 1.17.1 opens the root page only. Do not tell a person that
+  an older build shows the other pages.
+
 ## Page sets and print geometry (1.14.0 and newer)
 
 - A page set is an ordered list of projects in
@@ -572,8 +604,8 @@ prints the whole array as JSON on stdout instead and leaves stderr quiet.
   default pack (a network action only on this call), `remove_font_family`
   removes one family, and `delete_project` / `rename_project` manage
   projects — a project another process holds is refused `projectLocked`,
-  never deleted or renamed past. The tool surface holds 63 tools. 1.16.0
-  adds `import_asset`, `apply_operations`, and `duplicate_project`. 1.15.0
+  never deleted or renamed past. The tool surface holds 65 tools. 1.17.1
+  adds `list_pages` and `change_pages`. 1.16.0 added `import_asset`, `apply_operations`, and `duplicate_project`. 1.15.0
   added `add_chart_layer`, `add_table_layer`, `add_qr_layer`,
   `regenerate_layer`, and `set_layer_meta`. 1.14.0 added the read-only
   `list_page_sets` and `get_page_set`. Before 1.14.0, the surface held 53
