@@ -73,6 +73,10 @@ pub enum StorageError {
         source: ValidationErrors,
     },
 
+    /// The pages of a multi-page project could not be read or copied.
+    #[error(transparent)]
+    Pages(Box<crate::pages::PagesError>),
+
     /// An asset entry has no file behind it.
     #[error("asset {asset} is missing its file at {path}")]
     MissingAssetFile {
@@ -137,14 +141,32 @@ impl StorageError {
 /// an interrupted save leaves the previous document intact rather than a
 /// half-written file.
 pub fn save(document: &Document, project_dir: &Path) -> Result<(), StorageError> {
-    let document_path = project_dir.join(DOCUMENT_FILE);
     validate(document).map_err(|source| StorageError::InvalidDocument {
-        path: document_path.clone(),
+        path: project_dir.join(DOCUMENT_FILE),
         source,
     })?;
-
     std::fs::create_dir_all(project_dir.join(ASSETS_DIR))
         .map_err(|e| StorageError::io("creating", project_dir.join(ASSETS_DIR), e))?;
+    write_document(document, project_dir)
+}
+
+/// Writes a document into `document_dir` without an `assets/` folder there.
+///
+/// For a page of a multi-page project ([`crate::pages`]): the page document
+/// lives in its own folder, and its assets live in the project's `assets/`.
+pub fn save_page(document: &Document, document_dir: &Path) -> Result<(), StorageError> {
+    validate(document).map_err(|source| StorageError::InvalidDocument {
+        path: document_dir.join(DOCUMENT_FILE),
+        source,
+    })?;
+    std::fs::create_dir_all(document_dir)
+        .map_err(|e| StorageError::io("creating", document_dir, e))?;
+    write_document(document, document_dir)
+}
+
+/// The atomic write shared by [`save`] and [`save_page`]. Validation is done.
+fn write_document(document: &Document, project_dir: &Path) -> Result<(), StorageError> {
+    let document_path = project_dir.join(DOCUMENT_FILE);
 
     let mut json = serde_json::to_string_pretty(document).map_err(|source| {
         StorageError::MalformedDocument {
@@ -171,10 +193,21 @@ pub fn save(document: &Document, project_dir: &Path) -> Result<(), StorageError>
 /// contents are not hashed here — that is [`verify_assets`], which costs a
 /// full read of every asset.
 pub fn load(project_dir: &Path) -> Result<Document, StorageError> {
-    let document_path = project_dir.join(DOCUMENT_FILE);
+    load_with_assets(project_dir, project_dir)
+}
+
+/// Reads the document in `document_dir`, and checks its asset files under
+/// `assets_root/assets/`.
+///
+/// [`load`] is this with both folders the same. A page of a multi-page
+/// project ([`crate::pages`]) has its own folder and shares the project's
+/// assets.
+pub fn load_with_assets(document_dir: &Path, assets_root: &Path) -> Result<Document, StorageError> {
+    let project_dir = assets_root;
+    let document_path = document_dir.join(DOCUMENT_FILE);
     if !document_path.is_file() {
         return Err(StorageError::NotAProject {
-            path: project_dir.to_path_buf(),
+            path: document_dir.to_path_buf(),
         });
     }
 

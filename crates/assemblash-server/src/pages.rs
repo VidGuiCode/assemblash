@@ -1,0 +1,421 @@
+//! The page list of a project (1.17.1): list, insert, insert images as
+//! pages, duplicate, move and remove.
+//!
+//! One implementation for every transport. The HTTP routes, the CLI `page`
+//! commands and the MCP page tools all call [`list`] and [`change`], so they
+//! cannot disagree about defaults, checks or answers.
+
+use assemblash_core::history::Actor;
+use assemblash_core::ids::{AssetId, DocumentId, UlidIdSource};
+use assemblash_core::pages::{PagesError, ProjectPages};
+use assemblash_core::{Document, Session};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::ApiError;
+
+/// The most image pages one call inserts.
+pub const MAX_IMAGE_PAGES: usize = 100;
+
+/// One page in a [`PageList`].
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PageSummary {
+    /// The page id. Give it as `pageId` to change this page.
+    pub page_id: String,
+    /// Canvas width in pixels.
+    pub width: f64,
+    /// Canvas height in pixels.
+    pub height: f64,
+    /// The page document's version.
+    pub version: u64,
+    /// The number of top-level layers.
+    pub layers: usize,
+    /// The document name, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// The pages of a project, in order.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PageList {
+    /// The root page: the page in `document.json`, which older builds open.
+    pub root: String,
+    /// The pages, in order.
+    pub pages: Vec<PageSummary>,
+    /// Whether undo has a step to take.
+    pub can_undo: bool,
+    /// Whether redo has a step to take.
+    pub can_redo: bool,
+    /// Pages that the project names but whose files are not there, for
+    /// example in a copy made by a build before 1.17.1.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<String>,
+}
+
+/// A change to the page list.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    tag = "action",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum PageChange {
+    /// Insert one blank page.
+    Insert {
+        /// Position in the page list; 0 is before the first page. Omit it to
+        /// add the page at the end.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<usize>,
+        /// Canvas width. Omit it to use the width of the page before the
+        /// new one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        width: Option<f64>,
+        /// Canvas height, as `width`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<f64>,
+    },
+    /// Insert one page for each image asset, in order, as one undo step.
+    /// Each page has the pixel size of its image.
+    InsertImages {
+        /// Asset ids that a page of the project lists, for example from an
+        /// asset upload.
+        assets: Vec<String>,
+        /// Position in the page list. Omit it to add the pages at the end.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<usize>,
+    },
+    /// Copy a page, with fresh ids, directly after it.
+    Duplicate {
+        /// The page to copy.
+        page_id: String,
+    },
+    /// Move a page to another position.
+    Move {
+        /// The page to move.
+        page_id: String,
+        /// Its new position, counted without it.
+        to: usize,
+    },
+    /// Remove a page from the page list. Its files stay, and undo restores
+    /// it.
+    Remove {
+        /// The page to remove.
+        page_id: String,
+    },
+}
+
+/// What a page list change did.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PageChangeOutcome {
+    /// Whether this only checked the change.
+    pub dry_run: bool,
+    /// The transaction the change was recorded as. Undo steps back over it.
+    /// Absent for a dry run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transaction: Option<String>,
+    /// The pages the change made, or the page it moved or removed. A dry
+    /// run of an insert makes no page ids.
+    pub page_ids: Vec<String>,
+    /// The page list after the change; for a dry run, the page list now.
+    pub pages: Vec<String>,
+}
+
+/// Checks a page id from a request.
+pub fn page_id(page: &str) -> Result<DocumentId, ApiError> {
+    let page = DocumentId::new(page);
+    if assemblash_core::pages::is_valid_page_id(&page) {
+        Ok(page)
+    } else {
+        Err(PagesError::InvalidPageId(page.as_str().to_owned()).into())
+    }
+}
+
+fn attach(session: &mut Session) -> Result<ProjectPages<&mut Session>, ApiError> {
+    let directory = session.project_dir().to_path_buf();
+    Ok(ProjectPages::attach(
+        session,
+        &directory,
+        crate::api::now_millis(),
+    )?)
+}
+
+fn strings(pages: &[DocumentId]) -> Vec<String> {
+    pages.iter().map(|page| page.as_str().to_owned()).collect()
+}
+
+/// The pages of the project the session holds.
+pub fn list(session: &mut Session) -> Result<PageList, ApiError> {
+    let pages = attach(session)?;
+    let mut summaries = Vec::new();
+    for page in pages.pages() {
+        let document = pages.page_document(&page)?;
+        summaries.push(PageSummary {
+            page_id: page.as_str().to_owned(),
+            width: document.canvas.width,
+            height: document.canvas.height,
+            version: document.version,
+            layers: document.layers.len(),
+            name: document.name.clone(),
+        });
+    }
+    Ok(PageList {
+        root: pages.root_id().as_str().to_owned(),
+        pages: summaries,
+        can_undo: pages.can_undo(),
+        can_redo: pages.can_redo(),
+        missing: strings(&pages.report().missing),
+    })
+}
+
+/// Applies one page list change as one undo step.
+///
+/// `expected_pages` is the version check of a page list change: the page
+/// list the caller read. If the list is not that list now, the change is
+/// refused with `pageListChanged`. A dry run makes every check and changes
+/// nothing.
+pub fn change(
+    session: &mut Session,
+    change: PageChange,
+    actor: &Actor,
+    expected_pages: Option<&[String]>,
+    dry_run: bool,
+) -> Result<PageChangeOutcome, ApiError> {
+    let now = crate::api::now_millis();
+    let mut pages = attach(session)?;
+    if let Some(expected) = expected_pages {
+        let expected = expected
+            .iter()
+            .map(|page| page_id(page))
+            .collect::<Result<Vec<_>, _>>()?;
+        pages.check_pages(&expected)?;
+    }
+    let count = pages.pages().len();
+    if dry_run {
+        let page_ids = check(&mut pages, &change, count)?;
+        return Ok(PageChangeOutcome {
+            dry_run: true,
+            transaction: None,
+            page_ids: strings(&page_ids),
+            pages: strings(&pages.pages()),
+        });
+    }
+    let (page_ids, transaction) = match change {
+        PageChange::Insert { at, width, height } => {
+            let at = at.unwrap_or(count);
+            let before = pages.pages().get(at.saturating_sub(1)).cloned();
+            let base = match before {
+                Some(page) => pages.page_document(&page)?.canvas,
+                None => pages.root_session().document().canvas.clone(),
+            };
+            let width = width.unwrap_or(base.width);
+            let height = height.unwrap_or(base.height);
+            check_size(width, height)?;
+            let page = pages.insert_blank(at, width, height, actor, now, &mut UlidIdSource)?;
+            (vec![page], None)
+        }
+        PageChange::InsertImages { assets, at } => {
+            let found = image_assets(&pages, &assets)?;
+            let added = pages.insert_image_pages(
+                at.unwrap_or(count),
+                found,
+                actor,
+                now,
+                &mut UlidIdSource,
+            )?;
+            (added, None)
+        }
+        PageChange::Duplicate { page_id: page } => {
+            let page = page_id(&page)?;
+            let copy = pages.duplicate_page(&page, actor, now, &mut UlidIdSource)?;
+            (vec![copy], None)
+        }
+        PageChange::Move { page_id: page, to } => {
+            let page = page_id(&page)?;
+            let transaction = pages.move_page(&page, to, actor, now, &mut UlidIdSource)?;
+            (vec![page], Some(transaction))
+        }
+        PageChange::Remove { page_id: page } => {
+            let page = page_id(&page)?;
+            let transaction = pages.remove_page(&page, actor, now, &mut UlidIdSource)?;
+            (vec![page], Some(transaction))
+        }
+    };
+    let transaction = match transaction {
+        Some(transaction) => transaction,
+        None => pages
+            .latest_entry()
+            .map(|entry| entry.transaction.clone())
+            .ok_or_else(|| ApiError::bad_request("the change was not recorded"))?,
+    };
+    Ok(PageChangeOutcome {
+        dry_run: false,
+        transaction: Some(transaction.to_string()),
+        page_ids: strings(&page_ids),
+        pages: strings(&pages.pages()),
+    })
+}
+
+fn check_size(width: f64, height: f64) -> Result<(), ApiError> {
+    for (name, value) in [("width", width), ("height", height)] {
+        if !value.is_finite() || value <= 0.0 {
+            return Err(ApiError::bad_request(format!(
+                "the page {name} must be a positive number"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn image_assets(
+    pages: &ProjectPages<&mut Session>,
+    assets: &[String],
+) -> Result<Vec<assemblash_core::Asset>, ApiError> {
+    if assets.is_empty() || assets.len() > MAX_IMAGE_PAGES {
+        return Err(ApiError::bad_request(format!(
+            "give 1 to {MAX_IMAGE_PAGES} assets"
+        )));
+    }
+    let mut found = Vec::with_capacity(assets.len());
+    for asset in assets {
+        let asset = pages.find_asset(&AssetId::new(asset.clone()))?;
+        if asset.width.is_none() || asset.height.is_none() {
+            return Err(PagesError::AssetWithoutSize(asset.id).into());
+        }
+        found.push(asset);
+    }
+    Ok(found)
+}
+
+fn check_position(at: usize, len: usize) -> Result<(), ApiError> {
+    if at > len {
+        return Err(PagesError::PositionOutOfRange { at, len }.into());
+    }
+    Ok(())
+}
+
+fn require_page(pages: &ProjectPages<&mut Session>, page: &str) -> Result<DocumentId, ApiError> {
+    let page = page_id(page)?;
+    if pages.pages().contains(&page) {
+        Ok(page)
+    } else {
+        Err(PagesError::UnknownPage(page).into())
+    }
+}
+
+/// The checks of a change, without the change. Answers the pages it
+/// names.
+fn check(
+    pages: &mut ProjectPages<&mut Session>,
+    change: &PageChange,
+    count: usize,
+) -> Result<Vec<DocumentId>, ApiError> {
+    match change {
+        PageChange::Insert { at, width, height } => {
+            check_position(at.unwrap_or(count), count)?;
+            check_size(width.unwrap_or(1.0), height.unwrap_or(1.0))?;
+            Ok(Vec::new())
+        }
+        PageChange::InsertImages { assets, at } => {
+            check_position(at.unwrap_or(count), count)?;
+            image_assets(pages, assets)?;
+            Ok(Vec::new())
+        }
+        PageChange::Duplicate { page_id } => Ok(vec![require_page(pages, page_id)?]),
+        PageChange::Move { page_id, to } => {
+            let page = require_page(pages, page_id)?;
+            check_position(*to, count - 1)?;
+            Ok(vec![page])
+        }
+        PageChange::Remove { page_id } => {
+            let page = require_page(pages, page_id)?;
+            pages.check_removable(&page)?;
+            Ok(vec![page])
+        }
+    }
+}
+
+/// The document of one page, for a read: the page `page` names, or the
+/// root page.
+pub fn read_page(session: &mut Session, page: Option<&str>) -> Result<Document, ApiError> {
+    let Some(page) = page else {
+        return Ok(session.document().clone());
+    };
+    let pages = attach(session)?;
+    let page = require_page(&pages, page)?;
+    Ok(pages.page_document(&page)?)
+}
+
+/// The documents an export of a project renders, in order (D63).
+///
+/// * With `page`: that page only, in any format.
+/// * A PDF without `page`: every page, one PDF page each.
+/// * Any other format without `page`: the root page, as every build before
+///   1.17.1 exports. If the root page was removed from the page list, the
+///   first page.
+pub fn export_documents(
+    session: &mut Session,
+    page: Option<&str>,
+    every_page: bool,
+) -> Result<Vec<Document>, ApiError> {
+    let pages = attach(session)?;
+    let root = pages.root_session().document().clone();
+    select_documents(
+        &root,
+        &pages.pages(),
+        |page| Ok(pages.page_document(page)?),
+        page,
+        every_page,
+    )
+}
+
+/// [`export_documents`] over any page reader: `root` is the document in
+/// `document.json`, `list` the page list, and `load` reads one page.
+pub fn select_documents(
+    root: &Document,
+    list: &[DocumentId],
+    load: impl Fn(&DocumentId) -> Result<Document, ApiError>,
+    page: Option<&str>,
+    every_page: bool,
+) -> Result<Vec<Document>, ApiError> {
+    if let Some(page) = page {
+        let page = page_id(page)?;
+        if !list.contains(&page) {
+            return Err(PagesError::UnknownPage(page).into());
+        }
+        return Ok(vec![load(&page)?]);
+    }
+    if every_page {
+        return list.iter().map(load).collect();
+    }
+    if list.contains(&root.id) {
+        return Ok(vec![root.clone()]);
+    }
+    match list.first() {
+        Some(first) => Ok(vec![load(first)?]),
+        None => Ok(vec![root.clone()]),
+    }
+}
+
+/// The document of the page a layer is on, for a read that names a layer:
+/// the page `page` names, or the page that holds `layer`, or the root page.
+pub fn read_page_of_layer(
+    session: &mut Session,
+    page: Option<&str>,
+    layer: &str,
+) -> Result<Document, ApiError> {
+    if page.is_some() {
+        return read_page(session, page);
+    }
+    let layer = assemblash_core::LayerId::new(layer);
+    if session.document().find_layer(&layer).is_some() {
+        return Ok(session.document().clone());
+    }
+    let mut pages = attach(session)?;
+    match pages.page_of_layer(&layer)? {
+        Some(on) => Ok(pages.page_document(&on)?),
+        None => Ok(pages.root_session().document().clone()),
+    }
+}

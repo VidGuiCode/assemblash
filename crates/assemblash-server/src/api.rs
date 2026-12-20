@@ -8,9 +8,10 @@
 //! transport that reached around it would quietly lose every one of them.
 
 use assemblash_core::history::{Actor, ActorKind};
-use assemblash_core::ids::UlidIdSource;
+use assemblash_core::ids::{DocumentId, UlidIdSource};
 use assemblash_core::index::ProjectOrder;
 use assemblash_core::ops::{LayerPosition, OpOutcome};
+use assemblash_core::pages::{PageEntryKind, ProjectPages};
 use assemblash_core::storage;
 use assemblash_core::workspace::ProjectId;
 use assemblash_core::{
@@ -158,6 +159,10 @@ pub fn router_with_limits(
         .route(
             "/api/projects/{id}/generated-layers/{layer}",
             axum::routing::put(regenerate_layer),
+        )
+        .route(
+            "/api/projects/{id}/pages",
+            get(list_pages).post(change_pages),
         )
         .route("/api/projects/{id}/undo", post(undo))
         .route("/api/projects/{id}/redo", post(redo))
@@ -1523,14 +1528,32 @@ async fn duplicate_project(
     Ok((StatusCode::CREATED, Json(summary)))
 }
 
+/// `GET …/document?pageId=`: one page of a project with several pages.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PageQuery {
+    #[serde(default)]
+    page_id: Option<String>,
+}
+
 async fn get_document(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(query): Query<PageQuery>,
 ) -> Result<Json<Document>, ApiError> {
     let id = ProjectId::new(id)?;
+    let page = parse_page_id(query.page_id)?;
     let project = state.project(&id, now_millis())?;
-    let session = lock_project(&project)?;
-    Ok(Json(session.document().clone()))
+    let mut session = lock_project(&project)?;
+    let Some(page) = page else {
+        return Ok(Json(session.document().clone()));
+    };
+    let directory = session.project_dir().to_path_buf();
+    let pages = ProjectPages::attach(&mut *session, &directory, now_millis())?;
+    if !pages.pages().contains(&page) {
+        return Err(assemblash_core::pages::PagesError::UnknownPage(page).into());
+    }
+    Ok(Json(pages.page_document(&page)?))
 }
 
 #[derive(Debug, Serialize)]
@@ -1659,6 +1682,24 @@ struct OperationRequest {
     expected_version: Option<u64>,
     #[serde(default)]
     dry_run: bool,
+    /// The page to change, in a project with several pages. Without it the
+    /// page is the one of the layers the operation names, or the first page
+    /// for an operation that names none (1.17.1).
+    #[serde(default)]
+    page_id: Option<String>,
+}
+
+/// Checks a `pageId` from a request.
+fn parse_page_id(page: Option<String>) -> Result<Option<DocumentId>, ApiError> {
+    page.map(|page| {
+        let page = DocumentId::new(page);
+        if assemblash_core::pages::is_valid_page_id(&page) {
+            Ok(page)
+        } else {
+            Err(assemblash_core::pages::PagesError::InvalidPageId(page.as_str().to_owned()).into())
+        }
+    })
+    .transpose()
 }
 
 /// Checks an operation's property names, then parses it.
@@ -1684,6 +1725,10 @@ fn parse_operation(value: serde_json::Value) -> Result<Operation, ApiError> {
 struct OperationResponse {
     version: u64,
     dry_run: bool,
+    /// The page the operation changed. Present for a project with several
+    /// pages, and when the request named a page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    page_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     transaction: Option<String>,
     #[serde(flatten)]
@@ -1749,15 +1794,29 @@ async fn apply_operation(
     // with an fsync and rewrites the document, and a project lock is a
     // `std::sync` mutex that must never sit across an await. The work runs on
     // the blocking pool, so reads and previews behind it keep moving.
+    let page_id = parse_page_id(request.page_id)?;
     let response = tokio::task::spawn_blocking(move || -> Result<OperationResponse, ApiError> {
         let project = state.project(&id, now_millis())?;
         let mut session = lock_project(&project)?;
+        let directory = session.project_dir().to_path_buf();
+        let named = page_id.is_some();
+        let mut pages = ProjectPages::attach(&mut *session, &directory, now_millis())?;
+        let report_page = |pages: &ProjectPages<&mut assemblash_core::Session>,
+                           page: &DocumentId| {
+            (named || pages.is_paged()).then(|| page.as_str().to_owned())
+        };
 
         if dry_run {
-            let outcome = session.dry_run(&operation, expected_version, &mut UlidIdSource)?;
+            let (page, outcome) = pages.dry_run(
+                page_id.as_ref(),
+                &operation,
+                expected_version,
+                &mut UlidIdSource,
+            )?;
             return Ok(OperationResponse {
-                version: session.version(),
+                version: pages.page_document(&page)?.version,
                 dry_run: true,
+                page_id: report_page(&pages, &page),
                 transaction: None,
                 outcome,
                 warnings: Vec::new(),
@@ -1765,22 +1824,33 @@ async fn apply_operation(
             });
         }
 
-        let (outcome, transaction) = session.apply(
+        let (page, outcome, transaction) = pages.apply_to(
+            page_id.as_ref(),
             &operation,
             &actor,
             now_millis(),
             expected_version,
             &mut UlidIdSource,
         )?;
-        state.notify_write(id.as_str(), &session, source);
-        let touched = [outcome.created.clone(), outcome.changed.clone()].concat();
-        let version = session.version();
-        let document = session.document().clone();
+        let document = pages.page_document(&page)?;
+        let reported = report_page(&pages, &page);
+        let on_root = page == *pages.root_id();
+        drop(pages);
+        if on_root {
+            state.notify_write(id.as_str(), &session, source);
+        } else {
+            // The activity feed describes the root page's history. A change
+            // to another page invalidates the workspace views instead.
+            state.notify_workspace();
+        }
         drop(session);
+        let touched = [outcome.created.clone(), outcome.changed.clone()].concat();
+        let version = document.version;
         let warnings = write_warnings(&state, &document, &touched);
         Ok(OperationResponse {
             version,
             dry_run: false,
+            page_id: reported,
             transaction: Some(transaction.to_string()),
             outcome,
             warnings,
@@ -1864,12 +1934,19 @@ struct OperationBatchRequest {
     commands: Vec<serde_json::Value>,
     #[serde(default)]
     actor: ActorRequest,
+    /// The page to change, as for [`OperationRequest::page_id`]. One batch
+    /// changes one page.
+    #[serde(default)]
+    page_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct OperationBatchResponse {
     version: u64,
+    /// The page the batch changed, as in [`OperationResponse`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    page_id: Option<String>,
     transaction_id: String,
     #[serde(flatten)]
     outcome: OpOutcome,
@@ -1914,6 +1991,7 @@ async fn apply_operation_batch(
     let actor = request.actor.actor()?;
     let expected_version = request.expected_version;
     let include_document = write.include_document.unwrap_or(false);
+    let page_id = parse_page_id(request.page_id.clone())?;
 
     // Blocking from the project open onward, for the same reason as
     // [`apply_operation`]: the journal fsync and the document rewrite are
@@ -1922,15 +2000,32 @@ async fn apply_operation_batch(
         tokio::task::spawn_blocking(move || -> Result<OperationBatchResponse, ApiError> {
             let project = state.project(&id, now_millis())?;
             let mut session = lock_project(&project)?;
-            if expected_version != session.version() {
+            let directory = session.project_dir().to_path_buf();
+            let named = page_id.is_some();
+            let mut pages = ProjectPages::attach(&mut *session, &directory, now_millis())?;
+
+            // The page comes from the plain operations; a paste macro reads
+            // its source layers from that same page.
+            let plain: Vec<Operation> = request
+                .commands
+                .iter()
+                .filter_map(|command| {
+                    match serde_json::from_value::<OperationBatchCommand>(command.clone()) {
+                        Ok(OperationBatchCommand::Operation(operation)) => Some(*operation),
+                        _ => None,
+                    }
+                })
+                .collect();
+            let page = pages.target_page(page_id.as_ref(), &plain)?;
+            let mut candidate = pages.page_document(&page)?;
+            if expected_version != candidate.version {
                 return Err(SessionError::VersionConflict {
                     expected: expected_version,
-                    actual: session.version(),
+                    actual: candidate.version,
                 }
                 .into());
             }
 
-            let mut candidate = session.document().clone();
             let mut compiled = Vec::new();
             let mut generated = RecordingIds::default();
             for command in request.commands {
@@ -1979,7 +2074,8 @@ async fn apply_operation_batch(
             }
 
             let mut replay = ReplayThenUlid::new(generated.raws);
-            let (outcome, transaction) = session.apply_batch(
+            let (page, outcome, transaction) = pages.apply_batch(
+                Some(&page),
                 &label,
                 &compiled,
                 &actor,
@@ -1987,12 +2083,21 @@ async fn apply_operation_batch(
                 Some(expected_version),
                 &mut replay,
             )?;
-            state.notify_write(id.as_str(), &session, source);
+            let document = pages.page_document(&page)?;
+            let reported = (named || pages.is_paged()).then(|| page.as_str().to_owned());
+            let on_root = page == *pages.root_id();
+            drop(pages);
+            if on_root {
+                state.notify_write(id.as_str(), &session, source);
+            } else {
+                state.notify_workspace();
+            }
             Ok(OperationBatchResponse {
-                version: session.version(),
+                version: document.version,
+                page_id: reported,
                 transaction_id: transaction.to_string(),
                 outcome,
-                document: include_document.then(|| session.document().clone()),
+                document: include_document.then_some(document),
             })
         })
         .await
@@ -2172,6 +2277,11 @@ async fn add_generated_layer(
                 )
             },
         )?;
+        // A generated layer goes to the root page. In a project with several
+        // pages, attaching adopts this one edit into the project journal, so
+        // project undo reaches it.
+        let directory = session.project_dir().to_path_buf();
+        ProjectPages::attach(&mut *session, &directory, now_millis())?;
         state.notify_write(id.as_str(), &session, source);
         Ok::<_, ApiError>(outcome)
     })
@@ -2216,6 +2326,11 @@ async fn regenerate_layer(
                 )
             },
         )?;
+        // A generated layer goes to the root page. In a project with several
+        // pages, attaching adopts this one edit into the project journal, so
+        // project undo reaches it.
+        let directory = session.project_dir().to_path_buf();
+        ProjectPages::attach(&mut *session, &directory, now_millis())?;
         state.notify_write(id.as_str(), &session, source);
         Ok::<_, ApiError>(outcome)
     })
@@ -2226,6 +2341,69 @@ async fn regenerate_layer(
 
 // Reject incomplete or null guards. A malformed agent undo must never
 // fall through to an unconditional undo.
+/// `GET /api/projects/{id}/pages`: the pages, in order.
+async fn list_pages(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<crate::pages::PageList>, ApiError> {
+    let id = ProjectId::new(id)?;
+    let list = tokio::task::spawn_blocking(move || -> Result<_, ApiError> {
+        let project = state.project(&id, now_millis())?;
+        let mut session = lock_project(&project)?;
+        crate::pages::list(&mut session)
+    })
+    .await
+    .map_err(join_error)??;
+    Ok(Json(list))
+}
+
+/// The body of `POST /api/projects/{id}/pages`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PageChangeRequest {
+    #[serde(flatten)]
+    change: crate::pages::PageChange,
+    /// The page list the change was written against.
+    #[serde(default)]
+    expected_pages: Option<Vec<String>>,
+    /// Make every check and change nothing.
+    #[serde(default)]
+    dry_run: bool,
+    #[serde(default)]
+    actor: ActorRequest,
+}
+
+/// `POST /api/projects/{id}/pages`: one page list change, one undo step.
+async fn change_pages(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: axum::body::Bytes,
+) -> Result<Json<crate::pages::PageChangeOutcome>, ApiError> {
+    let id = ProjectId::new(id)?;
+    let request: PageChangeRequest = serde_json::from_slice(&body)
+        .map_err(|source| ApiError::bad_request(source.to_string()))?;
+    let actor = request.actor.actor()?;
+    // A page list change journals with an fsync and writes page files.
+    let outcome = tokio::task::spawn_blocking(move || -> Result<_, ApiError> {
+        let project = state.project(&id, now_millis())?;
+        let mut session = lock_project(&project)?;
+        let outcome = crate::pages::change(
+            &mut session,
+            request.change,
+            &actor,
+            request.expected_pages.as_deref(),
+            request.dry_run,
+        )?;
+        if !outcome.dry_run {
+            state.notify_workspace();
+        }
+        Ok(outcome)
+    })
+    .await
+    .map_err(join_error)??;
+    Ok(Json(outcome))
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(untagged, rename_all_fields = "camelCase", deny_unknown_fields)]
 enum HistoryStepRequest {
@@ -2246,6 +2424,10 @@ enum HistoryStepRequest {
 struct HistoryStepResponse {
     transaction: String,
     version: u64,
+    /// The page the step changed, for a project with several pages. A page
+    /// list change reports the root page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    page_id: Option<String>,
 }
 
 async fn undo(
@@ -2302,18 +2484,46 @@ async fn history_step(
     let response = tokio::task::spawn_blocking(move || -> Result<HistoryStepResponse, ApiError> {
         let project = state.project(&id, now_millis())?;
         let mut session = lock_project(&project)?;
+        let directory = session.project_dir().to_path_buf();
+        let mut pages = ProjectPages::attach(&mut *session, &directory, now_millis())?;
+
+        // The page the step changes: the page of a page edit, or the root
+        // page for a page list change and for a project without pages.
+        let step = if undoing {
+            pages.latest_entry()
+        } else {
+            pages.next_redo_entry()
+        };
+        let (page, page_edit) = match step.map(|entry| &entry.kind) {
+            Some(PageEntryKind::PageEdit { page, .. }) => (page.clone(), true),
+            _ => (pages.root_id().clone(), false),
+        };
+        // The activity feed follows the root page's own history: a root
+        // page edit, or any step of a project without pages.
+        let root_history_step = !pages.is_paged() || (page_edit && page == *pages.root_id());
 
         // Check the journal and undo under the same lock. Versions can be
         // reused after an undo. A version match alone is insufficient.
         if let Some((version, target)) = guard {
-            let latest = session.history().entries().last();
-            if session.version() != version
-                || !latest.is_some_and(|entry| {
+            let newest_agent_edit = if pages.is_paged() {
+                pages.latest_entry().is_some_and(|entry| {
                     entry.actor.kind == ActorKind::Agent
-                        && entry.transaction.as_str() == target
-                        && !entry.operations().is_empty()
-                })
-            {
+                        && matches!(
+                            &entry.kind,
+                            PageEntryKind::PageEdit { page_transaction, .. }
+                                if page_transaction.as_str() == target
+                        )
+                }) && pages.page_document(&page)?.version == version
+            } else {
+                let root = pages.root_session();
+                root.version() == version
+                    && root.history().entries().last().is_some_and(|entry| {
+                        entry.actor.kind == ActorKind::Agent
+                            && entry.transaction.as_str() == target
+                            && !entry.operations().is_empty()
+                    })
+            };
+            if !newest_agent_edit {
                 return Err(ApiError::new(
                     StatusCode::CONFLICT,
                     "agentStepChanged",
@@ -2322,14 +2532,22 @@ async fn history_step(
             }
         }
         let transaction = if undoing {
-            session.undo(&actor, now_millis(), &mut UlidIdSource)?
+            pages.undo(&actor, now_millis(), &mut UlidIdSource)?
         } else {
-            session.redo(&actor, now_millis(), &mut UlidIdSource)?
+            pages.redo(&actor, now_millis(), &mut UlidIdSource)?
         };
-        state.notify_write(id.as_str(), &session, source);
+        let version = pages.page_document(&page)?.version;
+        let paged = pages.is_paged();
+        drop(pages);
+        if root_history_step {
+            state.notify_write(id.as_str(), &session, source);
+        } else {
+            state.notify_workspace();
+        }
         Ok(HistoryStepResponse {
             transaction: transaction.to_string(),
-            version: session.version(),
+            version,
+            page_id: paged.then(|| page.as_str().to_owned()),
         })
     })
     .await
@@ -2342,6 +2560,9 @@ async fn history_step(
 struct AssetUpload {
     /// Name the file arrived under. Only its extension is used.
     filename: String,
+    /// The page whose document lists the asset. The root page when absent.
+    #[serde(default)]
+    page_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -2367,6 +2588,7 @@ async fn upload_asset(
     let body = uploaded(body, limits.asset)?;
     let id = ProjectId::new(id)?;
     let extension = extension_of(&upload.filename)?;
+    let page_id = parse_page_id(upload.page_id)?;
 
     let project = state.project(&id, now_millis())?;
     let mut session = lock_project(&project)?;
@@ -2403,15 +2625,20 @@ async fn upload_asset(
     let _ = std::fs::remove_file(&scratch);
 
     let asset = import?;
-    session.register_asset(asset.clone())?;
+    let version = match page_id {
+        None => {
+            session.register_asset(asset.clone())?;
+            session.version()
+        }
+        Some(page) => {
+            let directory = session.project_dir().to_path_buf();
+            let mut pages = ProjectPages::attach(&mut *session, &directory, now_millis())?;
+            pages.register_asset(&page, asset.clone())?;
+            pages.page_document(&page)?.version
+        }
+    };
     state.notify_assets(id.as_str(), &session);
-    Ok((
-        StatusCode::CREATED,
-        Json(AssetResponse {
-            asset,
-            version: session.version(),
-        }),
-    ))
+    Ok((StatusCode::CREATED, Json(AssetResponse { asset, version })))
 }
 
 /// The extension of an uploaded name, with anything path-shaped refused.
@@ -2483,6 +2710,9 @@ struct PreviewQuery {
     /// file. Absent, the bytes are the ones the PNG export writes.
     #[serde(default)]
     encode: Option<String>,
+    /// The page to render. The root page when absent.
+    #[serde(default)]
+    page_id: Option<String>,
 }
 
 fn one() -> f32 {
@@ -2522,7 +2752,7 @@ async fn preview(
     // Before the project is read: a render that ends after the project
     // closed then leaves nothing in the caches.
     let generation = state.previews().generation(&id);
-    let (document, directory) = read_for_render(&state, id.clone())?;
+    let (document, directory) = read_page_for_render(&state, id.clone(), query.page_id.as_deref())?;
     let document = filtered_preview(document, query.only.as_deref(), query.exclude.as_deref())?;
     // The output limits, before the fonts, the assets, and the parse.
     match &region {
@@ -2697,8 +2927,9 @@ fn exclude_preview_layer(layer: &mut Layer, ids: &std::collections::BTreeSet<Str
 async fn preview_svg(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(query): Query<PageQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let (document, directory) = read_for_render(&state, id)?;
+    let (document, directory) = read_page_for_render(&state, id, query.page_id.as_deref())?;
     let fonts = state.fonts_for(&document)?;
     let hrefs = state.asset_hrefs(&document, &directory)?;
     let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, ApiError> {
@@ -2730,6 +2961,9 @@ async fn get_capabilities() -> Json<assemblash_core::capabilities::Capabilities>
 struct TextLayoutQuery {
     id: String,
     width: f64,
+    /// The page the layer is on. The root page when absent.
+    #[serde(default)]
+    page_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -2754,7 +2988,7 @@ async fn text_layout(
             "text width must be a finite positive number",
         ));
     }
-    let (document, _) = read_for_render(&state, id)?;
+    let (document, _) = read_page_for_render(&state, id, query.page_id.as_deref())?;
     let layer_id = assemblash_core::LayerId::new(query.id.clone());
     let layer = document.find_layer(&layer_id).ok_or_else(|| {
         ApiError::new(
@@ -2800,7 +3034,11 @@ async fn overlaps(
     Path(id): Path<String>,
     Query(query): Query<Vec<(String, String)>>,
 ) -> Result<Json<OverlapsResponse>, ApiError> {
-    let (document, _) = read_for_render(&state, id)?;
+    let page = query
+        .iter()
+        .find(|(key, _)| key == "pageId")
+        .map(|(_, value)| value.as_str());
+    let (document, _) = read_page_for_render(&state, id, page)?;
     let chosen = query
         .iter()
         .filter(|(key, _)| key == "layers")
@@ -2854,6 +3092,10 @@ struct ExportRequest {
     /// PDF only.
     #[serde(default)]
     page_size: Option<String>,
+    /// The page to export, in a project with several pages. Without it, a
+    /// PDF holds every page and any other format holds the root page.
+    #[serde(default)]
+    page_id: Option<String>,
 }
 
 /// Writes an export into the project's own `exports/` directory.
@@ -2877,10 +3119,38 @@ async fn export_document(
         .map(render::PageRequest::parse)
         .transpose()?;
     if let Some(pages) = pages {
+        if request.page_id.is_some() {
+            return Err(ApiError::bad_request(
+                "pages (a page set) and pageId cannot be used together",
+            ));
+        }
         return export_page_set(&state, id, &pages, settings, request.scale, request.name).await;
     }
     let project = id.clone();
-    let (document, directory) = read_for_render(&state, id)?;
+    let (mut documents, directory) = {
+        let project_id = ProjectId::new(id.clone())?;
+        let opened = state.project(&project_id, now_millis())?;
+        let mut session = lock_project(&opened)?;
+        let documents = crate::pages::export_documents(
+            &mut session,
+            request.page_id.as_deref(),
+            settings.format() == assemblash_export::ExportFormat::Pdf,
+        )?;
+        (documents, session.project_dir().to_path_buf())
+    };
+    if documents.len() > 1 {
+        return export_project_pages(
+            &state,
+            id,
+            documents,
+            directory,
+            settings,
+            request.scale,
+            request.name,
+        )
+        .await;
+    }
+    let document = documents.remove(0);
     let fonts = state.fonts_for(&document)?;
     let hrefs = state.asset_hrefs(&document, &directory)?;
     let scale = request.scale;
@@ -2902,6 +3172,46 @@ async fn export_document(
     // Peeked, not taken. The project summary is where the notice is consumed,
     // so exporting first does not rob the interface of it — and a second
     // export after the summary has read it says nothing, which is right.
+    if let Some(event) = state.reclaim_event(&project) {
+        render::note_lock_reclaimed(&mut exported, event.pid, &event.host);
+    }
+    Ok(Json(exported))
+}
+
+/// Writes a PDF of every page of a project (D63) into its `exports/`.
+async fn export_project_pages(
+    state: &AppState,
+    id: String,
+    documents: Vec<Document>,
+    directory: std::path::PathBuf,
+    settings: render::ExportSettings,
+    scale: f32,
+    name: Option<String>,
+) -> Result<Json<render::Exported>, ApiError> {
+    render::export_stem(name.as_deref())?;
+    let project = id.clone();
+    let loader = state.clone();
+    let mut exported =
+        tokio::task::spawn_blocking(move || -> Result<render::Exported, ApiError> {
+            let sources: Vec<render::PageSource> = documents
+                .into_iter()
+                .map(|document| render::PageSource {
+                    project: id.clone(),
+                    document,
+                    directory: directory.clone(),
+                })
+                .collect();
+            render::export_pages_into_project(
+                &directory,
+                &sources,
+                |page| loader.page_assets(page),
+                scale,
+                name.as_deref(),
+                settings,
+            )
+        })
+        .await
+        .map_err(join_error)??;
     if let Some(event) = state.reclaim_event(&project) {
         render::note_lock_reclaimed(&mut exported, event.pid, &event.host);
     }
@@ -3189,6 +3499,23 @@ fn project_directory(state: &AppState, id: String) -> Result<std::path::PathBuf,
 }
 
 /// The document and its directory, with the lock held only for the read.
+/// [`read_for_render`] for one page: the page `page` names, or the root
+/// page. All pages share the project directory, where the assets are.
+fn read_page_for_render(
+    state: &AppState,
+    id: String,
+    page: Option<&str>,
+) -> Result<(Document, std::path::PathBuf), ApiError> {
+    if page.is_none() {
+        return read_for_render(state, id);
+    }
+    let id = ProjectId::new(id)?;
+    let project = state.project(&id, now_millis())?;
+    let mut session = lock_project(&project)?;
+    let document = crate::pages::read_page(&mut session, page)?;
+    Ok((document, session.project_dir().to_path_buf()))
+}
+
 fn read_for_render(
     state: &AppState,
     id: String,

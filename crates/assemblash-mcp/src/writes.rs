@@ -11,8 +11,9 @@
 //! whoever asks. This module's only responsibility is not to route around it.
 
 use assemblash_core::history::{Actor, ActorKind};
-use assemblash_core::ids::UlidIdSource;
-use assemblash_core::{LayerId, Operation, Session};
+use assemblash_core::ids::{DocumentId, UlidIdSource};
+use assemblash_core::pages::ProjectPages;
+use assemblash_core::{Document, LayerId, Operation, Session};
 use assemblash_server::state::lock_project;
 use assemblash_server::ApiError;
 use schemars::JsonSchema;
@@ -43,17 +44,82 @@ pub struct WriteEnvelope {
     /// Who to record in the audit trail. Recorded as an agent either way.
     #[serde(default)]
     pub actor: Option<String>,
+    /// The page to change, in a project with more than one page.
+    ///
+    /// Omit it to change the page of the layers the change names, or the
+    /// root page (the page in `document.json`) when it names no layer. The
+    /// expected version is the version of that page. Undo and redo take no
+    /// page: they step through the whole project.
+    #[serde(default)]
+    pub page_id: Option<String>,
 }
 
 impl WriteEnvelope {
     /// Check the version under the same lock as the history change or batch.
-    fn check_version(&self, session: &Session) -> Result<(), ApiError> {
-        let actual = session.version();
+    fn check_version(&self, actual: u64) -> Result<(), ApiError> {
         if let Some(expected) = self.expected_version.filter(|value| *value != actual) {
             return Err(assemblash_core::SessionError::VersionConflict { expected, actual }.into());
         }
         Ok(())
     }
+
+    /// The page this envelope names, checked.
+    fn page(&self) -> Result<Option<DocumentId>, ApiError> {
+        self.page_id
+            .as_ref()
+            .map(|page| {
+                let page = DocumentId::new(page.clone());
+                if assemblash_core::pages::is_valid_page_id(&page) {
+                    Ok(page)
+                } else {
+                    Err(
+                        assemblash_core::pages::PagesError::InvalidPageId(page.as_str().to_owned())
+                            .into(),
+                    )
+                }
+            })
+            .transpose()
+    }
+}
+
+/// The page a write goes to, and that page's document before the write.
+struct PageTarget {
+    page: DocumentId,
+    document: Document,
+    /// Whether the outcome names the page: the call named one, or the
+    /// project has more than one page.
+    report: bool,
+}
+
+/// Attaches the project pages to a held session.
+fn project_pages(session: &mut Session) -> Result<ProjectPages<&mut Session>, ApiError> {
+    let directory = session.project_dir().to_path_buf();
+    Ok(ProjectPages::attach(session, &directory, now_millis())?)
+}
+
+/// Chooses the page of a write that names `layers`.
+fn page_target(
+    pages: &mut ProjectPages<&mut Session>,
+    envelope: &WriteEnvelope,
+    layers: &[LayerId],
+) -> Result<PageTarget, ApiError> {
+    let named = envelope.page()?;
+    let page = pages.target_page_of(named.as_ref(), layers)?;
+    let document = pages.page_document(&page)?;
+    Ok(PageTarget {
+        report: named.is_some() || pages.is_paged(),
+        page,
+        document,
+    })
+}
+
+/// The layers a list of operations names.
+fn layers_of(operations: &[Operation]) -> Vec<LayerId> {
+    operations
+        .iter()
+        .flat_map(Operation::layer_refs)
+        .cloned()
+        .collect()
 }
 
 /// What every mutating tool reports.
@@ -73,6 +139,10 @@ pub struct WriteOutcome {
     pub changed: Vec<String>,
     /// Layers removed.
     pub removed: Vec<String>,
+    /// The page the change went to. Present when the call named a page, or
+    /// when the project has more than one page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_id: Option<String>,
     /// What the change made worse, for the layers it touched.
     ///
     /// The same codes an export reports (`textOverflowsBox`,
@@ -211,22 +281,103 @@ impl Backend {
         }
     }
 
+    /// After a write to `page`. The activity feed follows the root page's
+    /// own history; a write to another page only refreshes the workspace.
+    fn notify_page(&self, envelope: &WriteEnvelope, session: &Session, page: &DocumentId) {
+        if page == &session.document().id {
+            self.notify_project(envelope, session);
+        } else if let Some(editor) = self.editor() {
+            editor.notify_workspace();
+        }
+    }
+
+    /// `list_pages`: the pages of a project, in order.
+    pub fn list_pages(
+        &self,
+        project: Option<&str>,
+    ) -> Result<assemblash_server::pages::PageList, ApiError> {
+        let opened = self.open(project)?;
+        let mut session = lock_project(&opened)?;
+        assemblash_server::pages::list(&mut session)
+    }
+
+    /// `change_pages`: one page list change, one undo step. The same code
+    /// as `POST /api/projects/{id}/pages` and the CLI `page` commands.
+    pub fn change_pages(
+        &self,
+        envelope: &WriteEnvelope,
+        change: assemblash_server::pages::PageChange,
+        expected_pages: Option<&[String]>,
+    ) -> Result<assemblash_server::pages::PageChangeOutcome, ApiError> {
+        let opened = self.open(envelope.project.as_deref())?;
+        let mut session = lock_project(&opened)?;
+        let outcome = assemblash_server::pages::change(
+            &mut session,
+            change,
+            &actor_of(envelope),
+            expected_pages,
+            envelope.dry_run,
+        )?;
+        if !outcome.dry_run {
+            if let Some(editor) = self.editor() {
+                editor.notify_workspace();
+            }
+        }
+        Ok(outcome)
+    }
+
+    /// The document of the page `envelope` names, as it is now.
+    pub(crate) fn page_document(&self, envelope: &WriteEnvelope) -> Result<Document, ApiError> {
+        let opened = self.open(envelope.project.as_deref())?;
+        let mut session = lock_project(&opened)?;
+        let mut pages = project_pages(&mut session)?;
+        Ok(page_target(&mut pages, envelope, &[])?.document)
+    }
+
+    /// The outcome of a write that was saved.
+    fn saved(
+        &self,
+        target: &PageTarget,
+        document: &Document,
+        directory: &std::path::Path,
+        transaction: &assemblash_core::ids::TransactionId,
+        outcome: &assemblash_core::ops::OpOutcome,
+    ) -> WriteOutcome {
+        let touched = [outcome.created.clone(), outcome.changed.clone()].concat();
+        WriteOutcome {
+            version: version_of_document(document),
+            dry_run: false,
+            transaction: Some(transaction.to_string()),
+            created: ids(&outcome.created),
+            changed: ids(&outcome.changed),
+            removed: ids(&outcome.removed),
+            page_id: target.report.then(|| target.page.as_str().to_owned()),
+            warnings: self.warnings_for(document, directory, &touched),
+        }
+    }
+
     /// Applies operations that [`Compiler`] builds, as one transaction.
     ///
     /// One version check, one journal entry, one undo step. A dry run
     /// compiles every operation against a copy and saves nothing, so it also
     /// checks an operation that depends on an earlier one in the batch.
+    ///
+    /// `named` are the operations known before the build, which choose the
+    /// page when the envelope names none.
     pub fn apply_compiled(
         &self,
         envelope: &WriteEnvelope,
         label: &str,
+        named: &[Operation],
         build: impl FnOnce(&mut Compiler) -> Result<(), ApiError>,
     ) -> Result<WriteOutcome, ApiError> {
         let opened = self.open(envelope.project.as_deref())?;
         let mut session = lock_project(&opened)?;
-        envelope.check_version(&session)?;
+        let mut pages = project_pages(&mut session)?;
+        let target = page_target(&mut pages, envelope, &layers_of(named))?;
+        envelope.check_version(target.document.version)?;
         let mut compiler = Compiler {
-            candidate: session.document().clone(),
+            candidate: target.document.clone(),
             compiled: Vec::new(),
             ids: assemblash_server::batch::RecordingIds::default(),
             created: Vec::new(),
@@ -245,18 +396,20 @@ impl Backend {
                 .filter(|id| !created.contains(id))
                 .collect();
             return Ok(WriteOutcome {
-                version: session.version(),
+                version: target.document.version,
                 dry_run: true,
                 transaction: None,
                 created: ids(&created),
                 changed: ids(&changed),
                 removed: ids(&compiler.removed),
+                page_id: target.report.then(|| target.page.as_str().to_owned()),
                 warnings: Vec::new(),
             });
         }
 
         let mut replay = assemblash_server::batch::ReplayThenUlid::new(compiler.ids.raws);
-        let (outcome, transaction) = session.apply_batch(
+        let (_, outcome, transaction) = pages.apply_batch(
+            Some(&target.page),
             label,
             &compiler.compiled,
             &actor_of(envelope),
@@ -264,20 +417,26 @@ impl Backend {
             envelope.expected_version,
             &mut replay,
         )?;
-        self.notify_project(envelope, &session);
-        let touched = [outcome.created.clone(), outcome.changed.clone()].concat();
-        let document = session.document().clone();
+        let document = pages.page_document(&target.page)?;
+        drop(pages);
+        Ok(self.finish(envelope, session, target, &document, &transaction, &outcome))
+    }
+
+    /// Notifies the editor while the project is still held, then releases
+    /// it and reports a saved write.
+    fn finish(
+        &self,
+        envelope: &WriteEnvelope,
+        session: impl std::ops::Deref<Target = Session>,
+        target: PageTarget,
+        document: &Document,
+        transaction: &assemblash_core::ids::TransactionId,
+        outcome: &assemblash_core::ops::OpOutcome,
+    ) -> WriteOutcome {
+        self.notify_page(envelope, &session, &target.page);
         let directory = session.project_dir().to_path_buf();
         drop(session);
-        Ok(WriteOutcome {
-            version: version_of_document(&document),
-            dry_run: false,
-            transaction: Some(transaction.to_string()),
-            created: ids(&outcome.created),
-            changed: ids(&outcome.changed),
-            removed: ids(&outcome.removed),
-            warnings: self.warnings_for(&document, &directory, &touched),
-        })
+        self.saved(&target, document, &directory, transaction, outcome)
     }
 
     /// `apply_operations`: operations in order, as one transaction.
@@ -306,7 +465,8 @@ impl Backend {
                 "the label of apply_operations must contain 1 to 120 characters",
             ));
         }
-        self.apply_compiled(envelope, label, |compiler| {
+        let named = operations.clone();
+        self.apply_compiled(envelope, label, &named, |compiler| {
             for operation in operations {
                 compiler.apply(operation)?;
             }
@@ -326,7 +486,8 @@ impl Backend {
         clip: Option<assemblash_core::document::Clip>,
         effects: Option<Vec<assemblash_core::document::Effect>>,
     ) -> Result<WriteOutcome, ApiError> {
-        self.apply_compiled(envelope, "Add layer", |compiler| {
+        let named = [create.clone()];
+        self.apply_compiled(envelope, "Add layer", &named, |compiler| {
             let outcome = compiler.apply(create)?;
             let id = outcome
                 .created
@@ -351,9 +512,15 @@ impl Backend {
     pub fn import_asset(
         &self,
         project: Option<&str>,
+        page: Option<&str>,
         filename: &str,
         bytes: Vec<u8>,
     ) -> Result<ImportedAsset, ApiError> {
+        let page = WriteEnvelope {
+            page_id: page.map(str::to_owned),
+            ..WriteEnvelope::default()
+        }
+        .page()?;
         let extension = assemblash_server::api::extension_of(filename)?;
         if bytes.len() > assemblash_server::api::ASSET_BODY_LIMIT {
             return Err(ApiError::new(
@@ -374,10 +541,30 @@ impl Backend {
             &extension,
             &mut UlidIdSource,
         )?;
-        session.register_asset(asset.clone())?;
-        if let (Some(editor), Some(project)) = (self.editor(), project) {
-            editor.notify_assets(project, &session);
-        }
+        let version = match &page {
+            None => {
+                session.register_asset(asset.clone())?;
+                if let (Some(editor), Some(project)) = (self.editor(), project) {
+                    editor.notify_assets(project, &session);
+                }
+                session.version()
+            }
+            Some(page) => {
+                let mut pages = project_pages(&mut session)?;
+                pages.register_asset(page, asset.clone())?;
+                let version = pages.page_document(page)?.version;
+                let on_root = page == pages.root_id();
+                drop(pages);
+                if let (Some(editor), Some(project)) = (self.editor(), project) {
+                    if on_root {
+                        editor.notify_assets(project, &session);
+                    } else {
+                        editor.notify_workspace();
+                    }
+                }
+                version
+            }
+        };
         Ok(ImportedAsset {
             asset: asset.id.to_string(),
             path: asset.path,
@@ -385,7 +572,7 @@ impl Backend {
             media_type: asset.media_type,
             width: asset.width,
             height: asset.height,
-            version: session.version(),
+            version,
         })
     }
 
@@ -401,42 +588,39 @@ impl Backend {
     ) -> Result<WriteOutcome, ApiError> {
         let opened = self.open(envelope.project.as_deref())?;
         let mut session = lock_project(&opened)?;
+        let mut pages = project_pages(&mut session)?;
+        let target = page_target(
+            &mut pages,
+            envelope,
+            &layers_of(std::slice::from_ref(&operation)),
+        )?;
 
         if envelope.dry_run {
-            let outcome =
-                session.dry_run(&operation, envelope.expected_version, &mut UlidIdSource)?;
-            return Ok(WriteOutcome {
-                version: session.version(),
-                dry_run: true,
-                transaction: None,
-                created: ids(&outcome.created),
-                changed: ids(&outcome.changed),
-                removed: ids(&outcome.removed),
-                warnings: Vec::new(),
-            });
+            let (_, outcome) = pages.dry_run(
+                Some(&target.page),
+                &operation,
+                envelope.expected_version,
+                &mut UlidIdSource,
+            )?;
+            return Ok(dry_outcome(
+                &target,
+                outcome.created,
+                outcome.changed,
+                outcome.removed,
+            ));
         }
 
-        let (outcome, transaction) = session.apply(
+        let (outcome, transaction) = pages.apply(
+            &target.page,
             &operation,
             &actor_of(envelope),
             now_millis(),
             envelope.expected_version,
             &mut UlidIdSource,
         )?;
-        self.notify_project(envelope, &session);
-        let touched = [outcome.created.clone(), outcome.changed.clone()].concat();
-        let document = session.document().clone();
-        let directory = session.project_dir().to_path_buf();
-        drop(session);
-        Ok(WriteOutcome {
-            version: version_of_document(&document),
-            dry_run: false,
-            transaction: Some(transaction.to_string()),
-            created: ids(&outcome.created),
-            changed: ids(&outcome.changed),
-            removed: ids(&outcome.removed),
-            warnings: self.warnings_for(&document, &directory, &touched),
-        })
+        let document = pages.page_document(&target.page)?;
+        drop(pages);
+        Ok(self.finish(envelope, session, target, &document, &transaction, &outcome))
     }
 
     /// Applies several operations as one transaction.
@@ -453,33 +637,20 @@ impl Backend {
     ) -> Result<WriteOutcome, ApiError> {
         let opened = self.open(envelope.project.as_deref())?;
         let mut session = lock_project(&opened)?;
+        let mut pages = project_pages(&mut session)?;
+        let target = page_target(&mut pages, envelope, &layers_of(operations))?;
 
         if envelope.dry_run {
             // Each operation is checked against the document as it is now,
             // which is what a refusal would be about anyway: a protected
             // layer, a missing id, a value out of range.
-            let mut created = Vec::new();
-            let mut changed = Vec::new();
-            let mut removed = Vec::new();
-            for operation in operations {
-                let outcome =
-                    session.dry_run(operation, envelope.expected_version, &mut UlidIdSource)?;
-                created.extend(ids(&outcome.created));
-                changed.extend(ids(&outcome.changed));
-                removed.extend(ids(&outcome.removed));
-            }
-            return Ok(WriteOutcome {
-                version: session.version(),
-                dry_run: true,
-                transaction: None,
-                created,
-                changed,
-                removed,
-                warnings: Vec::new(),
-            });
+            let (created, changed, removed) =
+                dry_run_each(&mut pages, &target, envelope, operations)?;
+            return Ok(dry_outcome(&target, created, changed, removed));
         }
 
-        let (outcome, transaction) = session.apply_batch(
+        let (_, outcome, transaction) = pages.apply_batch(
+            Some(&target.page),
             label,
             operations,
             &actor_of(envelope),
@@ -487,20 +658,9 @@ impl Backend {
             envelope.expected_version,
             &mut UlidIdSource,
         )?;
-        self.notify_project(envelope, &session);
-        let touched = [outcome.created.clone(), outcome.changed.clone()].concat();
-        let document = session.document().clone();
-        let directory = session.project_dir().to_path_buf();
-        drop(session);
-        Ok(WriteOutcome {
-            version: version_of_document(&document),
-            dry_run: false,
-            transaction: Some(transaction.to_string()),
-            created: ids(&outcome.created),
-            changed: ids(&outcome.changed),
-            removed: ids(&outcome.removed),
-            warnings: self.warnings_for(&document, &directory, &touched),
-        })
+        let document = pages.page_document(&target.page)?;
+        drop(pages);
+        Ok(self.finish(envelope, session, target, &document, &transaction, &outcome))
     }
 
     /// Inserts a layer tree — the `insertLayerTree` capability the batch
@@ -529,12 +689,18 @@ impl Backend {
         }
         let opened = self.open(envelope.project.as_deref())?;
         let mut session = lock_project(&opened)?;
+        let mut pages = project_pages(&mut session)?;
+        let parent: Vec<LayerId> = match position {
+            assemblash_core::ops::LayerPosition::In { parent, .. } => vec![parent.clone()],
+            assemblash_core::ops::LayerPosition::Root { .. } => Vec::new(),
+        };
+        let target = page_target(&mut pages, envelope, &parent)?;
 
         if envelope.dry_run {
             // Compiled against the candidate, then each compiled operation is
             // dry-run against the live document — the same answer a refusal
             // would be about anyway.
-            let mut candidate = session.document().clone();
+            let mut candidate = target.document.clone();
             let mut compiled = Vec::new();
             compile(
                 &mut candidate,
@@ -545,28 +711,12 @@ impl Backend {
                 &mut compiled,
                 &mut RecordingIds::default(),
             )?;
-            let mut created = Vec::new();
-            let mut changed = Vec::new();
-            let mut removed = Vec::new();
-            for operation in &compiled {
-                let outcome =
-                    session.dry_run(operation, envelope.expected_version, &mut UlidIdSource)?;
-                created.extend(ids(&outcome.created));
-                changed.extend(ids(&outcome.changed));
-                removed.extend(ids(&outcome.removed));
-            }
-            return Ok(WriteOutcome {
-                version: session.version(),
-                dry_run: true,
-                transaction: None,
-                created,
-                changed,
-                removed,
-                warnings: Vec::new(),
-            });
+            let (created, changed, removed) =
+                dry_run_each(&mut pages, &target, envelope, &compiled)?;
+            return Ok(dry_outcome(&target, created, changed, removed));
         }
 
-        let mut candidate = session.document().clone();
+        let mut candidate = target.document.clone();
         let mut compiled = Vec::new();
         let mut generated = RecordingIds::default();
         compile(
@@ -579,7 +729,8 @@ impl Backend {
             &mut generated,
         )?;
         let mut replay = ReplayThenUlid::new(generated.raws);
-        let (outcome, transaction) = session.apply_batch(
+        let (_, outcome, transaction) = pages.apply_batch(
+            Some(&target.page),
             "insert layer tree",
             &compiled,
             &actor_of(envelope),
@@ -587,20 +738,9 @@ impl Backend {
             envelope.expected_version,
             &mut replay,
         )?;
-        self.notify_project(envelope, &session);
-        let touched = [outcome.created.clone(), outcome.changed.clone()].concat();
-        let document = session.document().clone();
-        let directory = session.project_dir().to_path_buf();
-        drop(session);
-        Ok(WriteOutcome {
-            version: version_of_document(&document),
-            dry_run: false,
-            transaction: Some(transaction.to_string()),
-            created: ids(&outcome.created),
-            changed: ids(&outcome.changed),
-            removed: ids(&outcome.removed),
-            warnings: self.warnings_for(&document, &directory, &touched),
-        })
+        let document = pages.page_document(&target.page)?;
+        drop(pages);
+        Ok(self.finish(envelope, session, target, &document, &transaction, &outcome))
     }
 
     /// Steps history back one transaction.
@@ -620,35 +760,63 @@ impl Backend {
     ) -> Result<WriteOutcome, ApiError> {
         let opened = self.open(envelope.project.as_deref())?;
         let mut session = lock_project(&opened)?;
-        envelope.check_version(&session)?;
+        if envelope.page_id.is_some() {
+            return Err(ApiError::bad_request(
+                "undo and redo step through the whole project; they take no pageId",
+            ));
+        }
+        let mut pages = project_pages(&mut session)?;
+
+        // The page the step changes: the page of a page edit, or the root
+        // page for a page list change and for a project without pages. The
+        // expected version is the version of that page.
+        let step = if undoing {
+            pages.latest_entry()
+        } else {
+            pages.next_redo_entry()
+        };
+        let page = match step.map(|entry| &entry.kind) {
+            Some(assemblash_core::pages::PageEntryKind::PageEdit { page, .. }) => page.clone(),
+            _ => pages.root_id().clone(),
+        };
+        let paged = pages.is_paged();
+        envelope.check_version(pages.page_document(&page)?.version)?;
 
         if envelope.dry_run {
             // Where it would land is all there is to say, and working out the
             // rest would mean replaying the whole history to throw it away.
             return Ok(WriteOutcome {
-                version: session.version(),
+                version: pages.page_document(&page)?.version,
                 dry_run: true,
                 transaction: None,
                 created: Vec::new(),
                 changed: Vec::new(),
                 removed: Vec::new(),
+                page_id: paged.then(|| page.as_str().to_owned()),
                 warnings: Vec::new(),
             });
         }
 
         let transaction = if undoing {
-            session.undo(&actor_of(envelope), now_millis(), &mut UlidIdSource)?
+            pages.undo(&actor_of(envelope), now_millis(), &mut UlidIdSource)?
         } else {
-            session.redo(&actor_of(envelope), now_millis(), &mut UlidIdSource)?
+            pages.redo(&actor_of(envelope), now_millis(), &mut UlidIdSource)?
         };
-        self.notify_project(envelope, &session);
+        let version = pages.page_document(&page)?.version;
+        drop(pages);
+        if paged {
+            self.notify_page(envelope, &session, &page);
+        } else {
+            self.notify_project(envelope, &session);
+        }
         Ok(WriteOutcome {
-            version: session.version(),
+            version,
             dry_run: false,
             transaction: Some(transaction.to_string()),
             created: Vec::new(),
             changed: Vec::new(),
             removed: Vec::new(),
+            page_id: paged.then(|| page.as_str().to_owned()),
             warnings: Vec::new(),
         })
     }
@@ -673,6 +841,7 @@ impl Backend {
             overwrite,
             assemblash_server::render::ExportSettings::default(),
             None,
+            None,
         )
     }
 
@@ -682,6 +851,7 @@ impl Backend {
     /// With the default settings and no pages this is exactly
     /// [`Backend::export`] as it always was. With `pages`, the pages come from
     /// the workspace and the file goes into the exports of `project`.
+    #[allow(clippy::too_many_arguments)]
     pub fn export_as(
         &self,
         project: Option<&str>,
@@ -690,7 +860,13 @@ impl Backend {
         overwrite: bool,
         settings: assemblash_server::render::ExportSettings,
         pages: Option<&assemblash_server::render::PageRequest>,
+        page: Option<&str>,
     ) -> Result<ExportResult, ApiError> {
+        if pages.is_some() && page.is_some() {
+            return Err(ApiError::bad_request(
+                "pages (a page set) and pageId cannot be used together",
+            ));
+        }
         let stem = match name {
             Some(name) => safe_stem(name)?,
             None => "export".to_owned(),
@@ -701,9 +877,58 @@ impl Backend {
             return Err(crate::backend::cancelled());
         }
         let warning_scale = settings.warning_scale(scale);
-        let (project_dir, bytes, width, height, warnings, page_count) = match pages {
+        // The documents of the project an export renders (D63): the page
+        // asked for, every page for a PDF, or the root page.
+        let documents = match pages {
+            Some(_) => None,
             None => {
-                let loaded = self.loaded(project)?;
+                let opened = self.open(project)?;
+                let mut session = lock_project(&opened)?;
+                let documents = assemblash_server::pages::export_documents(
+                    &mut session,
+                    page,
+                    settings.format() == assemblash_server::render::ExportFormat::Pdf,
+                )?;
+                Some((documents, session.project_dir().to_path_buf()))
+            }
+        };
+        let (project_dir, bytes, width, height, warnings, page_count) = match (pages, documents) {
+            (None, Some((documents, directory))) if documents.len() > 1 => {
+                let name = self.project_name(project);
+                let sources: Vec<assemblash_server::render::PageSource> = documents
+                    .into_iter()
+                    .map(|document| assemblash_server::render::PageSource {
+                        project: name.clone(),
+                        document,
+                        directory: directory.clone(),
+                    })
+                    .collect();
+                let count = sources.len();
+                let rendered = assemblash_server::render::render_page_sources(
+                    &sources,
+                    |source| -> Result<assemblash_server::render::PageAssets, ApiError> {
+                        Ok(assemblash_server::render::PageAssets {
+                            fonts: self.fonts_for(&source.document)?,
+                            hrefs: std::sync::Arc::new(assemblash_renderer::data_uris(
+                                &source.document,
+                                &source.directory,
+                            )?),
+                        })
+                    },
+                    scale,
+                    settings,
+                )?;
+                (
+                    directory,
+                    rendered.rendered.bytes,
+                    rendered.rendered.width,
+                    rendered.rendered.height,
+                    rendered.warnings,
+                    Some(count),
+                )
+            }
+            (None, Some((mut documents, directory))) => {
+                let loaded = self.loaded_document(documents.remove(0), directory)?;
                 let (bytes, width, height, fallback_warnings) = if settings.is_default() {
                     let preview = loaded.preview(scale, self.cancel_token())?;
                     (preview.png, preview.width, preview.height, Vec::new())
@@ -716,7 +941,10 @@ impl Backend {
                 warnings.extend(fallback_warnings);
                 (loaded.directory, bytes, width, height, warnings, None)
             }
-            Some(pages) => {
+            (None, None) => {
+                return Err(ApiError::bad_request("the project export read no page"));
+            }
+            (Some(pages), _) => {
                 let (sources, loader) = self.export_pages(pages, settings)?;
                 let target = {
                     let opened = self.open(project)?;
@@ -890,6 +1118,7 @@ impl Backend {
         let fonts = self.generator_fonts(spec)?;
         let opened = self.open(envelope.project.as_deref())?;
         let mut session = lock_project(&opened)?;
+        refuse_other_page(envelope, &session)?;
         let outcome = assemblash_server::generated::with_asset_notice(
             &mut session,
             self.editor().zip(envelope.project.as_deref()),
@@ -904,6 +1133,9 @@ impl Backend {
                 )
             },
         )?;
+        // In a project with several pages, this adopts the root page edit
+        // into the project journal.
+        project_pages(&mut session)?;
         self.notify_project(envelope, &session);
         Ok(outcome.into())
     }
@@ -919,6 +1151,7 @@ impl Backend {
         refuse_dry_run(envelope)?;
         let opened = self.open(envelope.project.as_deref())?;
         let mut session = lock_project(&opened)?;
+        refuse_other_page(envelope, &session)?;
         let spec = match &change.spec {
             Some(spec) => spec.clone(),
             None => assemblash_server::generated::recorded_spec(session.document(), layer)?,
@@ -938,6 +1171,9 @@ impl Backend {
                 )
             },
         )?;
+        // In a project with several pages, this adopts the root page edit
+        // into the project journal.
+        project_pages(&mut session)?;
         self.notify_project(envelope, &session);
         Ok(outcome.into())
     }
@@ -972,6 +1208,64 @@ fn actor_of(envelope: &WriteEnvelope) -> Actor {
         Some(name) => Actor::named(ActorKind::Agent, name),
         None => Actor::new(ActorKind::Agent),
     }
+}
+
+/// Generated layers go to the root page only in this release.
+fn refuse_other_page(envelope: &WriteEnvelope, session: &Session) -> Result<(), ApiError> {
+    match envelope.page()? {
+        Some(page) if page != session.document().id => Err(ApiError::new(
+            assemblash_server::StatusCode::UNPROCESSABLE_ENTITY,
+            "pageNotSupported",
+            "chart, table and QR code layers go to the root page only",
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The report of a dry run on one page.
+fn dry_outcome(
+    target: &PageTarget,
+    created: Vec<LayerId>,
+    changed: Vec<LayerId>,
+    removed: Vec<LayerId>,
+) -> WriteOutcome {
+    WriteOutcome {
+        version: target.document.version,
+        dry_run: true,
+        transaction: None,
+        created: ids(&created),
+        changed: ids(&changed),
+        removed: ids(&removed),
+        page_id: target.report.then(|| target.page.as_str().to_owned()),
+        warnings: Vec::new(),
+    }
+}
+
+/// Layers created, changed and removed.
+type LayerLists = (Vec<LayerId>, Vec<LayerId>, Vec<LayerId>);
+
+/// Dry-runs each operation on the target page against the page as it is now.
+fn dry_run_each(
+    pages: &mut ProjectPages<&mut Session>,
+    target: &PageTarget,
+    envelope: &WriteEnvelope,
+    operations: &[Operation],
+) -> Result<LayerLists, ApiError> {
+    let mut created = Vec::new();
+    let mut changed = Vec::new();
+    let mut removed = Vec::new();
+    for operation in operations {
+        let (_, outcome) = pages.dry_run(
+            Some(&target.page),
+            operation,
+            envelope.expected_version,
+            &mut UlidIdSource,
+        )?;
+        created.extend(outcome.created);
+        changed.extend(outcome.changed);
+        removed.extend(outcome.removed);
+    }
+    Ok((created, changed, removed))
 }
 
 fn ids(layers: &[LayerId]) -> Vec<String> {

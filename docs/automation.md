@@ -61,7 +61,7 @@ cargo install --locked --path crates/assemblash-cli
 After publication, you can install the tagged version directly.
 
 ```sh
-cargo install --git https://github.com/VidGuiCode/assemblash --tag v1.17.0 assemblash-cli
+cargo install --git https://github.com/VidGuiCode/assemblash --tag v1.17.1 assemblash-cli
 ```
 
 The main commands:
@@ -75,6 +75,7 @@ The main commands:
 | `undo`, `redo`, `history` | Read or move through the history. |
 | `align`, `center`, `distribute`, `snap`, `bounds`, `overlaps` | Measure and place layers. |
 | `preset`, `slot`, `slots`, `variants` | Define and fill templates. |
+| `page list`, `page add`, `page add-images`, `page duplicate`, `page move`, `page remove` | List and change the pages of a project (1.17.1). See [Pages of a project](#pages-of-a-project). |
 | `page-set list`, `page-set show` | List and resolve the page sets of a workspace. |
 | `font`, `token`, `workspace` | Manage local state. |
 | `serve`, `mcp` | Start an interface. |
@@ -94,6 +95,7 @@ Important flags:
 | Flag | Effect |
 | --- | --- |
 | `--layer <LAYER_ID>` | Select the layer to change. |
+| `--page <PAGE_ID>` | Select the page to read, change, or export, in a project with more than one page. From 1.17.1. |
 | `--expect-version <N>` | Refuse the change if the document moved on. |
 | `--actor <KIND>`, `--actor-name <NAME>` | Record who made the change. |
 | `--allow-locked` | Change a locked layer. |
@@ -148,6 +150,37 @@ assemblash export --workspace ./workspace --pages deck:2 --format png page-2.png
 ```
 
 Without a font flag, `export --pages` uses the font store of the workspace. See [Export formats](paint-and-rendering.md#export-formats) for the rules of each format.
+
+### Pages of a project
+
+From 1.17.1, a project can hold more than one page. See [Pages of a project](document-model.md#pages-of-a-project) for the files and the rules.
+
+| Command | Effect |
+| --- | --- |
+| `page list <PROJECT>` | Print one line for each page, in order. A line has the page ID, a tab, and the size as `<WIDTH>x<HEIGHT>`. The root page also has a tab and `root`. `--json` prints the JSON of `GET /api/projects/{id}/pages`. |
+| `page add <PROJECT>` | Add a blank page and print its ID. `--at` sets the position. `--width` and `--height` set the size. Without them, the page has the size of the page before it. |
+| `page add-images <PROJECT> <FILE>...` | Add one page for each PNG, JPEG, WebP, or GIF file, in the given order, as one undo step. Print the new page IDs. |
+| `page duplicate <PROJECT> <PAGE_ID>` | Copy a page directly after it and print the ID of the copy. |
+| `page move <PROJECT> <PAGE_ID> --to <N>` | Move a page to position `N`. `N` counts the positions without the page. |
+| `page remove <PROJECT> <PAGE_ID>` | Remove a page from the page list. Its files stay, and `undo` restores it. |
+
+Position `0` is before the first page. Without `--at`, the new pages go at the end. `undo` and `redo` work on the full project.
+
+`--page <PAGE_ID>` selects one page for the other commands:
+
+- A change goes to that page. Without `--page`, a change goes to the page of the layers that it names. A change that names no layer goes to the root page.
+- `show`, `render`, `bounds`, and `overlaps` read that page. Without `--page`, they read the root page.
+- `export` writes that page. Without `--page`, a PDF holds all pages in order, and the other formats hold the root page.
+- `--page` with `--pages` (a page set) is refused with `pageWithPageSet`.
+- `history`, `slots`, `preset list`, and `variants` read the root page.
+
+```sh
+assemblash page add ./deck
+assemblash page list ./deck
+assemblash add-rect ./deck --page doc_01M8HD41MVVXZGC24NRV1NVJS1 --x 40 --y 40 --width 200 --height 120 --fill '#1d1d1f'
+assemblash export ./deck deck.pdf --format pdf
+assemblash export ./deck page-2.png --page doc_01M8HD41MVVXZGC24NRV1NVJS1
+```
 
 `add-ellipse` and `add-line` take the same layer box flags. The layer box of a line is the line. Thus `--width` is its length and `--rotation` its angle.
 
@@ -209,7 +242,8 @@ The main routes:
 | `GET /api/page-sets`, `GET /api/page-sets/{name}` | List the page sets and resolve one set to its ordered pages. Read-only. |
 | `GET, DELETE /api/projects/{id}`, `POST /api/projects/{id}/rename` | Read a project summary, delete a project, and rename a project. |
 | `POST /api/projects/{id}/duplicate` | Make a new project as a copy, with fresh IDs and an empty history. The body is `{ "id": "<NEW_ID>", "name": "<NAME>" }`; `name` is optional. The answer is `201` with the new project summary, or `409 projectExists`. |
-| `GET /api/projects/{id}/document` | Read the document. |
+| `GET /api/projects/{id}/document` | Read the document. `?pageId=` reads one page. Without it, the route reads the root page. |
+| `GET, POST /api/projects/{id}/pages` | List the pages of a project, or apply one page change (1.17.1). See [Pages](#pages). |
 | `GET /api/events` | Follow [live workspace events](live-events.md). |
 | `GET /api/activity` | Read the connected agents and up to 50 recent edits. |
 | `GET /api/schema/event` | Read the JSON Schema for a stream message. |
@@ -247,6 +281,8 @@ An operation request has this shape:
 
 The response has `version`, `dryRun`, an optional `transaction` ID, the outcome, optional `warnings`, and an optional `document`. Add `?includeDocument=true` to an operation request to receive the document as `GET .../document` serves it. A dry run returns no transaction and no warnings.
 
+From 1.17.1, an operation request and an operation batch take an optional `pageId`. One batch changes one page. Without `pageId`, the operation changes the page of the layers that it names, or the root page. The response has `pageId` when the request named a page or the project has more than one page. `version` is the version of that page. The undo and redo response also has `pageId` for a project with more than one page. Undo and redo take no `pageId`. `POST .../assets?pageId=` adds the asset to the asset list of that page.
+
 An export request has this shape. Every field is optional:
 
 ```json
@@ -265,6 +301,7 @@ An export request has this shape. Every field is optional:
 - `format` is `png` (the default), `svg`, `pdf`, `jpeg` (or `jpg`), or `webp`.
 - `quality` is the JPEG quality, 1 to 100. The default is 90.
 - `pages` selects pages of a page set. The file goes to the `exports/` directory of the project in the URL.
+- `pageId` selects one page of the project, in every format (1.17.1). Without it, a PDF holds all pages of the project in order, and the other formats hold the root page. Do not use `pageId` with `pages`.
 - `print` adds trim and bleed boxes and crop marks. PDF only.
 - `pdfMode` is `raster` (the default) or `vector`. PDF only. A vector PDF reports each rasterized layer as a `pdfVectorFallback` warning. See [Vector PDF](paint-and-rendering.md#vector-pdf).
 - `pageSize` is `canvas` (the default), `a4`, `a3`, or `letter`. PDF only. See [PDF page size](paint-and-rendering.md#pdf-page-size).
@@ -278,6 +315,38 @@ curl -X POST -H 'Content-Type: application/json' \
   http://127.0.0.1:8787/api/projects/cover/export
 curl -o deck.pdf http://127.0.0.1:8787/api/projects/cover/exports/deck.pdf
 ```
+
+### Pages
+
+`GET /api/projects/{id}/pages` lists the pages in order:
+
+```json
+{
+  "root": "doc_01M8HD41MVVXZGC24NRV1NVJS1",
+  "pages": [
+    { "pageId": "doc_01M8HD41MVVXZGC24NRV1NVJS1", "width": 1080.0, "height": 1350.0, "version": 4, "layers": 3 },
+    { "pageId": "doc_01M8HD5T0C6J1Q8W3B2N4D7E9F", "width": 1080.0, "height": 1350.0, "version": 0, "layers": 0 }
+  ],
+  "canUndo": true,
+  "canRedo": false
+}
+```
+
+`missing` lists the pages that the project names but does not have. `name` is the document name of a page, when it has one.
+
+`POST /api/projects/{id}/pages` applies one page change. `action` is `insert`, `insertImages`, `duplicate`, `move`, or `remove`. See [Page changes](document-model.md#page-changes).
+
+```json
+{
+  "action": "insert",
+  "at": 1,
+  "expectedPages": ["doc_01M8HD41MVVXZGC24NRV1NVJS1"],
+  "actor": { "kind": "agent", "name": "my-agent" },
+  "dryRun": false
+}
+```
+
+The response has `dryRun`, `transaction`, `pageIds`, and `pages`. `pageIds` lists the new pages, or the page that the change moved or removed. `pages` is the page list after the change. A dry run has no `transaction`. A dry run of an insert has no new page IDs. A change sends a `workspace` event. See [Page errors](document-model.md#page-errors) for the refusals.
 
 `GET .../exports/{file}` serves the `.png`, `.svg`, `.pdf`, `.jpg`, and `.webp` files of the `exports/` directory, with the media type of the format. A JPEG export is always `<name>.jpg`.
 
@@ -343,6 +412,9 @@ The single-project summary and `GET /api/projects/recent` retain their previous 
 | `exclude` | A comma-separated list of 1 to 100 layer IDs. The image shows the canvas without these layers. Do not use `exclude` with `only`. |
 | `x`, `y`, `w`, `h` | A region of the canvas, in document units. From 1.16.1. |
 | `encode` | `fast` selects fast PNG compression. From 1.16.1. |
+| `pageId` | The page to render, in a project with more than one page. The default is the root page. From 1.17.1. |
+
+`preview.svg`, `text-layout`, and `overlaps` also take `pageId`. `thumbnail.png` always shows the root page.
 
 The server ignores a parameter that it does not know. The reference editor sends `v` with the document version, so that a browser does not show an old image.
 
@@ -413,7 +485,8 @@ An error has one envelope. The common codes are:
 - `400` for a malformed request.
 - `401` for a missing or wrong token.
 - `409` for `versionConflict` or `projectLocked`.
-- `404` for `pageSetNotFound`.
+- `404` for `pageSetNotFound` or `noSuchPage`.
+- A page refusal, such as `pageListChanged`. See [Page errors](document-model.md#page-errors).
 - `422` for `operationRefused`, `renderFailed`, `colorSpaceNotSupported`, an export refusal such as `lossyWebpNotSupported`, or a page-set refusal such as `pageSetLoop`. See [Refusals](paint-and-rendering.md#refusals).
 
 ## MCP
@@ -459,6 +532,7 @@ The server has read tools for documents, layers, validation, history, and render
 | Tool family | Examples |
 | --- | --- |
 | Projects | `create_project`, `list_projects`, `duplicate_project`, `rename_project`, `delete_project` |
+| Pages of a project | `list_pages`, `change_pages` |
 | Page sets | `list_page_sets`, `get_page_set` |
 | Layers | `add_text_layer`, `add_shape_layer`, `add_svg_layer`, `update_layer`, `set_layer_box`, `insert_layer_tree` |
 | Rendering and export | `render_document`, `export_document` |
@@ -489,6 +563,10 @@ In the `insert_layer_tree` input schema, the `children` of a group is an untyped
 
 `add_chart_layer`, `add_table_layer`, and `add_qr_layer` make a generated layer from a spec, and `regenerate_layer` makes it again. The HTTP routes are `POST /api/projects/{id}/generated-layers` and `PUT /api/projects/{id}/generated-layers/{layer}`. See [charts-tables-and-qr.md](charts-tables-and-qr.md).
 
+`list_pages` returns the same JSON as `GET /api/projects/{id}/pages`. `change_pages` takes `change`, with the same `action` values as `POST /api/projects/{id}/pages`, and `expectedPages`, `dryRun`, and `actor`. Send `expectedPages` as `list_pages` returned the page IDs. Then a page list that another client changed is refused with `pageListChanged`.
+
+From 1.17.1, every change tool takes an optional `pageId`, with the same rules as HTTP. The result has `pageId` when the call named a page or the project has more than one page. `get_document_state`, `list_layers`, `get_layer`, `get_canvas_preview`, `render_document`, `find_overlaps`, and `export_document` also take `pageId`. `get_layer` without `pageId` finds the layer on any page. `import_asset` takes `pageId` to add the asset to that page. `add_chart_layer`, `add_table_layer`, `add_qr_layer`, and `regenerate_layer` refuse a page that is not the root page with `pageNotSupported`. `get_history` and `validate_document` use the root page.
+
 `list_page_sets` and `get_page_set` only read. `get_page_set` returns the same JSON as `GET /api/page-sets/{name}`. A server started with `--project` has no page sets.
 
 A change to a text layer reports the same warnings immediately, in the `warnings` field of the result. An agent cannot see its own render. Thus the agent learns three things at once: the text does not fit its layer box, a word was split, or another layer covers the text.
@@ -497,7 +575,7 @@ The top bar shows the connected agents and the active tool.
 Select the agent indicator to open **Activity**.
 The editor uses the MCP client name when a hosted write has no explicit actor label.
 MCP undo and redo check `expectedVersion` when you supply it. This check also applies to a dry run.
-The MCP server provides 63 tools.
+The MCP server provides 65 tools.
 
 For agents that work in a checkout of this repository, the skill is `skills/assemblash/SKILL.md`. It explains the document-first workflow and the guarantees that an integration must keep.
 

@@ -838,17 +838,43 @@ impl Backend {
         })
     }
 
-    /// Every layer, flattened.
-    pub fn list_layers(&self, project: Option<&str>) -> Result<LayerList, ApiError> {
-        let (_, document) = self.read(project)?;
-        let mut layers = Vec::new();
-        collect(&document.layers, None, 0, &mut layers);
-        Ok(LayerList { layers })
+    /// The document of one page: the page `page` names, or the root page.
+    pub fn page_document_state(
+        &self,
+        project: Option<&str>,
+        page: Option<&str>,
+    ) -> Result<DocumentState, ApiError> {
+        let (name, document, _) = self.read_page(project, page)?;
+        Ok(DocumentState {
+            project: name,
+            version: document.version,
+            document,
+        })
     }
 
-    /// One layer, by id.
-    pub fn get_layer(&self, project: Option<&str>, id: &str) -> Result<LayerSummary, ApiError> {
-        self.list_layers(project)?
+    /// Every layer of one page, flattened.
+    pub fn list_layers(
+        &self,
+        project: Option<&str>,
+        page: Option<&str>,
+    ) -> Result<LayerList, ApiError> {
+        let (_, document, _) = self.read_page(project, page)?;
+        Ok(layer_list(&document))
+    }
+
+    /// One layer, by id: on the page `page` names, or on the page that
+    /// holds it.
+    pub fn get_layer(
+        &self,
+        project: Option<&str>,
+        page: Option<&str>,
+        id: &str,
+    ) -> Result<LayerSummary, ApiError> {
+        let opened = self.open(project)?;
+        let mut session = lock_project(&opened)?;
+        let document = assemblash_server::pages::read_page_of_layer(&mut session, page, id)?;
+        drop(session);
+        layer_list(&document)
             .layers
             .into_iter()
             .find(|layer| layer.id == id)
@@ -892,10 +918,16 @@ impl Backend {
 
     /// A rendered PNG of the canvas.
     ///
-    /// Fonts are resolved by [`Backend::loaded`], which is where the promise
+    /// Fonts are resolved by [`Backend::loaded_page`], which is where the promise
     /// that a missing family is an error rather than a substitution lives.
-    pub fn preview(&self, project: Option<&str>, scale: f32) -> Result<Preview, ApiError> {
-        self.loaded(project)?.preview(scale, &self.cancel)
+    pub fn preview(
+        &self,
+        project: Option<&str>,
+        page: Option<&str>,
+        scale: f32,
+    ) -> Result<Preview, ApiError> {
+        self.loaded_page(project, page)?
+            .preview(scale, &self.cancel)
     }
 
     /// The canvas as SVG source.
@@ -903,8 +935,8 @@ impl Backend {
     /// The render one step before rasterization, through the same function
     /// `GET /api/projects/{id}/preview.svg` serves, so the two surfaces cannot
     /// hand out different pictures of the same document.
-    pub fn svg(&self, project: Option<&str>) -> Result<SvgRender, ApiError> {
-        let loaded = self.loaded(project)?;
+    pub fn svg(&self, project: Option<&str>, page: Option<&str>) -> Result<SvgRender, ApiError> {
+        let loaded = self.loaded_page(project, page)?;
         let hrefs = assemblash_renderer::data_uris(&loaded.document, &loaded.directory)?;
         let rendered =
             assemblash_server::render::svg_for_loaded(&loaded.document, &loaded.fonts, &hrefs)?;
@@ -938,9 +970,10 @@ impl Backend {
     pub fn overlaps(
         &self,
         project: Option<&str>,
+        page: Option<&str>,
         layers: &[String],
     ) -> Result<OverlapReport, ApiError> {
-        let (_, document) = self.read(project)?;
+        let (_, document, _) = self.read_page(project, page)?;
         let ids = if layers.is_empty() {
             assemblash_core::layout::all_layer_ids(&document)
         } else {
@@ -1253,19 +1286,43 @@ impl Backend {
     /// loaded, so installing something unrelated cannot change what an
     /// existing document renders as. A family the store lacks is a structured
     /// error, never a substitution.
-    pub(crate) fn loaded(&self, project: Option<&str>) -> Result<Loaded, ApiError> {
-        let opened = self.open(project)?;
-        let session = lock_project(&opened)?;
-        let document = session.document().clone();
-        let directory = session.project_dir().to_path_buf();
-        drop(session);
+    ///
+    /// One page: the page `page` names, or the root page. All pages share
+    /// the project directory, where the assets are.
+    pub(crate) fn loaded_page(
+        &self,
+        project: Option<&str>,
+        page: Option<&str>,
+    ) -> Result<Loaded, ApiError> {
+        let (_, document, directory) = self.read_page(project, page)?;
+        self.loaded_document(document, directory)
+    }
 
+    /// The fonts of a document already read.
+    pub(crate) fn loaded_document(
+        &self,
+        document: Document,
+        directory: PathBuf,
+    ) -> Result<Loaded, ApiError> {
         let fonts = self.fonts_for(&document)?;
         Ok(Loaded {
             document,
             directory,
             fonts,
         })
+    }
+
+    /// Reads one page without holding the lock any longer than the read.
+    fn read_page(
+        &self,
+        project: Option<&str>,
+        page: Option<&str>,
+    ) -> Result<(String, Document, PathBuf), ApiError> {
+        let name = self.project_name(project);
+        let opened = self.open(project)?;
+        let mut session = lock_project(&opened)?;
+        let document = assemblash_server::pages::read_page(&mut session, page)?;
+        Ok((name, document, session.project_dir().to_path_buf()))
     }
 
     /// Reads a project's document without holding the lock any longer than the
@@ -1276,6 +1333,12 @@ impl Backend {
         let session = lock_project(&opened)?;
         Ok((name, session.document().clone()))
     }
+}
+
+fn layer_list(document: &Document) -> LayerList {
+    let mut layers = Vec::new();
+    collect(&document.layers, None, 0, &mut layers);
+    LayerList { layers }
 }
 
 fn summarise(id: &str, document: &Document) -> ProjectSummary {

@@ -906,7 +906,33 @@ const s = {
   "layers.lockedMark": "Locked layer",
   "layers.hiddenMark": "Hidden layer",
   "history.empty": "No changes yet.",
-  "history.current": "Current"
+  "history.current": "Current",
+  "pages.label": "Pages",
+  "pages.position": "{index} / {count}",
+  "pages.previous": "Previous page",
+  "pages.next": "Next page",
+  "pages.add": "Add page",
+  "pages.addTitle": "Add a blank page after this page",
+  "pages.more": "More page options",
+  "pages.duplicate": "Duplicate page",
+  "pages.addImages": "Add images as pages",
+  "pages.moveUp": "Move page up",
+  "pages.moveDown": "Move page down",
+  "pages.remove": "Remove page",
+  "pages.shown": "Page {index} of {count}.",
+  "pages.added": "Page {index} added.",
+  "pages.duplicated": "Copy added as page {index}.",
+  "pages.imagesAdded.one": "{count} page added from an image.",
+  "pages.imagesAdded.other": "{count} pages added from images.",
+  "pages.moved": "Page moved to position {index}.",
+  "pages.removed": "Page removed. Undo restores it.",
+  "pages.removeConfirm": "Remove page {index}? Undo restores it.",
+  "pages.generatedRootOnly": "Charts, tables and QR codes go on the original page of the project only.",
+  "pages.pageName": "Page {index}",
+  "pages.showPage": "Show page {index}",
+  "pages.addAfter": "Add a blank page after page {index}",
+  "pages.duplicateNumbered": "Duplicate page {index}",
+  "pages.insertHere": "Insert a blank page here"
 }, y = {
   "updates.title": "Mises à jour",
   "updates.installed": "Version installée",
@@ -1815,8 +1841,34 @@ const s = {
   "layers.lockedMark": "Calque verrouillé",
   "layers.hiddenMark": "Calque masqué",
   "history.empty": "Aucune modification pour le moment.",
-  "history.current": "Actuel"
-}, k = {
+  "history.current": "Actuel",
+  "pages.label": "Pages",
+  "pages.position": "{index} / {count}",
+  "pages.previous": "Page précédente",
+  "pages.next": "Page suivante",
+  "pages.add": "Ajouter une page",
+  "pages.addTitle": "Ajouter une page vide après cette page",
+  "pages.more": "Autres options de page",
+  "pages.duplicate": "Dupliquer la page",
+  "pages.addImages": "Ajouter des images comme pages",
+  "pages.moveUp": "Monter la page",
+  "pages.moveDown": "Descendre la page",
+  "pages.remove": "Supprimer la page",
+  "pages.shown": "Page {index} sur {count}.",
+  "pages.added": "Page {index} ajoutée.",
+  "pages.duplicated": "Copie ajoutée comme page {index}.",
+  "pages.imagesAdded.one": "{count} page ajoutée depuis une image.",
+  "pages.imagesAdded.other": "{count} pages ajoutées depuis des images.",
+  "pages.moved": "Page déplacée à la position {index}.",
+  "pages.removed": "Page supprimée. Annuler la restaure.",
+  "pages.removeConfirm": "Supprimer la page {index} ? Annuler la restaure.",
+  "pages.generatedRootOnly": "Les graphiques, tableaux et codes QR vont uniquement sur la page d’origine du projet.",
+  "pages.pageName": "Page {index}",
+  "pages.showPage": "Afficher la page {index}",
+  "pages.addAfter": "Ajouter une page vierge après la page {index}",
+  "pages.duplicateNumbered": "Dupliquer la page {index}",
+  "pages.insertHere": "Insérer une page vierge ici"
+}, S = {
   "updates.title": "Updates",
   "updates.installed": "Installiert",
   "updates.available": "Neueste stabile Version",
@@ -2724,11 +2776,37 @@ const s = {
   "layers.lockedMark": "Gesperrte Ebene",
   "layers.hiddenMark": "Ausgeblendete Ebene",
   "history.empty": "Noch keine Änderungen.",
-  "history.current": "Aktuell"
-}, f = "assemblash.language", S = {
+  "history.current": "Aktuell",
+  "pages.label": "Seiten",
+  "pages.position": "{index} / {count}",
+  "pages.previous": "Vorherige Seite",
+  "pages.next": "Nächste Seite",
+  "pages.add": "Seite hinzufügen",
+  "pages.addTitle": "Leere Seite nach dieser Seite hinzufügen",
+  "pages.more": "Weitere Seitenoptionen",
+  "pages.duplicate": "Seite duplizieren",
+  "pages.addImages": "Bilder als Seiten hinzufügen",
+  "pages.moveUp": "Seite nach oben",
+  "pages.moveDown": "Seite nach unten",
+  "pages.remove": "Seite entfernen",
+  "pages.shown": "Seite {index} von {count}.",
+  "pages.added": "Seite {index} hinzugefügt.",
+  "pages.duplicated": "Kopie als Seite {index} hinzugefügt.",
+  "pages.imagesAdded.one": "{count} Seite aus einem Bild hinzugefügt.",
+  "pages.imagesAdded.other": "{count} Seiten aus Bildern hinzugefügt.",
+  "pages.moved": "Seite an Position {index} verschoben.",
+  "pages.removed": "Seite entfernt. Rückgängig stellt sie wieder her.",
+  "pages.removeConfirm": "Seite {index} entfernen? Rückgängig stellt sie wieder her.",
+  "pages.generatedRootOnly": "Diagramme, Tabellen und QR-Codes kommen nur auf die ursprüngliche Seite des Projekts.",
+  "pages.pageName": "Seite {index}",
+  "pages.showPage": "Seite {index} anzeigen",
+  "pages.addAfter": "Leere Seite nach Seite {index} hinzufügen",
+  "pages.duplicateNumbered": "Seite {index} duplizieren",
+  "pages.insertHere": "Hier eine leere Seite einfügen"
+}, f = "assemblash.language", k = {
   en: s,
   fr: y,
-  de: k
+  de: S
 };
 function v(e) {
   return e === "fr" || e === "de" || e === "pseudo" ? e : "en";
@@ -2759,7 +2837,7 @@ function w(e) {
   )}⟧`;
 }
 function u(e, t = {}) {
-  const a = (r === "pseudo" ? s[e] : S[r][e]) ?? s[e] ?? `[${e}]`;
+  const a = (r === "pseudo" ? s[e] : k[r][e]) ?? s[e] ?? `[${e}]`;
   return (r === "pseudo" ? w(a) : a).replace(
     /\{([a-zA-Z][a-zA-Z0-9]*)\}/g,
     (o, i) => Object.hasOwn(t, i) ? String(t[i]) : o
@@ -2773,11 +2851,11 @@ function b() {
 function P(e) {
   return b().numbers.format(e);
 }
-function C(e, t, n = {}) {
+function j(e, t, n = {}) {
   const a = b().plurals.select(t), o = `${e}.${a}`, i = `${e}.other`, l = Object.hasOwn(s, o) ? o : i;
   return u(l, { ...n, count: P(t) });
 }
-const j = /* @__PURE__ */ new Set(["title", "placeholder", "aria-label", "aria-description", "alt"]);
+const C = /* @__PURE__ */ new Set(["title", "placeholder", "aria-label", "aria-description", "alt"]);
 function m(e = document) {
   const t = [];
   e instanceof Element && t.push(e), t.push(...e.querySelectorAll("[data-i18n], [data-i18n-attr], [data-i18n-count]"));
@@ -2785,14 +2863,14 @@ function m(e = document) {
     const a = n.getAttribute("data-i18n");
     a && Object.hasOwn(s, a) && (n.textContent = u(a));
     const o = n.getAttribute("data-i18n-count"), i = Number(n.getAttribute("data-count"));
-    o && Number.isFinite(i) && Object.hasOwn(s, `${o}.other`) && (n.textContent = C(o, i));
+    o && Number.isFinite(i) && Object.hasOwn(s, `${o}.other`) && (n.textContent = j(o, i));
     const l = n.getAttribute("data-i18n-attr");
     if (l)
-      for (const c of l.split(";")) {
-        const d = c.indexOf(":");
-        if (d < 0) continue;
-        const h = c.slice(0, d).trim(), g = c.slice(d + 1).trim();
-        j.has(h) && Object.hasOwn(s, g) && n.setAttribute(h, u(g));
+      for (const d of l.split(";")) {
+        const c = d.indexOf(":");
+        if (c < 0) continue;
+        const g = d.slice(0, c).trim(), h = d.slice(c + 1).trim();
+        C.has(g) && Object.hasOwn(s, h) && n.setAttribute(g, u(h));
       }
   }
 }
@@ -2809,7 +2887,7 @@ if (typeof document < "u") {
 }
 export {
   m as bindTranslations,
-  C as formatCount,
+  j as formatCount,
   P as formatNumber,
   A as getLocale,
   z as setLocale,

@@ -2,7 +2,7 @@
 """Two-agent smoke test for Assemblash: MCP over stdio, then two writers.
 
 Speaks MCP over stdio to `assemblash mcp --workspace <ws>` (initialize,
-tools/list with the expected tool count (63 since v1.16.0's agent workflow tools),
+tools/list with the expected tool count (65 since v1.17.1's page tools),
 then runs a two-writer stress against one project: ~40 interleaved writes,
 half over HTTP and half over MCP. Asserts zero errors and a consistent
 journal (version count equals write count).
@@ -33,8 +33,9 @@ TIMEOUT = 60
 # delete_project, rename_project), and the two read-only page-set tools of
 # v1.14.0 (list_page_sets, get_page_set). 60 since v1.15.0: add_chart_layer,
 # add_table_layer, add_qr_layer, regenerate_layer and set_layer_meta. 63 since
-# v1.16.0: apply_operations, import_asset and duplicate_project.
-EXPECTED_TOOLS = 63
+# v1.16.0: apply_operations, import_asset and duplicate_project. 65 since
+# v1.17.1: list_pages and change_pages.
+EXPECTED_TOOLS = 65
 WRITES_PER_WRITER = 20
 
 

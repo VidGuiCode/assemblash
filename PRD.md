@@ -1,7 +1,7 @@
 # Assemblash Product Requirements Document
 
 **Product:** Assemblash  
-This document applies to **Assemblash 1.17.0**.
+This document applies to **Assemblash 1.17.1**.
 The document schema stays at `schemaVersion` 1. The operation API stays compatible with 1.0.
 A change that breaks either contract requires a MAJOR release and a migration.
 See [CHANGELOG.md](CHANGELOG.md) for implemented changes and compatibility limits.
@@ -351,6 +351,8 @@ Mutating operations MUST be represented as history entries or reversible transac
 
 The first release MUST support undo for operations performed through the API and reference UI. Writes triggered through MCP MUST also be reversible.
 
+In a project with more than one page, undo and redo MUST work on the full project. Each page change MUST be one undo step. Undo MUST stop when another program changed the page after the step.
+
 ### FR-9 — Persistence
 
 The system MUST support saving and loading a document in a human-inspectable format.
@@ -365,6 +367,8 @@ assets/
 ```
 
 A packaged `.assemblash` format MAY be added later, after the directory representation is stable.
+
+From 1.17.1, a project MAY hold more than one page. The root page MUST stay in `document.json`. Each other page MUST be a normal document in `pages/<pageId>/document.json`, and a versioned `pages.json` MUST give the order. All pages MUST share `assets/`. A build that does not know pages MUST be able to open and edit the root page. It MUST NOT change the other page files. The engine MUST NOT delete a page folder silently. The document schema stays at version 1. See [Pages of a project](docs/document-model.md#pages-of-a-project).
 
 Documents MUST include a schema version. They SHOULD support migration between compatible versions.
 

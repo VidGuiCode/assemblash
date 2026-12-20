@@ -16,8 +16,10 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use assemblash_core::history::Actor;
+use assemblash_core::ids::DocumentId;
 use assemblash_core::ids::UlidIdSource;
 use assemblash_core::ops::{OpOutcome, Operation};
+use assemblash_core::pages::ProjectPages;
 use assemblash_core::session::{Session, SessionError};
 use assemblash_core::storage::StorageError;
 use assemblash_core::svg_import::SvgImportReport;
@@ -28,6 +30,29 @@ use assemblash_server::instance;
 use serde_json::{json, Value};
 
 use crate::{now_millis, CliError};
+
+/// Set once from `--page`, before any command runs.
+static PAGE: OnceLock<Option<DocumentId>> = OnceLock::new();
+
+/// Records `--page`. Refuses an id that cannot name a page.
+pub(crate) fn set_page(page: Option<String>) -> Result<(), CliError> {
+    let page = page.map(DocumentId::new);
+    if let Some(page) = &page {
+        if !assemblash_core::pages::is_valid_page_id(page) {
+            return Err(assemblash_core::pages::PagesError::InvalidPageId(
+                page.as_str().to_owned(),
+            )
+            .into());
+        }
+    }
+    let _ = PAGE.set(page);
+    Ok(())
+}
+
+/// The page `--page` names, if any.
+pub(crate) fn page() -> Option<&'static DocumentId> {
+    PAGE.get().and_then(Option::as_ref)
+}
 
 /// Set once from `--no-forward`, before any command runs.
 static NO_FORWARD: AtomicBool = AtomicBool::new(false);
@@ -102,7 +127,7 @@ impl NotForwarded {
 /// The project a command changes: here, or in the running editor.
 pub(crate) enum Target {
     /// This process holds the project.
-    Local(Session),
+    Local(LocalProject),
     /// The editor holds the project; changes go over its HTTP API.
     Remote(RemoteProject),
 }
@@ -129,7 +154,10 @@ pub(crate) fn open_target_unless(
                 eprintln!("recovered an interrupted write: the document was rebuilt from history");
             }
             local_writer(project);
-            Ok(Target::Local(session))
+            Ok(Target::Local(LocalProject {
+                session,
+                page_document: None,
+            }))
         }
         Err(error @ SessionError::Locked { .. }) => {
             if let Some(why) = refuse {
@@ -179,16 +207,62 @@ fn refusal(error: SessionError, reason: NotForwarded) -> CliError {
     }
 }
 
+/// A project this process holds: the root page's session, and the page
+/// `--page` names when it is another page.
+pub(crate) struct LocalProject {
+    /// The root page. Holds the project lock.
+    pub(crate) session: Session,
+    /// The page `--page` names, as last read.
+    page_document: Option<Box<Document>>,
+}
+
+impl LocalProject {
+    fn pages(&mut self) -> Result<ProjectPages<&mut Session>, CliError> {
+        let directory = self.session.project_dir().to_path_buf();
+        Ok(ProjectPages::attach(
+            &mut self.session,
+            &directory,
+            now_millis(),
+        )?)
+    }
+
+    /// Adopts an edit made on the root session directly into the project
+    /// journal of a project with several pages (D69).
+    pub(crate) fn adopt_root_edit(&mut self) -> Result<(), CliError> {
+        self.pages()?;
+        Ok(())
+    }
+}
+
 impl Target {
-    /// The document as it is now.
+    /// The document as it is now: the page `--page` names, or the root page.
     pub(crate) fn document(&mut self) -> Result<&Document, CliError> {
         match self {
-            Self::Local(session) => Ok(session.document()),
+            Self::Local(local) => {
+                let Some(page) = page() else {
+                    return Ok(local.session.document());
+                };
+                if local.page_document.is_none() {
+                    let pages = local.pages()?;
+                    if !pages.pages().contains(page) {
+                        return Err(
+                            assemblash_core::pages::PagesError::UnknownPage(page.clone()).into(),
+                        );
+                    }
+                    let document = pages.page_document(page)?;
+                    local.page_document = Some(Box::new(document));
+                }
+                Ok(local
+                    .page_document
+                    .as_deref()
+                    .unwrap_or_else(|| local.session.document()))
+            }
             Self::Remote(remote) => remote.document(),
         }
     }
 
-    /// Applies one operation through the operation layer.
+    /// Applies one operation through the operation layer, on the page
+    /// `--page` names or the page the operation's layers are on.
     pub(crate) fn apply(
         &mut self,
         operation: &Operation,
@@ -196,25 +270,33 @@ impl Target {
         expected_version: Option<u64>,
     ) -> Result<OpOutcome, CliError> {
         match self {
-            Self::Local(session) => Ok(session
-                .apply(
+            Self::Local(local) => {
+                local.page_document = None;
+                let (_, outcome, _) = local.pages()?.apply_to(
+                    page(),
                     operation,
                     actor,
                     now_millis(),
                     expected_version,
                     &mut UlidIdSource,
-                )?
-                .0),
+                )?;
+                Ok(outcome)
+            }
             Self::Remote(remote) => remote.apply(operation, actor, expected_version),
         }
     }
 
-    /// Undoes the last step and names the transaction it undid.
+    /// Undoes the last step and names the transaction it undid. In a project
+    /// with several pages, the last step of any page.
     pub(crate) fn undo(&mut self, actor: &Actor) -> Result<String, CliError> {
         match self {
-            Self::Local(session) => Ok(session
-                .undo(actor, now_millis(), &mut UlidIdSource)?
-                .to_string()),
+            Self::Local(local) => {
+                local.page_document = None;
+                Ok(local
+                    .pages()?
+                    .undo(actor, now_millis(), &mut UlidIdSource)?
+                    .to_string())
+            }
             Self::Remote(remote) => remote.history_step("undo", actor),
         }
     }
@@ -222,14 +304,58 @@ impl Target {
     /// Redoes the last undone step and names the transaction it redid.
     pub(crate) fn redo(&mut self, actor: &Actor) -> Result<String, CliError> {
         match self {
-            Self::Local(session) => Ok(session
-                .redo(actor, now_millis(), &mut UlidIdSource)?
-                .to_string()),
+            Self::Local(local) => {
+                local.page_document = None;
+                Ok(local
+                    .pages()?
+                    .redo(actor, now_millis(), &mut UlidIdSource)?
+                    .to_string())
+            }
             Self::Remote(remote) => remote.history_step("redo", actor),
         }
     }
 
-    /// Imports an asset file and records it on the document.
+    /// The pages of the project, in order.
+    pub(crate) fn page_list(&mut self) -> Result<assemblash_server::pages::PageList, CliError> {
+        match self {
+            Self::Local(local) => Ok(assemblash_server::pages::list(&mut local.session)?),
+            Self::Remote(remote) => {
+                let answer = remote.send("GET", &remote.url("pages"), None)?;
+                Ok(serde_json::from_value(answer)?)
+            }
+        }
+    }
+
+    /// Applies one page list change as one undo step.
+    pub(crate) fn change_pages(
+        &mut self,
+        change: assemblash_server::pages::PageChange,
+        actor: &Actor,
+    ) -> Result<assemblash_server::pages::PageChangeOutcome, CliError> {
+        match self {
+            Self::Local(local) => {
+                local.page_document = None;
+                Ok(assemblash_server::pages::change(
+                    &mut local.session,
+                    change,
+                    actor,
+                    None,
+                    false,
+                )?)
+            }
+            Self::Remote(remote) => {
+                remote.document = None;
+                remote.read_version = None;
+                let mut body = serde_json::to_value(&change)?;
+                body["actor"] = serde_json::to_value(actor)?;
+                let answer = remote.post_json("pages", &body)?;
+                Ok(serde_json::from_value(answer)?)
+            }
+        }
+    }
+
+    /// Imports an asset file and records it on the document: the page
+    /// `--page` names, or the root page.
     ///
     /// Importing changes the project directory rather than the layer tree,
     /// so it is not an operation; the layer that references the asset goes
@@ -239,12 +365,16 @@ impl Target {
         file: &Path,
     ) -> Result<(AssetId, Option<SvgImportReport>), CliError> {
         match self {
-            Self::Local(session) => {
-                let project = session.project_dir().to_path_buf();
+            Self::Local(local) => {
+                local.page_document = None;
+                let project = local.session.project_dir().to_path_buf();
                 let (asset, report) =
                     storage::import_asset_reporting(&project, file, &mut UlidIdSource)?;
                 let asset_id = asset.id.clone();
-                session.register_asset(asset)?;
+                match page() {
+                    None => local.session.register_asset(asset)?,
+                    Some(page) => local.pages()?.register_asset(page, asset)?,
+                }
                 Ok((asset_id, report))
             }
             Self::Remote(remote) => remote.import(file),
@@ -413,7 +543,11 @@ impl RemoteProject {
 
     fn document(&mut self) -> Result<&Document, CliError> {
         if self.document.is_none() {
-            let answer = self.send("GET", &self.url("document"), None)?;
+            let route = match page() {
+                Some(page) => format!("document?pageId={}", page.as_str()),
+                None => "document".to_owned(),
+            };
+            let answer = self.send("GET", &self.url(&route), None)?;
             let document: Document = serde_json::from_value(answer)?;
             self.read_version = Some(document.version);
             self.document = Some(document);
@@ -444,6 +578,9 @@ impl RemoteProject {
         });
         if let Some(version) = self.expected(expected_version) {
             body["expectedVersion"] = json!(version);
+        }
+        if let Some(page) = page() {
+            body["pageId"] = json!(page.as_str());
         }
         let answer = self.post_json("operations", &body)?;
         Ok(serde_json::from_value(answer)?)
@@ -491,7 +628,10 @@ impl RemoteProject {
         } else {
             None
         };
-        let url = format!("{}?filename=upload.{extension}", self.url("assets"));
+        let mut url = format!("{}?filename=upload.{extension}", self.url("assets"));
+        if let Some(page) = page() {
+            url.push_str(&format!("&pageId={}", page.as_str()));
+        }
         let answer = self.send("POST", &url, Some(("application/octet-stream", bytes)))?;
         let id = answer["asset"]["id"]
             .as_str()

@@ -23,6 +23,7 @@ pub mod inventory;
 pub mod layout;
 pub mod ops;
 pub mod page_sets;
+pub mod pages;
 pub mod path;
 pub mod presets;
 pub mod schema;

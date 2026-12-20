@@ -1,0 +1,91 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  ADD_PAGE_SPACE, PAGE_GAP, activeIndex, chooseActivePage, isMultiPage, pageAfterRemoval, pageView, rememberPage, rememberedPage,
+  stackLayout,
+  runPageAction, setPageActions, setPageView, subscribePageView,
+} from "./.test-dist/pages.js";
+
+const page = (pageId) => ({ pageId, width: 100, height: 50, version: 0, layers: 0 });
+const list = (root, ...ids) => ({ root, pages: ids.map(page), canUndo: false, canRedo: false });
+
+test("a project with only its root page sends no page id", () => {
+  assert.equal(isMultiPage(null), false);
+  assert.equal(isMultiPage(list("doc_A", "doc_A")), false);
+  assert.equal(chooseActivePage(list("doc_A", "doc_A"), "doc_A"), null);
+  // One page that is not the root page still needs its id.
+  assert.equal(isMultiPage(list("doc_A", "doc_B")), true);
+  assert.equal(chooseActivePage(list("doc_A", "doc_B"), null), "doc_B");
+});
+
+test("the remembered page wins, then the root page, then the first page", () => {
+  const pages = list("doc_A", "doc_B", "doc_A", "doc_C");
+  assert.equal(chooseActivePage(pages, "doc_C"), "doc_C");
+  assert.equal(chooseActivePage(pages, "doc_GONE"), "doc_A");
+  assert.equal(chooseActivePage(list("doc_A", "doc_B", "doc_C"), null), "doc_B");
+});
+
+test("the index counts from the root page when no page is active", () => {
+  const pages = list("doc_A", "doc_B", "doc_A");
+  assert.equal(activeIndex(pages, null), 1);
+  assert.equal(activeIndex(pages, "doc_B"), 0);
+  assert.equal(activeIndex(null, null), 0);
+});
+
+test("after a removal the next page shows, else the previous one", () => {
+  const pages = list("doc_A", "doc_A", "doc_B", "doc_C");
+  assert.equal(pageAfterRemoval(pages, "doc_B"), "doc_C");
+  assert.equal(pageAfterRemoval(pages, "doc_C"), "doc_B");
+  assert.equal(pageAfterRemoval(pages, "doc_X"), null);
+});
+
+test("the shown page of each project is remembered", () => {
+  rememberPage("deck", "doc_B");
+  rememberPage("other", "doc_Z");
+  assert.equal(rememberedPage("deck"), "doc_B");
+  rememberPage("deck", null);
+  assert.equal(rememberedPage("deck"), null);
+  assert.equal(rememberedPage("other"), "doc_Z");
+});
+
+test("the page view notifies only on a change, and actions run once set", () => {
+  let calls = 0;
+  const stop = subscribePageView(() => { calls += 1; });
+  setPageView({ index: 1, count: 3, busy: false, open: true });
+  setPageView({ index: 1, count: 3, busy: false, open: true });
+  assert.equal(calls, 1);
+  assert.deepEqual(pageView(), { index: 1, count: 3, busy: false, open: true });
+  stop();
+  const ran = [];
+  setPageActions(Object.fromEntries(
+    ["previous", "next", "add", "duplicate", "addImages", "moveUp", "moveDown", "remove"]
+      .map((name) => [name, () => ran.push(name)]),
+  ));
+  runPageAction("add");
+  assert.deepEqual(ran, ["add"]);
+});
+
+test("the stack puts pages in order around the active page", () => {
+  const pages = [
+    { pageId: "doc_A", width: 100, height: 50 },
+    { pageId: "doc_B", width: 200, height: 100 },
+    { pageId: "doc_C", width: 100, height: 50 },
+  ];
+  const stack = stackLayout(pages, "doc_B", { width: 400, height: 200 }, 2);
+  assert.deepEqual(stack.slots.map((slot) => [slot.pageId, slot.x, slot.y, slot.width, slot.height]), [
+    ["doc_A", 100, -PAGE_GAP - 100, 200, 100],
+    ["doc_B", 0, 0, 400, 200],
+    ["doc_C", 100, 200 + PAGE_GAP, 200, 100],
+  ]);
+  assert.deepEqual(stack.extents, { top: PAGE_GAP + 100, bottom: PAGE_GAP + 100 + ADD_PAGE_SPACE, side: 0 });
+  assert.equal(stack.addY, 300 + PAGE_GAP + 20);
+  // A wider page needs space to the side.
+  assert.equal(stackLayout(pages, "doc_A", { width: 200, height: 100 }, 2).extents.side, 100);
+});
+
+test("one page needs no extra space, and Add page is below it", () => {
+  const stack = stackLayout([{ pageId: "doc_A", width: 100, height: 50 }], "doc_A", { width: 100, height: 50 }, 1);
+  assert.deepEqual(stack.extents, { top: 0, bottom: 0, side: 0 });
+  assert.equal(stack.addY, 70);
+});

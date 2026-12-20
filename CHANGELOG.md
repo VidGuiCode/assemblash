@@ -8,7 +8,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 The document schema version is tracked separately from the release version; a
 schema change is always noted explicitly.
 
-## [Unreleased]
+## [1.17.1] — 2026-12-20
+
+**Pages of a project**
+
+`schemaVersion` stays 1. The operation API changes only by optional, additive fields.
+A project with one page has the same files and gives the same results as in 1.17.0.
+The oldest build that opens such a project stays the same as for 1.17.0.
+A project with more than one page needs 1.17.1 to show and edit every page. An older build opens its root page only.
+
+### Added
+
+- One project can hold more than one page. The root page stays in `document.json`. Each other page is a normal document in `pages/<pageId>/document.json`. `pages.json` gives the order. All pages share `assets/`. See [Pages of a project](docs/document-model.md#pages-of-a-project).
+- Page changes: insert a blank page, insert one page for each image, duplicate, move and remove. Each change is one undo step. Remove keeps the page files, and undo restores the page. `expectedPages` refuses a change to a page list that changed (`pageListChanged`).
+- HTTP: `GET` and `POST /api/projects/{id}/pages`. An optional `pageId` on operations, operation batches, asset uploads, `document`, `preview.png`, `preview.svg`, `text-layout`, `overlaps` and `export`.
+- CLI: `page list`, `page add`, `page add-images`, `page duplicate`, `page move` and `page remove`. A global `--page <PAGE_ID>` for changes, `show`, `render`, `export`, `bounds` and `overlaps`.
+- MCP: `list_pages` and `change_pages`. An optional `pageId` on every change tool and on `get_document_state`, `list_layers`, `get_layer`, `get_canvas_preview`, `render_document`, `find_overlaps`, `export_document` and `import_asset`. The server has 65 tools.
+- A PDF export without `pageId` holds every page of the project, in raster and vector mode. The other formats hold the root page, or the page that `pageId` names.
+- Undo and redo work on the full project. They reverse the newest step on any page.
+- Studio shows the pages stacked in one scroll. Click a page to edit it. The page number and the count show beside the zoom. **Add page** adds a page in one click. **+ Add page** is below the last page, and a small plus between pages inserts a page there. Each page has **Duplicate page** and **Add page** above it. A menu duplicates, moves and removes a page, and adds images as pages. Studio remembers the page that you edit.
+- `scripts/project_pages_browser.mjs`: a browser journey for the page controls and the page stack.
+
+### Known limits
+
+- A build before 1.17.1 opens the root page only. It keeps the other page files unchanged. Its **Duplicate** and its project export copy the root page only and give no warning. 1.17.1 lists the pages that such a copy does not have in `missing`.
+- Charts, tables and QR codes go on the root page only (`pageNotSupported`).
+- History, activity, templates, variants, the slot and preset lists, and the project preview on **Home** use the root page only.
+- An SVG asset cannot become a page (`assetWithoutSize`).
 
 ## [1.17.0] — 2026-12-18
 

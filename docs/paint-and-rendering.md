@@ -235,6 +235,20 @@ Known limits of the vector PDF in 1.17.0:
 
 For a canvas of 1080 × 1350 with a bleed of 9, the page is 1134 × 1404 points. The bleed box is `18 18 1116 1386`. The trim box is `27 27 1107 1377`.
 
+### Pages of a project
+
+From 1.17.1, a project can hold more than one page. See [Pages of a project](document-model.md#pages-of-a-project).
+
+- A `pdf` export without `pageId` holds all pages of the project, one PDF page for each page, in page order. This applies to the raster PDF and the vector PDF.
+- A PNG, SVG, JPEG, or WebP export without `pageId` holds the root page, as in 1.17.0. If the root page is not in the page list, the export holds the first page.
+- `pageId` selects one page, in every format. A `pdf` export with `pageId` holds that page only.
+- `pageId` and `pages` together are refused. `pages` selects pages of a page set, not pages of a project.
+- An export of a project with one page is the same as in 1.17.0.
+- A PDF of a project has the same limits as a page-set PDF. See the limits in [Page sets](#page-sets).
+- In Studio, a PDF export holds all pages. The other formats hold the page that Studio shows.
+
+The CLI uses `--page`. HTTP and MCP use `pageId`.
+
 ### Page sets
 
 `pages` exports the pages of a page set. See [Page sets](document-model.md#page-sets).
@@ -247,7 +261,7 @@ For a canvas of 1080 × 1350 with a bleed of 9, the page is 1134 × 1404 points.
 - A `pdf` export holds every selected page. Any other format holds one image. More than one selected page with such a format is refused with `pagesNeedPdf`.
 - Each page renders with the assets of its own project.
 
-A page-set PDF and a variants PDF have these limits. The engine checks them before it renders a page.
+A page-set PDF, a variants PDF, and a PDF of the pages of a project have these limits. The engine checks them before it renders a page.
 
 - One PDF holds at most 200 pages. More pages are refused with `pdfPageLimitExceeded`.
 - A raster PDF renders at most 400 000 000 output pixels, all pages together. The pixels of a page are `round(width × scale) × round(height × scale)`. More pixels are refused with `pdfPixelLimitExceeded`. For example, 200 pages of 1414 × 1414 at scale 1 are in the limit.
@@ -374,6 +388,7 @@ The 1.3.0 warning code `svgAssetTextWithoutFont` still exists. This case now giv
 - The PDF, JPEG, and WebP exports, `print`, and `pages` need 1.14.0. They add no document field. Release 1.13.1 opens every exported project unchanged.
 - `pdfMode` and `pageSize` need 1.17.0 to write a vector PDF or a physical page size. They add no document field. An older release opens every project unchanged.
 - Release 1.13.1 has no `--format`, `--quality`, `--pages`, or `--print` on `export`. Its HTTP export refuses the new body fields with `400 malformedRequest`. Its MCP `export_document` ignores the new arguments and writes a PNG.
+- A PDF of all pages of a project needs 1.17.1. A build before 1.17.1 exports the root page only. See [Older builds and copies](document-model.md#older-builds-and-copies).
 - The schema version stays at `1`.
 
 ## Related pages

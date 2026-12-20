@@ -90,6 +90,10 @@ import { HomeThumbnails } from "./home-thumbnails.js";
 import { mountStudioHome } from "./studio-home.js";
 import { setPanelsHidden as setCanvasPanelsHidden } from "./canvas-surface.js";
 import {
+  activeIndex, chooseActivePage, isMultiPage, pageAfterRemoval, rememberPage, rememberedPage,
+  setPageActions, setPageView, stackLayout,
+} from "./pages.js";
+import {
   mountAgentIndicator,
   mountStatusChrome,
   currentStatusKind,
@@ -546,6 +550,7 @@ const dom = {
   canvas: el<HTMLDivElement>("canvas"),
   canvasImage: el<HTMLImageElement>("canvas-image"),
   overlay: el<HTMLDivElement>("overlay"),
+  pageStack: el<HTMLDivElement>("page-stack"),
   structure: el<HTMLElement>("structure-panel"),
   layers: el<HTMLUListElement>("layers"),
   layerSearch: el<HTMLInputElement>("layer-search"),
@@ -720,6 +725,7 @@ const knownApiErrors = {
   unknownFontFamily: "errors.unknownFontFamily",
   layerNotFound: "errors.layerNotFound",
   invalidExportName: "errors.invalidExportName",
+  pageNotSupported: "pages.generatedRootOnly",
 } as const;
 
 function apiErrorMessage(error: api.ApiError): string {
@@ -1120,9 +1126,354 @@ async function refresh(): Promise<void> {
   cancelResizeGesture();
   if (!state.project) return;
   const sequence = ++refreshSequence;
+  await syncPages(state.project);
+  if (sequence !== refreshSequence || !state.project) return;
   const doc = await api.getDocument(state.project);
   if (sequence !== refreshSequence || !state.project) return;
   applyDocument(doc);
+  drawPageControls();
+}
+
+// --- pages (1.17.1) ---------------------------------------------------------
+//
+// The studio shows one page of a project at a time: the active page. `api.ts`
+// sends every read and write of the project to it. A project with one page
+// has no active page, so it sends the same requests as 1.17.0.
+
+/** The page list of each open project, as last read. */
+const pageLists = new Map<string, api.PageList | null>();
+let pagesBusy = false;
+
+/**
+ * Reads the page list of a project and chooses its active page. Answers
+ * whether the active page changed.
+ */
+async function syncPages(project: string): Promise<boolean> {
+  const list = await api.listPages(project);
+  pageLists.set(project, list);
+  api.setPageRoot(project, list?.root ?? null);
+  const before = api.activePage(project);
+  const active = chooseActivePage(list, before ?? rememberedPage(project));
+  api.setActivePage(project, active);
+  if (project === state.project) {
+    drawPageControls();
+    // Another page can have changed size or content. The canvas shows the
+    // active page, so the stack around it can be laid out again now.
+    if (state.document && !dom.canvas.hidden && !cameraGesture && state.document.id === shownPage()) applyZoom();
+  }
+  return active !== before;
+}
+
+/** The page ids of the visible project, in order. One id for one page. */
+function visiblePageIds(): string[] {
+  const list = state.project ? pageLists.get(state.project) : null;
+  if (list) return list.pages.map((page) => page.pageId);
+  return state.document ? [state.document.id] : [];
+}
+
+/** The page shown now: the active page, or the only page. */
+function shownPage(): string | null {
+  if (!state.project) return null;
+  return api.activePage(state.project) ?? pageLists.get(state.project)?.root ?? state.document?.id ?? null;
+}
+
+function drawPageControls(): void {
+  const list = state.project ? pageLists.get(state.project) ?? null : null;
+  const active = state.project ? api.activePage(state.project) : null;
+  setPageView({
+    index: activeIndex(list, active),
+    count: list ? Math.max(list.pages.length, 1) : 1,
+    busy: pagesBusy,
+    open: Boolean(state.project && state.document),
+  });
+}
+
+/** The pages of the visible project for the stack: the page list, or the open document alone. */
+function stackPages(): readonly { pageId: string; width: number; height: number; version: number }[] {
+  const list = state.project ? pageLists.get(state.project) : null;
+  if (list?.pages.length) return list.pages;
+  const doc = state.document;
+  return doc ? [{ pageId: doc.id, width: doc.canvas.width, height: doc.canvas.height, version: api.versionOf(doc) }] : [];
+}
+
+/** The space the page stack needs around the canvas, in whole device pixels. */
+function stackExtents(size: { width: number; height: number; scale: number }): Insets {
+  const page = shownPage();
+  if (!page) return { left: 0, right: 0, top: 0, bottom: 0 };
+  const { extents } = stackLayout(stackPages(), page, size, size.scale);
+  const density = window.devicePixelRatio || 1;
+  const up = (value: number): number => Math.ceil(value * density - 1e-6) / density;
+  return { left: up(extents.side), right: up(extents.side), top: up(extents.top), bottom: up(extents.bottom) };
+}
+
+function addInsets(a: Insets, b: Insets): Insets {
+  return { left: a.left + b.left, right: a.right + b.right, top: a.top + b.top, bottom: a.bottom + b.bottom };
+}
+
+/**
+ * Keeps the stack where it is on the screen when another page becomes the
+ * canvas: the canvas moves to where that page was. At Fit the new page fits
+ * the view instead.
+ */
+function keepStackInPlace(page: string): void {
+  const current = shownPage();
+  if (!state.document || !current || current === page || dom.canvas.hidden) return;
+  settleCamera();
+  notePan();
+  if (state.zoom === null || !state.pan || !canvasSize) {
+    state.pan = null;
+    return;
+  }
+  const slot = stackLayout(stackPages(), current, canvasSize, canvasSize.scale).slots
+    .find((candidate) => candidate.pageId === page);
+  if (slot) state.pan = { x: state.pan.x + slot.x, y: state.pan.y + slot.y };
+}
+
+/** The preview of each other page on the stack, by project and page. */
+const stackGhosts = new Map<string, { button: HTMLButtonElement; image: HTMLImageElement; version: number; revision: number }>();
+let stackGhostRevision = 0;
+
+function stackButton(className: string, iconName: string, label: string, run: () => void, text?: string): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = `page-stack-button ${className}`;
+  button.title = label;
+  button.setAttribute("aria-label", label);
+  const glyph = document.createElement("i");
+  glyph.className = `ph ${iconName}`;
+  glyph.setAttribute("aria-hidden", "true");
+  button.append(glyph);
+  if (text) button.append(text);
+  button.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (!pagesBusy) run();
+  });
+  return button;
+}
+
+/**
+ * Draws the stack around the canvas: a label above each page when there are
+ * several, **Duplicate page** and **Add page** above each page at the right,
+ * a small plus between pages, the other pages as previews, and **+ Add page**
+ * below the last page. The previews take their size from the page list, so
+ * the space is there before the pixels arrive.
+ */
+function drawPageStack(size: { width: number; height: number; scale: number }): void {
+  const project = state.project;
+  const current = shownPage();
+  if (!project || !current || !state.document) {
+    dom.pageStack.replaceChildren();
+    return;
+  }
+  const pages = stackPages();
+  const stack = stackLayout(pages, current, size, size.scale);
+  const density = window.devicePixelRatio || 1;
+  const multi = stack.slots.length > 1;
+  const nodes: HTMLElement[] = [];
+  const kept = new Set<string>();
+  const place = (node: HTMLElement, left: number, top: number, width?: number, height?: number): void => {
+    node.style.left = `${left}px`;
+    node.style.top = `${top}px`;
+    if (width !== undefined) node.style.width = `${width}px`;
+    if (height !== undefined) node.style.height = `${height}px`;
+  };
+  for (const slot of stack.slots) {
+    const index = slot.index + 1;
+    const active = slot.pageId === current;
+    if (multi) {
+      const name = document.createElement("div");
+      name.className = active ? "page-name active" : "page-name";
+      name.textContent = translate("pages.pageName", { index });
+      place(name, slot.x, slot.y - 34);
+      nodes.push(name);
+    }
+    const actions = document.createElement("div");
+    actions.className = "page-actions";
+    actions.append(
+      stackButton("page-duplicate", "ph-copy", translate("pages.duplicateNumbered", { index }),
+        () => void guard("duplicate page", () => duplicatePageOf(slot.pageId))),
+      stackButton("page-add-after", "ph-plus", translate("pages.addAfter", { index }),
+        () => void guard("add page", () => addPageAt(slot.index + 1))),
+    );
+    actions.style.top = `${slot.y - 34}px`;
+    actions.style.right = `${size.width - slot.x - slot.width}px`;
+    nodes.push(actions);
+    if (slot.index < stack.slots.length - 1) {
+      const insert = stackButton("page-insert", "ph-plus", translate("pages.insertHere"),
+        () => void guard("add page", () => addPageAt(slot.index + 1)));
+      place(insert, size.width / 2 - 12, slot.y + slot.height + 8);
+      nodes.push(insert);
+    }
+    if (active) continue;
+    const key = `${project}\n${slot.pageId}`;
+    kept.add(key);
+    const summary = pages[slot.index]!;
+    let ghost = stackGhosts.get(key);
+    if (!ghost) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "page-ghost";
+      const image = document.createElement("img");
+      image.alt = "";
+      image.loading = "lazy";
+      image.decoding = "async";
+      image.draggable = false;
+      button.append(image);
+      button.addEventListener("click", (event) => {
+        event.stopPropagation();
+        const page = button.dataset["pageId"];
+        if (page) void guard("show page", () => showPage(page));
+      });
+      ghost = { button, image, version: -1, revision: 0 };
+      stackGhosts.set(key, ghost);
+    }
+    if (ghost.version !== summary.version) {
+      ghost.version = summary.version;
+      ghost.revision = ++stackGhostRevision;
+    }
+    ghost.button.dataset["pageId"] = slot.pageId;
+    const label = translate("pages.showPage", { index });
+    ghost.button.title = label;
+    ghost.button.setAttribute("aria-label", label);
+    place(ghost.button, slot.x, slot.y, slot.width, slot.height);
+    // A few fixed preview sizes, so a zoom does not ask again for every step.
+    const wanted = (slot.width * density) / Math.max(1, summary.width);
+    const scale = Math.min(1, Math.max(1 / 16, 2 ** Math.ceil(Math.log2(Math.max(wanted, 1e-6)))));
+    const src = `${api.pngUrl(project, summary.version, scale, { pageId: slot.pageId })}&r=${ghost.revision}`;
+    if (ghost.image.getAttribute("src") !== src) ghost.image.src = src;
+    nodes.push(ghost.button);
+  }
+  const last = stack.slots[stack.slots.length - 1];
+  const add = stackButton("page-add-below", "ph-plus", translate("pages.addTitle"),
+    () => void guard("add page", () => addPageAt(stack.slots.length)), translate("pages.add"));
+  const width = Math.max(140, last?.width ?? size.width);
+  place(add, (size.width - width) / 2, stack.addY, width);
+  nodes.push(add);
+  dom.pageStack.replaceChildren(...nodes);
+  for (const key of stackGhosts.keys()) if (!kept.has(key) && key.startsWith(`${project}\n`)) stackGhosts.delete(key);
+}
+
+/** Adds a blank page at a position and shows it. */
+async function addPageAt(at: number): Promise<void> {
+  await changePages({ action: "insert", at },
+    (result) => result.pageIds[0] ?? null,
+    (result) => translate("pages.added", { index: pageNumber(result, result.pageIds[0]) }));
+}
+
+/** Duplicates a page and shows the copy. */
+async function duplicatePageOf(page: string): Promise<void> {
+  await changePages({ action: "duplicate", pageId: page },
+    (result) => result.pageIds[0] ?? null,
+    (result) => translate("pages.duplicated", { index: pageNumber(result, result.pageIds[0]) }));
+}
+
+/** Shows another page of the visible project. */
+async function showPage(page: string): Promise<void> {
+  const project = state.project;
+  if (!project) return;
+  const list = pageLists.get(project) ?? null;
+  keepStackInPlace(page);
+  // A project that has only its root page again goes back to plain requests.
+  const multi = isMultiPage(list);
+  api.setActivePage(project, multi ? page : null);
+  rememberPage(project, multi ? page : null);
+  if (state.document?.id !== page) {
+    state.selection = [];
+    unmountDragPreview();
+  }
+  await refresh();
+  const ids = visiblePageIds();
+  say(translate("pages.shown", { index: ids.indexOf(shownPage() ?? "") + 1, count: ids.length }));
+}
+
+/** Applies one page list change, then shows `show(result)` when it names a page. */
+async function changePages(
+  change: api.PageChange,
+  show: (result: api.PageChangeResult) => string | null,
+  message: (result: api.PageChangeResult) => string,
+): Promise<void> {
+  const project = state.project;
+  if (!project) return;
+  pagesBusy = true;
+  drawPageControls();
+  try {
+    const result = await api.changePages(project, change, visiblePageIds());
+    await syncPages(project);
+    const next = show(result);
+    if (next) await showPage(next);
+    else await refresh();
+    say(message(result));
+  } finally {
+    pagesBusy = false;
+    drawPageControls();
+  }
+}
+
+/** The position of a page id in a page list change result, for messages. */
+function pageNumber(result: api.PageChangeResult, page: string | undefined): number {
+  return page ? result.pages.indexOf(page) + 1 : 0;
+}
+
+const pageImagesInput = document.createElement("input");
+pageImagesInput.type = "file";
+pageImagesInput.multiple = true;
+pageImagesInput.accept = "image/png,image/jpeg,image/webp,image/gif";
+pageImagesInput.hidden = true;
+document.body.append(pageImagesInput);
+pageImagesInput.addEventListener("change", () => {
+  const files = [...(pageImagesInput.files ?? [])];
+  pageImagesInput.value = "";
+  if (!files.length) return;
+  void guard("add images as pages", async () => {
+    const project = state.project;
+    if (!project) return;
+    const assets: string[] = [];
+    for (const file of files) assets.push((await api.uploadAsset(project, file)).asset.id);
+    const at = visiblePageIds().indexOf(shownPage() ?? "") + 1;
+    await changePages({ action: "insertImages", assets, at },
+      (result) => result.pageIds[0] ?? null,
+      (result) => formatCount("pages.imagesAdded", result.pageIds.length));
+  });
+});
+
+setPageActions({
+  previous: () => {
+    const ids = visiblePageIds();
+    const previous = ids[ids.indexOf(shownPage() ?? "") - 1];
+    if (previous) void guard("show page", () => showPage(previous));
+  },
+  next: () => {
+    const ids = visiblePageIds();
+    const next = ids[ids.indexOf(shownPage() ?? "") + 1];
+    if (next) void guard("show page", () => showPage(next));
+  },
+  add: () => void guard("add page", () => addPageAt(visiblePageIds().indexOf(shownPage() ?? "") + 1)),
+  duplicate: () => void guard("duplicate page", async () => {
+    const page = shownPage();
+    if (page) await duplicatePageOf(page);
+  }),
+  addImages: () => pageImagesInput.click(),
+  moveUp: () => void guard("move page", () => movePage(-1)),
+  moveDown: () => void guard("move page", () => movePage(1)),
+  remove: () => void guard("remove page", async () => {
+    const page = shownPage();
+    const list = state.project ? pageLists.get(state.project) : null;
+    if (!page || !list) return;
+    const index = visiblePageIds().indexOf(page);
+    if (!window.confirm(translate("pages.removeConfirm", { index: index + 1 }))) return;
+    const after = pageAfterRemoval(list, page);
+    await changePages({ action: "remove", pageId: page }, () => after,
+      () => translate("pages.removed"));
+  }),
+});
+
+async function movePage(step: number): Promise<void> {
+  const page = shownPage();
+  if (!page) return;
+  const to = visiblePageIds().indexOf(page) + step;
+  if (to < 0 || to >= visiblePageIds().length) return;
+  await changePages({ action: "move", pageId: page, to }, () => page,
+    () => translate("pages.moved", { index: to + 1 }));
 }
 
 /**
@@ -1270,7 +1621,9 @@ let layoutScale = 1;
 /** Where layout puts the canvas inside the stage: inset plus pasteboard. */
 let stageOrigin = { x: 0, y: 0 };
 /** The stage padding and the pasteboard margins of the settled layout. */
-let stageFrame: { insets: Insets; margins: Insets } | null = null;
+let stageFrame: { insets: Insets; margins: Insets; pasteboard: Insets } | null = null;
+/** The settled size of the canvas in CSS pixels, and its scale. */
+let canvasSize: { width: number; height: number; scale: number } | null = null;
 /** The scroll position this code last set, to tell a person's scroll apart. */
 let scrollSet: { left: number; top: number } | null = null;
 /** The project and canvas size the page is laid out for. */
@@ -4235,9 +4588,12 @@ function layoutCanvas(): void {
   // at every pixel ratio, which keeps the sharp region on the pixel grid.
   // The gesture clamp reads the same margins, so a gesture that ends at the
   // edge of the pasteboard settles without a move.
-  const margin = pasteboardMargins(viewportBox(), insets, PASTEBOARD_KEEP, window.devicePixelRatio || 1);
-  stageFrame = { insets, margins: margin };
+  const pasteboard = pasteboardMargins(viewportBox(), insets, PASTEBOARD_KEEP, window.devicePixelRatio || 1);
+  // The other pages of the project are on the pasteboard too: it grows by them.
+  const margin = addInsets(pasteboard, stackExtents(size));
+  stageFrame = { insets, margins: margin, pasteboard };
   layoutScale = size.scale;
+  canvasSize = size;
   stageOrigin = { x: insets.left + margin.left, y: insets.top + margin.top };
   dom.canvas.style.width = `${size.width}px`;
   dom.canvas.style.height = `${size.height}px`;
@@ -4245,6 +4601,7 @@ function layoutCanvas(): void {
   dom.canvas.style.setProperty("--canvas-scale", String(size.scale));
   dom.stage.style.width = `${insets.left + margin.left + size.width + margin.right + insets.right}px`;
   dom.stage.style.height = `${insets.top + margin.top + size.height + margin.bottom + insets.bottom}px`;
+  drawPageStack(size);
 }
 
 /** Gives the stage back to the page that shows no canvas. */
@@ -4352,6 +4709,7 @@ function forgetCanvasLayout(): void {
   laidOutKey = null;
   scrollSet = null;
   stageFrame = null;
+  canvasSize = null;
   drawViewState();
 }
 
@@ -4429,7 +4787,11 @@ function clampGesture(gesture: CameraGesture): void {
     const bars = scrollBarSpace();
     view = { ...view, width: Math.max(1, view.width - bars.x), height: Math.max(1, view.height - bars.y) };
     margins = pasteboardMargins(view, frame.insets, PASTEBOARD_KEEP, window.devicePixelRatio || 1);
+  } else if (gesture.zoomed) {
+    margins = frame.pasteboard;
   }
+  // The page stack scales with the zoom the gesture has reached.
+  if (gesture.zoomed && "scale" in size) margins = addInsets(margins, stackExtents(size));
   const limits = canvasLimits(view, size, frame.insets, margins);
   const within = (value: number, limit: { min: number; max: number }): number =>
     Math.min(limit.max, Math.max(limit.min, value));
@@ -5282,6 +5644,7 @@ async function restoreOpenTabs(available: ReadonlySet<string> | null, record: un
     // A truncated workspace list cannot prove that a saved id is gone.
     if (tabs.has(project) || (available && available.size <= HOME_PAGE_SIZE && !available.has(project))) continue;
     try {
+      await syncPages(project);
       const document = await api.getDocument(project);
       const { entry } = tabs.open(project, () => newTabRecord(project));
       entry.record.state.document = document;
@@ -5747,7 +6110,7 @@ dom.undo.addEventListener("click", () => {
     if (!state.project) return;
     const result = await api.undo(state.project);
     say(translate("status.undoDone", { version: result.version }));
-    await refresh();
+    await showStepPage(result);
   });
 });
 
@@ -5756,9 +6119,26 @@ dom.redo.addEventListener("click", () => {
     if (!state.project) return;
     const result = await api.redo(state.project);
     say(translate("status.redoDone", { version: result.version }));
-    await refresh();
+    await showStepPage(result);
   });
 });
+
+/**
+ * After an undo or a redo: the page the step changed, so the person sees
+ * what changed. A page list change names the root page and keeps the page.
+ */
+async function showStepPage(result: api.OperationResult): Promise<void> {
+  const project = state.project;
+  if (!project) return;
+  const before = visiblePageIds().join("\n");
+  await syncPages(project);
+  const listChanged = visiblePageIds().join("\n") !== before;
+  const list = pageLists.get(project) ?? null;
+  const page = result.pageId;
+  const known = page && list?.pages.some((entry) => entry.pageId === page);
+  if (!listChanged && known && page !== shownPage()) await showPage(page);
+  else await refresh();
+}
 
 dom.exportButton.addEventListener("click", () => exporter.open());
 
@@ -6901,6 +7281,13 @@ function receiveEvent(event: ServerEvent): void {
       requestFollow(false, event);
       break;
     case "workspace":
+      // Another client may have added, moved or removed a page.
+      if (state.project) {
+        const project = state.project;
+        void syncPages(project).then((changed) => {
+          if (changed && project === state.project) void guard("follow pages", refresh);
+        }).catch((error: unknown) => report("pages", error));
+      }
       void readActivity();
       // This also covers a project whose IDs exceed the event size limit.
       requestFollow(true);

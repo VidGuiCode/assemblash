@@ -115,6 +115,8 @@ struct ProjectLock {
     /// project while this session still lives. That new claim is not this
     /// session's to remove.
     contents: String,
+    /// The lock file belongs to an enclosing owner, which removes it.
+    held_by_caller: bool,
 }
 
 impl ProjectLock {
@@ -141,6 +143,7 @@ impl ProjectLock {
                     path,
                     owned: true,
                     contents,
+                    held_by_caller: false,
                 })
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -163,13 +166,24 @@ impl ProjectLock {
             path: PathBuf::new(),
             owned: false,
             contents: String::new(),
+            held_by_caller: false,
+        }
+    }
+
+    /// The caller holds the project lock; this session may write.
+    fn held_by_caller() -> Self {
+        Self {
+            path: PathBuf::new(),
+            owned: true,
+            contents: String::new(),
+            held_by_caller: true,
         }
     }
 }
 
 impl Drop for ProjectLock {
     fn drop(&mut self) {
-        if !self.owned {
+        if !self.owned || self.held_by_caller {
             return;
         }
         // Compare, then remove. Another owner can only write a new lock after
@@ -374,6 +388,11 @@ pub fn reclaim_if_stale(project_dir: &Path) -> Result<Reclaim, SessionError> {
 #[derive(Debug)]
 pub struct Session {
     project_dir: PathBuf,
+    /// The folder whose `assets/` holds this document's assets. The same as
+    /// `project_dir`, except for a page of a multi-page project.
+    assets_root: PathBuf,
+    /// A page of a multi-page project: saved without its own `assets/`.
+    page: bool,
     document: Document,
     history: History,
     /// Held for as long as the session is, released on drop.
@@ -405,11 +424,49 @@ impl Session {
 
         Ok(Self {
             project_dir: project_dir.to_path_buf(),
+            assets_root: project_dir.to_path_buf(),
+            page: false,
             document,
             history,
             _lock: lock,
             recovered: false,
         })
+    }
+
+    /// Creates the folder of an additional page and starts its history.
+    ///
+    /// The caller holds the project lock ([`crate::pages::ProjectPages`]), so
+    /// the page takes none of its own. Assets resolve under `assets_root`.
+    pub(crate) fn create_page(
+        page_dir: &Path,
+        assets_root: &Path,
+        document: Document,
+    ) -> Result<Self, SessionError> {
+        storage::save_page(&document, page_dir)?;
+        let mut history = History::open(page_dir)?;
+        history.record_base(&document)?;
+        Ok(Self {
+            project_dir: page_dir.to_path_buf(),
+            assets_root: assets_root.to_path_buf(),
+            page: true,
+            document,
+            history,
+            _lock: ProjectLock::held_by_caller(),
+            recovered: false,
+        })
+    }
+
+    /// Opens a document folder whose lock the caller already holds.
+    ///
+    /// `document_dir` is the project folder for the page in `document.json`,
+    /// or a page folder. Assets resolve under `assets_root`.
+    pub(crate) fn open_held(document_dir: &Path, assets_root: &Path) -> Result<Self, SessionError> {
+        Self::open_with(
+            document_dir,
+            assets_root,
+            document_dir != assets_root,
+            ProjectLock::held_by_caller(),
+        )
     }
 
     /// Opens a project, recovering from an interrupted write if there was one.
@@ -447,7 +504,16 @@ impl Session {
     }
 
     fn open_with_lock(project_dir: &Path, lock: ProjectLock) -> Result<Self, SessionError> {
-        let mut document = storage::load(project_dir)?;
+        Self::open_with(project_dir, project_dir, false, lock)
+    }
+
+    fn open_with(
+        project_dir: &Path,
+        assets_root: &Path,
+        page: bool,
+        lock: ProjectLock,
+    ) -> Result<Self, SessionError> {
+        let mut document = storage::load_with_assets(project_dir, assets_root)?;
         let mut history = History::open(project_dir)?;
         let mut recovered = false;
 
@@ -463,7 +529,11 @@ impl Session {
         if document.version < position {
             document = history.rebuild(position)?;
             if lock.owned {
-                storage::save(&document, project_dir)?;
+                if page {
+                    storage::save_page(&document, project_dir)?;
+                } else {
+                    storage::save(&document, project_dir)?;
+                }
             }
             recovered = true;
         } else if document.version > position {
@@ -496,6 +566,8 @@ impl Session {
 
         Ok(Self {
             project_dir: project_dir.to_path_buf(),
+            assets_root: assets_root.to_path_buf(),
+            page,
             document,
             history,
             _lock: lock,
@@ -560,7 +632,7 @@ impl Session {
             .history
             .record_applied(operation, &outcome, &candidate, actor, now, ids)?;
         crate::crash_point("journal-appended");
-        storage::save(&candidate, &self.project_dir)?;
+        self.persist(&candidate)?;
         self.document = candidate;
         Ok((outcome, transaction))
     }
@@ -602,7 +674,7 @@ impl Session {
             ids,
         )?;
         crate::crash_point("journal-appended");
-        storage::save(&candidate, &self.project_dir)?;
+        self.persist(&candidate)?;
         self.document = candidate;
         Ok((aggregate, transaction))
     }
@@ -623,7 +695,7 @@ impl Session {
     /// to see every change to the document, even the ones it cannot reverse.
     pub fn register_asset(&mut self, asset: crate::Asset) -> Result<(), SessionError> {
         self.document.assets.push(asset);
-        storage::save(&self.document, &self.project_dir)?;
+        self.persist(&self.document)?;
         self.history.ensure_base(&self.document)?;
         let position = self.history.position();
         self.history.snapshot_at(position, &self.document)?;
@@ -649,7 +721,7 @@ impl Session {
         ids: &mut dyn IdSource,
     ) -> Result<TransactionId, SessionError> {
         let (document, transaction) = self.history.undo(actor, now, ids)?;
-        storage::save(&document, &self.project_dir)?;
+        self.persist(&document)?;
         self.document = document;
         Ok(transaction)
     }
@@ -662,9 +734,53 @@ impl Session {
         ids: &mut dyn IdSource,
     ) -> Result<TransactionId, SessionError> {
         let (document, transaction) = self.history.redo(actor, now, ids)?;
-        storage::save(&document, &self.project_dir)?;
+        self.persist(&document)?;
         self.document = document;
         Ok(transaction)
+    }
+
+    /// Sets one top-level key of the document that no operation owns.
+    ///
+    /// For the page marker ([`crate::pages`]). Like [`Session::register_asset`]
+    /// it is not an operation, so the state is recorded as a snapshot at the
+    /// current position. Without that, the next undo would rebuild a document
+    /// without the key and look like a hand edit.
+    pub(crate) fn set_extra(
+        &mut self,
+        key: &str,
+        value: Option<serde_json::Value>,
+    ) -> Result<(), SessionError> {
+        let current = self.document.extra.get(key).cloned();
+        if current == value {
+            return Ok(());
+        }
+        match value {
+            Some(value) => {
+                self.document.extra.insert(key.to_owned(), value);
+            }
+            None => {
+                self.document.extra.remove(key);
+            }
+        }
+        self.persist(&self.document)?;
+        self.history.ensure_base(&self.document)?;
+        let position = self.history.position();
+        self.history.snapshot_at(position, &self.document)?;
+        Ok(())
+    }
+
+    /// The folder whose `assets/` holds this document's assets.
+    pub fn assets_root(&self) -> &Path {
+        &self.assets_root
+    }
+
+    fn persist(&self, document: &Document) -> Result<(), SessionError> {
+        if self.page {
+            storage::save_page(document, &self.project_dir)?;
+        } else {
+            storage::save(document, &self.project_dir)?;
+        }
+        Ok(())
     }
 
     fn check_version(&self, expected: Option<u64>) -> Result<(), SessionError> {

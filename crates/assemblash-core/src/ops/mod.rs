@@ -268,6 +268,50 @@ pub enum Operation {
 }
 
 impl Operation {
+    /// The layers this operation names: its target layers, a parent it
+    /// creates or moves into, a layer it snaps to, and the layer of a slot.
+    ///
+    /// A multi-page project finds the page of an operation from these
+    /// ([`crate::pages`]). The match is exhaustive, so a new variant has to
+    /// say what it names.
+    pub fn layer_refs(&self) -> Vec<&LayerId> {
+        fn position(position: &LayerPosition) -> Option<&LayerId> {
+            match position {
+                LayerPosition::Root { .. } => None,
+                LayerPosition::In { parent, .. } => Some(parent),
+            }
+        }
+        match self {
+            Self::UpdateCanvas(_)
+            | Self::DefinePreset { .. }
+            | Self::DeletePreset { .. }
+            | Self::RemoveSlot { .. } => Vec::new(),
+            Self::Create(create) => position(&create.position).into_iter().collect(),
+            Self::Update(update) => vec![&update.id],
+            Self::Delete { id }
+            | Self::Duplicate { id }
+            | Self::Move { id, .. }
+            | Self::Resize { id, .. }
+            | Self::Rotate { id, .. }
+            | Self::Ungroup { id }
+            | Self::SetVisible { id, .. }
+            | Self::SetLocked { id, .. }
+            | Self::Rename { id, .. }
+            | Self::ApplyPreset { id, .. }
+            | Self::SetLayerMeta { id, .. } => vec![id],
+            Self::Reorder { id, to } => std::iter::once(id).chain(position(to)).collect(),
+            Self::Group { ids, .. }
+            | Self::Align { ids, .. }
+            | Self::CenterOnCanvas { ids, .. }
+            | Self::Distribute { ids, .. } => ids.iter().collect(),
+            Self::SnapTo { id, target } => match target {
+                SnapTarget::Layer { id: other, .. } => vec![id, other],
+                SnapTarget::Canvas { .. } => vec![id],
+            },
+            Self::DefineSlot { slot } | Self::UpdateSlot { slot, .. } => vec![&slot.layer],
+        }
+    }
+
     /// Returns the JSON `op` value without serializing the operation payload.
     pub fn name(&self) -> &'static str {
         match self {

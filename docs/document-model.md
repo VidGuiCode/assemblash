@@ -1,10 +1,10 @@
 # Document model
 
-This page describes the document, the layer model, the project folder, and the canvas.
+This page describes the document, the layer model, the project folder, the canvas, and the pages of a project.
 
 ## The document
 
-A project holds one document in `document.json`. The document is a JSON object.
+A project holds one document in `document.json`. The document is a JSON object. From 1.17.1, a project can hold more pages. Each page is a document of this shape. See [Pages of a project](#pages-of-a-project).
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -40,6 +40,7 @@ my-project/
 - `history/journal.jsonl` is an append-only record. Each line is one operation, one batch, or one undo or redo record.
 - `history/snapshots/` holds periodic copies of the document.
 - A process writes `.assemblash-lock` in the folder while it uses the project.
+- A project with more than one page also has `pages.json` and `pages/`. See [Pages of a project](#pages-of-a-project).
 
 The published contract is `schema/document.schema.json`. The operation contract is `schema/operation.schema.json`.
 
@@ -111,6 +112,114 @@ assemblash canvas set ./poster --no-bleed --no-margins
 ```
 
 `--bleed` and `--margins` take one number for all sides, or four numbers in the order `top,right,bottom,left`.
+
+## Pages of a project
+
+From 1.17.1, one project can hold more than one page. Each page is a document with its own canvas, layers, and history. All pages use the same `assets/` folder.
+
+A project with one page does not change. The first added page adds these files:
+
+```text
+my-project/
+├── document.json          the root page
+├── history/               the history of the root page
+├── assets/                the assets of all pages
+├── pages.json             the page index: the pages in order
+└── pages/
+    ├── journal.jsonl      the project journal: page changes and undo
+    └── doc_<ULID>/
+        ├── document.json  one added page
+        └── history/       the history of this page
+```
+
+- The **root page** is the page in `document.json`. A build before 1.17.1 opens this page only.
+- The **page ID** is the document `id` of the page, `doc_<ULID>`. A page ID does not change when the page moves.
+- `pages.json` lists the page IDs in order. Its `pageIndexVersion` is `1`. This build refuses an index with a higher version.
+- The root page holds the `pageIndex` key. This key lists the pages. A build before 1.17.1 keeps it as an unknown field.
+- `pages/journal.jsonl` records each page change and each edit of a page. Undo and redo use this journal.
+
+The schema version stays `1`. A page document is a normal document.
+
+### Page changes
+
+| Action | Result |
+| --- | --- |
+| `insert` | Adds a blank page at `at`. Without `width` and `height`, the page has the size of the page before it. |
+| `insertImages` | Adds one page for each image asset in `assets`, in that order. Each page has the pixel size of its image and holds one image layer that fills the page. One change adds 1 to 100 pages. |
+| `duplicate` | Copies the page `pageId` directly after it. The copy gets new IDs. A change to the copy does not change the source. |
+| `move` | Moves the page `pageId` to the position `to`. `to` counts the positions without the page. |
+| `remove` | Removes the page `pageId` from the page list. Its files stay, and undo restores the page. |
+
+Position `0` is before the first page. Without `at`, the new pages go at the end. Each change is one undo step.
+
+An asset for `insertImages` must be in the asset list of a page, for example after an upload. An SVG asset has no pixel size. It cannot become a page in this release.
+
+Send `expectedPages` with a change. It is the list of page IDs, in the order that you read them. If the page list changed after you read it, the engine refuses the change with `pageListChanged`. Send `dryRun` to make all checks and change nothing.
+
+The engine does not remove the last page. It also does not remove a page that holds a protected or locked layer, because it cannot delete that layer.
+
+### The page of an operation
+
+- Send `pageId` to change one page.
+- Without `pageId`, an operation that names layers changes the page of these layers.
+- Without `pageId`, an operation that names no layer changes the root page. An example is a new layer. If the root page is not in the page list, send `pageId`.
+- `expectedVersion` is the version of the page that the operation changes.
+
+A caller that sends no `pageId` gets the same results as from 1.17.0 for a project with one page.
+
+### Undo and redo across pages
+
+Undo and redo work on the full project. Undo reverses the newest step: a page change or an edit on one page. Undo and redo take no `pageId`.
+
+Another program can change a page after a step, for example a build before 1.17.1. Then undo stops with `pageHistoryChanged`. It does not undo the work of the other program.
+
+### Interrupted writes
+
+A page change writes the new page files first. Then it adds one line to the project journal. Then it writes `pages.json`. The journal line is the commit point.
+
+- If a write stops before the journal line, the new page folder is not part of the project. The engine keeps the folder.
+- If a write stops after the journal line, the next open writes `pages.json` again from the journal.
+- A page edit can be in the page history but not in the project journal. Then the next open adds it to the project journal.
+
+No part of the engine deletes a page folder.
+
+### Older builds and copies
+
+- A build before 1.17.1 opens the root page only. It writes `document.json`, `history/`, and new asset files only. The other page files stay unchanged.
+- A build before 1.17.1 copies or exports the root page only. Its **Duplicate** and its project export make a copy with one page. It does not show a warning.
+- 1.17.1 finds the pages that such a copy does not have. `assemblash page list --json` and `GET /api/projects/{id}/pages` list them in `missing`.
+
+### Page errors
+
+| Code | Status | Cause |
+| --- | --- | --- |
+| `noSuchPage` | 404 | The page is not in the page list of the project. `details.pageId` names it. |
+| `invalidPageId` | 400 | The ID cannot name a page. A page ID is `doc_` followed by letters and digits. |
+| `duplicatePage` | 409 | The page is already in the project. |
+| `lastPage` | 422 | The change would remove the last page. |
+| `positionOutOfRange` | 422 | The position is after the end of the page list. `details` has `at` and `pageCount`. |
+| `pageListChanged` | 409 | The page list is not `expectedPages`. `details` has `expected` and `actual`. |
+| `pageHasProtectedLayer` | 422 | The page holds a protected or locked layer. |
+| `assetWithoutSize` | 422 | The asset has no pixel size, for example an SVG. |
+| `noSuchAsset` | 404 | No page of the project lists the asset. |
+| `layerOnOtherPage` | 422 | The operation names `pageId` and a layer on another page. |
+| `layersOnSeveralPages` | 422 | The operation has no `pageId` and names layers on more than one page. |
+| `pageIdRequired` | 422 | The operation names no layer, and the root page is not in the page list. |
+| `pageHistoryChanged` | 409 | Another program changed the page after the step that undo or redo wants to reverse. |
+| `pageNotSupported` | 422 | A chart, table, or QR code layer goes to a page that is not the root page. |
+| `invalidPageIndex` | 422 | `pages.json` or the project journal cannot be read, was written by a newer build, or names another root page. |
+
+### Root page only in 1.17.1
+
+These functions use the root page only:
+
+- charts, tables, and QR codes (`pageNotSupported` for another page);
+- templates and variants, and the lists of slots and presets;
+- the project preview on **Home** (`thumbnail.png`);
+- `history`, `GET /api/projects/{id}/history`, and the **History** panel;
+- the **Activity** list. A change on another page sends a `workspace` event only. See [Live workspace events](live-events.md).
+
+A page is different from a [page set](#page-sets). A page set is a list of separate projects. The pages of a project are in one project folder.
 
 ## Page sets
 
@@ -287,6 +396,8 @@ Assemblash saves every change immediately. There is no Save button.
 
 Every successful operation is one journal entry with its actor and transaction ID. A refused operation does not change the document. You can undo and redo an operation, also after a restart. Undo rebuilds the state by replaying the journal onto the nearest snapshot.
 
+In a project with more than one page, undo and redo work on the full project. See [Undo and redo across pages](#undo-and-redo-across-pages).
+
 A document written by release 1.0 stays readable by every 1.x release. The schema version stays at `1`.
 
 ## Compatibility
@@ -298,6 +409,7 @@ A document written by release 1.0 stays readable by every 1.x release. The schem
 - `canvas.bleed` and `canvas.margins` need 1.14.0 or newer. An older 1.x release keeps them as unknown canvas fields, and its exports are the same.
 - Page sets need 1.14.0 or newer. An older release does not read `page-sets/`. It opens each member project unchanged.
 - The export of a page set, the PDF, JPEG, and WebP exports, and the print PDF need 1.14.0 or newer. They add no document field. Release 1.13.1 opens each exported project unchanged, but it cannot write these formats.
+- The pages of a project need 1.17.1 or newer. An older build opens the root page only and keeps the other page files unchanged. See [Older builds and copies](#older-builds-and-copies).
 - Unknown fields survive load and save at every level of the document. This includes the inside of `clip`, `crop`, `stroke`, `shape`, and the effect stack.
 - The stroke of a shape is painted inside its layer box. Thus the layer box is the visible size. A stroke narrower than 1 is a hairline on the edge and can extend half a pixel outside the layer box.
 

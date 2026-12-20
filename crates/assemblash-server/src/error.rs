@@ -16,6 +16,7 @@
 //! and it does not change when a message is reworded.
 
 use assemblash_core::page_sets::PageSetError;
+use assemblash_core::pages::PagesError;
 use assemblash_core::session::SessionError;
 use assemblash_core::storage::StorageError;
 use assemblash_core::workspace::WorkspaceError;
@@ -311,6 +312,95 @@ impl From<SessionError> for ApiError {
     }
 }
 
+impl From<PagesError> for ApiError {
+    fn from(error: PagesError) -> Self {
+        let message = error.to_string();
+        match error {
+            PagesError::Session(session) => Self::from(session),
+            PagesError::Storage(storage) => Self::from(storage),
+            PagesError::UnknownPage(page) => {
+                Self::new(StatusCode::NOT_FOUND, "noSuchPage", message)
+                    .with_details(json!({ "pageId": page.as_str() }))
+            }
+            PagesError::InvalidPageId(_) => {
+                Self::new(StatusCode::BAD_REQUEST, "invalidPageId", message)
+            }
+            PagesError::LayerOnOtherPage { layer, page, on } => Self::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "layerOnOtherPage",
+                message,
+            )
+            .with_details(json!({
+                "layer": layer.as_str(),
+                "pageId": page.as_str(),
+                "onPageId": on.as_str(),
+            })),
+            PagesError::LayersOnSeveralPages { pages } => Self::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "layersOnSeveralPages",
+                message,
+            )
+            .with_details(json!({
+                "pageIds": pages.iter().map(|p| p.as_str()).collect::<Vec<_>>(),
+            })),
+            PagesError::PageIdRequired => {
+                Self::new(StatusCode::UNPROCESSABLE_ENTITY, "pageIdRequired", message)
+            }
+            PagesError::PageHistoryChanged { page } => {
+                Self::new(StatusCode::CONFLICT, "pageHistoryChanged", message)
+                    .with_details(json!({ "pageId": page.as_str() }))
+            }
+            PagesError::NothingToUndo | PagesError::NothingToRedo => {
+                Self::new(StatusCode::UNPROCESSABLE_ENTITY, "historyRefused", message)
+            }
+            PagesError::CorruptIndex { .. }
+            | PagesError::CorruptJournal { .. }
+            | PagesError::NewerIndex { .. }
+            | PagesError::RootMismatch { .. } => Self::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalidPageIndex",
+                message,
+            ),
+            PagesError::DuplicatePage(page) => {
+                Self::new(StatusCode::CONFLICT, "duplicatePage", message)
+                    .with_details(json!({ "pageId": page.as_str() }))
+            }
+            PagesError::LastPage => {
+                Self::new(StatusCode::UNPROCESSABLE_ENTITY, "lastPage", message)
+            }
+            PagesError::PositionOutOfRange { at, len } => Self::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "positionOutOfRange",
+                message,
+            )
+            .with_details(json!({ "at": at, "pageCount": len })),
+            PagesError::PageListChanged { expected, actual } => {
+                Self::new(StatusCode::CONFLICT, "pageListChanged", message).with_details(json!({
+                    "expected": expected.iter().map(|p| p.as_str()).collect::<Vec<_>>(),
+                    "actual": actual.iter().map(|p| p.as_str()).collect::<Vec<_>>(),
+                }))
+            }
+            PagesError::PageHasProtectedLayer { page, layer } => Self::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "pageHasProtectedLayer",
+                message,
+            )
+            .with_details(json!({ "pageId": page.as_str(), "layer": layer.as_str() })),
+            PagesError::AssetWithoutSize(asset) => Self::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "assetWithoutSize",
+                message,
+            )
+            .with_details(json!({ "asset": asset.as_str() })),
+            PagesError::UnknownAsset(asset) => {
+                Self::new(StatusCode::NOT_FOUND, "noSuchAsset", message)
+                    .with_details(json!({ "asset": asset.as_str() }))
+            }
+            _ => Self::new(StatusCode::INTERNAL_SERVER_ERROR, "pages", message),
+        }
+    }
+}
+
 /// What `projectLocked` says on the HTTP and MCP transports.
 ///
 /// No path and no advice to remove anything: the usual holder is the person's
@@ -342,6 +432,18 @@ impl From<StorageError> for ApiError {
             StorageError::AssetHashMismatch { .. } | StorageError::MissingAssetFile { .. } => {
                 Self::new(StatusCode::UNPROCESSABLE_ENTITY, "assetChanged", message)
             }
+            StorageError::Pages(pages) => match *pages {
+                PagesError::CorruptIndex { .. }
+                | PagesError::CorruptJournal { .. }
+                | PagesError::NewerIndex { .. }
+                | PagesError::RootMismatch { .. }
+                | PagesError::InvalidPageId(_) => Self::new(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "invalidPageIndex",
+                    message,
+                ),
+                _ => Self::new(StatusCode::INTERNAL_SERVER_ERROR, "storage", message),
+            },
             _ => Self::new(StatusCode::INTERNAL_SERVER_ERROR, "storage", message),
         }
     }

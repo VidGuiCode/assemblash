@@ -45,6 +45,13 @@ struct Cli {
     /// has open then fails with `projectLocked`, as before 1.16.0.
     #[arg(long, global = true)]
     no_forward: bool,
+    /// The page to read, change or export, in a project with several pages
+    /// (ids from `page list`). Without it, a change goes to the page of the
+    /// layers it names, or to the root page (the page in `document.json`); a
+    /// read and a PNG, JPEG, WebP or SVG export use the root page; a PDF
+    /// export holds every page.
+    #[arg(long, global = true, value_name = "PAGE_ID")]
+    page: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -724,6 +731,13 @@ enum Command {
     #[command(subcommand, name = "page-set")]
     PageSet(PageSetCommand),
 
+    /// Lists and changes the pages of a project.
+    ///
+    /// Each change is one undo step. Page ids come from `page list`. A
+    /// project starts with one page, the root page in `document.json`.
+    #[command(subcommand)]
+    Page(PageCommand),
+
     /// Copies a project out of the workspace.
     #[command(subcommand)]
     Project(ProjectCommand),
@@ -1339,6 +1353,84 @@ enum TokenCommand {
         /// Workspace to change. Defaults to this machine's.
         #[arg(long, env = "ASSEMBLASH_WORKSPACE")]
         workspace: Option<PathBuf>,
+    },
+}
+
+/// Lists and changes the pages of a project.
+#[derive(Debug, Subcommand)]
+enum PageCommand {
+    /// Prints the pages in order, one on each line: the page id, a tab, the
+    /// width, `x`, the height, and `root` for the page in `document.json`.
+    List {
+        /// Project directory.
+        project: PathBuf,
+        /// Print the JSON that `GET /api/projects/{id}/pages` serves.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Adds a blank page and prints its id.
+    Add {
+        /// Project directory.
+        project: PathBuf,
+        /// Position in the page list; 0 is before the first page. Defaults
+        /// to the end.
+        #[arg(long)]
+        at: Option<usize>,
+        /// Canvas width. Defaults to the width of the page before it.
+        #[arg(long)]
+        width: Option<f64>,
+        /// Canvas height. Defaults to the height of the page before it.
+        #[arg(long)]
+        height: Option<f64>,
+        #[command(flatten)]
+        who: ActorArgs,
+    },
+    /// Adds one page for each image file, in the given order, as one undo
+    /// step. Each page has the pixel size of its image. Prints the new page
+    /// ids, one on each line.
+    AddImages {
+        /// Project directory.
+        project: PathBuf,
+        /// Raster image files (PNG, JPEG, WebP, GIF).
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// Position in the page list. Defaults to the end.
+        #[arg(long)]
+        at: Option<usize>,
+        #[command(flatten)]
+        who: ActorArgs,
+    },
+    /// Copies a page, with fresh ids, directly after it. Prints the id of
+    /// the copy.
+    Duplicate {
+        /// Project directory.
+        project: PathBuf,
+        /// The page to copy.
+        page_id: String,
+        #[command(flatten)]
+        who: ActorArgs,
+    },
+    /// Moves a page to another position in the page list.
+    Move {
+        /// Project directory.
+        project: PathBuf,
+        /// The page to move.
+        page_id: String,
+        /// The new position, counted without the page.
+        #[arg(long)]
+        to: usize,
+        #[command(flatten)]
+        who: ActorArgs,
+    },
+    /// Removes a page from the page list. Its files stay, and `undo`
+    /// restores it. A page with a protected or locked layer stays.
+    Remove {
+        /// Project directory.
+        project: PathBuf,
+        /// The page to remove.
+        page_id: String,
+        #[command(flatten)]
+        who: ActorArgs,
     },
 }
 
@@ -2132,6 +2224,76 @@ fn print_warnings(noticed: &[ExportWarning], args: &WarningArgs) -> Result<(), C
 
 /// A refusal of the shared render module, in the CLI's `message (code)`
 /// shape.
+fn run_page_command(command: PageCommand) -> Result<(), CliError> {
+    use assemblash_server::pages::PageChange;
+
+    let (project, change, who) = match command {
+        PageCommand::List { project, json } => {
+            let list = open_target(&project, true)?.page_list()?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&list)?);
+            } else {
+                for page in &list.pages {
+                    let root = if page.page_id == list.root {
+                        "\troot"
+                    } else {
+                        ""
+                    };
+                    println!("{}\t{}x{}{root}", page.page_id, page.width, page.height);
+                }
+            }
+            return Ok(());
+        }
+        PageCommand::Add {
+            project,
+            at,
+            width,
+            height,
+            who,
+        } => (project, PageChange::Insert { at, width, height }, who),
+        PageCommand::AddImages {
+            project,
+            files,
+            at,
+            who,
+        } => {
+            let mut target = open_target(&project, true)?;
+            let mut assets = Vec::with_capacity(files.len());
+            for file in &files {
+                let (asset, _) = target.import(file)?;
+                assets.push(asset.to_string());
+            }
+            let outcome =
+                target.change_pages(PageChange::InsertImages { assets, at }, &who.actor())?;
+            for page in outcome.page_ids {
+                println!("{page}");
+            }
+            return Ok(());
+        }
+        PageCommand::Duplicate {
+            project,
+            page_id,
+            who,
+        } => (project, PageChange::Duplicate { page_id }, who),
+        PageCommand::Move {
+            project,
+            page_id,
+            to,
+            who,
+        } => (project, PageChange::Move { page_id, to }, who),
+        PageCommand::Remove {
+            project,
+            page_id,
+            who,
+        } => (project, PageChange::Remove { page_id }, who),
+    };
+    let outcome = open_target(&project, true)?.change_pages(change, &who.actor())?;
+    for page in outcome.page_ids {
+        println!("{page}");
+    }
+    Ok(())
+}
+
 fn api_error(error: assemblash_server::ApiError) -> CliError {
     CliError::Rendering {
         code: error.code(),
@@ -2198,6 +2360,63 @@ fn export_page_set(
     report_written(out, &rendered.rendered.bytes, &rendered.warnings, warnings)
 }
 
+/// The documents of a project that a read-only command uses, read without
+/// the lock: the page `--page` names, or the root page (D63). With
+/// `every_page`, for a PDF export without `--page`: every page, in order.
+fn read_documents(project: &Path, every_page: bool) -> Result<Vec<Document>, CliError> {
+    let root = Session::open_read_only(project)?.document().clone();
+    let list = assemblash_core::pages::read_page_list(project, &root)?;
+    Ok(assemblash_server::pages::select_documents(
+        &root,
+        &list,
+        |page| {
+            Ok(assemblash_core::pages::read_page_document(
+                project, &root, page,
+            )?)
+        },
+        forward::page().map(|page| page.as_str()),
+        every_page,
+    )?)
+}
+
+/// [`read_documents`] for one page.
+fn read_document(project: &Path) -> Result<Document, CliError> {
+    let mut documents = read_documents(project, false)?;
+    Ok(documents.remove(0))
+}
+
+/// `export` of a PDF that holds every page of a project.
+fn export_project_pages(
+    project: &Path,
+    documents: Vec<Document>,
+    settings: assemblash_server::render::ExportSettings,
+    scale: f32,
+    out: &Path,
+    fonts: FontArgs,
+    warnings: &WarningArgs,
+) -> Result<(), CliError> {
+    use assemblash_server::render;
+    let name = project.display().to_string();
+    let sources: Vec<render::PageSource> = documents
+        .into_iter()
+        .map(|document| render::PageSource {
+            project: name.clone(),
+            document,
+            directory: project.to_path_buf(),
+        })
+        .collect();
+    let load = |page: &render::PageSource| -> Result<render::PageAssets, CliError> {
+        let hrefs = assemblash_renderer::data_uris(&page.document, &page.directory)?;
+        Ok(render::PageAssets {
+            fonts: load_fonts(&fonts, &page.document)?,
+            hrefs: std::sync::Arc::new(hrefs),
+        })
+    };
+    let rendered = render::render_page_sources(&sources, load, scale, settings)?;
+    write_file(out, &rendered.rendered.bytes)?;
+    report_written(out, &rendered.rendered.bytes, &rendered.warnings, warnings)
+}
+
 /// Reads a file a flag named, saying which path failed and what it was for.
 fn read_text_file(path: &Path) -> Result<String, CliError> {
     std::fs::read_to_string(path).map_err(|source| CliError::Read {
@@ -2230,6 +2449,10 @@ fn main() -> ExitCode {
     assemblash_renderer::update::remove_old_binary();
     let cli = Cli::parse();
     forward::set_no_forward(cli.no_forward);
+    if let Err(error) = forward::set_page(cli.page.clone()) {
+        eprintln!("error: {error}");
+        return ExitCode::from(2);
+    }
     let command = cli.command.unwrap_or(Command::Serve {
         workspace: None,
         port: None,
@@ -2290,6 +2513,8 @@ enum CliError {
     PaintJson { source: serde_json::Error },
     #[error(transparent)]
     Session(#[from] SessionError),
+    #[error(transparent)]
+    Pages(assemblash_core::pages::PagesError),
     #[error("{locked} (projectLocked); {hint}")]
     NotForwarded { locked: String, hint: String },
     #[error("{message}")]
@@ -2371,6 +2596,19 @@ enum CliError {
          (for example `winget upgrade assemblash` or `brew upgrade assemblash`)"
     )]
     ManagedInstall { manager: &'static str },
+}
+
+impl From<assemblash_core::pages::PagesError> for CliError {
+    /// Keeps session and storage errors as they were, so their messages and
+    /// codes do not change for a project without pages.
+    fn from(error: assemblash_core::pages::PagesError) -> Self {
+        use assemblash_core::pages::PagesError;
+        match error {
+            PagesError::Session(session) => Self::Session(session),
+            PagesError::Storage(storage) => Self::Storage(storage),
+            other => Self::Pages(other),
+        }
+    }
 }
 
 /// The release feed endpoint, or the test override of it.
@@ -2825,7 +3063,7 @@ fn run(command: Command) -> Result<(), CliError> {
             // The editor draws with its own workspace fonts.
             let refuse = (!fonts.names_nothing()).then_some("a font option is set");
             let mut session = match forward::open_target_unless(&project, true, refuse)? {
-                Target::Local(session) => session,
+                Target::Local(local) => local.session,
                 Target::Remote(mut remote) => {
                     let (layer, asset_hash) = remote.regenerate(
                         &layer,
@@ -2852,6 +3090,10 @@ fn run(command: Command) -> Result<(), CliError> {
                 &who.actor(),
                 who.expect_version,
             )?;
+            // Generated layers are on the root page. In a project with
+            // several pages, this adopts the edit into the project journal.
+            let directory = session.project_dir().to_path_buf();
+            assemblash_core::pages::ProjectPages::attach(&mut session, &directory, now_millis())?;
             println!("{}\t{}", outcome.layer, outcome.asset_hash);
             Ok(())
         }
@@ -2864,7 +3106,7 @@ fn run(command: Command) -> Result<(), CliError> {
             fonts,
         } => {
             let out = output.or(out).ok_or(CliError::NoOutput)?;
-            let document = Session::open_read_only(&project)?.document().clone();
+            let document = read_document(&project)?;
             let hrefs = assemblash_renderer::data_uris(&document, &project)?;
             let loaded = load_fonts(&fonts, &document)?;
             let svg = doc_to_svg(&document, loaded.font_set(), &hrefs)?;
@@ -2919,6 +3161,13 @@ fn run(command: Command) -> Result<(), CliError> {
                 .transpose()
                 .map_err(api_error)?;
             if let Some(pages) = pages {
+                if forward::page().is_some() {
+                    return Err(CliError::Rendering {
+                        code: "pageWithPageSet",
+                        message: "--pages (a page set) and --page cannot be used together"
+                            .to_owned(),
+                    });
+                }
                 let out = match (project, output.or(out)) {
                     (Some(_), Some(_)) => return Err(CliError::ProjectAndPages),
                     (Some(out), None) | (None, Some(out)) => out,
@@ -2937,7 +3186,13 @@ fn run(command: Command) -> Result<(), CliError> {
 
             let project = project.ok_or(CliError::NoOutput)?;
             let out = output.or(out).ok_or(CliError::NoOutput)?;
-            let document = Session::open_read_only(&project)?.document().clone();
+            let mut documents = read_documents(&project, settings.format() == ExportFormat::Pdf)?;
+            if documents.len() > 1 {
+                return export_project_pages(
+                    &project, documents, settings, scale, &out, fonts, &warnings,
+                );
+            }
+            let document = documents.remove(0);
             let hrefs = assemblash_renderer::data_uris(&document, &project)?;
             let loaded = load_fonts(&fonts, &document)?;
             let (bytes, fallback_warnings) = if settings.format() == ExportFormat::Png {
@@ -2975,10 +3230,14 @@ fn run(command: Command) -> Result<(), CliError> {
         }
 
         Command::Show { project } => {
-            let session = Session::open_read_only(&project)?;
-            println!("{}", serde_json::to_string_pretty(session.document())?);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&read_document(&project)?)?
+            );
             Ok(())
         }
+
+        Command::Page(command) => run_page_command(command),
 
         Command::Undo { project, who } => {
             let mut target = open_target(&project, true)?;
@@ -3102,9 +3361,9 @@ fn run(command: Command) -> Result<(), CliError> {
         }
 
         Command::Bounds { project, layers } => {
-            let session = Session::open_read_only(&project)?;
-            let ids = chosen_or_all(session.document(), &layers);
-            let bounds = layout::bounding_box(session.document(), &ids)
+            let document = read_document(&project)?;
+            let ids = chosen_or_all(&document, &layers);
+            let bounds = layout::bounding_box(&document, &ids)
                 .map_err(assemblash_core::ops::OpError::from)
                 .map_err(SessionError::from)?;
             println!(
@@ -3115,9 +3374,9 @@ fn run(command: Command) -> Result<(), CliError> {
         }
 
         Command::Overlaps { project, layers } => {
-            let session = Session::open_read_only(&project)?;
-            let ids = chosen_or_all(session.document(), &layers);
-            let overlaps = layout::find_overlaps(session.document(), &ids)
+            let document = read_document(&project)?;
+            let ids = chosen_or_all(&document, &layers);
+            let overlaps = layout::find_overlaps(&document, &ids)
                 .map_err(assemblash_core::ops::OpError::from)
                 .map_err(SessionError::from)?;
             for (first, second) in overlaps {
@@ -3980,15 +4239,16 @@ fn add_generated(
         None
     };
     let (layer, asset_hash) = match forward::open_target_unless(project, true, refuse)? {
-        Target::Local(mut session) => {
+        Target::Local(mut local) => {
             let outcome = assemblash_server::generated::add(
-                &mut session,
+                &mut local.session,
                 spec,
                 loaded.font_set(),
                 placement,
                 &who.actor(),
                 who.expect_version,
             )?;
+            local.adopt_root_edit()?;
             (outcome.layer.to_string(), outcome.asset_hash)
         }
         Target::Remote(mut remote) => {

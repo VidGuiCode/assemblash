@@ -493,6 +493,31 @@ body.stopped .topbar-actions { opacity: 0.45; pointer-events: none; }
 #zoom-value { min-width: 3.5rem; font-variant-numeric: tabular-nums; font-weight: 700; }
 .zoom-document { color: var(--color-ink-soft); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
 .zoom-document .mantine-Button-label { gap: var(--space-2); }
+/* Page controls (1.17.1): in the zoom pill, after a thin separator. */
+.page-controls { display: flex; align-items: center; gap: 2px; margin-left: 3px; padding-left: 5px;
+  border-left: 1px solid var(--color-line, rgba(127, 127, 127, 0.35)); }
+/* The page stack (1.17.1): the other pages of the project around the canvas.
+   The layer itself takes no pointer events, so a press between pages reaches
+   the stage and clears the selection. */
+#page-stack { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
+#page-stack > * { position: absolute; pointer-events: auto; }
+.page-ghost { display: block; box-sizing: border-box; padding: 0; border: 0; cursor: pointer; overflow: hidden;
+  background: var(--color-surface); box-shadow: 0 0 0 1px var(--artboard-edge), var(--artboard-shadow); }
+.page-ghost img { display: block; width: 100%; height: 100%; object-fit: fill; user-select: none; pointer-events: none; }
+.page-ghost:hover, .page-ghost:focus-visible { box-shadow: 0 0 0 2px var(--color-accent, #3b82f6), var(--artboard-shadow); }
+#page-stack > .page-name { pointer-events: none; height: 28px; line-height: 28px; font-size: var(--text-sm);
+  font-weight: 700; color: var(--color-ink-soft); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.page-name.active { color: var(--color-ink); }
+.page-actions { display: flex; gap: 2px; height: 28px; }
+.page-stack-button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; box-sizing: border-box;
+  height: 28px; min-width: 28px; padding: 0 6px; border: 1px solid transparent; border-radius: 6px; cursor: pointer;
+  background: transparent; color: var(--color-ink-soft); font: inherit; font-size: var(--text-sm); }
+.page-stack-button:hover, .page-stack-button:focus-visible { background: var(--color-surface); border-color: var(--color-line, rgba(127,127,127,.35)); color: var(--color-ink); }
+.page-stack-button:disabled { opacity: .45; cursor: default; }
+.page-insert { width: 24px; height: 24px; min-width: 24px; padding: 0; border-radius: 999px; }
+.page-add-below { height: 40px; border: 1px dashed var(--color-line, rgba(127,127,127,.5)); font-weight: 700; }
+.page-indicator { min-width: 3.25rem; text-align: center; font-size: var(--text-sm); font-weight: 700;
+  font-variant-numeric: tabular-nums; color: var(--color-ink-soft); }
 .structure {
   position: absolute; z-index: 11; top: var(--float-gap); right: var(--float-gap); bottom: var(--float-gap);
   width: var(--structure-width); min-width: 0; min-height: 0; overflow: hidden;

@@ -1610,3 +1610,362 @@ async fn paint_tools_accept_gradient_objects_and_preserve_dry_run() {
 
     client.cancel().await.unwrap();
 }
+
+/// 1.17.1: a write goes to the page it names, or to the page of its layers.
+/// Undo steps back through the whole project.
+#[tokio::test]
+async fn writes_reach_the_page_they_name_or_the_page_of_their_layers() {
+    use assemblash_core::history::{Actor, ActorKind};
+    use assemblash_core::ids::UlidIdSource;
+    use assemblash_core::pages::ProjectPages;
+
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("workspace");
+    workspace_with_project(&root);
+    let project = root.join("projects/poster");
+    let (root_page, blank) = {
+        let mut pages = ProjectPages::open(&project, None).unwrap();
+        let actor = Actor::named(ActorKind::Human, "test");
+        let blank = pages
+            .insert_blank(1, 400.0, 300.0, &actor, None, &mut UlidIdSource)
+            .unwrap();
+        (
+            pages.root_id().as_str().to_owned(),
+            blank.as_str().to_owned(),
+        )
+    };
+    let blank_layers = || {
+        let path = project.join("pages").join(&blank).join("document.json");
+        let document: Document =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        document.layers.len()
+    };
+
+    let client = connect(&root).await;
+    client
+        .call_tool(call("open_project", args(json!({ "project": "poster" }))))
+        .await
+        .unwrap();
+
+    let text = |page: Option<&str>| {
+        let mut value = json!({
+            "x": 20.0, "y": 20.0, "width": 200.0, "height": 40.0,
+            "text": "on a page",
+            "fontFamily": "Noto Sans",
+            "fontSize": 20.0
+        });
+        if let Some(page) = page {
+            value["pageId"] = json!(page);
+        }
+        args(value)
+    };
+
+    // A dry run on the named page changes nothing and names the page.
+    let mut dry = text(Some(&blank)).unwrap();
+    dry.insert("dryRun".into(), json!(true));
+    let dry = structured(
+        &client
+            .call_tool(call("add_text_layer", Some(dry)))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(dry["pageId"], blank.as_str());
+    assert_eq!(dry["version"], 0);
+    assert_eq!(blank_layers(), 0);
+
+    let added = structured(
+        &client
+            .call_tool(call("add_text_layer", text(Some(&blank))))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(added["pageId"], blank.as_str());
+    assert_eq!(added["version"], 1);
+    assert_eq!(blank_layers(), 1);
+    let created = added["created"][0].as_str().unwrap().to_owned();
+
+    // Without a page, the page of the layer the write names.
+    let moved = structured(
+        &client
+            .call_tool(call(
+                "move_layer",
+                args(json!({ "layerId": created, "dx": 5.0, "dy": 5.0 })),
+            ))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(moved["pageId"], blank.as_str());
+    let moved_root = structured(
+        &client
+            .call_tool(call(
+                "move_layer",
+                args(json!({ "layerId": PLAIN, "dx": 5.0, "dy": 5.0 })),
+            ))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(moved_root["pageId"], root_page.as_str());
+
+    // A layer on another page than the one named is refused.
+    let refused = client
+        .call_tool(call(
+            "move_layer",
+            args(json!({ "layerId": created, "dx": 1.0, "dy": 1.0, "pageId": root_page })),
+        ))
+        .await
+        .expect_err("a layer on another page must be refused");
+    assert!(
+        format!("{refused:?}").contains("layerOnOtherPage"),
+        "{refused:?}"
+    );
+    let refused = client
+        .call_tool(call("add_text_layer", text(Some("../escape"))))
+        .await
+        .expect_err("an id that cannot name a page must be refused");
+    assert!(
+        format!("{refused:?}").contains("invalidPageId"),
+        "{refused:?}"
+    );
+
+    // Undo steps back through the project, newest first, on any page.
+    let undone = structured(&client.call_tool(call("undo", None)).await.unwrap());
+    assert_eq!(undone["pageId"], root_page.as_str());
+    let undone = structured(&client.call_tool(call("undo", None)).await.unwrap());
+    assert_eq!(undone["pageId"], blank.as_str());
+    let undone = structured(&client.call_tool(call("undo", None)).await.unwrap());
+    assert_eq!(undone["pageId"], blank.as_str());
+    assert_eq!(undone["version"], 0);
+    assert_eq!(blank_layers(), 0);
+
+    client.cancel().await.unwrap();
+}
+
+/// 1.17.1: `list_pages` and `change_pages`, with a dry run, the page-list
+/// check, protection and undo.
+#[tokio::test]
+async fn change_pages_inserts_moves_and_removes_pages_with_the_safeguards() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("workspace");
+    workspace_with_project(&root);
+    let client = connect(&root).await;
+    client
+        .call_tool(call("open_project", args(json!({ "project": "poster" }))))
+        .await
+        .unwrap();
+    let list = || async { structured(&client.call_tool(call("list_pages", None)).await.unwrap()) };
+    let change = |value: Value| call("change_pages", args(value));
+
+    let listed = list().await;
+    let first = listed["root"].as_str().unwrap().to_owned();
+    assert_eq!(listed["pages"].as_array().unwrap().len(), 1);
+
+    // A dry run changes nothing.
+    let dry = structured(
+        &client
+            .call_tool(change(
+                json!({ "change": { "action": "insert" }, "dryRun": true }),
+            ))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(dry["dryRun"], true);
+    assert!(dry["transaction"].is_null());
+    assert_eq!(list().await["pages"].as_array().unwrap().len(), 1);
+    assert!(!root.join("projects/poster/pages.json").exists());
+
+    let added = structured(
+        &client
+            .call_tool(change(json!({
+                "change": { "action": "insert", "width": 200.0, "height": 100.0 },
+                "expectedPages": [first]
+            })))
+            .await
+            .unwrap(),
+    );
+    let blank = added["pageIds"][0].as_str().unwrap().to_owned();
+    assert_eq!(added["pages"], json!([first, blank]));
+    let listed = list().await;
+    assert_eq!(listed["pages"][1]["width"], 200.0);
+
+    // A stale page list is refused.
+    let stale = client
+        .call_tool(change(json!({
+            "change": { "action": "move", "pageId": blank, "to": 0 },
+            "expectedPages": [first]
+        })))
+        .await
+        .expect_err("a stale page list must be refused");
+    assert!(
+        format!("{stale:?}").contains("pageListChanged"),
+        "{stale:?}"
+    );
+
+    // The first page holds a protected and a locked layer: it stays, also
+    // in a dry run.
+    for dry_run in [true, false] {
+        let kept = client
+            .call_tool(change(json!({
+                "change": { "action": "remove", "pageId": first },
+                "dryRun": dry_run
+            })))
+            .await
+            .expect_err("a page with a protected layer must stay");
+        assert!(
+            format!("{kept:?}").contains("pageHasProtectedLayer"),
+            "{kept:?}"
+        );
+    }
+
+    let moved = structured(
+        &client
+            .call_tool(change(
+                json!({ "change": { "action": "move", "pageId": blank, "to": 0 } }),
+            ))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(moved["pages"], json!([blank, first]));
+    let removed = structured(
+        &client
+            .call_tool(change(
+                json!({ "change": { "action": "remove", "pageId": blank } }),
+            ))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(removed["pages"], json!([first]));
+
+    // Undo steps back over the removal, then the move.
+    client.call_tool(call("undo", None)).await.unwrap();
+    let pages: Vec<Value> = list().await["pages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|page| page["pageId"].clone())
+        .collect();
+    assert_eq!(pages, vec![json!(blank), json!(first)]);
+
+    client.cancel().await.unwrap();
+}
+
+/// 1.17.1: the read tools and the export read one page, and a PDF export
+/// holds every page (D63).
+#[tokio::test]
+async fn reads_and_exports_reach_one_page_and_a_pdf_holds_every_page() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("workspace");
+    workspace_with_project(&root);
+    let client = connect(&root).await;
+    client
+        .call_tool(call("open_project", args(json!({ "project": "poster" }))))
+        .await
+        .unwrap();
+    let small = structured(
+        &client
+            .call_tool(call(
+                "change_pages",
+                args(json!({ "change": { "action": "insert", "width": 40.0, "height": 30.0 } })),
+            ))
+            .await
+            .unwrap(),
+    )["pageIds"][0]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let added = structured(
+        &client
+            .call_tool(call(
+                "apply_operations",
+                args(json!({
+                    "label": "a box",
+                    "pageId": small,
+                    "operations": [{
+                        "op": "create", "position": { "at": "root" },
+                        "transform": { "x": 1, "y": 2, "width": 3, "height": 4 },
+                        "type": "shape", "shape": { "kind": "rect" }, "fill": "#ff0000"
+                    }]
+                })),
+            ))
+            .await
+            .unwrap(),
+    );
+    let layer = added["created"][0].as_str().unwrap().to_owned();
+
+    let state = structured(
+        &client
+            .call_tool(call("get_document_state", args(json!({ "pageId": small }))))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(state["document"]["canvas"]["width"], 40.0);
+    let root_state = structured(
+        &client
+            .call_tool(call("get_document_state", None))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(root_state["document"]["canvas"]["width"], 400.0);
+    let layers = structured(
+        &client
+            .call_tool(call("list_layers", args(json!({ "pageId": small }))))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(layers["layers"].as_array().unwrap().len(), 1);
+    // Without a pageId, get_layer finds the layer on its page.
+    let found = structured(
+        &client
+            .call_tool(call("get_layer", args(json!({ "layerId": layer }))))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(found["id"], layer.as_str());
+    // set_layer_box reads the layer on its page too.
+    let boxed = structured(
+        &client
+            .call_tool(call(
+                "set_layer_box",
+                args(json!({ "layerId": layer, "x": 5.0 })),
+            ))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(boxed["pageId"], small.as_str());
+    let svg = structured(
+        &client
+            .call_tool(call("render_document", args(json!({ "pageId": small }))))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(svg["width"], 40);
+
+    let export = |value: Value| call("export_document", args(value));
+    let png = structured(
+        &client
+            .call_tool(export(json!({ "name": "small", "pageId": small })))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        (png["width"].as_u64(), png["height"].as_u64()),
+        (Some(40), Some(30))
+    );
+    let pdf = structured(
+        &client
+            .call_tool(export(json!({ "name": "all", "format": "pdf" })))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(pdf["pages"], 2, "{pdf}");
+    let one = structured(
+        &client
+            .call_tool(export(
+                json!({ "name": "one", "format": "pdf", "pageId": small }),
+            ))
+            .await
+            .unwrap(),
+    );
+    assert!(one["pages"].is_null(), "{one}");
+
+    client.cancel().await.unwrap();
+}
