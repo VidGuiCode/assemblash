@@ -1374,7 +1374,8 @@ async function layoutGeometry(page) {
         };
       }),
       addButtons: shownButtons("#add-panel button"),
-      zoomButtons: shownButtons(".zoom-controls button"),
+      zoomButtons: shownButtons(".zoom-controls > button"),
+      pageButtons: shownButtons(".zoom-controls .page-controls button"),
       tabs: shownButtons('#structure-panel [role="tab"]'),
       panelControls: shownButtons('#structure-panel [role="tabpanel"] button, #structure-panel [role="tabpanel"] input, #structure-panel [role="tabpanel"] select, #structure-panel [role="tabpanel"] [role="combobox"]'),
       activePanelOverflowY: activePanel ? getComputedStyle(activePanel).overflowY : null,
@@ -2454,6 +2455,12 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
         // The zoom pill: document size, zoom out, zoom value, zoom in, 100 %, Fit, hide panels.
         assertAlignedControls(geometry.zoomButtons, `${name} zoom controls`, { expectedCount: 7, equalSpacing: true });
         assertNoOverlaps(geometry.zoomButtons, `${name} zoom controls`);
+        // The page group after them: previous page, next page, Add page, page menu.
+        assertAlignedControls(geometry.pageButtons, `${name} page controls`, { expectedCount: 4 });
+        assertNoOverlaps([...geometry.zoomButtons, ...geometry.pageButtons], `${name} zoom and page controls`);
+        for (const button of geometry.pageButtons) {
+          check(isInside(button.rect, geometry.zoomControls), `${name}: page control ${button.id || button.label} is outside the zoom pill`);
+        }
       } else {
         check(!geometry.zoomControlsVisible, `${name}: zoom controls show while no project is open`);
       }
