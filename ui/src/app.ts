@@ -1586,7 +1586,7 @@ function editGuides(edit: GuideEdit, target: EditTarget): GuideProblem | null {
   // A new guide that does not show would look like a fault.
   if (edit.kind === "add" && !overlaySwitches().guides) toggleOverlay("guides");
   drawGuides();
-  void send("edit guides", (doc) => guidesOperation(edit, doc.canvas) as Operation, undefined, target).finally(() => {
+  void send("edit guides", (doc) => guidesOperation(edit, doc.canvas) as Operation, undefined, target, () => true).finally(() => {
     if (guideEcho !== echo) return;
     guideEcho = null;
     drawGuides();
@@ -2844,7 +2844,7 @@ function drawCanvasInspector(target: HTMLElement): void {
       }
       canvasForm = null;
       drawInspector();
-    }, pageTarget);
+    }, pageTarget, (before, now) => JSON.stringify(before.canvas) === JSON.stringify(now.canvas));
   });
 
   function keep(): void {
@@ -4324,12 +4324,14 @@ function echoOperations(operations: api.OperationBatchCommand[]): boolean {
 function snapshotForEcho(): () => void {
   const target = shownTarget();
   const before = state.document ? structuredClone(state.document) : null;
+  if (before && state.document) api.noteRevision(before, api.revisionOf(state.document));
   return () => {
     // Another page can have the same version number: only the page the
     // snapshot shows can take it back.
     if (!before || !target || !targetIsShown(target)) return;
     const current = state.document;
-    if (current && api.versionOf(current) === api.versionOf(before)) {
+    // The same version can be other content after an undo by somebody else.
+    if (current && api.versionOf(current) === api.versionOf(before) && api.revisionOf(current) === api.revisionOf(before)) {
       // The prediction was refused: the painted pixels say a state the
       // server never accepted, so they go before anything redraws.
       unmountDragPreview();
@@ -4400,6 +4402,9 @@ async function send(
   // happens to be there when it leaves. A dialog or a form that opened earlier
   // passes the page it opened on.
   target: EditTarget | null = shownTarget(),
+  // For an operation that a function makes: whether to make it again when
+  // somebody else changed the page before it arrived.
+  again: (before: Document, now: Document) => boolean = () => false,
 ): Promise<void> {
   if (!target) return;
   const restore = echoOnPage(target, typeof operation === "function" ? [] : [operation]);
@@ -4409,12 +4414,8 @@ async function send(
     coalesceKey: typeof operation === "function" ? null : coalesceKeyOf(operation),
     run: async () => {
       const doc = requireShown(target);
-      const result = await api.applyOperation(
-        target.project,
-        pageOf(target),
-        typeof operation === "function" ? operation(doc) : operation,
-        api.versionOf(doc),
-      );
+      const result = typeof operation === "function" ? await applyMade(target, doc, operation, again)
+        : await api.applyOperation(target.project, pageOf(target), operation, api.versionOf(doc));
       applied = true;
       say(translate("status.editDone", { version: result.version }));
       if (result.created?.length) state.selection = result.created;
@@ -4433,6 +4434,38 @@ async function send(
     },
     onSuperseded: restore,
   });
+}
+
+/**
+ * Applies an operation that is made from the whole document, such as a list
+ * that it replaces. It goes only onto the exact content it was made from: the
+ * version number alone can be the one of other content after an undo.
+ *
+ * When somebody else changed the page, the page shows that change first. Then
+ * the operation is made again on top of it, or it is refused.
+ */
+async function applyMade(
+  target: EditTarget,
+  shown: Document,
+  make: (doc: Document) => Operation,
+  again: (before: Document, now: Document) => boolean,
+): Promise<api.OperationResult> {
+  const read = async (): Promise<Document> => {
+    const fresh = await api.getDocument(target.project, pageOf(target));
+    if (targetIsShown(target)) applyDocument(fresh);
+    return fresh;
+  };
+  let doc = api.revisionOf(shown) === null ? await read() : shown;
+  for (let left = 2; ; left--) {
+    try {
+      return await api.applyOperation(target.project, pageOf(target), make(doc), api.versionOf(doc), false, api.revisionOf(doc));
+    } catch (error) {
+      if (!(error instanceof api.ApiError && error.code === "versionConflict")) throw error;
+      const now = await read();
+      if (left === 0 || !again(doc, now)) throw error;
+      doc = now;
+    }
+  }
 }
 
 /**
@@ -8118,6 +8151,7 @@ async function followDocument(change: Change): Promise<void> {
     // the contents too, since undo can reuse a version. The journal can
     // still have a new head even when the document is identical.
     const unchanged = api.versionOf(held) === api.versionOf(doc) && JSON.stringify(held) === JSON.stringify(doc);
+    if (unchanged) api.noteRevision(held, api.revisionOf(doc));
     if (entry === tabs.active) {
       if (unchanged) refreshDocumentPanels();
       else applyDocument(doc);

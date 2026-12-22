@@ -287,6 +287,42 @@ try {
   const gone = await page.evaluate(`document.body.innerText.includes("This guide was moved or removed by another change")`);
   check("aGuideThatAnotherClientRemovedStaysRemoved", gone && equal(await guidesIn("deck", ids[0]), [h(40)]), { gone, stored: await guidesIn("deck", ids[0]) });
 
+  // The other client undoes and adds a guide just before the edit arrives. The
+  // version number is the same again, and the content is not.
+  const between = (guides) => page.evaluate(`(() => {
+    const real = window.fetch;
+    window.fetch = async (path, init) => {
+      if (init?.method !== "POST" || !String(path).includes("/operations")) return real(path, init);
+      window.fetch = real;
+      const send = (to, body) => real("/api/projects/deck/" + to, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      window.raced = JSON.parse(init.body);
+      await send("undo", {});
+      await send("operations", { pageId: "${ids[0]}", operation: { op: "updateCanvas", guides: ${JSON.stringify(guides)} } });
+      return real(path, init);
+    };
+  })()`);
+  const races = {};
+  for (const [name, theirs, wanted] of [["kept", [h(40), h(700)], [h(90), h(700)]], ["gone", [h(700)], [h(700)]]]) {
+    await call("deck", "/operations", { actor, pageId: ids[0], operation: { op: "updateCanvas", guides: [h(40)] } });
+    await call("deck", "/operations", { actor, pageId: ids[0], operation: { op: "updateCanvas", guides: [h(40), v(500)] } });
+    await shown([h(40), v(500)], "the guides before the race");
+    await still("the guides before the race");
+    const { version } = await call("deck", `/document?pageId=${ids[0]}`);
+    await between(theirs);
+    // Moves the guide at 40, which the other client keeps or removes.
+    await press(point(seen, 60, 40));
+    await move(point(seen, 60, 40), point(seen, 60, 90));
+    await release(point(seen, 60, 90));
+    await shown(wanted, `the race: ${name}`);
+    await still(`the race: ${name}`);
+    races[name] = { stored: await guidesIn("deck", ids[0]), wanted, sameVersion: await page.evaluate("window.raced.expectedVersion") === version,
+      message: await page.evaluate(`document.body.innerText.includes("This guide was moved or removed by another change")`) };
+  }
+  check("anEditForAnUndoneStateIsMadeAgain", Object.values(races).every((race) => equal(race.stored, race.wanted) && race.sameVersion) && races.gone.message, races);
+  await call("deck", "/operations", { actor, pageId: ids[0], operation: { op: "updateCanvas", guides: [h(40)] } });
+  await shown([h(40)], "the guide after the races");
+  await still("the guide after the races");
+
   // 5. The keyboard: add with a fraction, change with Enter, refuse, remove, clear.
   await page.click("#edit-canvas");
   await page.waitFor(`document.querySelector("#guide-new-position")?.getClientRects().length`, "the list of guides");
