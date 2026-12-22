@@ -288,7 +288,8 @@ try {
   check("aGuideThatAnotherClientRemovedStaysRemoved", gone && equal(await guidesIn("deck", ids[0]), [h(40)]), { gone, stored: await guidesIn("deck", ids[0]) });
 
   // The other client undoes and adds a guide just before the edit arrives. The
-  // version number is the same again, and the content is not.
+  // version number is the same again, and the content is not. An edit of the
+  // guides goes out one time: the guides of the other client stay, with a message.
   const between = (guides) => page.evaluate(`(() => {
     const real = window.fetch;
     window.fetch = async (path, init) => {
@@ -302,13 +303,13 @@ try {
     };
   })()`);
   const races = {};
-  for (const [name, theirs, wanted] of [["kept", [h(40), h(700)], [h(90), h(700)]], ["gone", [h(700)], [h(700)]]]) {
+  for (const [name, wanted] of [["kept", [h(40), h(700)]], ["gone", [h(700)]]]) {
     await call("deck", "/operations", { actor, pageId: ids[0], operation: { op: "updateCanvas", guides: [h(40)] } });
     await call("deck", "/operations", { actor, pageId: ids[0], operation: { op: "updateCanvas", guides: [h(40), v(500)] } });
     await shown([h(40), v(500)], "the guides before the race");
     await still("the guides before the race");
     const { version } = await call("deck", `/document?pageId=${ids[0]}`);
-    await between(theirs);
+    await between(wanted);
     // Moves the guide at 40, which the other client keeps or removes.
     await press(point(seen, 60, 40));
     await move(point(seen, 60, 40), point(seen, 60, 90));
@@ -316,9 +317,9 @@ try {
     await shown(wanted, `the race: ${name}`);
     await still(`the race: ${name}`);
     races[name] = { stored: await guidesIn("deck", ids[0]), wanted, sameVersion: await page.evaluate("window.raced.expectedVersion") === version,
-      message: await page.evaluate(`document.body.innerText.includes("This guide was moved or removed by another change")`) };
+      message: await page.evaluate(`document.querySelector("#status").textContent.includes("was not saved, because the project changed first")`) };
   }
-  check("anEditForAnUndoneStateIsMadeAgain", Object.values(races).every((race) => equal(race.stored, race.wanted) && race.sameVersion) && races.gone.message, races);
+  check("anEditForAnUndoneStateIsRefused", Object.values(races).every((race) => equal(race.stored, race.wanted) && race.sameVersion && race.message), races);
   await call("deck", "/operations", { actor, pageId: ids[0], operation: { op: "updateCanvas", guides: [h(40)] } });
   await shown([h(40)], "the guide after the races");
   await still("the guide after the races");

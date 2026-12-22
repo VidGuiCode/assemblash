@@ -754,7 +754,7 @@ async function startFixtureServer() {
     if (request.method === "POST" && url.pathname.endsWith("/assets")) {
       request.resume();
       request.on("end", () => {
-        document.version += 1;
+        // An upload does not make a history step, so the version stays.
         const asset = {
           id: "asset_fixture",
           path: "asset_fixture.png",

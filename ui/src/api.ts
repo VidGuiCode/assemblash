@@ -134,8 +134,24 @@ export class ApiError extends Error {
   }
 }
 
+/** The connection was cut before the answer. The server can have made the change. */
+export class ConnectionError extends Error {
+  /** The page was read after that, so it shows what the server has. */
+  pageRead = false;
+}
+
+/** `fetch`, with a cut connection as an error of its own. */
+async function reach(path: string, init?: RequestInit): Promise<Response> {
+  try {
+    return await fetch(path, init);
+  } catch (error) {
+    if (isAbort(error)) throw error;
+    throw new ConnectionError(error instanceof Error ? error.message : String(error));
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit, answered?: (response: Response) => void): Promise<T> {
-  const response = await fetch(path, init);
+  const response = await reach(path, init);
   if (response.status === 401) {
     // The session cookie is missing or the server token changed. Asking again is the only thing that helps, and continuing would
     // leave every control broken with no explanation.
@@ -972,7 +988,7 @@ export async function uploadAsset(
   page: string | null,
   file: File,
 ): Promise<{ asset: Asset; version: number }> {
-  const response = await fetch(
+  const response = await reach(
     onPage(page, `/api/projects/${encodeURIComponent(project)}/assets?filename=${encodeURIComponent(file.name)}`),
     {
       method: "POST",

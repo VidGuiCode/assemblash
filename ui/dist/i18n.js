@@ -587,6 +587,8 @@ const s = {
   "errors.noSuchProject": "Project not found.",
   "errors.projectExists": "A project with this name exists.",
   "errors.versionConflict": "The last change was not saved, because the project changed first. The page shows the current state.",
+  "errors.connectionCut": "The connection was cut. The page shows the saved state. Later changes that build on the last change were not saved.",
+  "errors.connectionCutUnknown": "The connection was cut. The last change was possibly not saved. Reload the page when the connection is back.",
   "errors.saveUncertain": "The disk did not confirm the save. The change may have been saved. Open the project again to see its state.",
   "errors.projectFilesChanged": "The project files changed outside Assemblash. Nothing was saved. Close the project and open it again.",
   "errors.projectLocked": "Another process has this project open.",
@@ -655,6 +657,9 @@ const s = {
   "status.editDone": "Edit complete (version {version}).",
   "status.editNotSent": "Edit not sent because another project is open.",
   "status.layersChanged": "The last change was not saved, because another change came first. The page shows the current state.",
+  "status.textKeptOpen": "Your text was not saved, because the page changed first. It is still in the editor. Press Ctrl+Enter to save it, or Escape to discard it.",
+  "status.textKept": "Your text was not saved. Studio keeps it: open the text of the layer to continue.",
+  "status.textLayerGone": "Your text was not saved, because its layer is gone. You typed: {text}",
   "status.editNotSentPage": "Edit not sent because another page is open.",
   "status.undoPagesDone": "Page change undone.",
   "status.redoPagesDone": "Page change redone.",
@@ -1617,6 +1622,8 @@ const s = {
   "errors.noSuchProject": "Projet introuvable.",
   "errors.projectExists": "Un projet portant ce nom existe déjà.",
   "errors.versionConflict": "La dernière modification n’a pas été enregistrée, car le projet a changé avant. La page montre l’état actuel.",
+  "errors.connectionCut": "La connexion a été coupée. La page montre l’état enregistré. Les modifications suivantes qui dépendent de la dernière n’ont pas été enregistrées.",
+  "errors.connectionCutUnknown": "La connexion a été coupée. La dernière modification n’a peut-être pas été enregistrée. Rechargez la page quand la connexion est revenue.",
   "errors.saveUncertain": "Le disque n’a pas confirmé l’enregistrement. La modification a peut-être été enregistrée. Rouvrez le projet pour voir son état.",
   "errors.projectFilesChanged": "Les fichiers du projet ont changé en dehors d’Assemblash. Rien n’a été enregistré. Fermez le projet, puis rouvrez-le.",
   "errors.projectLocked": "Un autre processus a ouvert ce projet.",
@@ -1686,6 +1693,9 @@ const s = {
   "status.editDone": "Modification terminée (version {version}).",
   "status.editNotSent": "Modification non envoyée : un autre projet est ouvert.",
   "status.layersChanged": "La dernière modification n’a pas été enregistrée, car une autre modification est arrivée avant. La page montre l’état actuel.",
+  "status.textKeptOpen": "Votre texte n’a pas été enregistré, car la page a changé avant. Il est encore dans l’éditeur. Appuyez sur Ctrl+Entrée pour l’enregistrer ou sur Échap pour l’abandonner.",
+  "status.textKept": "Votre texte n’a pas été enregistré. Studio le conserve : ouvrez le texte du calque pour continuer.",
+  "status.textLayerGone": "Votre texte n’a pas été enregistré, car son calque n’existe plus. Vous avez saisi : {text}",
   "status.editNotSentPage": "Modification non envoyée : une autre page est ouverte.",
   "status.undoPagesDone": "Modification des pages annulée.",
   "status.redoPagesDone": "Modification des pages rétablie.",
@@ -2649,6 +2659,8 @@ const s = {
   "errors.noSuchProject": "Projekt nicht gefunden.",
   "errors.projectExists": "Ein Projekt mit diesem Namen ist bereits vorhanden.",
   "errors.versionConflict": "Die letzte Änderung wurde nicht gespeichert, weil sich das Projekt vorher geändert hat. Die Seite zeigt den aktuellen Stand.",
+  "errors.connectionCut": "Die Verbindung wurde unterbrochen. Die Seite zeigt den gespeicherten Stand. Spätere Änderungen, die auf der letzten aufbauen, wurden nicht gespeichert.",
+  "errors.connectionCutUnknown": "Die Verbindung wurde unterbrochen. Die letzte Änderung wurde möglicherweise nicht gespeichert. Laden Sie die Seite neu, sobald die Verbindung wieder besteht.",
   "errors.saveUncertain": "Die Festplatte hat das Speichern nicht bestätigt. Die Änderung wurde möglicherweise gespeichert. Öffnen Sie das Projekt erneut, um den Stand zu sehen.",
   "errors.projectFilesChanged": "Die Projektdateien wurden außerhalb von Assemblash geändert. Es wurde nichts gespeichert. Schließen Sie das Projekt und öffnen Sie es erneut.",
   "errors.projectLocked": "Ein anderer Prozess hat dieses Projekt geöffnet.",
@@ -2717,6 +2729,9 @@ const s = {
   "status.editDone": "Bearbeitung abgeschlossen (Version {version}).",
   "status.editNotSent": "Änderungen konnten nicht gesendet werden.",
   "status.layersChanged": "Die letzte Änderung wurde nicht gespeichert, weil eine andere Änderung zuerst ankam. Die Seite zeigt den aktuellen Stand.",
+  "status.textKeptOpen": "Ihr Text wurde nicht gespeichert, weil sich die Seite vorher geändert hat. Er steht noch im Editor. Drücken Sie Strg+Eingabe zum Speichern oder Escape zum Verwerfen.",
+  "status.textKept": "Ihr Text wurde nicht gespeichert. Studio behält ihn: Öffnen Sie den Text der Ebene, um weiterzuarbeiten.",
+  "status.textLayerGone": "Ihr Text wurde nicht gespeichert, weil seine Ebene nicht mehr da ist. Sie haben eingegeben: {text}",
   "status.editNotSentPage": "Änderung nicht gesendet: Eine andere Seite ist geöffnet.",
   "status.undoPagesDone": "Seitenänderung rückgängig gemacht.",
   "status.redoPagesDone": "Seitenänderung wiederholt.",
@@ -3091,7 +3106,7 @@ const s = {
   "guides.tooMany": "Eine Seite kann {limit} Hilfslinien haben. Entfernen Sie zuerst eine.",
   "guides.gone": "Eine andere Änderung hat diese Hilfslinie verschoben oder entfernt. Ihre Änderung wurde nicht ausgeführt.",
   "guides.unreadable": "Ein anderes Programm hat auf dieser Seite Hilfslinien gespeichert, die Studio nicht lesen kann. Entfernen Sie zuerst alle Hilfslinien, um eine hinzuzufügen."
-}, v = "assemblash.language", k = {
+}, v = "assemblash.language", x = {
   en: s,
   fr: S,
   de: y
@@ -3099,14 +3114,14 @@ const s = {
 function b(e) {
   return e === "fr" || e === "de" || e === "pseudo" ? e : "en";
 }
-function x() {
+function k() {
   try {
     return b(window.localStorage.getItem(v));
   } catch {
     return "en";
   }
 }
-let o = typeof window > "u" ? "en" : x();
+let o = typeof window > "u" ? "en" : k();
 function A() {
   return o;
 }
@@ -3116,7 +3131,7 @@ function z(e) {
     window.localStorage.setItem(v, o);
   } catch {
   }
-  document.documentElement.lang = o === "pseudo" ? "en" : o, m(), window.dispatchEvent(new Event("assemblash:localechange"));
+  document.documentElement.lang = o === "pseudo" ? "en" : o, h(), window.dispatchEvent(new Event("assemblash:localechange"));
 }
 function w(e) {
   return `⟦${e.replace(
@@ -3125,7 +3140,7 @@ function w(e) {
   )}⟧`;
 }
 function g(e, t = {}) {
-  const a = (o === "pseudo" ? s[e] : k[o][e]) ?? s[e] ?? `[${e}]`;
+  const a = (o === "pseudo" ? s[e] : x[o][e]) ?? s[e] ?? `[${e}]`;
   return (o === "pseudo" ? w(a) : a).replace(
     /\{([a-zA-Z][a-zA-Z0-9]*)\}/g,
     (r, i) => Object.hasOwn(t, i) ? String(t[i]) : r
@@ -3156,7 +3171,7 @@ function C(e, t, n = {}) {
   return g(l, { ...n, count: P(t) });
 }
 const j = /* @__PURE__ */ new Set(["title", "placeholder", "aria-label", "aria-description", "alt"]);
-function m(e = document) {
+function h(e = document) {
   const t = [];
   e instanceof Element && t.push(e), t.push(...e.querySelectorAll("[data-i18n], [data-i18n-attr], [data-i18n-count]"));
   for (const n of t) {
@@ -3169,24 +3184,24 @@ function m(e = document) {
       for (const d of l.split(";")) {
         const c = d.indexOf(":");
         if (c < 0) continue;
-        const h = d.slice(0, c).trim(), f = d.slice(c + 1).trim();
-        j.has(h) && Object.hasOwn(s, f) && n.setAttribute(h, g(f));
+        const m = d.slice(0, c).trim(), f = d.slice(c + 1).trim();
+        j.has(m) && Object.hasOwn(s, f) && n.setAttribute(m, g(f));
       }
   }
 }
 if (typeof document < "u") {
   document.documentElement.lang = o === "pseudo" ? "en" : o;
   const e = () => {
-    m(), new MutationObserver((t) => {
+    h(), new MutationObserver((t) => {
       for (const n of t)
         for (const a of n.addedNodes)
-          a instanceof Element && m(a);
+          a instanceof Element && h(a);
     }).observe(document.body, { childList: !0, subtree: !0 });
   };
   document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", e, { once: !0 }) : e();
 }
 export {
-  m as bindTranslations,
+  h as bindTranslations,
   C as formatCount,
   P as formatNumber,
   A as getLocale,

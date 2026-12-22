@@ -7,6 +7,8 @@ export interface RunsCapture {
   document: string;
   layer: string;
   version: number;
+  /** The version number comes back after an undo. The revision does not. */
+  revision?: string;
   text: string;
   runs: unknown[];
 }

@@ -760,17 +760,21 @@ let shapeControlErrorsSelection = "";
  * earlier ones. Busy chrome and error text are the queue's and `report`'s
  * business now, so nothing here decides whether "now" is a good moment.
  */
-async function guard(what: string, run: () => Promise<void>): Promise<void> {
+async function guard(what: string, run: () => Promise<void>, background = false): Promise<void> {
   await queue.enqueue({
     label: what,
     coalesceKey: null,
+    background,
     run: async () => {
       const target = shownTarget();
       try {
         await run();
       } catch (error) {
         // The message says that the page shows the current state.
-        if (target && targetIsShown(target) && error instanceof api.ApiError && error.code === "versionConflict") await readPage(target).catch(() => {});
+        const cut = error instanceof api.ConnectionError;
+        if (target && targetIsShown(target) && (cut || (error instanceof api.ApiError && error.code === "versionConflict"))) {
+          await refresh().then(() => { if (cut) error.pageRead = true; }, () => {});
+        }
         throw error;
       }
     },
@@ -809,24 +813,31 @@ function pageOf(target: EditTarget): string | null {
   return api.activePage(target.project) === target.document ? target.document : null;
 }
 
+/** Refuses an action that belongs to a project that is not on the screen any more. */
+function requireProject(project: string): void {
+  if (state.project !== project) throw new api.ApiError("editNotSent", "edit not sent", null);
+}
+
 /** The document an edit applies to, or the refusal when it is not on the screen. */
 function requireShown(target: EditTarget): Document {
+  requireProject(target.project);
   if (state.document && targetIsShown(target)) return state.document;
-  throw new api.ApiError(state.project === target.project ? "editNotSentPage" : "editNotSent", "edit not sent", null);
+  throw new api.ApiError("editNotSentPage", "edit not sent", null);
 }
 
 /**
- * Queues an action that writes to the page on the screen. `run` gets that
- * page and its document when the action leaves the queue.
+ * Queues an edit that needs more than one operation, such as an upload and a
+ * layer. It goes out one time, from the page as the person saw it at this
+ * moment: see `writeEdit`. `write` gets that page.
  */
-function guardEdit(what: string, run: (target: EditTarget, doc: Document) => Promise<void>): void {
-  const target = shownTarget();
-  if (target) void guard(what, async () => run(target, requireShown(target)));
+function guardEdit(what: string, write: EditAttempt, target = shownTarget(), done?: (result: WriteResult) => void): Promise<boolean> {
+  return target ? queueEdit(what, startEdit(target, []), write, { done }) : Promise.resolve(false);
 }
 
 const knownApiErrors = {
   editNotSent: "status.editNotSent",
   editNotSentPage: "status.editNotSentPage",
+  editDropped: "status.layersChanged",
   agentStepChanged: "activity.agentStepChanged",
   unauthorized: "errors.unauthorized",
   noSuchProject: "errors.noSuchProject",
@@ -855,14 +866,22 @@ function apiErrorMessage(error: api.ApiError): string {
   return key ? translate(key) : `${error.message} (${error.code})`;
 }
 
+function connectionMessage(error: api.ConnectionError): string {
+  return translate(error.pageRead ? "errors.connectionCut" : "errors.connectionCutUnknown");
+}
+
 /** Shows a translated known refusal or the unchanged diagnostic for an unknown code. */
 function report(_what: string, error: unknown): void {
   noteRefusal();
   setSaveState("ph-warning-circle", "save.needsAttention");
   if (error instanceof api.ApiError) {
     say(apiErrorMessage(error), "error");
+  } else if (error instanceof NoFonts) {
+    say(translate("fonts.noneInstalled"), "error");
   } else if (error instanceof GuideProblem) {
     say(guideProblemMessage(error), "error");
+  } else if (error instanceof api.ConnectionError) {
+    say(connectionMessage(error), "error");
   } else {
     say(translate("errors.unexpected", { message: String(error) }), "error");
   }
@@ -877,7 +896,7 @@ const templates = mountTemplates({
   project: () => state.project,
   document: () => state.document,
   say,
-  guard,
+  guard: guardProject,
   refresh: () => refresh(),
 });
 
@@ -1324,7 +1343,7 @@ async function syncPages(project: string, wanted: string | null = null): Promise
 function followPages(project: string, attempt = 0): void {
   void syncPages(project).then((page) => {
     if (project !== state.project || !state.document) return;
-    if (page !== api.activePage(project)) void guard("follow pages", () => refresh());
+    if (page !== api.activePage(project)) void guard("follow pages", () => refresh(), true);
     else if (polling) followShownPage(project, state.document.id);
   }).catch((error: unknown) => {
     if (attempt === 0) report("pages", error);
@@ -1494,9 +1513,9 @@ const pageStack = new PageStackView(dom.pageStack, {
       case "add": return translate("pages.add");
     }
   },
-  show: (page) => void guard("show page", () => showPage(page)),
-  duplicate: (page) => { if (!pagesBusy) void guard("duplicate page", () => duplicatePageOf(page)); },
-  addAt: (at) => { if (!pagesBusy) void guard("add page", () => addPageAt(at)); },
+  show: (page) => void guardProject("show page", () => showPage(page), false),
+  duplicate: (page) => { if (!pagesBusy) duplicatePageOf(page); },
+  addAt: (at) => { if (!pagesBusy) addPageAfter(at > 0 ? visiblePageIds()[at - 1] ?? null : null); },
   regions: () => regionRendering,
   loading: () => basePreviews.pendingKey !== null || regionPreviews.pendingKey !== null,
 });
@@ -1627,7 +1646,7 @@ const guideGesture = new GuideGesture<EditTarget>({
 
 /**
  * Makes one edit of the guides: one operation and one undo step. The list is
- * made again when the edit is sent, on top of the document of that moment.
+ * made when the edit is sent, so it has the own edits before it.
  */
 function editGuides(edit: GuideEdit, target: EditTarget): GuideProblem | null {
   if (state.document && targetIsShown(target)) {
@@ -1643,7 +1662,7 @@ function editGuides(edit: GuideEdit, target: EditTarget): GuideProblem | null {
   // A new guide that does not show would look like a fault.
   if (edit.kind === "add" && !overlaySwitches().guides) toggleOverlay("guides");
   drawGuides();
-  void send("edit guides", (doc) => guidesOperation(edit, doc.canvas) as Operation, undefined, target, () => true).finally(() => {
+  void send("edit guides", (doc) => guidesOperation(edit, doc.canvas) as Operation, undefined, target).finally(() => {
     if (guideEcho !== echo) return;
     guideEcho = null;
     drawGuides();
@@ -1700,18 +1719,77 @@ el("rulers").addEventListener("pointerdown", (event) => {
   if (ruler) guideGesture.begin(event, ruler.classList.contains("ruler-top") ? "horizontal" : "vertical", null);
 });
 
-/** Adds a blank page at a position and shows it. */
-async function addPageAt(at: number): Promise<void> {
-  await changePages({ action: "insert", at },
-    (result) => result.pageIds[0] ?? null,
-    (result) => translate("pages.added", { index: pageNumber(result, result.pageIds[0]) }));
+/** Queues an action that belongs to the project on the screen now. */
+async function guardProject(what: string, run: (project: string) => Promise<void>, writes = true): Promise<void> {
+  const project = state.project;
+  if (!project) return;
+  otherWrites += Number(writes);
+  await guard(what, async () => {
+    requireProject(project);
+    await run(project);
+  }).finally(() => { otherWrites -= Number(writes); });
+}
+
+/**
+ * The page list that the person saw, for a change of the list that waits. An
+ * own change before it moves it on. The server refuses the change when the
+ * list is another one.
+ */
+interface PageBasis { project: string; pages: readonly string[] }
+const pageBases = new Set<PageBasis>();
+function movePageBases(project: string, before: readonly string[], after: readonly string[]): void {
+  for (const basis of pageBases) {
+    if (basis.project === project && basis.pages.join() === before.join()) basis.pages = after;
+  }
+}
+
+/**
+ * Queues one change of the page list, then shows a page. `plan` gets the list
+ * of the person. It answers `null` when there is nothing to change.
+ */
+function editPages(what: string, plan: (pages: readonly string[], project: string) => {
+  change: api.PageChange | Promise<api.PageChange>;
+  show: (result: api.PageChangeResult) => string | null;
+  message: (result: api.PageChangeResult) => string;
+} | null): void {
+  if (!state.project) return;
+  const basis: PageBasis = { project: state.project, pages: visiblePageIds() };
+  pageBases.add(basis);
+  void guardProject(what, async (project) => {
+    try {
+      const planned = plan(basis.pages, project);
+      if (!planned) return;
+      pagesBusy = true;
+      drawPageControls();
+      const before = basis.pages;
+      const result = await api.changePages(project, await planned.change, before);
+      movePageBases(project, before, result.pages);
+      await refresh(planned.show(result));
+      say(planned.message(result));
+    } finally {
+      pageBases.delete(basis);
+      pagesBusy = false;
+      drawPageControls();
+    }
+  });
+}
+
+/** Adds a blank page after another one, or at the start, and shows it. */
+function addPageAfter(page: string | null): void {
+  editPages("add page", (pages) => ({
+    change: { action: "insert", at: page === null ? 0 : pages.indexOf(page) + 1 },
+    show: (result) => result.pageIds[0] ?? null,
+    message: (result) => translate("pages.added", { index: pageNumber(result, result.pageIds[0]) }),
+  }));
 }
 
 /** Duplicates a page and shows the copy. */
-async function duplicatePageOf(page: string): Promise<void> {
-  await changePages({ action: "duplicate", pageId: page },
-    (result) => result.pageIds[0] ?? null,
-    (result) => translate("pages.duplicated", { index: pageNumber(result, result.pageIds[0]) }));
+function duplicatePageOf(page: string): void {
+  editPages("duplicate page", () => ({
+    change: { action: "duplicate", pageId: page },
+    show: (result) => result.pageIds[0] ?? null,
+    message: (result) => translate("pages.duplicated", { index: pageNumber(result, result.pageIds[0]) }),
+  }));
 }
 
 /** Shows another page of the visible project. The page on the screen stays when it does not load. */
@@ -1721,26 +1799,6 @@ async function showPage(page: string): Promise<void> {
   await refresh(page, true);
   const ids = visiblePageIds();
   say(translate("pages.shown", { index: ids.indexOf(shownPage() ?? "") + 1, count: ids.length }));
-}
-
-/** Applies one page list change, then shows `show(result)` when it names a page. */
-async function changePages(
-  change: api.PageChange,
-  show: (result: api.PageChangeResult) => string | null,
-  message: (result: api.PageChangeResult) => string,
-): Promise<void> {
-  const project = state.project;
-  if (!project) return;
-  pagesBusy = true;
-  drawPageControls();
-  try {
-    const result = await api.changePages(project, change, visiblePageIds());
-    await refresh(show(result));
-    say(message(result));
-  } finally {
-    pagesBusy = false;
-    drawPageControls();
-  }
 }
 
 /** The position of a page id in a page list change result, for messages. */
@@ -1758,61 +1816,65 @@ pageImagesInput.addEventListener("change", () => {
   const files = [...(pageImagesInput.files ?? [])];
   pageImagesInput.value = "";
   if (!files.length) return;
-  guardEdit("add images as pages", async (target) => {
-    const assets: string[] = [];
-    for (const file of files) assets.push((await api.uploadAsset(target.project, pageOf(target), file)).asset.id);
-    const at = visiblePageIds().indexOf(target.document) + 1;
-    await changePages({ action: "insertImages", assets, at },
-      (result) => result.pageIds[0] ?? null,
-      (result) => formatCount("pages.imagesAdded", result.pageIds.length));
-  });
+  const page = shownPage();
+  if (!page) return;
+  editPages("add images as pages", (pages, project) => ({
+    change: (async () => {
+      const assets: string[] = [];
+      for (const file of files) assets.push((await api.uploadAsset(project, pageOf({ project, document: page }), file)).asset.id);
+      return { action: "insertImages" as const, assets, at: pages.indexOf(page) + 1 };
+    })(),
+    show: (result) => result.pageIds[0] ?? null,
+    message: (result) => formatCount("pages.imagesAdded", result.pageIds.length),
+  }));
 });
 
 setPageActions({
-  previous: () => void guard("show page", () => stepPage(-1)),
-  next: () => void guard("show page", () => stepPage(1)),
-  add: () => void guard("add page", () => addPageAt(visiblePageIds().indexOf(shownPage() ?? "") + 1)),
-  // These three name the page that the person saw, also when the action waits.
+  previous: () => stepPage(-1),
+  next: () => stepPage(1),
+  // These name the page that the person saw, also when the action waits.
+  add: () => addPageAfter(shownPage()),
   duplicate: () => {
     const page = shownPage();
-    if (page) void guard("duplicate page", () => duplicatePageOf(page));
+    if (page) duplicatePageOf(page);
   },
   addImages: () => pageImagesInput.click(),
   moveUp: () => movePage(-1),
   moveDown: () => movePage(1),
   remove: () => {
-    const project = state.project;
     const page = shownPage();
-    if (page) void guard("remove page", () => removePage(project, page));
+    if (page) removePage(page);
   },
 });
 
-async function removePage(project: string | null, page: string): Promise<void> {
-  const list = project !== null && project === state.project ? pageLists.get(project) : null;
-  const index = visiblePageIds().indexOf(page);
-  if (!list || index < 0) return;
-  if (!window.confirm(translate("pages.removeConfirm", { index: index + 1 }))) return;
-  const after = page === shownPage() ? pageAfterRemoval(list, page) : null;
-  await changePages({ action: "remove", pageId: page }, () => after,
-    () => translate("pages.removed"));
+function removePage(page: string): void {
+  editPages("remove page", (pages, project) => {
+    const index = pages.indexOf(page);
+    const list = pageLists.get(project);
+    if (!list || index < 0) throw new api.ApiError("pageListChanged", "the page is not in the list", null);
+    if (!window.confirm(translate("pages.removeConfirm", { index: index + 1 }))) return null;
+    const after = page === shownPage() ? pageAfterRemoval(list, page) : null;
+    return { change: { action: "remove", pageId: page }, show: () => after, message: () => translate("pages.removed") };
+  });
 }
 
 function movePage(step: number): void {
   const page = shownPage();
   if (!page) return;
-  void guard("move page", async () => {
-    const from = visiblePageIds().indexOf(page);
+  editPages("move page", (pages) => {
+    const from = pages.indexOf(page);
     const to = from + step;
-    if (from < 0 || to < 0 || to >= visiblePageIds().length) return;
-    await changePages({ action: "move", pageId: page, to }, () => page,
-      () => translate("pages.moved", { index: to + 1 }));
+    if (from < 0 || to < 0 || to >= pages.length) return null;
+    return { change: { action: "move", pageId: page, to }, show: () => page, message: () => translate("pages.moved", { index: to + 1 }) };
   });
 }
 
 /** Shows the page before or after the shown one. Two quick steps go two pages. */
-async function stepPage(step: number): Promise<void> {
-  const page = visiblePageIds()[visiblePageIds().indexOf(shownPage() ?? "") + step];
-  if (page) await showPage(page);
+function stepPage(step: number): void {
+  void guardProject("show page", async () => {
+    const page = visiblePageIds()[visiblePageIds().indexOf(shownPage() ?? "") + step];
+    if (page) await showPage(page);
+  }, false);
 }
 
 /**
@@ -1826,7 +1888,16 @@ async function stepPage(step: number): Promise<void> {
  * a read-after-write used to need.
  */
 function applyDocument(doc: Document, pagesRead = false): void {
-  if (state.document && doc.id !== state.document.id) cancelResizeGesture();
+  if (state.document && doc.id !== state.document.id) {
+    cancelResizeGesture();
+    closeTextEditor?.();
+  }
+  // The controls of a layer are drawn again. What the person typed in one of
+  // them was typed for the page as it was, so it is sent for that page. The
+  // canvas panel keeps its fields and the keyboard.
+  const typed = document.activeElement;
+  if (state.selection.length && typed instanceof HTMLElement &&
+      [dom.inspector, dom.advancedInspector, dom.positionFields].some((panel) => panel.contains(typed))) typed.blur();
   if (ownStep && api.versionOf(doc) === ownStep.version && (ownStep.revision ?? api.revisionOf(doc)) === api.revisionOf(doc)) takeOver(ownStep.from, answerOf(doc));
   // Every document the page shows gets a number of its own; see
   // `documentRevision`. This is the one place a document reaches the page.
@@ -2467,7 +2538,11 @@ function canvasAncestorOffset(
  */
 function drawOverlay(): void {
   floatingTools.reposition();
-  dom.overlay.replaceChildren();
+  // The text editor stays open over a new state of its page. A node that
+  // leaves the page loses the focus, so it is not taken out and put back.
+  for (const node of [...dom.overlay.children]) {
+    if (!state.editingText || !node.matches(".inline-text-editor")) node.remove();
+  }
   drawGuides();
   if (!state.document) return;
 
@@ -2604,6 +2679,15 @@ function drawOverlay(): void {
   }
   dom.overlay.append(box);
 }
+
+// A press on a layer captures the pointer for the canvas, so the browser gives
+// a double click to the canvas. It belongs to what is below the pointer.
+dom.canvas.addEventListener("dblclick", (event) => {
+  if (event.target !== dom.canvas) return;
+  const { clientX, clientY } = event;
+  document.elementsFromPoint(clientX, clientY).find((one) => one.matches(".handle-box, .layer-hitbox"))
+    ?.dispatchEvent(new MouseEvent("dblclick", { cancelable: true, clientX, clientY }));
+});
 
 /** The canvas form on the screen. It exists while no layer is selected. */
 let canvasForm: {
@@ -2779,18 +2863,11 @@ function drawCanvasInspector(target: HTMLElement): void {
       void send(value ? "set canvas background image" : "clear canvas background image", operation, undefined, pageTarget);
     },
     onUpload(file) {
-      void guard("upload canvas background image", async () => {
-        requireShown(pageTarget);
-        const uploaded = await api.uploadAsset(pageTarget.project, pageOf(pageTarget), file);
-        const operation = {
-          op: "updateCanvas",
-          backgroundImage: { asset: uploaded.asset.id, fit: backgroundImage?.fit ?? "fill" },
-        } as Operation;
-        const result = await api.applyOperation(pageTarget.project, pageOf(pageTarget), operation, uploaded.version);
-        say(translate("status.editDone", { version: result.version }));
-        if (result.document) applyDocument(result.document);
-        else await refresh();
-      });
+      const fit = backgroundImage?.fit ?? "fill";
+      void guardEdit("upload canvas background image", async (on, doc) => {
+        const asset = await uploadFor(on, doc, file);
+        return api.applyOperation(on.project, pageOf(on), { op: "updateCanvas", backgroundImage: { asset: asset.id, fit } } as Operation, api.versionOf(doc));
+      }, pageTarget);
     },
   }));
 
@@ -2908,7 +2985,7 @@ function drawCanvasInspector(target: HTMLElement): void {
       }
       canvasForm = null;
       drawInspector();
-    }, pageTarget, (before, now) => JSON.stringify(before.canvas) === JSON.stringify(now.canvas));
+    }, pageTarget);
   });
 
   function keep(): void {
@@ -3533,12 +3610,9 @@ function drawInspectorContent(): void {
         api.CHART_TYPES.map((value) => ({ value, label: translate(CHART_TYPE_LABELS[value]) })),
         (next) => {
           if (next === current) return;
-          guardEdit("change chart type", async (target, doc) => {
-            const result = await api.regenerateLayer(target.project, pageOf(target), layer.id,
-              { chartType: next as api.ChartType }, api.versionOf(doc));
-            say(translate("generated.regeneratedVersion", { version: result.version }));
-            await refresh();
-          });
+          void guardEdit("change chart type", (on, doc) => api.regenerateLayer(on.project, pageOf(on), layer.id,
+            { chartType: next as api.ChartType }, api.versionOf(doc)), undefined,
+          (result) => say(translate("generated.regeneratedVersion", { version: result.version })));
         });
     }
     const replaceRow = document.createElement("div");
@@ -3555,14 +3629,9 @@ function drawInspectorContent(): void {
         const target = shownTarget();
         if (!target) return;
         generatedDialog.replace(generated.kind, generated.spec, (source) =>
-          runForDialog("replace generated spec", async () => {
-            const doc = requireShown(target);
-            if (!("spec" in source)) return;
-            const result = await api.regenerateLayer(target.project, pageOf(target), layer.id,
-              { spec: source.spec }, api.versionOf(doc));
-            say(translate("generated.regeneratedVersion", { version: result.version }));
-            await refresh();
-          }));
+          "spec" in source ? editForDialog("replace generated spec", target, (on, doc) => api.regenerateLayer(on.project, pageOf(on), layer.id,
+            { spec: source.spec }, api.versionOf(doc)),
+          (result) => say(translate("generated.regeneratedVersion", { version: result.version }))) : Promise.resolve());
       },
     }));
     replaceRow.append(replaceMount);
@@ -4341,62 +4410,87 @@ function coalesceKeyOf(operation: api.OperationBatchCommand): string | null {
  * Edits on their way.
  *
  * An edit waits in the queue, and somebody else can change the page before it
- * is written. So each edit keeps the state that its layers have on the server
- * when the person starts it. It is written only when they are still in that
- * state, or in the state that the person's own earlier edits gave them:
+ * is written. So each edit keeps, from the moment of the action, its project,
+ * its page and its basis: the state that the person decided on.
  *
+ * - The basis of a gesture (a move, a resize, a rotation, an arrow key) is the
+ *   state of its layers. A gesture is sent again after a conflict, when its
+ *   layers are still in that state.
+ * - The basis of every other edit is the revision of the whole page. It is sent
+ *   one time, and it is refused when the page is another one.
  * - The server accepts an edit only for the exact revision that was checked.
- * - A saved edit gives its result to the edits that wait: `takeOver`.
- * - An edit that is not saved takes the edits that build on it with it: `drop`.
+ * - A saved edit gives its result to the edits that wait: `takeOver`. Nothing
+ *   else moves a basis.
+ * - An edit that is not saved takes the edits that build on it with it: `dropEdit`.
  *
  * The page never keeps a picture to go back to. It shows the last answer of the
  * server with the edits on their way on top: `showEdits`.
  */
 interface Basis {
   target: EditTarget;
-  ids: string[];
-  /** The state of each layer, with the place of the groups around it. */
+  /** The layers of a gesture. `null` for the whole page. */
+  ids: string[] | null;
+  /** The place and the guards of each layer and of the groups around it. Or the revision of the page. */
   seen: Map<string, string>;
   /** An edit that this one builds on was not saved. */
   broken: boolean;
   /** The document that was compared last, with the same state. */
   checked: Document | null;
 }
-interface PendingEdit { target: EditTarget; operations: api.OperationBatchCommand[]; basis: Basis | null; dropped: boolean; started: number }
+interface PendingEdit { target: EditTarget; operations: api.OperationBatchCommand[]; layers: string[]; basis: Basis | null; dropped: boolean; started: number }
 /** The edits on their way, in the order of the person. */
 const pendingEdits = new Set<PendingEdit>();
-/** A basis of something that is not in the queue yet and not a drag. */
+/** A basis of something that is not in the queue yet and not a drag, such as the open text editor. */
 const heldBases = new Set<Basis>();
-/** What the server gave, for a document that shows edits that are not saved yet. */
+/** The other actions on their way that write: undo, redo and the page list. */
+let otherWrites = 0;
+/**
+ * What the server gave, for a document of the page. The page shows edits in
+ * its own document before they are saved, so the answer is a copy.
+ */
 const answers = new WeakMap<Document, Document>();
-const answerOf = (doc: Document): Document => answers.get(doc) ?? doc;
+function answerOf(doc: Document): Document {
+  let answer = answers.get(doc);
+  if (!answer) {
+    answer = structuredClone(doc);
+    api.noteRevision(answer, api.revisionOf(doc));
+    answers.set(doc, answer);
+    answers.set(answer, answer);
+  }
+  return answer;
+}
 
-function layerStates(doc: Document, ids: readonly string[]): Map<string, string> {
+// The browser asks before it closes a page with edits that are not saved yet.
+window.addEventListener("beforeunload", (event) => {
+  if (pendingEdits.size || otherWrites) event.preventDefault();
+});
+
+function statesOf(doc: Document, ids: readonly string[] | null): Map<string, string> {
+  if (!ids) return new Map([["page", api.revisionOf(doc) ?? String(api.versionOf(doc))]]);
   const flat = new Map(api.flatten(api.layersOf(doc)).map((entry) => [entry.layer.id, entry]));
   return new Map(ids.map((id) => {
-    const own = flat.get(id);
-    if (!own) return [id, ""];
-    const around: unknown[] = [];
-    for (let entry = flat.get(own.parent ?? ""); entry; entry = flat.get(entry.parent ?? "")) {
-      const { id: group, transform, visible, locked, protected: guarded, readOnly } = entry.layer;
-      around.push([group, transform, visible, locked, guarded, readOnly]);
+    const chain: unknown[] = [];
+    // The layer, then the groups around it. A new name or colour does not matter to a gesture.
+    for (let entry = flat.get(id); entry; entry = flat.get(entry.parent ?? "")) {
+      const { id: own, transform, visible, locked, protected: guarded, readOnly } = entry.layer;
+      chain.push([own, transform, visible, locked, guarded, readOnly]);
     }
-    return [id, JSON.stringify([own.layer, around])];
+    return [id, chain.length ? JSON.stringify(chain) : ""];
   }));
 }
 
-/** The state that an edit of these layers starts from: the one of the server. */
-function basisOf(target: EditTarget | null, ids: string[]): Basis | null {
-  if (!target || !ids.length || !state.document || !targetIsShown(target)) return null;
+/** The state that the person decides on now: of the layers of a gesture, or of the whole page. */
+function basisOf(target: EditTarget | null, ids: string[] | null = null): Basis | null {
+  if (!target || !state.document || !targetIsShown(target)) return null;
   const doc = answerOf(state.document);
-  return { target, ids, seen: layerStates(doc, ids), broken: false, checked: doc };
+  return { target, ids, seen: statesOf(doc, ids), broken: false, checked: doc };
 }
 
 function basisHolds(basis: Basis, doc: Document): boolean {
   if (basis.broken) return false;
   if (basis.checked === doc) return true;
-  const now = layerStates(doc, basis.ids);
-  if (!basis.ids.every((id) => now.get(id) && now.get(id) === basis.seen.get(id))) return false;
+  const now = statesOf(doc, basis.ids);
+  if (![...basis.seen].every(([id, seen]) => seen && now.get(id) === seen)) return false;
   basis.checked = doc;
   return true;
 }
@@ -4407,21 +4501,21 @@ function liveBases(): Basis[] {
 
 /**
  * The person's own step made `to` from exactly `from`. An edit that started
- * from the layers in `from` now starts from the same layers in `to`. A layer
- * that somebody else changed before the step is not in that state, and stays
- * refused.
+ * from the state in `from` now starts from the same layers, or the same page,
+ * in `to`. What somebody else changed before the step is not in that state,
+ * and stays refused.
  */
 function takeOver(from: Document, to: Document): void {
   if (from.id !== to.id) return;
   for (const basis of liveBases()) {
     if (basis.broken || basis.target.project !== state.project || basis.target.document !== to.id) continue;
-    const before = layerStates(from, basis.ids), after = layerStates(to, basis.ids);
-    for (const id of basis.ids) if (basis.seen.get(id) === before.get(id)) basis.seen.set(id, after.get(id)!);
+    const before = statesOf(from, basis.ids), after = statesOf(to, basis.ids);
+    for (const id of basis.seen.keys()) if (basis.seen.get(id) === before.get(id)) basis.seen.set(id, after.get(id)!);
     basis.checked = null;
   }
 }
 
-/** The own step whose document `refresh` reads. Another version is not only that step. */
+/** The own step whose document reaches the page next. Another version is not only that step. */
 let ownStep: { from: Document; version: number; revision: string | null } | null = null;
 async function refreshAfter(from: Document | null, result: { version: number; revision?: string }, read: () => Promise<void>): Promise<void> {
   ownStep = from && { from, version: result.version, revision: result.revision ?? null };
@@ -4447,9 +4541,9 @@ function dropEdit(edit: PendingEdit): void {
   const later = [...pendingEdits];
   for (const basis of liveBases()) {
     if (basis.broken || basis.target.project !== edit.target.project || basis.target.document !== edit.target.document) continue;
-    if (!basis.ids.some((id) => edit.basis!.ids.some((other) => inside(id, other) || inside(other, id)))) continue;
-    basis.broken = true;
     const next = later.find((one) => one.basis === basis);
+    if (!(next?.layers ?? basis.ids ?? []).some((id) => edit.layers.some((other) => inside(id, other) || inside(other, id)))) continue;
+    basis.broken = true;
     if (next) dropEdit(next);
   }
 }
@@ -4464,13 +4558,8 @@ function dropEdit(edit: PendingEdit): void {
 function showEdits(doc: Document): boolean {
   const edits = [...pendingEdits].filter((edit) => edit.target.project === state.project && edit.target.document === doc.id && hasGeometry(edit));
   if (!edits.length && !answers.has(doc)) return false;
-  if (!answers.has(doc)) {
-    const copy = structuredClone(doc);
-    api.noteRevision(copy, api.revisionOf(doc));
-    answers.set(doc, copy);
-  }
   const layers = new Map(api.flatten(api.layersOf(doc)).map(({ layer }) => [layer.id, layer]));
-  for (const { layer } of api.flatten(api.layersOf(answers.get(doc)!))) {
+  for (const { layer } of api.flatten(api.layersOf(answerOf(doc)))) {
     const own = layers.get(layer.id);
     if (own) own.transform = { ...layer.transform };
   }
@@ -4492,8 +4581,8 @@ function showEdits(doc: Document): boolean {
 }
 
 /** Puts an edit on its way and shows it, when its page is on the screen. */
-function startEdit(target: EditTarget, operations: api.OperationBatchCommand[], basis = basisOf(target, layersOfEdit(operations))): PendingEdit {
-  const edit: PendingEdit = { target, operations, basis, dropped: false, started: ++editsStarted };
+function startEdit(target: EditTarget, operations: api.OperationBatchCommand[], basis = basisOf(target)): PendingEdit {
+  const edit: PendingEdit = { target, operations, layers: layersOfEdit(operations), basis, dropped: false, started: ++editsStarted };
   pendingEdits.add(edit);
   if (state.document && targetIsShown(target) && hasGeometry(edit) && showEdits(state.document)) {
     // Geometry changes the canvas handles immediately. Rebuild the inspector
@@ -4531,7 +4620,16 @@ async function takeBack(edit: PendingEdit, error: unknown): Promise<void> {
   // No answer does not say that the server did not save it, and a conflict
   // says that the page is old. Only another answer says what the server has.
   if (api.isRefusal(error) && !(error instanceof api.ApiError && ["versionConflict", "saveUncertain"].includes(error.code))) return;
-  try { await readPage(edit.target); } catch { /* The refusal is the message. The page follows the server again with its next answer. */ }
+  let now: Document;
+  // When this read fails too, the refusal is the message. The page follows the
+  // server again with its next answer.
+  try { now = await readPage(edit.target); } catch { return; }
+  if (!(error instanceof api.ConnectionError)) return;
+  // The server can have saved the edit. One message covers what builds on it.
+  error.pageRead = true;
+  for (const later of [...pendingEdits]) {
+    if (later.target.project === edit.target.project && later.target.document === edit.target.document && later.basis && !basisHolds(later.basis, now)) dropEdit(later);
+  }
 }
 
 async function readPage(target: EditTarget): Promise<Document> {
@@ -4540,33 +4638,38 @@ async function readPage(target: EditTarget): Promise<Document> {
   return answerOf(fresh);
 }
 
-/** Writes an edit that starts from its layers. Answers `null` when an edit before it took it along. */
-async function writeEdit<Result extends { version: number; revision?: string; created?: string[]; document?: Document }>(
+/** What a write answers. */
+type WriteResult = { version: number; revision?: string; created?: string[]; document?: Document };
+/** Writes an edit to `target`, for exactly the page `doc`. */
+type EditAttempt = (target: EditTarget, doc: Document) => Promise<WriteResult>;
+
+/** Writes an edit from its basis. Only a gesture is written again after a conflict. */
+async function writeEdit(
   edit: PendingEdit,
-  // An attempt that reads the page itself says with `from` which document it used.
-  attempt: (doc: Document, from: (doc: Document) => void) => Promise<Result>,
-  // What else has to be on the page, for example the line that a layer snapped to.
+  attempt: EditAttempt,
+  // What else a gesture has to find on the page: the line that a layer snapped to.
   needs: (doc: Document) => boolean = () => true,
-): Promise<Result | null> {
-  if (edit.dropped) return null;
+): Promise<WriteResult> {
+  if (edit.dropped) throw new api.ApiError("editDropped", "an edit before this one was not saved", null);
   const { target, basis } = edit;
-  let result: Result;
+  const gesture = Boolean(basis?.ids);
+  let result: WriteResult;
   let doc: Document;
-  // Without a revision in the request, the page can have been another one.
-  let exact = basis !== null;
   try {
     doc = answerOf(requireShown(target));
     const check = (now: Document): void => {
-      if (basis && !(basisHolds(basis, now) && needs(now))) throw new api.ApiError("layersChanged", "edit not made", null);
+      // Without a basis, the page was not on the screen at the moment of the action.
+      if (!basis) throw new api.ApiError("editNotSentPage", "edit not sent", null);
+      if (!basisHolds(basis, now) || !needs(now)) throw new api.ApiError(gesture ? "layersChanged" : "versionConflict", "edit not made", null);
     };
     check(doc);
     for (let left = 2; ; left--) {
       try {
-        result = await attempt(doc, (used) => { doc = used; exact = true; });
+        result = await attempt(target, doc);
         break;
       } catch (error) {
         // Only a conflict says that nothing was written.
-        if (!basis || left === 0 || !(error instanceof api.ApiError && error.code === "versionConflict")) throw error;
+        if (!gesture || left === 0 || !(error instanceof api.ApiError && error.code === "versionConflict")) throw error;
         doc = await readPage(target);
         check(doc);
       }
@@ -4576,20 +4679,51 @@ async function writeEdit<Result extends { version: number; revision?: string; cr
     throw error;
   }
   pendingEdits.delete(edit);
-  if (result.created?.length) state.selection = result.created;
-  if (!refusalStands || edit.started > refusedAt) {
-    refusalStands = false;
-    say(translate("status.editDone", { version: result.version }));
-  }
+  if (result.created?.length && targetIsShown(target)) state.selection = result.created;
   // The response carries the document when the server offers it: the
   // read-after-write round trip disappears, and the version the next
   // queued action sends is the one this write produced.
-  if (!result.document) await refreshAfter(exact ? doc : null, result, () => refresh());
+  if (!result.document) await refreshAfter(doc, result, () => refresh());
   else if (targetIsShown(target)) {
-    if (exact) takeOver(doc, result.document);
-    applyDocument(result.document);
+    const { document } = result;
+    await refreshAfter(doc, result, async () => applyDocument(document));
   }
   return result;
+}
+
+/** Puts an edit in the queue. Answers whether it was saved. */
+async function queueEdit(what: string, edit: PendingEdit, attempt: EditAttempt, { key = null, needs, done, onRefusal, silent = false }: {
+  key?: string | null;
+  needs?: (doc: Document) => boolean;
+  /** Says what was done. The usual message names the version. */
+  done?: (result: WriteResult) => void;
+  /** Gets the refusal too, so that a control can keep what the person typed. */
+  onRefusal?: (error: unknown) => void;
+  /** The control has a message of its own. */
+  silent?: boolean;
+} = {}): Promise<boolean> {
+  let saved = false;
+  await queue.enqueue({
+    label: what,
+    coalesceKey: key,
+    run: async () => {
+      const result = await writeEdit(edit, attempt, needs);
+      saved = true;
+      if (done || !refusalStands || edit.started > refusedAt) {
+        refusalStands = false;
+        if (done) done(result);
+        else say(translate("status.editDone", { version: result.version }));
+      }
+    },
+    onError: (error) => {
+      // The message of the edit before it is still there.
+      const covered = edit.dropped && error instanceof api.ApiError && error.code === "editDropped";
+      if (!covered && !silent) report(what, error);
+      onRefusal?.(error);
+    },
+    onSuperseded: () => { pendingEdits.delete(edit); },
+  });
+  return saved;
 }
 
 /**
@@ -4600,7 +4734,7 @@ async function writeEdit<Result extends { version: number; revision?: string; cr
  * never replaces the status-bar report; it adds the control-side message.
  */
 function runsCapture(project: string, doc: Document, layer: Extract<Layer, { type: "text" }>): RunsCapture {
-  return { project, document: doc.id, layer: layer.id, version: api.versionOf(doc), text: layer.text, runs: layer.runs ?? [] };
+  return { project, document: doc.id, layer: layer.id, version: api.versionOf(doc), revision: api.revisionOf(answerOf(doc)) ?? undefined, text: layer.text, runs: layer.runs ?? [] };
 }
 
 async function submitRuns(draft: RunsDraft): Promise<RunsSubmit> {
@@ -4613,8 +4747,7 @@ async function submitRuns(draft: RunsDraft): Promise<RunsSubmit> {
     const layer = api.flatten(api.layersOf(state.document)).find((entry) => entry.layer.id === capture.layer)?.layer;
     if (!layer || layerGuardReason(layer)) throw new Error(translate("runs.notSent"));
     const from = answerOf(state.document);
-    const result = await api.applyOperation(capture.project, pageOf(capture), operation, capture.version, false,
-      api.versionOf(from) === capture.version ? api.revisionOf(from) : null);
+    const result = await api.applyOperation(capture.project, pageOf(capture), operation, capture.version, false, capture.revision ?? null);
     acknowledged = true;
     const doc = result.document ?? await api.getDocument(capture.project, pageOf(capture));
     if (state.project !== capture.project || state.document?.id !== capture.document) throw new Error(translate("runs.notSent"));
@@ -4631,64 +4764,20 @@ async function submitRuns(draft: RunsDraft): Promise<RunsSubmit> {
 
 async function send(
   what: string,
-  // A function makes the operation when it is sent, from the document that is
-  // on the page then: an earlier action in the queue can change it.
+  // A function makes the operation from the document that it goes to: an own
+  // edit before it in the queue can change a list that it replaces.
   operation: Operation | ((doc: Document) => Operation),
   onRefusal?: (error: unknown) => void,
-  // The project and the page the edit belongs to are read here, at intent
-  // time: dispatch may wait behind earlier actions, and by then the screen may
-  // show another page or project. An edit is never re-targeted at the one that
-  // happens to be there when it leaves. A dialog or a form that opened earlier
-  // passes the page it opened on.
+  // A dialog or a form that opened earlier passes the page it opened on.
   target: EditTarget | null = shownTarget(),
-  // For an operation that a function makes: whether to make it again when
-  // somebody else changed the page before it arrived.
-  again: (before: Document, now: Document) => boolean = () => false,
+  // A draft that started earlier passes the state it started from.
+  basis?: Basis | null,
 ): Promise<void> {
   if (!target) return;
   const made = typeof operation === "function";
-  const edit = startEdit(target, made ? [] : [operation]);
-  await queue.enqueue({
-    label: what,
-    coalesceKey: made ? null : coalesceKeyOf(operation),
-    run: async () => {
-      await writeEdit(edit, (doc, from) => made
-        ? applyMade(target, doc, (now) => (from(now), api.applyOperation(target.project, pageOf(target), operation(now), api.versionOf(now), false, api.revisionOf(now))), again)
-        : api.applyOperation(target.project, pageOf(target), operation, api.versionOf(doc), false, edit.basis ? api.revisionOf(doc) : null));
-    },
-    onError: (error) => {
-      if (onRefusal) onRefusal(error);
-      report(what, error);
-    },
-    onSuperseded: () => { pendingEdits.delete(edit); },
-  });
-}
-
-/**
- * Applies an operation that is made from the whole document, such as a list
- * that it replaces. It goes only onto the exact content it was made from: the
- * version number alone can be the one of other content after an undo.
- *
- * When somebody else changed the page, the page shows that change first. Then
- * `attempt` makes the operation again on top of it, or it is refused.
- */
-async function applyMade<Result>(
-  target: EditTarget,
-  shown: Document,
-  attempt: (doc: Document) => Promise<Result>,
-  again: (before: Document, now: Document) => boolean,
-): Promise<Result> {
-  let doc = api.revisionOf(shown) === null ? await readPage(target) : shown;
-  for (let left = 2; ; left--) {
-    try {
-      return await attempt(doc);
-    } catch (error) {
-      if (!(error instanceof api.ApiError && error.code === "versionConflict")) throw error;
-      const now = await readPage(target);
-      if (left === 0 || !again(doc, now)) throw error;
-      doc = now;
-    }
-  }
+  await queueEdit(what, startEdit(target, made ? [] : [operation], basis),
+    (on, doc) => api.applyOperation(on.project, pageOf(on), made ? operation(doc) : operation, api.versionOf(doc), false, api.revisionOf(doc)),
+    { key: made || basis ? null : coalesceKeyOf(operation), onRefusal });
 }
 
 /**
@@ -4705,7 +4794,7 @@ async function sendBatch(
   what: string,
   operations: api.OperationBatchCommand[],
   target: EditTarget | null = shownTarget(),
-  // For an edit that started before now, such as a drag.
+  // For a gesture: the state of its layers at its start.
   basis?: Basis | null,
   needs?: (doc: Document) => boolean,
 ): Promise<void> {
@@ -4714,16 +4803,8 @@ async function sendBatch(
   // every pointerup is one journalled transaction, and the journal must match
   // the edits a fast human actually made. As with `send`, the target is read
   // at intent time so a queued edit is never re-targeted by a later open.
-  const edit = startEdit(target, operations, basis);
-  await queue.enqueue({
-    label: what,
-    coalesceKey: null,
-    run: async () => {
-      await writeEdit(edit, (doc) => api.applyOperationBatch(target.project, pageOf(target), what, operations, api.versionOf(doc),
-        edit.basis ? api.revisionOf(doc) : null), needs);
-    },
-    onError: (error) => report(what, error),
-  });
+  await queueEdit(what, startEdit(target, operations, basis),
+    (on, doc) => api.applyOperationBatch(on.project, pageOf(on), what, operations, api.versionOf(doc), api.revisionOf(doc)), { needs });
 }
 
 /** The boxes of the layers of a drag, in canvas pixels. */
@@ -5822,14 +5903,19 @@ function setZoom(next: number | null, anchor = viewportCentre()): void {
 function beginInlineTextEdit(layer: Extract<Layer, { type: "text" }>): void {
   const target = shownTarget();
   if (!state.document || !target || !editableLayer(layer)) return;
-  dom.overlay.querySelector(".inline-text-editor")?.remove();
   const flat = api.flatten(api.layersOf(state.document));
   const found = flat.find(({ layer: one }) => one.id === layer.id);
   const offset = ancestorOffset(flat, found?.parent ?? null);
-  if (!offset) return;
+  const basis = basisOf(target);
+  if (!offset || !basis) return;
+  dom.overlay.querySelector(".inline-text-editor")?.remove();
+  // Text that was not saved comes back. The person decides again: it is saved
+  // with Ctrl+Enter, or as usual after a change.
+  const key = textDraftKey(target, layer.id);
+  let kept = textDrafts.has(key);
   const textarea = document.createElement("textarea");
   textarea.className = "inline-text-editor";
-  textarea.value = layer.text;
+  textarea.value = textDrafts.get(key) ?? layer.text;
   textarea.setAttribute("aria-label", translate("canvas.editText"));
     textarea.dataset["i18nAttr"] = "aria-label:canvas.editText";
   textarea.style.left = `${((layer.transform.x + offset.x) / state.document.canvas.width) * 100}%`;
@@ -5846,33 +5932,63 @@ function beginInlineTextEdit(layer: Extract<Layer, { type: "text" }>): void {
   textarea.style.textAlign = layer.align ?? "left";
   textarea.style.color = solidColour(layer.color) ?? "#000000";
   dom.overlay.append(textarea);
-  state.editingText = { id: layer.id, original: layer.text };
+  const own = state;
+  own.editingText = { id: layer.id, original: layer.text };
+  heldBases.add(basis);
   textarea.focus();
   textarea.select();
   let finished = false;
-  const finish = (commit: boolean): void => {
+  const finish = (action: "save" | "leave" | "discard"): void => {
     if (finished) return;
     finished = true;
     const next = textarea.value;
     textarea.remove();
-    state.editingText = null;
-    if (commit && next !== layer.text) {
-      void send("edit text", { op: "update", id: layer.id, text: next } as Operation, undefined, target);
-    } else {
+    own.editingText = null;
+    closeTextEditor = null;
+    heldBases.delete(basis);
+    if (action === "leave" && kept && next !== layer.text) {
+      textDrafts.set(key, next);
+      say(translate("status.textKept"), "error");
       drawOverlay();
+      return;
     }
+    textDrafts.delete(key);
+    if (action === "discard" || next === layer.text) return drawOverlay();
+    void send("edit text", { op: "update", id: layer.id, text: next } as Operation, (error) => {
+      const shown = state.document && targetIsShown(target) ? state.document : null;
+      const now = shown && api.flatten(api.layersOf(shown)).find((one) => one.layer.id === layer.id)?.layer;
+      // The answer was lost, but the text was saved.
+      if (now?.type === "text" && now.text === next) return;
+      if (shown && !now) {
+        // The layer is gone: the message is the only place for the text.
+        say(translate("status.textLayerGone", { text: next }), "error");
+        return;
+      }
+      textDrafts.set(key, next);
+      if (now?.type === "text" && !state.drag && !pendingResize && !state.editingText && !queue.size) beginInlineTextEdit(now);
+      if (state.editingText?.id !== layer.id) say(translate("status.textKept"), "error");
+      else if (error instanceof api.ApiError && error.code === "versionConflict") say(translate("status.textKeptOpen"), "error");
+    }, target, basis);
   };
+  closeTextEditor = () => finish("leave");
+  textarea.addEventListener("input", () => { kept = false; });
   textarea.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
       event.preventDefault();
-      finish(false);
+      finish("discard");
     } else if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
       event.preventDefault();
-      finish(true);
+      finish("save");
     }
   });
-  textarea.addEventListener("blur", () => finish(true));
+  textarea.addEventListener("blur", () => finish("leave"));
 }
+
+/** Ends the open text editor, as a press beside it does. */
+let closeTextEditor: (() => void) | null = null;
+/** Text that was typed on the canvas and not saved, by page and layer. */
+const textDrafts = new Map<string, string>();
+const textDraftKey = (target: EditTarget, layer: string): string => `${target.project}\n${target.document}\n${layer}`;
 
 function renderPositionFields(layers: Layer[]): void {
   batchMantinePortals(() => renderPositionFieldsContent(layers));
@@ -5913,26 +6029,17 @@ function renderPositionFieldsContent(layers: Layer[]): void {
         if (
           property === "width" &&
           layers.length === 1 &&
-          layers[0]?.type === "text" &&
-          state.project
+          layers[0]?.type === "text"
         ) {
-          const target = shownTarget();
-          const basis = basisOf(target, [layers[0].id]);
-          if (basis) heldBases.add(basis);
-          try {
-            const layout = await api.textLayout(state.project, layers[0].id, next);
-            void sendBatch("resize text box", [{
-              op: "resize",
-              id: layers[0].id,
-              width: Math.max(1, next),
-              height: Math.max(1, Math.ceil(layout.height)),
-            } as Operation], target, basis);
-            return;
-          } catch {
-            // Fall through to the ordinary resize if measurement is refused.
-          } finally {
-            if (basis) heldBases.delete(basis);
-          }
+          // The measure is a part of the edit, so a drag directly after it stays behind it.
+          const { id, transform: { height } } = layers[0];
+          const width = Math.max(1, next);
+          void guardEdit("resize text box", async (on, doc) => {
+            const measured = await api.textLayout(on.project, id, next).then((layout) => Math.max(1, Math.ceil(layout.height)), () => height);
+            return api.applyOperationBatch(on.project, pageOf(on), "resize text box",
+              [{ op: "resize", id, width, height: measured } as Operation], api.versionOf(doc), api.revisionOf(doc));
+          });
+          return;
         }
         const resizedSelection = {
           ...bounds,
@@ -6334,6 +6441,7 @@ function saveOpenTabs(): void {
  */
 function stashVisibleTab(): void {
   cancelStageSelection();
+  closeTextEditor?.();
   const entry = tabs.active;
   if (!entry) return;
   const record = entry.record;
@@ -6864,20 +6972,33 @@ async function monoFamily(families: readonly string[]): Promise<string | undefin
   }
 }
 
-async function createTextPreset(preset: TextPreset, target: EditTarget | null): Promise<void> {
-  const families = await api.fonts();
-  const family = (preset === "caption" ? await monoFamily(families) : undefined) ?? families[0];
-  if (!family) {
+/** Says that there is no font for a text layer. */
+class NoFonts extends Error {}
+
+async function createTextPreset(preset: TextPreset): Promise<void> {
+  const target = shownTarget();
+  if (!target) return;
+  await queueEdit(`add ${preset}`, startEdit(target, []), (on, doc) => writeTextPreset(preset, on, doc), {
+    done: () => {
+      const presetKey = { plain: "text.plain", heading: "text.heading", subheading: "text.subheading", body: "text.body", caption: "text.caption" }[preset] as MessageKey;
+      say(translate("editor.addedText", { preset: translate(presetKey) }));
+      const layer = selectedLayer();
+      if (layer?.type === "text") beginInlineTextEdit(layer);
+    },
     // Text needs a font, and this is a browser: sending somebody to a command
     // line for the one thing the page just refused to do is the defect, not
     // the fix. The panel that installs fonts opens instead, on the button,
     // where the full explanation of the install is written.
-    say(translate("fonts.noneInstalled"), "error");
-    await openFontManager(true);
-    return;
-  }
-  if (!target) return;
-  const doc = requireShown(target);
+    onRefusal: (error) => {
+      if (error instanceof NoFonts) void openFontManager(true).catch((failure: unknown) => report("fonts", failure));
+    },
+  });
+}
+
+async function writeTextPreset(preset: TextPreset, target: EditTarget, doc: Document): Promise<WriteResult> {
+  const families = await api.fonts();
+  const family = (preset === "caption" ? await monoFamily(families) : undefined) ?? families[0];
+  if (!family) throw new NoFonts();
   const settings = {
     plain: { text: "Add text", fontSize: 24, width: 460, height: 80 },
     heading: { text: "Add a heading", fontSize: 64, width: 600, height: 100 },
@@ -6891,7 +7012,7 @@ async function createTextPreset(preset: TextPreset, target: EditTarget | null): 
     width: settings.width,
     height: settings.height,
   };
-  const result = await api.applyOperation(
+  return api.applyOperation(
     target.project,
     pageOf(target),
     {
@@ -6905,15 +7026,8 @@ async function createTextPreset(preset: TextPreset, target: EditTarget | null): 
       lineHeight: 1.15,
       color: "#101820",
     } as Operation,
-    api.versionOf(doc),
+    api.versionOf(doc), false, api.revisionOf(doc),
   );
-  const created = result.created?.[0];
-  if (created) state.selection = [created];
-  const presetKey = { plain: "text.plain", heading: "text.heading", subheading: "text.subheading", body: "text.body", caption: "text.caption" }[preset] as MessageKey;
-  say(translate("editor.addedText", { preset: translate(presetKey) }));
-  await refresh();
-  const layer = selectedLayer();
-  if (layer?.type === "text") beginInlineTextEdit(layer);
 }
 
 /**
@@ -6926,7 +7040,7 @@ async function createTextPreset(preset: TextPreset, target: EditTarget | null): 
  * (design §1), so a taller box costs the picture nothing and leaves the
  * selection handles far enough apart to grab.
  */
-async function createShape(kind: "rect" | "ellipse" | "line", target: EditTarget, doc: Document): Promise<void> {
+async function createShape(kind: "rect" | "ellipse" | "line", target: EditTarget, doc: Document): Promise<WriteResult> {
   const settings = {
     rect: { width: 320, height: 240 },
     ellipse: { width: 320, height: 240 },
@@ -6945,7 +7059,7 @@ async function createShape(kind: "rect" | "ellipse" | "line", target: EditTarget
     ? { stroke: { color: SHAPE_STROKE_COLOUR, width: SHAPE_STROKE_WIDTH } }
     : { fill: SHAPE_FILL_COLOUR };
   const shape = kind === "rect" ? { kind: "rect", cornerRadius: 0 } : { kind };
-  const result = await api.applyOperation(
+  return api.applyOperation(
     target.project,
     pageOf(target),
     {
@@ -6956,13 +7070,8 @@ async function createShape(kind: "rect" | "ellipse" | "line", target: EditTarget
       shape,
       ...paint,
     } as Operation,
-    api.versionOf(doc),
+    api.versionOf(doc), false, api.revisionOf(doc),
   );
-  const created = result.created?.[0];
-  if (created) state.selection = [created];
-  const shapeKey = { rect: "shapes.rectangle", ellipse: "shapes.ellipse", line: "shapes.line" }[kind] as MessageKey;
-  say(translate("editor.addedShape", { kind: translate(shapeKey) }));
-  await refresh();
 }
 
 /**
@@ -6973,8 +7082,7 @@ async function createShape(kind: "rect" | "ellipse" | "line", target: EditTarget
  * the queue, and nothing is created when it fires. The box is the same fixed,
  * centred box the primitives use: the path sits in its box, scaled by it.
  */
-async function createPath(d: string, target: EditTarget): Promise<void> {
-  const doc = requireShown(target);
+async function createPath(d: string, target: EditTarget, doc: Document): Promise<WriteResult> {
   const width = 320;
   const height = 240;
   const transform = {
@@ -6983,7 +7091,7 @@ async function createPath(d: string, target: EditTarget): Promise<void> {
     width,
     height,
   };
-  const result = await api.applyOperation(
+  return api.applyOperation(
     target.project,
     pageOf(target),
     {
@@ -6994,12 +7102,8 @@ async function createPath(d: string, target: EditTarget): Promise<void> {
       shape: { kind: "path", d },
       fill: SHAPE_FILL_COLOUR,
     } as Operation,
-    api.versionOf(doc),
+    api.versionOf(doc), false, api.revisionOf(doc),
   );
-  const created = result.created?.[0];
-  if (created) state.selection = [created];
-  say(translate("editor.addedPath"));
-  await refresh();
 }
 
 dom.addPanel.addEventListener("click", (event) => {
@@ -7007,16 +7111,18 @@ dom.addPanel.addEventListener("click", (event) => {
   const button = target.closest<HTMLButtonElement>("[data-text-preset]");
   const preset = button?.dataset["textPreset"] as TextPreset | undefined;
   const pageTarget = shownTarget();
-  if (preset) void guard(`add ${preset}`, () => createTextPreset(preset, pageTarget));
+  if (preset) void createTextPreset(preset);
   const shape = target.closest<HTMLButtonElement>("[data-shape]")?.dataset["shape"];
   if (shape === "rect" || shape === "ellipse" || shape === "line") {
-    guardEdit(`add ${shape}`, (on, doc) => createShape(shape, on, doc));
+    const shapeKey = { rect: "shapes.rectangle", ellipse: "shapes.ellipse", line: "shapes.line" }[shape] as MessageKey;
+    void guardEdit(`add ${shape}`, (on, doc) => createShape(shape, on, doc), pageTarget,
+      () => say(translate("editor.addedShape", { kind: translate(shapeKey) })));
   }
   // A path needs its `d` from the person, so a small form asks for it; the
   // engine validates it when the create is applied.
   if (shape === "path" && pageTarget) {
     requestName("editor.addPathTitle", "editor.pathDataLabel", "editor.addPathButton", (d) => {
-      void guard("add path", () => createPath(d, pageTarget));
+      void guardEdit("add path", (on, doc) => createPath(d, on, doc), pageTarget, () => say(translate("editor.addedPath")));
     });
   }
 });
@@ -7024,11 +7130,11 @@ dom.addPanel.addEventListener("click", (event) => {
 dom.undo.addEventListener("click", () => {
   // An edit that is not saved is not there to undo: the step before it stays.
   const last = [...pendingEdits].at(-1);
-  void guard("undo", async () => { if (!last?.dropped) await takeStep("undo", api.undo); });
+  void guardProject("undo", async (project) => { if (!last?.dropped) await takeStep(project, "undo", api.undo); });
 });
 
 dom.redo.addEventListener("click", () => {
-  void guard("redo", () => takeStep("redo", api.redo));
+  void guardProject("redo", (project) => takeStep(project, "redo", api.redo));
 });
 
 /**
@@ -7037,11 +7143,10 @@ dom.redo.addEventListener("click", () => {
  * own: the server answers with the version of the root page.
  */
 async function takeStep(
+  project: string,
   direction: "undo" | "redo",
   request: (project: string) => Promise<api.OperationResult>,
 ): Promise<void> {
-  const project = state.project;
-  if (!project) return;
   // Read before the request: the event of the step can bring the new list first.
   const before = visiblePageIds();
   const shown = shownPage();
@@ -7052,6 +7157,7 @@ async function takeStep(
   const root = pageLists.get(project)?.root;
   const step = root && shown ? pageAfterStep(root, before, visiblePageIds(), shown, result.pageId ?? null) : null;
   if (step?.list) {
+    movePageBases(project, before, visiblePageIds());
     await refresh(step.page);
     say(translate(direction === "undo" ? "status.undoPagesDone" : "status.redoPagesDone"));
     return;
@@ -7078,51 +7184,49 @@ setAssetInsertHandler(insertProjectAsset);
  * picture, in the middle of the canvas. No file is copied.
  */
 function insertProjectAsset(asset: api.Asset): void {
-  guardEdit("add asset", async (target, doc) => {
-    const { width, height } = placedAssetSize(asset, doc.canvas);
-    const transform = {
-      x: Math.round((doc.canvas.width - width) / 2),
-      y: Math.round((doc.canvas.height - height) / 2),
-      width,
-      height,
-    };
-    const create = asset.mediaType === "image/svg+xml"
-      ? { op: "create", position: { at: "root" }, transform, type: "svg", asset: asset.id }
-      : { op: "create", position: { at: "root" }, transform, type: "image", asset: asset.id, fit: "contain" };
-    const result = await api.applyOperation(target.project, pageOf(target), create as Operation, api.versionOf(doc));
-    if (result.created?.length) state.selection = result.created;
-    say(translate("uploads.addedVersion", { name: assetLabel(asset), version: result.version }));
-    await refresh();
-  });
+  void guardEdit("add asset", (on, doc) => createAssetLayer(on, doc, asset, api.revisionOf(doc)), undefined,
+    (result) => say(translate("uploads.addedVersion", { name: assetLabel(asset), version: result.version })));
+}
+
+/** Adds the layer that draws an asset. An upload just before it gives the page a new revision, so it passes none. */
+function createAssetLayer(target: EditTarget, doc: Document, asset: api.Asset, revision: string | null,
+  svg = asset.mediaType === "image/svg+xml", point?: { x: number; y: number }): Promise<WriteResult> {
+  // The importer recorded the file's own dimensions, so the layer arrives at
+  // the picture's shape rather than at a fixed box that squashed it.
+  const { width, height } = placedAssetSize(asset, doc.canvas);
+  const transform = {
+    x: Math.round(point?.x ?? (doc.canvas.width - width) / 2),
+    y: Math.round(point?.y ?? (doc.canvas.height - height) / 2),
+    width,
+    height,
+  };
+  return api.applyOperation(target.project, pageOf(target), {
+    op: "create", position: { at: "root" }, transform, asset: asset.id, ...(svg ? { type: "svg" } : { type: "image", fit: "contain" }),
+  } as Operation, api.versionOf(doc), false, revision);
+}
+
+/** Copies a file into the project of an edit. The page must still have the version of the edit. */
+async function uploadFor(target: EditTarget, doc: Document, file: File): Promise<api.Asset> {
+  const { asset, version } = await api.uploadAsset(target.project, pageOf(target), file);
+  if (version !== api.versionOf(doc)) throw new api.ApiError("versionConflict", "edit not made", null);
+  return asset;
 }
 
 /**
- * Runs a dialog's action in the queue and gives its refusal back to the dialog.
- *
- * `guard` reports a refusal on the status line and settles. A dialog needs the
- * refusal itself, so that the person can correct the spec without starting
- * again.
+ * Queues the edit of a dialog and gives its refusal back to the dialog, so
+ * that the person can correct the spec without starting again.
  */
-function runForDialog(what: string, run: () => Promise<void>): Promise<void> {
+function editForDialog(what: string, target: EditTarget, write: EditAttempt, done: (result: WriteResult) => void): Promise<void> {
   return new Promise((resolve, reject) => {
-    void queue.enqueue({
-      label: what,
-      coalesceKey: null,
-      run: async () => {
-        try {
-          await run();
-          resolve();
-        } catch (error) {
-          // A malformed spec gets the parser's own words: the generic
-          // message would not say which field to correct.
-          const message = error instanceof api.ApiError
-            ? (error.code === "malformedRequest" ? error.message : apiErrorMessage(error))
-            : String(error);
-          reject(new Error(message));
-        }
-      },
-      onError: (error) => reject(error instanceof Error ? error : new Error(String(error))),
-    });
+    void queueEdit(what, startEdit(target, []), write, {
+      done,
+      silent: true,
+      onRefusal: (error) => reject(new Error(error instanceof api.ApiError
+        // A malformed spec gets the parser's own words: the generic
+        // message would not say which field to correct.
+        ? (error.code === "malformedRequest" ? error.message : apiErrorMessage(error))
+        : error instanceof api.ConnectionError ? connectionMessage(error) : String(error))),
+    }).then((saved) => { if (saved) resolve(); });
   });
 }
 
@@ -7132,14 +7236,11 @@ el<HTMLButtonElement>("open-generated").addEventListener("click", () => {
     say(translate("generated.needsProject"), "error");
     return;
   }
-  generatedDialog.insert((source) => runForDialog("insert generated layer", async () => {
-    const doc = requireShown(target);
-    // At the generated size, in the middle of the canvas, in one transaction.
-    const result = await api.addGeneratedLayer(target.project, pageOf(target), source, api.versionOf(doc));
-    state.selection = [result.layer];
-    say(translate("generated.addedVersion", { version: result.version }));
-    await refresh();
-  }));
+  // At the generated size, in the middle of the canvas, in one transaction.
+  generatedDialog.insert((source) => editForDialog("insert generated layer", target, async (on, doc) => {
+    const result = await api.addGeneratedLayer(on.project, pageOf(on), source, api.versionOf(doc));
+    return { version: result.version, created: [result.layer] };
+  }, (result) => say(translate("generated.addedVersion", { version: result.version }))));
 });
 
 function addAssetFile(
@@ -7149,52 +7250,17 @@ function addAssetFile(
 ): void {
   if (!file) return;
 
-  guardEdit(preferredType === "svg" ? "add vector" : "add image", async (target, doc) => {
-    // Two steps, because importing a file and adding a layer are different
-    // things: the import copies bytes into the project and is not undoable,
-    // and the layer that draws them is an ordinary operation that is.
+  // Two steps, because importing a file and adding a layer are different
+  // things: the import copies bytes into the project and is not undoable,
+  // and the layer that draws them is an ordinary operation that is.
+  void guardEdit(preferredType === "svg" ? "add vector" : "add image", async (on, doc) => {
     dom.uploadFeedback.textContent = translate("uploads.uploading", { name: file.name });
-    try {
-    const uploaded = await api.uploadAsset(target.project, pageOf(target), file);
-    const isSvg = uploaded.asset.mediaType === "image/svg+xml" || preferredType === "svg";
-    // The importer recorded the file's own dimensions, so the layer arrives at
-    // the picture's shape rather than at a fixed box that squashed it.
-    const { width: layerWidth, height: layerHeight } = placedAssetSize(
-      uploaded.asset,
-      doc.canvas,
-    );
-    const x = Math.round(point?.x ?? (doc.canvas.width - layerWidth) / 2);
-    const y = Math.round(point?.y ?? (doc.canvas.height - layerHeight) / 2);
-    const create = isSvg
-      ? {
-          op: "create",
-          position: { at: "root" },
-          transform: { x, y, width: layerWidth, height: layerHeight },
-          type: "svg",
-          asset: uploaded.asset.id,
-        }
-      : {
-          op: "create",
-          position: { at: "root" },
-          transform: { x, y, width: layerWidth, height: layerHeight },
-          type: "image",
-          asset: uploaded.asset.id,
-          fit: "contain",
-        };
-    const result = await api.applyOperation(
-      target.project,
-      pageOf(target),
-      create as Operation,
-      uploaded.version,
-    );
-    if (result.created?.length) state.selection = result.created;
+    const asset = await uploadFor(on, doc, file);
+    return createAssetLayer(on, doc, asset, null, asset.mediaType === "image/svg+xml" || preferredType === "svg", point);
+  }, undefined, (result) => {
     say(translate("uploads.addedVersion", { name: file.name, version: result.version }));
-    dom.uploadFeedback.textContent = translate("uploads.added", { name: file.name });
-    await refresh();
-    } catch (error) {
-      dom.uploadFeedback.textContent = translate("uploads.failed", { name: file.name });
-      throw error;
-    }
+  }).then((saved) => {
+    dom.uploadFeedback.textContent = translate(saved ? "uploads.added" : "uploads.failed", { name: file.name });
   });
 }
 
@@ -7876,12 +7942,9 @@ window.addEventListener("keydown", (event) => {
   const nudge = nudges[event.key];
   if (nudge && (matches("nudge") || matches("nudgeLarge"))) {
     event.preventDefault();
-    void sendBatch("nudge selection", outermost(layers.map((one) => one.id)).map((id) => ({
-      op: "move",
-      id,
-      dx: nudge[0],
-      dy: nudge[1],
-    } as Operation)));
+    const ids = outermost(layers.map((one) => one.id));
+    const target = shownTarget();
+    void sendBatch("nudge selection", ids.map((id) => ({ op: "move", id, dx: nudge[0], dy: nudge[1] } as Operation)), target, basisOf(target, ids));
   }
 });
 
@@ -8328,10 +8391,11 @@ document.addEventListener("focusout", (event) => {
   if (event.target === typingIn) typingIn = null;
 }, true);
 
-/** Whether the person is still typing. A field that was removed from the
- * page (an inline editor that closed) does not always report focusout. */
+/** Whether the person is still typing. A field that was removed from the page
+ * or hidden does not always report focusout. Without the focus it is not in
+ * use, and the page must follow the other clients again. */
 function stillTyping(): boolean {
-  if (typingIn instanceof Node && !typingIn.isConnected) typingIn = null;
+  if (typingIn !== document.activeElement) typingIn = null;
   // The number fields of the canvas form keep their text and the focus.
   if (typingIn instanceof HTMLInputElement && typingIn.type === "number" && canvasForm?.form.contains(typingIn)) return false;
   // The list of guides follows in place too.
@@ -8423,7 +8487,7 @@ async function followDocument(change: Change): Promise<void> {
     // the contents too, since undo can reuse a version. The journal can
     // still have a new head even when the document is identical.
     const unchanged = api.versionOf(held) === api.versionOf(doc) && JSON.stringify(held) === JSON.stringify(doc);
-    if (unchanged) api.noteRevision(held, api.revisionOf(doc));
+    if (unchanged) for (const one of [held, answerOf(held)]) api.noteRevision(one, api.revisionOf(doc));
     if (entry === tabs.active) {
       if (unchanged) refreshDocumentPanels();
       else applyDocument(doc);

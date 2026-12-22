@@ -1,0 +1,516 @@
+// Browser acceptance for one edit of every type that Studio puts in its queue.
+//
+// Only a gesture is sent again after a conflict: see queued_edits_browser.mjs.
+// Every other edit belongs to the project, the page and the state that the
+// person saw. It is sent one time, and it is refused when another client
+// changed the page before it.
+//
+// The check holds the writes of Studio in the browser. For each edit:
+//   slow      it waits behind an own move, and both are saved
+//   behind    it waits behind an own move, and another client is faster
+//   held      it is on its way itself, and another client is faster
+//   lost      its answer is lost, and a later edit waits
+//   project   the person chose another project before the action
+//
+//   node scripts/queued_actions_browser.mjs --binary <assemblash> \
+//     --workspace <fresh folder> --output <result.json>
+//
+//   --ui <folder>   use this interface build, not the embedded one
+//   --part 1/4      run each fourth case, to run the parts side by side
+//   --only <text>   run only the cases with a name that matches
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { startBrowser } from "../ui/browser-harness.mjs";
+import { cli, pause, serve, serveInterface } from "./page_view_server.mjs";
+
+const options = Object.fromEntries(process.argv.slice(2).reduce((all, value, index, args) => {
+  if (value.startsWith("--")) all.push([value.slice(2), args[index + 1]]);
+  return all;
+}, []));
+for (const key of ["binary", "workspace", "output"]) assert.ok(options[key], `Require --${key}`);
+const binary = resolve(options.binary), workspace = resolve(options.workspace), output = resolve(options.output);
+assert.ok(!existsSync(join(workspace, "projects")), "Use a fresh workspace");
+mkdirSync(dirname(output), { recursive: true });
+const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+cli(binary, "workspace", "--workspace", workspace);
+writeFileSync(join(workspace, "config.toml"), "open-browser = false\nbind = '127.0.0.1'\n");
+cli(binary, "font", "add", join(repo, "crates/assemblash-renderer/tests/fonts/NotoSans-Subset.ttf"), "--license", "OFL-1.1", "--font-store", join(workspace, "fonts"));
+for (const name of ["deck", "other"]) {
+  cli(binary, "new", join(workspace, "projects", name), "--width", 800, "--height", 800, "--background", "#ffffff", "--name", name);
+}
+const result = { check: "queuedActions", ok: false, cases: 0 };
+const failures = [];
+const [part, parts] = (options.part ?? "1/1").split("/").map(Number);
+assert.ok(part >= 1 && part <= parts, "Use --part as 1/4");
+let count = 0;
+const server = await serve(binary, workspace);
+const actor = { kind: "agent", name: "queue-check" };
+let front, browser;
+
+async function call(path, body, project = "deck") {
+  const response = await fetch(`${server.base}/api/projects/${project}${path}`, body === undefined ? undefined
+    : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const answer = await response.json();
+  assert.ok(response.ok, `${path}: ${JSON.stringify(answer)}`);
+  return answer;
+}
+
+try {
+  const root = (await call("/document")).id;
+  const pagesOf = async () => { const { pages } = await call("/pages"); return pages.map((one) => one.pageId); };
+  const edit = (operation) => call("/operations", { actor, pageId: root, operation });
+  const read = async (page = root) => call(`/document?pageId=${page}`);
+  // Something to undo and to redo in the other project.
+  for (const name of ["one", "two", "three"]) await call("/operations", { actor, operation: { op: "create", type: "shape", name, position: { at: "root" }, transform: { x: 10, y: 10, width: 50, height: 50 }, shape: { kind: "rect" }, fill: "#336699" } }, "other");
+  await call("/undo", { actor }, "other");
+  await call("/pages", { action: "insert", actor }, "other");
+  const elsewhere = async () => {
+    const { pages } = await call("/pages", undefined, "other");
+    return JSON.stringify([pages, await call("/document", undefined, "other"), (await call("/history", undefined, "other")).position]);
+  };
+
+  if (options.ui) front = await serveInterface(resolve(options.ui), server.base);
+  browser = await startBrowser(front?.base ?? server.base, 1500, 1000);
+  assert.ok(browser, "Chrome or Chromium is required");
+  const { page } = browser;
+  const run = (script) => page.evaluate(`(() => { ${script} })()`);
+  // The fields report the focus as in a window that the person uses.
+  await page.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+  for (const name of ["other", "deck"]) {
+    await page.click("#project-add");
+    await page.waitFor(`document.querySelector('#project-options [data-project-id="${name}"]')`, "the project in the picker");
+    await page.click(`#project-options [data-project-id="${name}"]`);
+    await page.waitFor(`document.querySelector('[role=tab][data-tab-id="${name}"][aria-selected=true]') && !document.querySelector("#canvas").hidden`, `the project ${name}`);
+  }
+  await page.click("#zoom-100");
+  await page.click("#layers-tab");
+  await page.click("#view-menu");
+  await page.waitFor(`document.querySelector("[data-overlay]")`, "the view menu");
+  // Releases before 1.17.6 do not have this switch.
+  await run(`document.querySelector('[data-overlay="snap"][aria-checked=true]')?.click();`);
+  await page.click("#view-menu");
+  // Each write waits in `held` until the check says what happens to it.
+  await run(`
+    const real = window.fetch;
+    window.gate = { held: [], hold: false, said: [] };
+    window.confirm = () => true;
+    window.fetch = async (path, init) => {
+      if (!["POST", "PUT"].includes(init?.method) || !/\\/(operations|operation-batches|generated-layers|pages|undo|redo)([/?]|$)/.test(String(path))) return real(path, init);
+      const fate = gate.hold ? await new Promise((go) => gate.held.push(go)) : "pass";
+      const answer = await real(path, init);
+      if (fate === "lose") throw new TypeError("Failed to fetch");
+      return answer;
+    };
+    const status = document.querySelector("#status");
+    new MutationObserver(() => gate.said.push(status.textContent)).observe(status, { childList: true, characterData: true, subtree: true });
+    window.type = (input, text) => {
+      input.focus();
+      Object.getOwnPropertyDescriptor(input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype, "value").set.call(input, text);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    window.enter = (input) => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: input instanceof HTMLTextAreaElement, bubbles: true, cancelable: true }));
+    window.leaves = () => { const event = new Event("beforeunload", { cancelable: true }); window.dispatchEvent(event); return !event.defaultPrevented; };
+  `);
+
+  let id = {};
+  const status = () => page.evaluate(`document.querySelector("#status").textContent`);
+  const wait = (test, what) => page.waitFor(test, what, 8000);
+  const quiet = async () => {
+    for (let calm = 0, left = 200; calm < 3 && left > 0; left -= 1) {
+      calm = await page.evaluate(`!gate.held.length && !document.querySelector("#save-state").textContent.includes("Working") && ["settled", undefined].includes(document.querySelector("#canvas").dataset.view)`) ? calm + 1 : 0;
+      await pause(25);
+    }
+  };
+  const release = async (fate, more) => {
+    await wait("gate.held.length", "a write that waits");
+    await run(`gate.hold = ${more}; gate.held.shift()(${JSON.stringify(fate)});`);
+  };
+  const select = async (...names) => {
+    await run(names.map((name, index) => `document.querySelector('.layer[data-id="${id[name]}"]').dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: ${index > 0} }));`).join("") + `document.querySelector("#canvas").focus();`);
+    await wait(`document.querySelectorAll(".layer.selected").length === ${names.length} && document.querySelector('.layer.selected[data-id="${id[names[0]]}"]')`, "the selection");
+  };
+  const press = (key, extra = "") => run(`document.querySelector("#canvas").dispatchEvent(new KeyboardEvent("keydown", { key: "${key}", bubbles: true, cancelable: true${extra} }));`);
+  const menu = async (label) => {
+    await run(`document.querySelector(".layer.selected").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 300, clientY: 300 }));`);
+    await wait(`document.querySelector("#context-menu [role=menuitem]")`, "the context menu");
+    await run(`[...document.querySelectorAll("#context-menu [role=menuitem]")].find((one) => one.textContent.trim() === ${JSON.stringify(label)}).click();`);
+  };
+  const pageMenu = async (label) => {
+    await run(`document.querySelector('[aria-label="More page options"]').click();`);
+    await wait(`[...document.querySelectorAll("[role=menuitem]")].some((one) => one.textContent.trim() === ${JSON.stringify(label)})`, "the page menu");
+    await run(`[...document.querySelectorAll("[role=menuitem]")].find((one) => one.textContent.trim() === ${JSON.stringify(label)}).click();`);
+  };
+  const openEditor = () => run(`document.querySelector('.layer-hitbox[data-id="${id.t}"]').dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));`);
+  const editorText = () => page.evaluate(`document.querySelector(".inline-text-editor")?.value ?? null`);
+  const canvasField = async (selector) => {
+    await page.click("#edit-canvas");
+    await wait(`!document.querySelector(".layer.selected") && document.querySelector(${JSON.stringify(selector)})`, "the page settings");
+  };
+  const png = `Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="), (one) => one.charCodeAt(0))`;
+  const file = `(() => { const data = new DataTransfer(); data.items.add(new File([${png}], "dot.png", { type: "image/png" })); return data; })()`;
+  const at = (doc, name) => doc.layers.findIndex((one) => one.id === id[name]);
+  const layer = (doc, name) => doc.layers[at(doc, name)];
+
+  /** Every edit: how the person makes it, and how the page looks when it is saved. */
+  const EDITS = {
+    "text on the canvas": [async () => { await openEditor(); await run(`const area = document.querySelector(".inline-text-editor"); type(area, "Mine"); enter(area);`); }, (doc) => layer(doc, "t").text === "Mine"],
+    "a property": [async () => { await select("a"); await run(`const input = document.querySelector("#transform-opacity"); type(input, "0.5"); enter(input);`); }, (doc) => layer(doc, "a").opacity === 0.5],
+    "a typed position": [async () => { await select("a"); await run(`const input = document.querySelector("#transform-x"); type(input, "33"); enter(input);`); }, (doc) => layer(doc, "a").transform.x === 33],
+    "a name": [async () => { await select("a"); await run(`document.querySelector('.layer[data-id="${id.a}"]').dispatchEvent(new KeyboardEvent("keydown", { key: "F2", bubbles: true, cancelable: true }));`); await wait(`document.querySelector(".layer-rename")`, "the name field"); await run(`const input = document.querySelector(".layer-rename"); type(input, "Mine"); enter(input);`); }, (doc) => layer(doc, "a").name === "Mine"],
+    hide: [async () => { await select("a"); await menu("Hide"); }, (doc) => layer(doc, "a").visible === false],
+    lock: [async () => { await select("a"); await menu("Lock"); }, (doc) => layer(doc, "a").locked === true],
+    "bring forward": [async () => { await select("a"); await menu("Bring forward"); }, (doc) => at(doc, "a") === 1],
+    align: [async () => { await select("a"); await menu("Align left"); }, (doc) => layer(doc, "a").transform.x === 0],
+    group: [async () => { await select("a", "c"); await menu("Group"); }, (doc) => doc.layers.some((one) => one.type === "group")],
+    delete: [async () => { await select("a"); await press("Delete"); }, (doc) => at(doc, "a") === -1],
+    duplicate: [async () => { await select("a"); await menu("Duplicate"); }, (doc) => doc.layers.length === 5],
+    paste: [async () => { await select("a"); await menu("Copy"); await menu("Paste"); }, (doc) => doc.layers.length === 5],
+    "a new shape": [() => run(`document.querySelector('[data-shape="rect"]').click();`), (doc) => doc.layers.length === 5],
+    "a new path": [async () => { await run(`document.querySelector('[data-shape="path"]').click();`); await wait(`document.querySelector("#name-dialog-input")`, "the path dialog"); await run(`type(document.querySelector("#name-dialog-input"), "M0 0 L10 10 L0 10 Z"); document.querySelector("#name-dialog-confirm").click();`); }, (doc) => doc.layers.length === 5],
+    "a new text": [() => run(`document.querySelector('[data-text-preset="heading"]').click();`), (doc) => doc.layers.some((one) => one.text === "Add a heading")],
+    "a new image": [() => run(`document.querySelector("#stage-viewport").dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, clientX: 1, clientY: 1, dataTransfer: ${file} }));`), (doc) => doc.layers.some((one) => one.type === "image")],
+    "a new QR code": [async () => {
+      await run(`document.querySelector("#open-generated").click();`);
+      await wait(`document.querySelector("#generated-kind")`, "the chart dialog");
+      await run(`document.querySelector('#generated-kind input[value="qr"]').click();`);
+      await wait(`document.querySelector("#generated-qr-data")`, "the field for the QR code");
+      await run(`type(document.querySelector("#generated-qr-data"), "mine");`);
+      await page.click("#generated-confirm");
+    }, (doc) => doc.layers.some((one) => one.type === "svg")],
+    "a guide": [async () => { await canvasField("#guide-new-position"); await run(`const input = document.querySelector("#guide-new-position"); type(input, "123"); setTimeout(() => document.querySelector("#guide-add").click(), 30);`); await pause(80); }, (doc) => doc.canvas.guides?.some((one) => one.position === 123)],
+    "the page size": [async () => { await canvasField("#canvas-width"); await run(`type(document.querySelector("#canvas-width"), "810"); document.querySelector("#canvas-apply").click();`); }, (doc) => doc.canvas.width === 810],
+    "a background image": [async () => { await canvasField("#canvas-background-image"); await run(`const input = [...document.querySelectorAll(".canvas-image-input input[type=file], #advanced-inspector input[type=file]")][0]; input.files = ${file}.files; input.dispatchEvent(new Event("change", { bubbles: true })); setTimeout(() => [...document.querySelectorAll(".canvas-image-input button")].at(-1)?.click(), 50);`); await pause(120); }, (doc) => Boolean(doc.canvas.backgroundImage)],
+    undo: [() => page.click("#undo"), null],
+    redo: [() => page.click("#redo"), null],
+    "add a page": [() => page.click("#page-add"), null, (pages, before) => pages.length === 3 && pages[0] === before[0] && pages[2] === before[1]],
+    "duplicate a page": [() => pageMenu("Duplicate page"), null, (pages, before) => pages.length === 3 && pages[2] === before[1]],
+    "move a page": [() => pageMenu("Move page down"), null, (pages, before) => pages.join() === [before[1], before[0]].join()],
+    "remove a page": [() => pageMenu("Remove page"), null, (pages, before) => pages.join() === before[1]],
+    "add images as pages": [() => run(`const input = document.querySelector('body > input[type=file][multiple]'); input.files = ${file}.files; input.dispatchEvent(new Event("change", { bubbles: true }));`), null, (pages, before) => pages.length === 3 && pages[2] === before[1]],
+  };
+
+  /** The start of a case: page 1 of 2, with the layers a, b, c and the text t. */
+  const fresh = async (redo) => {
+    await run(`gate.hold = false; document.activeElement?.blur(); [...document.querySelectorAll("[role=dialog] .mantine-Modal-close")].forEach((one) => { if (one.getClientRects().length) one.click(); });`);
+    await run(`if (document.querySelector(".inline-text-editor")) document.querySelector(".inline-text-editor").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));`);
+    await quiet();
+    await wait(`![...document.querySelectorAll("[role=dialog]")].some((one) => one.getClientRects().length)`, "no open dialog");
+    if (!await page.evaluate(`document.querySelector('[role=tab][data-tab-id="deck"]').getAttribute("aria-selected") === "true"`)) {
+      await run(`document.querySelector('[role=tab][data-tab-id="deck"]').click();`);
+      await wait(`document.querySelector('[role=tab][data-tab-id="deck"][aria-selected=true]')`, "the first project");
+      await quiet();
+    }
+    let pages = await pagesOf();
+    if (!pages.includes(root)) { await call("/undo", { actor }); pages = await pagesOf(); }
+    assert.ok(pages.includes(root), "the first page");
+    if (pages.length !== 2 || pages[0] !== root) {
+      for (const one of pages.filter((one) => one !== root)) await call("/pages", { action: "remove", pageId: one, actor });
+      await call("/pages", { action: "insert", at: 1, actor });
+    }
+    await wait(`document.querySelector("#page-indicator").textContent.trim().endsWith("/ 2")`, "two pages");
+    for (let tries = 0; tries < 3 && await page.evaluate(`document.querySelector("#page-indicator").textContent.trim() !== "1 / 2"`); tries += 1) { await page.click("#page-previous"); await quiet(); }
+    const doc = await read();
+    const shape = (name, x) => ({ op: "create", type: "shape", name, position: { at: "root" }, transform: { x, y: 200, width: 80, height: 80 }, shape: { kind: "rect" }, fill: "#b5482f" });
+    const { created } = await call("/operation-batches", { actor, pageId: root, label: "the start", expectedVersion: doc.version, commands: [
+      ...doc.layers.flatMap((one) => [...(one.locked ? [{ op: "setLocked", id: one.id, locked: false }] : []), { op: "delete", id: one.id }]),
+      shape("a", 100), shape("b", 300), shape("c", 500),
+      { op: "create", type: "text", name: "t", position: { at: "root" }, transform: { x: 100, y: 500, width: 300, height: 80 }, text: "Start", fontFamily: "Noto Sans", fontSize: 32, color: "#101820" },
+      { op: "updateCanvas", width: 800, height: 800, guides: [], clearBackgroundImage: true },
+    ] });
+    id = Object.fromEntries(["a", "b", "c", "t"].map((name, index) => [name, created[index]]));
+    if (redo) { await edit({ op: "rename", id: id.c, name: "renamed" }); await call("/undo", { actor }); }
+    await wait(`document.querySelector('.layer-hitbox[data-id="${id.t}"]') && !document.querySelector("${redo ? "#redo" : "#undo"}").disabled`, "the layers");
+    // The page has the same place in each case, so no panel is over a layer.
+    await page.click("#zoom-100");
+    await quiet();
+    await run(`gate.said.length = 0;`);
+  };
+  const refused = /not saved|not sent|connection was cut|list changed|Failed to fetch/i;
+  const content = (doc) => { const { layers, canvas, name } = doc; return JSON.stringify({ layers, canvas, name }); };
+  /** The own move of b, with the arrow key: it waits in front of the edit. */
+  const moveB = async () => { await select("b"); await press("ArrowRight"); };
+  const movedB = (doc) => { const copy = structuredClone(doc); layer(copy, "b").transform.x += 1; return copy; };
+
+  const testCase = async (name, body, redo = false) => {
+    if (options.only && !new RegExp(options.only).test(name)) return;
+    if (count++ % parts !== part - 1) return;
+    result.cases += 1;
+    const problems = [];
+    const check = (holds, text) => { if (!holds) problems.push(text); };
+    try {
+      await fresh(redo);
+      await body(check);
+      check(await page.evaluate("leaves()"), "the browser warns although everything is saved");
+    } catch (error) {
+      problems.push(error.message.slice(0, 400));
+      await run(`gate.hold = false; for (const go of gate.held.splice(0)) go("pass");`);
+    }
+    if (problems.length) failures.push(`${name}: ${problems.join("; ")} | said: ${JSON.stringify(await page.evaluate("gate.said"))}`);
+  };
+  const spoken = async () => (await page.evaluate("gate.said")).filter((text) => refused.test(text));
+
+  for (const [name, [act, saved, listed]] of Object.entries(EDITS)) {
+    const step = name === "undo" || name === "redo";
+    const redo = name === "redo";
+    await testCase(`slow: ${name}`, async (check) => {
+      const before = await read(), pages = await pagesOf();
+      await run("gate.hold = true;");
+      if (!redo) await moveB();
+      await act();
+      check(!await page.evaluate("leaves()"), "no warning of the browser while an edit waits");
+      await release("pass", false);
+      await quiet();
+      if (name === "remove a page") { check(listed(await pagesOf(), pages) && (await spoken()).length === 0, "it was not saved"); return; }
+      const after = await read();
+      if (step) check(redo ? layer(after, "c").name === "renamed" : content(after) === content(before), "the step was not made");
+      else check(layer(after, "b")?.transform.x === 301 && (!saved || saved(after)) && (!listed || listed(await pagesOf(), pages)), "it was not saved");
+      check((await spoken()).length === 0, "a refusal without a reason");
+    }, redo);
+    if (!step) for (const [kind, first] of [["behind", true], ["held", false]]) {
+      await testCase(`${kind}: ${name}`, async (check) => {
+        await run("gate.hold = true;");
+        if (first) await moveB();
+        await act();
+        // The other client changes what the edit is about, and something else.
+        await edit({ op: "update", id: id.t, text: "Theirs" });
+        await edit({ op: "reorder", id: id.a, to: { at: "root", index: 2 } });
+        if (listed) await call("/pages", { action: "insert", at: 0, actor });
+        const theirs = await read(), pages = await pagesOf();
+        await release("pass", false);
+        await quiet();
+        check(content(await read()) === content(first ? movedB(theirs) : theirs), "it wrote over the other client");
+        check((await pagesOf()).join() === pages.join(), "it changed the page list of the other client");
+        check((await spoken()).length > 0 || /not saved/.test(await page.evaluate(`document.querySelector("#generated-error")?.textContent ?? ""`)), "no message");
+      });
+    }
+    await testCase(`lost: ${name}`, async (check) => {
+      const before = await read(), pages = await pagesOf();
+      await run("gate.hold = true;");
+      await act();
+      await release("lose", false);
+      await quiet();
+      const after = name === "remove a page" ? null : await read();
+      if (step) check(redo ? layer(after, "c").name === "renamed" : content(after) !== content(before), "the step was not made");
+      else check((!saved || saved(after)) && (!listed || listed(await pagesOf(), pages)), "it was not written one time");
+      const said = `${await status()} ${await page.evaluate(`document.querySelector("#generated-error")?.textContent ?? ""`)}`;
+      check(/connection was cut/i.test(said) && !/TypeError|Failed to fetch/.test(said), `the message is ${said}`);
+    }, redo);
+    if (saved) await testCase(`lost, then hide: ${name}`, async (check) => {
+      await run("gate.hold = true;");
+      await act();
+      await run(`document.querySelector('.layer[data-id="${id.c}"] .layer-eye').click();`);
+      await release("lose", false);
+      await quiet();
+      const after = await read();
+      check(saved(after), "the first edit is not there");
+      check(layer(after, "c")?.visible !== false, "the later edit was saved on a state that nobody saw");
+    });
+    await testCase(`project: ${name}`, async (check) => {
+      const calm = await elsewhere(), before = await read(), pages = await pagesOf();
+      await run("gate.hold = true;");
+      await moveB();
+      await run(`document.querySelector('[role=tab][data-tab-id="other"]').click();`);
+      check(await page.evaluate(`Boolean(document.querySelector('.layer-hitbox[data-id="${id.b}"]'))`), "the first project left the screen too early");
+      await act();
+      await release("pass", false);
+      await wait(`document.querySelector('[role=tab][data-tab-id="other"][aria-selected=true]')`, "the other project");
+      await quiet();
+      check(await elsewhere() === calm, "it changed the project on the screen");
+      check(content(await read()) === content(movedB(before)) && (await pagesOf()).join() === pages.join(), "the first project is not as expected");
+      check((await spoken()).length > 0 || /not sent/.test(await page.evaluate(`document.querySelector("#generated-error")?.textContent ?? ""`)), "no message");
+    }, redo);
+  }
+
+  // The text editor keeps its basis from the moment it opened, and its text.
+  const typing = async () => { await openEditor(); await run(`type(document.querySelector(".inline-text-editor"), "My draft");`); };
+  for (const [name, leave] of [["Ctrl+Enter", `enter(document.querySelector(".inline-text-editor"));`], ["a press beside it", `document.querySelector(".inline-text-editor").dispatchEvent(new FocusEvent("blur"));`]]) {
+    await testCase(`open editor, other client, ${name}`, async (check) => {
+      await run("gate.hold = true;");
+      await moveB();
+      await typing();
+      await edit({ op: "update", id: id.t, text: "Theirs" });
+      await release("pass", false);
+      await quiet();
+      check(await editorText() === "My draft", "the editor did not stay open");
+      check(layer(await read(), "t").text === "Theirs", "the draft was saved before the person ended it");
+      await run(leave);
+      await quiet();
+      check(layer(await read(), "t").text === "Theirs", "the draft replaced the text of the other client");
+      check(await editorText() === "My draft", "the typed text is gone");
+      check(/text was not saved/i.test(await status()), `the message is ${await status()}`);
+      // Leaving the editor now does not save. The text waits for the person.
+      await run(`document.querySelector(".inline-text-editor").dispatchEvent(new FocusEvent("blur"));`);
+      await quiet();
+      check(await editorText() === null && layer(await read(), "t").text === "Theirs", "leaving the editor saved the draft");
+      await openEditor();
+      check(await editorText() === "My draft", "the typed text did not come back");
+      await run(`enter(document.querySelector(".inline-text-editor"));`);
+      await quiet();
+      check(layer(await read(), "t").text === "My draft", "the person cannot save the text");
+    });
+  }
+  await testCase("open editor, own move", async (check) => {
+    await run("gate.hold = true;");
+    await moveB();
+    await typing();
+    await release("pass", false);
+    await quiet();
+    check(await editorText() === "My draft" && await page.evaluate(`document.activeElement.matches(".inline-text-editor")`), "the editor lost the text or the focus");
+    await run(`enter(document.querySelector(".inline-text-editor"));`);
+    await quiet();
+    check(layer(await read(), "t").text === "My draft" && (await spoken()).length === 0, "the text was not saved");
+  });
+  await testCase("open editor, the layer is deleted", async (check) => {
+    await run("gate.hold = true;");
+    await moveB();
+    await typing();
+    await edit({ op: "delete", id: id.t });
+    await release("pass", false);
+    await quiet();
+    await run(`enter(document.querySelector(".inline-text-editor"));`);
+    await quiet();
+    check(at(await read(), "t") === -1 && (await status()).includes("My draft"), `the text is gone without a word: ${await status()}`);
+  });
+  await testCase("open editor, another page", async (check) => {
+    await run("gate.hold = true;");
+    await moveB();
+    await page.click("#page-next");
+    await typing();
+    const second = await read((await pagesOf())[1]);
+    await release("pass", false);
+    await wait(`document.querySelector("#page-indicator").textContent.trim() === "2 / 2"`, "page 2");
+    await quiet();
+    check(await editorText() === null && content(await read((await pagesOf())[1])) === content(second), "the editor went to the other page");
+    await page.click("#page-previous");
+    await wait(`document.querySelector('.layer-hitbox[data-id="${id.t}"]')`, "page 1");
+    await openEditor();
+    check(await editorText() === "My draft", "the typed text is gone");
+  });
+  // A field with typed text is drawn again with the new page.
+  await testCase("typed field, other client", async (check) => {
+    await run("gate.hold = true;");
+    await moveB();
+    await select("a");
+    await run(`type(document.querySelector("#transform-opacity"), "0.5");`);
+    await edit({ op: "update", id: id.a, opacity: 0.8 });
+    await release("pass", false);
+    await quiet();
+    check(layer(await read(), "a").opacity === 0.8, "the typed value replaced the value of the other client");
+  });
+  // The browser does not always say that a hidden field lost the focus.
+  await testCase("a field without the focus does not stop the page from following", async (check) => {
+    await select("t");
+    await run(`document.querySelector("#field-properties-fontSize").dispatchEvent(new Event("input", { bubbles: true }));`);
+    await edit({ op: "rename", id: id.t, name: "Followed" });
+    await wait(`document.body.textContent.includes("Followed")`, "the new name");
+    check(true);
+  });
+  // The mouse, as a person uses it.
+  const mouse = (type, { x, y }, clickCount = 1) => page.send("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: type === "mouseMoved" ? 0 : clickCount });
+  const centre = (name) => page.evaluate(`(() => { const box = document.querySelector('.layer-hitbox[data-id="${id[name]}"]').getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()`);
+  const drag = async (name, during) => {
+    const from = await centre(name);
+    // 30 pixels of the page.
+    const by = 30 * await page.evaluate(`document.querySelector("#canvas").getBoundingClientRect().width / 800`);
+    assert.ok(await page.evaluate(`document.querySelector("#canvas").contains(document.elementFromPoint(${from.x}, ${from.y}))`), "the press is not on the page: a panel is over the layer");
+    await mouse("mousePressed", from);
+    await mouse("mouseMoved", { x: from.x + by / 2, y: from.y });
+    await during?.();
+    await mouse("mouseMoved", { x: from.x + by, y: from.y });
+    await mouse("mouseReleased", { x: from.x + by, y: from.y });
+  };
+  const OWN = {
+    "a typed text": [async () => { await select("t"); await openEditor(); await run(`const area = document.querySelector(".inline-text-editor"); type(area, "Mine"); enter(area);`); }, (one) => one.text === "Mine" && one.transform.x === 130],
+    "a font size": [async () => { await select("t"); await run(`const input = document.querySelector("#field-properties-fontSize"); type(input, "40"); enter(input);`); }, (one) => one.fontSize === 40 && one.transform.x === 130],
+  };
+  for (const [name, [act, saved]] of Object.entries(OWN)) for (const when of ["after", "during"]) {
+    await testCase(`own: ${name}, then a drag, the answer comes ${when} the drag`, async (check) => {
+      await run("gate.hold = true;");
+      await act();
+      await drag("t", when === "during" ? async () => { await release("pass", false); await pause(300); } : undefined);
+      if (when === "after") { await pause(50); await release("pass", false); }
+      await quiet();
+      check(saved(layer(await read(), "t")), `an own edit is lost: ${JSON.stringify(layer(await read(), "t"))}`);
+      check((await spoken()).length === 0, "a refusal with one window open");
+    });
+  }
+  const PANEL = { x: ["place", 40, (one) => one.x === 70], width: ["width", 120, (one) => one.width === 120 && moved(one)], height: ["height", 120, (one) => one.height === 120 && moved(one)], rotation: ["rotation", 25, (one) => one.rotation === 25 && moved(one)] };
+  const moved = (one) => one.x === 130;
+  for (const [field, [name, value, wanted]] of Object.entries(PANEL)) for (const on of ["a", "t"]) for (const slow of [false, true]) {
+    await testCase(`own: the ${name} of ${on} in the position panel, then a drag${slow ? ", slow" : ""}`, async (check) => {
+      await select(on);
+      if (await page.evaluate(`!document.querySelector("#position-${field}")?.getClientRects().length`)) await page.click(".position-button");
+      await wait(`document.querySelector("#position-${field}")?.getClientRects().length`, "the position panel");
+      // The panel must not be over the layer.
+      const covered = (await centre(on)).x - await page.evaluate(`document.querySelector("#position-popover").getBoundingClientRect().left - 100`);
+      if (covered > 0) { await run(`document.querySelector("#stage-viewport").scrollLeft += ${covered};`); await quiet(); }
+      await page.evaluate(`type(document.querySelector("#position-${field}"), "${value}")`);
+      if (slow) await run("gate.hold = true;");
+      await drag(on);
+      if (slow) { await pause(150); await release("pass", false); }
+      await quiet();
+      const now = layer(await read(), on).transform;
+      check(wanted(now), `an own edit is lost: ${JSON.stringify(now)}`);
+      check((await spoken()).length === 0, "a refusal with one window open");
+    });
+  }
+  for (const selected of [false, true]) await testCase(`a double click opens the editor, the text is ${selected ? "" : "not "}selected`, async (check) => {
+    await select(selected ? "t" : "a");
+    const at = await centre("t");
+    for (const clicks of [1, 2]) { await mouse("mousePressed", at, clicks); await mouse("mouseReleased", at, clicks); if (clicks === 1) await pause(55); }
+    await pause(100);
+    check(await editorText() === "Start", "no editor");
+  });
+  await testCase("the whole context menu is in the window", async (check) => {
+    await select("t");
+    for (const y of [120, 700]) {
+      await run(`document.querySelector(".layer.selected").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 300, clientY: ${y} }));`);
+      await wait(`document.querySelector("#context-menu [role=menuitem]")`, "the context menu");
+      await pause(60);
+      const box = await page.evaluate(`(() => { const box = document.querySelector("#context-menu").getBoundingClientRect(); return { top: box.top, bottom: box.bottom, window: innerHeight }; })()`);
+      check(box.top >= 0 && box.bottom <= box.window, `the menu is at ${JSON.stringify(box)}`);
+      await run(`document.querySelector("#context-menu").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));`);
+    }
+  });
+  await testCase("a new name and colour from another client do not stop a move", async (check) => {
+    await run("gate.hold = true;");
+    await select("a");
+    await press("ArrowRight");
+    await edit({ op: "rename", id: id.a, name: "Theirs" });
+    await edit({ op: "update", id: id.a, fill: "#00aa00" });
+    await release("pass", false);
+    await quiet();
+    const one = layer(await read(), "a");
+    check(one.transform.x === 101 && one.name === "Theirs" && one.fill === "#00aa00", JSON.stringify(one));
+  });
+  await testCase("two quick page moves", async (check) => {
+    const before = await pagesOf();
+    await run("gate.hold = true;");
+    await page.click("#page-add");
+    await pageMenu("Move page down").catch(() => {});
+    await release("pass", false);
+    await quiet();
+    const pages = await pagesOf();
+    check(pages.length === 3 && pages.filter((one) => before.includes(one)).length === 2, "a page is lost");
+  });
+
+  result.pageErrors = page.events.filter((event) => /exception/i.test(event));
+  if (result.pageErrors.length) failures.push(`page errors: ${JSON.stringify(result.pageErrors)}`);
+  result.ok = failures.length === 0;
+} catch (error) {
+  failures.push(String(error.stack ?? error));
+} finally {
+  result.failures = failures;
+  writeFileSync(output, `${JSON.stringify(result, null, 2)}\n`);
+  await browser?.close();
+  front?.stop();
+  await server.stop();
+}
+if (failures.length) {
+  console.error(failures.join("\n"));
+  process.exit(1);
+}
+console.log(JSON.stringify({ check: result.check, ok: result.ok, cases: result.cases }));
