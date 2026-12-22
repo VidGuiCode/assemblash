@@ -22,17 +22,21 @@ The checks ran in a headless browser, on Linux. They did not run on a real scree
 - Studio: a layer also snaps when you change its size. The edge that you drag stops on the line, also with **Shift** (ratio) and **Alt** (from the centre).
 - Studio: **Snap to guides and layers** in **View options** and in the command search turns snapping off and on. The browser keeps the switch.
 - Studio: hold **Ctrl** (**Command** on macOS) during a drag to turn snapping off for that moment. The list of shortcuts has this key.
-- `scripts/snapping_browser.mjs`: a browser check for snapping.
+- **View options** says how to turn snapping off during a drag.
+- `scripts/snapping_browser.mjs` and `scripts/queued_edits_browser.mjs`: browser checks for snapping and for edits that wait for the server.
 
 ### Changed
 
 - The nearest line wins. At the same distance the order is: guide, margin, page, other layer. The distance is 6 screen pixels at each zoom.
-- Hidden layers do not attract. Hidden guides and margins do not attract.
+- Hidden layers do not attract. Hidden guides and margins do not attract. A layer outside the window does not attract.
+- An edge of a layer attracts only edges, and its centre only centres. Before, each attracted both, and a page with many layers had a line almost everywhere.
+- The snap line is pink, or yellow on a dark page, and 2 pixels wide. Before, it was almost the colour of the page edge.
 - A drag of a layer starts after 3 screen pixels. A click with a small movement changes nothing.
 - A move without a snap goes in whole pixels during the drag too. Before, only the saved position was rounded.
 - A drag of layers stays below the pointer when you scroll or when a panel changes the size of the page.
 - During a drag of a layer, no key except the keys of the drag changes the page.
-- When a different client changed something else on the page during a drag, Studio reads the page and makes the move again on top of it. Before, it refused the move.
+- When a different client changed something else on the page before an edit of a layer arrived, Studio reads the page and makes the edit again on top of it. Before, it refused the edit.
+- After a conflict, the message says that the last change was not saved and that the page shows the current state. The message goes with the next edit that is saved.
 
 ### Fixed
 
@@ -42,6 +46,11 @@ The checks ran in a headless browser, on Linux. They did not run on a real scree
 - When a group and a layer in it are both selected, a move and the arrow keys move the layer one time. Before, it moved two times.
 - The equal-gap line does not move a layer off a line that shows.
 - With several quick edits, a layer stays where you put it until all of them are saved. Before, it went back for a moment, and a drag that started then began at the old position.
+- Studio saves an edit of a layer only when the layer is as you saw it, or as your own earlier edits made it. Before, a different client could undo a step and change the layer, and Studio wrote over that change.
+- When an edit is not saved, the quick edits of the same layer after it are not saved either, and the page shows the state of the server. Before, the page could show a position that was not saved.
+- A change of size directly after another edit is saved. Before, a slow connection could drop it.
+- The tools above a selection do not take a quick press for the layer below them. Before, a quick move could be lost without a message.
+- An undo directly after an edit that was not saved does not take back the step before it.
 
 ### Known limits
 
