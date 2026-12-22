@@ -1454,7 +1454,8 @@ enum ProjectCommand {
         /// Also copy `exports/`.
         #[arg(long)]
         exports: bool,
-        /// Also copy `history/`, so the copy keeps its undo steps.
+        /// Also copy `history/`, so the copy keeps its undo steps. The copy
+        /// then holds every file in `assets/`, because an undo can need it.
         #[arg(long)]
         history: bool,
     },
@@ -2257,11 +2258,11 @@ fn run_page_command(command: PageCommand) -> Result<(), CliError> {
             at,
             who,
         } => {
+            refuse_expect_version(&who)?;
             let mut target = open_target(&project, true)?;
             let mut assets = Vec::with_capacity(files.len());
             for file in &files {
-                let (asset, _) = target.import(file)?;
-                assets.push(asset.to_string());
+                assets.push(target.import_for_new_page(file)?.to_string());
             }
             let outcome =
                 target.change_pages(PageChange::InsertImages { assets, at }, &who.actor())?;
@@ -2287,9 +2288,23 @@ fn run_page_command(command: PageCommand) -> Result<(), CliError> {
             who,
         } => (project, PageChange::Remove { page_id }, who),
     };
+    refuse_expect_version(&who)?;
     let outcome = open_target(&project, true)?.change_pages(change, &who.actor())?;
     for page in outcome.page_ids {
         println!("{page}");
+    }
+    Ok(())
+}
+
+/// `--expect-version` is the version of one document. A page change has no
+/// such version, so the option is refused instead of being ignored.
+fn refuse_expect_version(who: &ActorArgs) -> Result<(), CliError> {
+    if who.expect_version.is_some() {
+        return Err(CliError::Usage(
+            "--expect-version is the version of one page and does not guard a page change; \
+             run `assemblash page list` first, and leave the option out"
+                .to_owned(),
+        ));
     }
     Ok(())
 }
@@ -3076,6 +3091,8 @@ fn run(command: Command) -> Result<(), CliError> {
                     return Ok(());
                 }
             };
+            assemblash_server::generated::check_page(&mut session, forward::page())
+                .map_err(api_error)?;
             let layer = assemblash_core::LayerId::new(layer);
             let drawn = match &spec {
                 Some(spec) => spec.clone(),
@@ -4240,6 +4257,8 @@ fn add_generated(
     };
     let (layer, asset_hash) = match forward::open_target_unless(project, true, refuse)? {
         Target::Local(mut local) => {
+            assemblash_server::generated::check_page(&mut local.session, forward::page())
+                .map_err(api_error)?;
             let outcome = assemblash_server::generated::add(
                 &mut local.session,
                 spec,

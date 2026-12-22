@@ -144,7 +144,7 @@ The schema version stays `1`. A page document is a normal document.
 
 | Action | Result |
 | --- | --- |
-| `insert` | Adds a blank page at `at`. Without `width` and `height`, the page has the size of the page before it. |
+| `insert` | Adds a blank white page at `at`. Without `width` and `height`, the page has the size of the page before it. |
 | `insertImages` | Adds one page for each image asset in `assets`, in that order. Each page has the pixel size of its image and holds one image layer that fills the page. One change adds 1 to 100 pages. |
 | `duplicate` | Copies the page `pageId` directly after it. The copy gets new IDs. A change to the copy does not change the source. |
 | `move` | Moves the page `pageId` to the position `to`. `to` counts the positions without the page. |
@@ -156,7 +156,7 @@ An asset for `insertImages` must be in the asset list of a page, for example aft
 
 Send `expectedPages` with a change. It is the list of page IDs, in the order that you read them. If the page list changed after you read it, the engine refuses the change with `pageListChanged`. Send `dryRun` to make all checks and change nothing.
 
-The engine does not remove the last page. It also does not remove a page that holds a protected or locked layer, because it cannot delete that layer.
+The engine does not remove the last page. It also does not remove a page that holds a protected, locked or read-only layer, because it cannot delete that layer.
 
 ### The page of an operation
 
@@ -169,9 +169,9 @@ A caller that sends no `pageId` gets the same results as from 1.17.0 for a proje
 
 ### Undo and redo across pages
 
-Undo and redo work on the full project. Undo reverses the newest step: a page change or an edit on one page. Undo and redo take no `pageId`.
+Undo and redo work on the full project. Undo reverses the newest step: a page change or an edit on one page. Undo and redo take no `pageId`. A new change after an undo ends the steps that you can redo.
 
-Another program can change a page after a step, for example a build before 1.17.1. Then undo stops with `pageHistoryChanged`. It does not undo the work of the other program.
+A build before 1.17.1 can change the root page. When you open the project again, the engine adds one such step to the project journal. Undo then reverses it as the newest step. After two or more such steps on a page, undo stops at that page with `pageHistoryChanged`. Undo also stops when it would remove a page that has steps outside the project journal.
 
 ### Interrupted writes
 
@@ -179,9 +179,14 @@ A page change writes the new page files first. Then it adds one line to the proj
 
 - If a write stops before the journal line, the new page folder is not part of the project. The engine keeps the folder.
 - If a write stops after the journal line, the next open writes `pages.json` again from the journal.
-- A page edit can be in the page history but not in the project journal. Then the next open adds it to the project journal.
+- One edit, undo or redo can be in the page history but not in the project journal. Then the next open adds it to the project journal.
+- A read, a copy and an export use the project journal and the page history. They do not miss a page or an edit that `pages.json` or `document.json` does not have yet.
+- A duplicate or an export during a change starts again. If the project changes during each of five attempts, the copy stops with an error.
+- The engine builds a copy in the folder `.assemblash-copy` of the target. It moves the files into place when the copy is complete, `document.json` last. It holds the lock of the target until then, so no other program can write there. If a copy is interrupted, for example by a power cut, use another target folder. The source does not change.
 
 No part of the engine deletes a page folder.
+
+Do not open the folder of a page as a project. The engine refuses a change there with `pageFolder`. Open the project and give the page ID.
 
 ### Older builds and copies
 
@@ -196,17 +201,18 @@ No part of the engine deletes a page folder.
 | `noSuchPage` | 404 | The page is not in the page list of the project. `details.pageId` names it. |
 | `invalidPageId` | 400 | The ID cannot name a page. A page ID is `doc_` followed by letters and digits. |
 | `duplicatePage` | 409 | The page is already in the project. |
+| `pageFolder` | 422 | The path is the folder of a page. Open its project. |
 | `lastPage` | 422 | The change would remove the last page. |
 | `positionOutOfRange` | 422 | The position is after the end of the page list. `details` has `at` and `pageCount`. |
 | `pageListChanged` | 409 | The page list is not `expectedPages`. `details` has `expected` and `actual`. |
-| `pageHasProtectedLayer` | 422 | The page holds a protected or locked layer. |
+| `pageHasProtectedLayer` | 422 | The page holds a protected, locked or read-only layer. |
 | `assetWithoutSize` | 422 | The asset has no pixel size, for example an SVG. |
 | `noSuchAsset` | 404 | No page of the project lists the asset. |
 | `layerOnOtherPage` | 422 | The operation names `pageId` and a layer on another page. |
 | `layersOnSeveralPages` | 422 | The operation has no `pageId` and names layers on more than one page. |
 | `pageIdRequired` | 422 | The operation names no layer, and the root page is not in the page list. |
 | `pageHistoryChanged` | 409 | Another program changed the page after the step that undo or redo wants to reverse. |
-| `pageNotSupported` | 422 | A chart, table, or QR code layer goes to a page that is not the root page. |
+| `pageNotSupported` | 422 | A chart, table, or QR code layer goes to a page that is not the root page, or the project removed its root page. |
 | `invalidPageIndex` | 422 | `pages.json` or the project journal cannot be read, was written by a newer build, or names another root page. |
 
 ### Root page only in 1.17.1

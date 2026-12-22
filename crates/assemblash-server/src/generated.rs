@@ -43,6 +43,39 @@ pub struct Placement {
     pub name: Option<String>,
 }
 
+/// Refuses a generated layer that would not go to the page the caller means.
+///
+/// Generated layers go to the root page only in this release. `page` is the
+/// page the caller named. A root page that was removed from the page list
+/// takes no new layers either.
+///
+/// Call it before the write. It also completes an interrupted earlier step
+/// in the project journal, so that undo takes the steps in their order.
+pub fn check_page(
+    session: &mut Session,
+    page: Option<&assemblash_core::DocumentId>,
+) -> Result<(), ApiError> {
+    let directory = session.project_dir().to_path_buf();
+    let pages = assemblash_core::pages::ProjectPages::attach(
+        session,
+        &directory,
+        crate::api::now_millis(),
+    )?;
+    let root = pages.root_id();
+    let message = if page.is_some_and(|page| page != root) {
+        "chart, table and QR code layers go to the root page only"
+    } else if !pages.pages().contains(root) {
+        "chart, table and QR code layers go to the root page only, and this project removed it"
+    } else {
+        return Ok(());
+    };
+    Err(ApiError::new(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "pageNotSupported",
+        message,
+    ))
+}
+
 /// What a generated-layer write did.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

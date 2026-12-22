@@ -2128,6 +2128,9 @@ struct AddGeneratedRequest {
     centered: bool,
     #[serde(default)]
     name: Option<String>,
+    /// The page. Only the root page takes generated layers.
+    #[serde(default)]
+    page_id: Option<String>,
     #[serde(default)]
     actor: ActorRequest,
     #[serde(default)]
@@ -2144,6 +2147,9 @@ struct RegenerateRequest {
     /// A new chart type, for a chart layer.
     #[serde(default)]
     chart_type: Option<assemblash_export::generate::ChartType>,
+    /// The page. Only the root page takes generated layers.
+    #[serde(default)]
+    page_id: Option<String>,
     #[serde(default)]
     actor: ActorRequest,
     #[serde(default)]
@@ -2257,6 +2263,8 @@ async fn add_generated_layer(
         let fonts = generator_fonts(&state, &spec)?;
         let project = state.project(&id, now_millis())?;
         let mut session = lock_project(&project)?;
+        let page = request.page_id.map(assemblash_core::DocumentId::new);
+        crate::generated::check_page(&mut session, page.as_ref())?;
         let outcome = crate::generated::with_asset_notice(
             &mut session,
             Some((&state, id.as_str())),
@@ -2302,6 +2310,8 @@ async fn regenerate_layer(
     let response = tokio::task::spawn_blocking(move || {
         let project = state.project(&id, now_millis())?;
         let mut session = lock_project(&project)?;
+        let page = request.page_id.map(assemblash_core::DocumentId::new);
+        crate::generated::check_page(&mut session, page.as_ref())?;
         // The fonts follow the spec that will be drawn, which may be the
         // recorded one.
         let spec = match &request.spec {

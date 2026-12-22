@@ -197,9 +197,9 @@ pub struct OpenReport {
     pub index_repaired: bool,
     /// True when a half-written last journal line was removed.
     pub torn_journal_line: bool,
-    /// Pages with one edit that reached the page but not the project
-    /// journal (an interrupted write, or one edit by an older build). The
-    /// edit was added to the project journal, so undo reaches it.
+    /// Pages with one step that reached the page but not the project
+    /// journal (an interrupted write, or one step by an older build). The
+    /// step was added to the project journal, so undo reaches it.
     pub adopted: Vec<DocumentId>,
 }
 
@@ -308,14 +308,25 @@ pub enum PagesError {
         /// The list now.
         actual: Vec<DocumentId>,
     },
-    /// A page that holds a protected or locked layer cannot be removed, as
+    /// A page that holds a protected, locked or read-only layer cannot be removed, as
     /// the layer itself cannot be deleted.
-    #[error("page {page} holds the protected or locked layer {layer}")]
+    #[error("page {page} holds the protected, locked or read-only layer {layer}")]
     PageHasProtectedLayer {
         /// The page.
         page: DocumentId,
         /// The first such layer found.
         layer: LayerId,
+    },
+    /// The folder of an additional page was opened as a project.
+    #[error(
+        "{page} is a page of the project {}; open that project and name the page",
+        project.display()
+    )]
+    PageFolder {
+        /// The project the page belongs to.
+        project: PathBuf,
+        /// The page.
+        page: DocumentId,
     },
     /// An image page needs a size, and the asset has none.
     #[error("asset {0} has no pixel size; an SVG cannot become a page in this release")]
@@ -393,12 +404,11 @@ pub fn page_dir(project_dir: &Path, page: &DocumentId) -> PathBuf {
     project_dir.join(PAGES_DIR).join(page.as_str())
 }
 
-/// Reads `pages.json`, if the project has one.
 /// The page list of a project, read without the project lock: the page
 /// index, or the root page alone. `root` is the document in
 /// `document.json`. For read-only commands; a writer uses [`ProjectPages`].
 pub fn read_page_list(project_dir: &Path, root: &Document) -> Result<Vec<DocumentId>, PagesError> {
-    Ok(match read_index(project_dir)? {
+    Ok(match committed_index(project_dir, &root.id)? {
         Some(index) => index.pages,
         None => vec![root.id.clone()],
     })
@@ -419,12 +429,10 @@ pub fn read_page_document(
     if !read_page_list(project_dir, root)?.contains(page) {
         return Err(PagesError::UnknownPage(page.clone()));
     }
-    Ok(storage::load_with_assets(
-        &page_dir(project_dir, page),
-        project_dir,
-    )?)
+    load_page(project_dir, page)
 }
 
+/// Reads `pages.json`, if the project has one.
 pub fn read_index(project_dir: &Path) -> Result<Option<PageIndex>, PagesError> {
     let path = project_dir.join(PAGE_INDEX_FILE);
     let text = match std::fs::read_to_string(&path) {
@@ -461,27 +469,79 @@ fn write_index(project_dir: &Path, index: &PageIndex) -> Result<(), PagesError> 
     Ok(())
 }
 
-/// Reads the project journal. A half-written last line is dropped; the
-/// second value says whether there was one.
-fn read_journal(path: &Path) -> Result<(Vec<PageJournalEntry>, bool), PagesError> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok((Vec::new(), false))
+/// How the last line of the project journal ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JournalEnd {
+    /// With a line end: the next append starts on a line of its own.
+    Clean,
+    /// The last entry is complete, but its line end is missing.
+    Unterminated,
+    /// The last line was half written. It is dropped.
+    Torn,
+}
+
+/// Every page id in an entry names a folder, so each one is checked before
+/// it is used as a path, as for `pages.json`.
+fn check_entry_ids(entry: &PageJournalEntry) -> Result<(), PagesError> {
+    let edited = match &entry.kind {
+        PageEntryKind::PageEdit { page, .. } => Some(page),
+        _ => None,
+    };
+    let state = entry.page_state.as_ref().map(|state| &state.page);
+    for page in entry.pages.iter().chain(edited).chain(state) {
+        if !is_valid_page_id(page) {
+            return Err(PagesError::InvalidPageId(page.as_str().to_owned()));
+        }
+    }
+    Ok(())
+}
+
+/// Reads the project journal, and says how its last line ends.
+fn read_journal(path: &Path) -> Result<(Vec<PageJournalEntry>, JournalEnd), PagesError> {
+    use std::io::ErrorKind;
+    let mut bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        // `NotADirectory`: a file of the person is named `pages`.
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            return Ok((Vec::new(), JournalEnd::Clean))
         }
         Err(error) => return Err(PagesError::io("reading", path, error)),
     };
+    // A write can stop inside a character. Only the last line can be torn.
+    let mut cut = false;
+    if std::str::from_utf8(&bytes).is_err() && !bytes.ends_with(b"\n") {
+        let end = bytes
+            .iter()
+            .rposition(|b| *b == b'\n')
+            .map_or(0, |at| at + 1);
+        bytes.truncate(end);
+        cut = true;
+    }
+    let text = String::from_utf8(bytes).map_err(|error| {
+        PagesError::io(
+            "reading",
+            path,
+            std::io::Error::new(ErrorKind::InvalidData, error),
+        )
+    })?;
     let ends_cleanly = text.ends_with('\n');
     let lines: Vec<&str> = text.lines().collect();
     let mut entries = Vec::with_capacity(lines.len());
-    let mut torn = false;
+    let mut end = if ends_cleanly || lines.is_empty() {
+        JournalEnd::Clean
+    } else {
+        JournalEnd::Unterminated
+    };
     for (index, line) in lines.iter().enumerate() {
         if line.trim().is_empty() {
             continue;
         }
         match serde_json::from_str::<PageJournalEntry>(line) {
-            Ok(entry) => entries.push(entry),
-            Err(_) if index + 1 == lines.len() && !ends_cleanly => torn = true,
+            Ok(entry) => {
+                check_entry_ids(&entry)?;
+                entries.push(entry);
+            }
+            Err(_) if index + 1 == lines.len() && !ends_cleanly => end = JournalEnd::Torn,
             Err(source) => {
                 return Err(PagesError::CorruptJournal {
                     path: path.to_path_buf(),
@@ -491,19 +551,29 @@ fn read_journal(path: &Path) -> Result<(Vec<PageJournalEntry>, bool), PagesError
             }
         }
     }
-    Ok((entries, torn))
+    Ok((entries, if cut { JournalEnd::Torn } else { end }))
 }
 
-/// Rewrites the journal without its torn last line, so the next append
-/// starts on a line of its own.
+/// Replaces the journal in one step: all of `entries`, or the old file. The
+/// next append starts on a line of its own.
 fn rewrite_journal(path: &Path, entries: &[PageJournalEntry]) -> Result<(), PagesError> {
     let mut text = String::new();
     for entry in entries {
         text.push_str(&serde_json::to_string(entry).unwrap_or_default());
         text.push('\n');
     }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| PagesError::io("creating", parent, e))?;
+    }
     let temporary = path.with_extension("jsonl.tmp");
-    std::fs::write(&temporary, text).map_err(|e| PagesError::io("writing", &temporary, e))?;
+    let mut file =
+        std::fs::File::create(&temporary).map_err(|e| PagesError::io("creating", &temporary, e))?;
+    file.write_all(text.as_bytes())
+        .map_err(|e| PagesError::io("writing", &temporary, e))?;
+    file.sync_all()
+        .map_err(|e| PagesError::io("flushing", &temporary, e))?;
+    drop(file);
+    step("page-journal-tmp-written")?;
     std::fs::rename(&temporary, path).map_err(|e| PagesError::io("replacing", path, e))?;
     Ok(())
 }
@@ -529,6 +599,88 @@ fn effective(entries: &[PageJournalEntry], position: u64) -> Option<&PageJournal
         .iter()
         .rev()
         .find(|entry| entry.position == position && entry.is_applied())
+}
+
+/// The page index the project journal stands for. The journal is the
+/// authority, because it is written first; without one, the index as it is.
+fn index_of_journal(
+    root: &DocumentId,
+    index: Option<PageIndex>,
+    journal: &[PageJournalEntry],
+) -> Option<PageIndex> {
+    let Some(last) = journal.last() else {
+        return index;
+    };
+    let pages = effective(journal, last.position)
+        .map(|entry| entry.pages.clone())
+        .unwrap_or_else(|| vec![root.clone()]);
+    Some(PageIndex {
+        page_index_version: PAGE_INDEX_VERSION,
+        root: root.clone(),
+        position: last.position,
+        pages,
+        extra: index.map(|index| index.extra).unwrap_or_default(),
+    })
+}
+
+/// The committed page index, read without the lock and without a repair.
+/// An interrupted write can leave `pages.json` behind the journal, so a
+/// reader or a copy that takes `pages.json` alone can lose a page.
+fn committed_index(project_dir: &Path, root: &DocumentId) -> Result<Option<PageIndex>, PagesError> {
+    let index = read_index(project_dir)?;
+    if let Some(index) = index.as_ref().filter(|index| index.root != *root) {
+        return Err(PagesError::RootMismatch {
+            index: index.root.clone(),
+            document: root.clone(),
+        });
+    }
+    let (journal, _) = read_journal(&project_dir.join(PAGES_DIR).join(PAGE_JOURNAL_FILE))?;
+    Ok(index_of_journal(root, index, &journal))
+}
+
+/// Whether the project has a page index or a project journal.
+pub(crate) fn has_pages(project_dir: &Path) -> bool {
+    project_dir.join(PAGE_INDEX_FILE).is_file()
+        || project_dir
+            .join(PAGES_DIR)
+            .join(PAGE_JOURNAL_FILE)
+            .is_file()
+}
+
+/// The project a folder is an additional page of, if it is one.
+///
+/// The folder of a page looks like a project. A write that opens it alone
+/// takes no project lock and misses the project journal.
+pub(crate) fn project_of_page_folder(dir: &Path) -> Option<(PathBuf, DocumentId)> {
+    // The path as given finds a page folder that is a link to another place;
+    // the resolved path finds a link that leads to a page folder.
+    let given = std::path::absolute(dir).ok();
+    let resolved = std::fs::canonicalize(dir).ok();
+    given
+        .into_iter()
+        .chain(resolved)
+        .find_map(|dir| page_folder_parts(&dir))
+}
+
+fn page_folder_parts(dir: &Path) -> Option<(PathBuf, DocumentId)> {
+    let page = DocumentId::new(dir.file_name()?.to_str()?.to_owned());
+    let pages = dir.parent()?;
+    let project = pages.parent()?;
+    (is_valid_page_id(&page)
+        && pages.file_name()? == PAGES_DIR
+        && project.join(DOCUMENT_FILE).is_file()
+        && has_pages(project))
+    .then(|| (project.to_path_buf(), page))
+}
+
+/// Reads an additional page as its next writer sees it: at the state and
+/// the version of its history, without writing a repair.
+fn load_page(project_dir: &Path, page: &DocumentId) -> Result<Document, PagesError> {
+    match Session::read_page(&page_dir(project_dir, page), project_dir) {
+        Ok(document) => Ok(document),
+        Err(SessionError::Storage(error)) => Err(error.into()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// An open project with its pages.
@@ -572,10 +724,10 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         let root_id = root.borrow().document().id.clone();
 
         let journal_path = project_dir.join(PAGES_DIR).join(PAGE_JOURNAL_FILE);
-        let (journal, torn) = read_journal(&journal_path)?;
-        if torn {
+        let (journal, end) = read_journal(&journal_path)?;
+        if end != JournalEnd::Clean {
             rewrite_journal(&journal_path, &journal)?;
-            report.torn_journal_line = true;
+            report.torn_journal_line = end == JournalEnd::Torn;
         }
         let mut index = read_index(project_dir)?;
 
@@ -589,23 +741,13 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         }
 
         // The journal is the authority: it was written first.
-        if !journal.is_empty() {
-            let position = journal.last().map_or(0, |entry| entry.position);
-            let pages = effective(&journal, position)
-                .map(|entry| entry.pages.clone())
-                .unwrap_or_else(|| vec![root_id.clone()]);
-            let wanted = PageIndex {
-                page_index_version: PAGE_INDEX_VERSION,
-                root: root_id.clone(),
-                position,
-                pages,
-                extra: index.as_ref().map(|i| i.extra.clone()).unwrap_or_default(),
-            };
-            if index.as_ref() != Some(&wanted) {
-                write_index(project_dir, &wanted)?;
+        let wanted = index_of_journal(&root_id, index.clone(), &journal);
+        if index != wanted {
+            if let Some(wanted) = &wanted {
+                write_index(project_dir, wanted)?;
                 report.index_repaired = true;
-                index = Some(wanted);
             }
+            index = wanted;
         }
 
         let mut pages = Self {
@@ -708,13 +850,14 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         self.journal.last().map_or(0, |entry| entry.position)
     }
 
+    /// The position of the newest change. A change after an undo ends the
+    /// steps that were undone: they are not a redo any more.
     fn head(&self) -> u64 {
         self.journal
             .iter()
-            .filter(|entry| entry.is_applied())
-            .map(|entry| entry.position)
-            .max()
-            .unwrap_or(0)
+            .rev()
+            .find(|entry| entry.is_applied())
+            .map_or(0, |entry| entry.position)
     }
 
     /// Whether [`ProjectPages::undo`] has an entry to undo.
@@ -748,10 +891,7 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
             return Ok(self.root.borrow().document().clone());
         }
         self.require_known(page)?;
-        Ok(storage::load_with_assets(
-            &page_dir(&self.project_dir, page),
-            &self.project_dir,
-        )?)
+        load_page(&self.project_dir, page)
     }
 
     fn require_known(&self, page: &DocumentId) -> Result<(), PagesError> {
@@ -821,7 +961,7 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         Ok(added)
     }
 
-    /// Inserts one blank page at `at`, with the given size.
+    /// Inserts one blank white page at `at`, with the given size.
     pub fn insert_blank(
         &mut self,
         at: usize,
@@ -831,7 +971,8 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         now: Option<u64>,
         ids: &mut dyn IdSource,
     ) -> Result<DocumentId, PagesError> {
-        let document = Document::new(ids, width, height);
+        let mut document = Document::new(ids, width, height);
+        document.canvas.background = Some(crate::Color::new("#ffffff"));
         let mut added = self.insert_documents(at, vec![document], actor, now, ids)?;
         Ok(added.remove(0))
     }
@@ -872,7 +1013,7 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         self.commit_structure("removePage", pages, actor, now, ids)
     }
 
-    /// Refuses to remove a page that holds a protected or locked layer:
+    /// Refuses to remove a page that holds a protected, locked or read-only layer:
     /// removing a page removes its layers from the project, so it is
     /// refused where deleting one of those layers would be.
     pub fn check_removable(&self, page: &DocumentId) -> Result<(), PagesError> {
@@ -882,7 +1023,7 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         }
         let mut kept = None;
         self.page_document(page)?.walk_layers(&mut |layer| {
-            if kept.is_none() && (layer.protected || layer.locked) {
+            if kept.is_none() && (layer.protected || layer.locked || layer.read_only) {
                 kept = Some(layer.id.clone());
             }
         });
@@ -1235,6 +1376,13 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         let before = effective(&self.journal, current - 1)
             .map(|e| e.pages.clone())
             .unwrap_or_else(|| vec![self.root_id().clone()]);
+        // This undo takes pages out of the list. Work on them that the
+        // project journal does not know would go out of sight with them.
+        for page in entry.pages.iter().filter(|page| !before.contains(page)) {
+            if self.has_steps_of_its_own(page)? {
+                return Err(PagesError::PageHistoryChanged { page: page.clone() });
+            }
+        }
         let mut page_state = None;
         if let PageEntryKind::PageEdit {
             page,
@@ -1256,6 +1404,7 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
                 session.undo(actor, now, ids)?;
                 Ok(state_of(page, session.history()))
             })?);
+            step("page-history-moved")?;
         }
         let transaction = TransactionId::generate(ids);
         self.append(PageJournalEntry {
@@ -1294,14 +1443,15 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         let mut page_state = None;
         if let PageEntryKind::PageEdit {
             page,
+            page_transaction,
             page_position,
-            ..
         } = &entry.kind
         {
             let recorded = self.last_state(page).cloned();
             page_state = Some(self.with_page_session(page, |session| {
                 let ready = recorded.as_ref() == Some(&state_of(page, session.history()))
                     && session.history().position() + 1 == *page_position
+                    && session.history().transaction_at(*page_position) == Some(page_transaction)
                     && session.history().can_redo();
                 if !ready {
                     return Err(PagesError::PageHistoryChanged { page: page.clone() });
@@ -1309,6 +1459,7 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
                 session.redo(actor, now, ids)?;
                 Ok(state_of(page, session.history()))
             })?);
+            step("page-history-moved")?;
         }
         let transaction = TransactionId::generate(ids);
         self.append(PageJournalEntry {
@@ -1327,6 +1478,29 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         Ok(transaction)
     }
 
+    /// Whether a page has steps that the project journal does not undo first.
+    ///
+    /// Asked when the project is back at the step that added the page. All
+    /// its edits in the project journal are undone then, so a page that is
+    /// not at its first state holds other work. The recorded state alone
+    /// does not show this: a later edit records the position of the page,
+    /// with the unknown steps below it.
+    fn has_steps_of_its_own(&self, page: &DocumentId) -> Result<bool, PagesError> {
+        let recorded = self.last_state(page).cloned().unwrap_or(PageState {
+            page: page.clone(),
+            position: 0,
+            journal_len: 0,
+        });
+        let actual = if page == self.root_id() {
+            state_of(page, self.root.borrow().history())
+        } else {
+            let history = crate::history::History::open(&page_dir(&self.project_dir, page))
+                .map_err(|e| PagesError::Session(SessionError::History(e)))?;
+            state_of(page, &history)
+        };
+        Ok(actual != recorded || actual.position != 0)
+    }
+
     /// The newest recorded state of a page's history.
     fn last_state(&self, page: &DocumentId) -> Option<&PageState> {
         self.journal
@@ -1336,12 +1510,15 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
             .find(|state| state.page == *page)
     }
 
-    /// Adds one page edit that reached a page but not the project journal.
+    /// Adds one step that reached a page but not the project journal.
     ///
-    /// Exactly one new applied entry at the next position is adopted: an
-    /// edit interrupted before its project journal entry, or one edit by an
-    /// older build. Anything more (several edits, an undo) is left alone,
-    /// and undo stops at that page with [`PagesError::PageHistoryChanged`].
+    /// Exactly one new entry in the page's history is adopted: an edit, an
+    /// undo or a redo that was interrupted before its project journal entry,
+    /// or one such step by an older build. An undo is adopted only when the
+    /// edit it undid is the newest project step, and a redo only when it is
+    /// the next one, so the project order stays true. Anything more is left
+    /// alone, and undo stops at that page with
+    /// [`PagesError::PageHistoryChanged`].
     fn adopt_trailing_edits(&mut self) -> Result<(), PagesError> {
         let mut recorded: Vec<PageState> = Vec::new();
         for state in self
@@ -1355,6 +1532,19 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
             }
         }
         recorded.reverse();
+        // A page without a recorded state had an empty history when the
+        // journal first named it. Its first edit can be interrupted too.
+        let mut unrecorded: Vec<DocumentId> = vec![self.root_id().clone()];
+        unrecorded.extend(self.journal.iter().flat_map(|e| e.pages.iter().cloned()));
+        for page in unrecorded {
+            if !recorded.iter().any(|known| known.page == page) {
+                recorded.push(PageState {
+                    page,
+                    position: 0,
+                    journal_len: 0,
+                });
+            }
+        }
         for state in recorded {
             let page = state.page.clone();
             let history;
@@ -1365,40 +1555,83 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
                 if !dir.join(DOCUMENT_FILE).is_file() {
                     continue;
                 }
+                // The usual case for a page without edits: nothing to read.
+                if state.journal_len == 0
+                    && !dir
+                        .join(crate::history::HISTORY_DIR)
+                        .join(crate::history::JOURNAL_FILE)
+                        .exists()
+                {
+                    continue;
+                }
                 history = crate::history::History::open(&dir)
                     .map_err(|e| PagesError::Session(SessionError::History(e)))?;
                 &history
             };
             let actual = state_of(&page, history);
-            if actual == state {
+            if actual == state || actual.journal_len != state.journal_len + 1 {
                 continue;
             }
             let Some(last) = history.entries().last() else {
                 continue;
             };
-            let one_more = actual.journal_len == state.journal_len + 1
-                && actual.position == state.position + 1
-                && last.position == actual.position
-                && !last.operations().is_empty();
-            if !one_more {
-                continue;
-            }
-            let entry = PageJournalEntry {
-                transaction: TransactionId::new(format!(
-                    "txn_adopted_{}",
-                    last.transaction.as_str().trim_start_matches("txn_")
-                )),
+            let id = last.transaction.as_str().trim_start_matches("txn_");
+            let mut entry = PageJournalEntry {
+                transaction: TransactionId::new(format!("txn_adopted_{id}")),
                 position: self.position() + 1,
                 pages: self.pages(),
                 actor: last.actor.clone(),
                 recorded_at: last.recorded_at,
-                kind: PageEntryKind::PageEdit {
-                    page: page.clone(),
-                    page_transaction: last.transaction.clone(),
-                    page_position: actual.position,
-                },
-                page_state: Some(actual),
+                kind: PageEntryKind::Base,
+                page_state: Some(actual.clone()),
             };
+            let is_edit_at = |step: Option<&PageJournalEntry>, at: u64, of: &TransactionId| {
+                matches!(step.map(|s| &s.kind), Some(PageEntryKind::PageEdit {
+                    page: edited,
+                    page_transaction,
+                    page_position,
+                }) if *edited == page && *page_position == at && page_transaction == of)
+            };
+            match &last.kind {
+                crate::history::EntryKind::Undone { target: of } => {
+                    let step = self.latest_entry();
+                    if actual.position + 1 != state.position
+                        || !is_edit_at(step, state.position, of)
+                    {
+                        continue;
+                    }
+                    let Some(target) = step.map(|s| s.transaction.clone()) else {
+                        continue;
+                    };
+                    entry.position = self.position() - 1;
+                    entry.kind = PageEntryKind::Undone { target };
+                }
+                crate::history::EntryKind::Redone { target: of } => {
+                    let step = self.next_redo_entry();
+                    if actual.position != state.position + 1
+                        || !is_edit_at(step, actual.position, of)
+                    {
+                        continue;
+                    }
+                    let Some(target) = step.map(|s| s.transaction.clone()) else {
+                        continue;
+                    };
+                    entry.kind = PageEntryKind::Redone { target };
+                }
+                _ => {
+                    if actual.position != state.position + 1
+                        || last.position != actual.position
+                        || last.operations().is_empty()
+                    {
+                        continue;
+                    }
+                    entry.kind = PageEntryKind::PageEdit {
+                        page: page.clone(),
+                        page_transaction: last.transaction.clone(),
+                        page_position: actual.position,
+                    };
+                }
+            }
             self.append(entry)?;
             self.report.adopted.push(page);
         }
@@ -1436,12 +1669,9 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         }
     }
 
-    /// Starts the journal and the index the first time a project gets a
+    /// The entries that start the journal, the first time a project gets a
     /// page change.
-    fn ensure_journal(&mut self, now: Option<u64>) -> Result<(), PagesError> {
-        if !self.journal.is_empty() {
-            return Ok(());
-        }
+    fn first_entries(&self, now: Option<u64>) -> Vec<PageJournalEntry> {
         let root = self.root_id().clone();
         // The root page's undo steps so far become the first project steps,
         // so that undo after the first new page still reaches them.
@@ -1466,7 +1696,9 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
             actor: Actor::new(crate::history::ActorKind::Human),
             recorded_at: now,
             kind: PageEntryKind::Base,
-            page_state: None,
+            // With no step to import, the base says where the root history
+            // stands: it can hold steps that were all undone.
+            page_state: imported.is_empty().then(|| state.clone()),
         }];
         let last = imported.len();
         for (count, (position, entry)) in imported.into_iter().enumerate() {
@@ -1488,10 +1720,7 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
                 page_state: (count + 1 == last).then(|| state.clone()),
             });
         }
-        for entry in entries {
-            self.append(entry)?;
-        }
-        Ok(())
+        entries
     }
 
     fn commit_structure(
@@ -1502,10 +1731,14 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         now: Option<u64>,
         ids: &mut dyn IdSource,
     ) -> Result<TransactionId, PagesError> {
-        self.ensure_journal(now)?;
-        let position = self.position() + 1;
+        let start = if self.journal.is_empty() {
+            self.first_entries(now)
+        } else {
+            Vec::new()
+        };
+        let position = start.last().map_or(self.position(), |entry| entry.position) + 1;
         let transaction = TransactionId::generate(ids);
-        self.append(PageJournalEntry {
+        let entry = PageJournalEntry {
             transaction: transaction.clone(),
             position,
             pages: pages.clone(),
@@ -1515,7 +1748,19 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
                 label: label.to_owned(),
             },
             page_state: None,
-        })?;
+        };
+        if start.is_empty() {
+            self.append(entry)?;
+        } else {
+            // The imported steps and this change, or nothing. With only a
+            // part of them, the rest of the undo and redo steps are lost.
+            let mut entries = start;
+            entries.push(entry);
+            let path = self.project_dir.join(PAGES_DIR).join(PAGE_JOURNAL_FILE);
+            rewrite_journal(&path, &entries)?;
+            self.layer_pages = None;
+            self.journal = entries;
+        }
         step("page-journal-appended")?;
         self.publish(pages, position)?;
         Ok(transaction)
@@ -1610,11 +1855,11 @@ pub fn duplicate_pages(
     now: Option<u64>,
     ids: &mut dyn IdSource,
 ) -> Result<(), PagesError> {
-    let Some(index) = read_index(source_dir)? else {
+    let source_root = storage::load(source_dir)?.id;
+    let Some(index) = committed_index(source_dir, &source_root)? else {
         return Ok(());
     };
     let mut target = ProjectPages::open(target_dir, now)?;
-    let source_root = index.root.clone();
     let new_root = target.root_id().clone();
     let mut copies = Vec::new();
     let mut order = Vec::new();
@@ -1623,7 +1868,7 @@ pub fn duplicate_pages(
             order.push(new_root.clone());
             continue;
         }
-        let document = storage::load_with_assets(&page_dir(source_dir, page), source_dir)?;
+        let document = load_page(source_dir, page)?;
         let mut copy = crate::copy::duplicate_document(&document, ids)?;
         copy.extra.remove(PAGE_MARKER_KEY);
         crate::copy::copy_assets(&copy, source_dir, target_dir)?;
@@ -1674,7 +1919,8 @@ pub fn export_pages(
     target_dir: &Path,
     history: bool,
 ) -> Result<Vec<String>, PagesError> {
-    let Some(mut index) = read_index(source_dir)? else {
+    let root = storage::load(source_dir)?.id;
+    let Some(mut index) = committed_index(source_dir, &root)? else {
         return Ok(Vec::new());
     };
     let journal_path = source_dir.join(PAGES_DIR).join(PAGE_JOURNAL_FILE);
@@ -1693,24 +1939,27 @@ pub fn export_pages(
     for page in pages.iter().filter(|p| **p != index.root) {
         let from = page_dir(source_dir, page);
         let to = page_dir(target_dir, page);
-        let document = storage::load_with_assets(&from, source_dir)?;
+        let document = load_page(source_dir, page)?;
         std::fs::create_dir_all(&to).map_err(|e| PagesError::io("creating", &to, e))?;
-        std::fs::copy(from.join(DOCUMENT_FILE), to.join(DOCUMENT_FILE))
-            .map_err(|e| PagesError::io("copying", from.join(DOCUMENT_FILE), e))?;
+        if history {
+            // Its history comes with it and repairs an interrupted save.
+            std::fs::copy(from.join(DOCUMENT_FILE), to.join(DOCUMENT_FILE))
+                .map_err(|e| PagesError::io("copying", from.join(DOCUMENT_FILE), e))?;
+        } else {
+            storage::save_page(&document, &to)?;
+        }
         written.push(format!("{PAGES_DIR}/{}/{DOCUMENT_FILE}", page.as_str()));
         crate::copy::copy_assets(&document, source_dir, target_dir)?;
         for asset in &document.assets {
             written.push(format!("{}/{}", storage::ASSETS_DIR, asset.path));
         }
         if history {
-            copy_dir(
-                &from.join(crate::history::HISTORY_DIR),
-                &to.join(crate::history::HISTORY_DIR),
-                &format!(
-                    "{PAGES_DIR}/{}/{}",
-                    page.as_str(),
-                    crate::history::HISTORY_DIR
-                ),
+            crate::copy::copy_tree(
+                source_dir,
+                target_dir,
+                &Path::new(PAGES_DIR)
+                    .join(page.as_str())
+                    .join(crate::history::HISTORY_DIR),
                 &mut written,
             )?;
         }
@@ -1732,34 +1981,6 @@ pub fn export_pages(
     write_index(target_dir, &index)?;
     written.push(PAGE_INDEX_FILE.to_owned());
     Ok(written)
-}
-
-fn copy_dir(
-    from: &Path,
-    to: &Path,
-    relative: &str,
-    written: &mut Vec<String>,
-) -> Result<(), PagesError> {
-    let Ok(entries) = std::fs::read_dir(from) else {
-        return Ok(());
-    };
-    std::fs::create_dir_all(to).map_err(|e| PagesError::io("creating", to, e))?;
-    for entry in entries.filter_map(Result::ok) {
-        let Ok(kind) = entry.file_type() else {
-            continue;
-        };
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let target = to.join(&name);
-        let child = format!("{relative}/{name}");
-        if kind.is_dir() {
-            copy_dir(&entry.path(), &target, &child, written)?;
-        } else if kind.is_file() {
-            std::fs::copy(entry.path(), &target)
-                .map_err(|e| PagesError::io("copying", entry.path(), e))?;
-            written.push(child);
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

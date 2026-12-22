@@ -364,6 +364,31 @@ impl Target {
         &mut self,
         file: &Path,
     ) -> Result<(AssetId, Option<SvgImportReport>), CliError> {
+        self.import_on(file, page())
+    }
+
+    /// Imports an image that becomes a page of its own.
+    ///
+    /// The asset is recorded on the page `--page` names, or on the root
+    /// page, or on the first page when the root page was removed.
+    pub(crate) fn import_for_new_page(&mut self, file: &Path) -> Result<AssetId, CliError> {
+        let list = self.page_list()?;
+        let first = match page() {
+            Some(page) => Some(page.clone()),
+            None if list.pages.iter().any(|page| page.page_id == list.root) => None,
+            None => list
+                .pages
+                .first()
+                .map(|page| DocumentId::new(page.page_id.to_string())),
+        };
+        Ok(self.import_on(file, first.as_ref())?.0)
+    }
+
+    fn import_on(
+        &mut self,
+        file: &Path,
+        page: Option<&DocumentId>,
+    ) -> Result<(AssetId, Option<SvgImportReport>), CliError> {
         match self {
             Self::Local(local) => {
                 local.page_document = None;
@@ -371,13 +396,13 @@ impl Target {
                 let (asset, report) =
                     storage::import_asset_reporting(&project, file, &mut UlidIdSource)?;
                 let asset_id = asset.id.clone();
-                match page() {
+                match page {
                     None => local.session.register_asset(asset)?,
                     Some(page) => local.pages()?.register_asset(page, asset)?,
                 }
                 Ok((asset_id, report))
             }
-            Self::Remote(remote) => remote.import(file),
+            Self::Remote(remote) => remote.import(file, page),
         }
     }
 }
@@ -596,7 +621,11 @@ impl RemoteProject {
             .to_owned())
     }
 
-    fn import(&mut self, file: &Path) -> Result<(AssetId, Option<SvgImportReport>), CliError> {
+    fn import(
+        &mut self,
+        file: &Path,
+        page: Option<&DocumentId>,
+    ) -> Result<(AssetId, Option<SvgImportReport>), CliError> {
         self.document = None;
         self.read_version = None;
         let bytes = std::fs::read(file).map_err(|source| StorageError::Io {
@@ -629,7 +658,7 @@ impl RemoteProject {
             None
         };
         let mut url = format!("{}?filename=upload.{extension}", self.url("assets"));
-        if let Some(page) = page() {
+        if let Some(page) = page {
             url.push_str(&format!("&pageId={}", page.as_str()));
         }
         let answer = self.send("POST", &url, Some(("application/octet-stream", bytes)))?;
@@ -663,6 +692,9 @@ impl RemoteProject {
         if let Some(version) = self.expected(expected_version) {
             body["expectedVersion"] = json!(version);
         }
+        if let Some(page) = page() {
+            body["pageId"] = json!(page.as_str());
+        }
         let answer = self.post_json("generated-layers", &body)?;
         Ok(generated_answer(&answer))
     }
@@ -685,6 +717,9 @@ impl RemoteProject {
         }
         if let Some(version) = self.expected(expected_version) {
             body["expectedVersion"] = json!(version);
+        }
+        if let Some(page) = page() {
+            body["pageId"] = json!(page.as_str());
         }
         let bytes = serde_json::to_vec(&body)?;
         let url = self.url(&format!("generated-layers/{layer}"));

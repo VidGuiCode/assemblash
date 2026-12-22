@@ -1118,7 +1118,7 @@ impl Backend {
         let fonts = self.generator_fonts(spec)?;
         let opened = self.open(envelope.project.as_deref())?;
         let mut session = lock_project(&opened)?;
-        refuse_other_page(envelope, &session)?;
+        refuse_other_page(envelope, &mut session)?;
         let outcome = assemblash_server::generated::with_asset_notice(
             &mut session,
             self.editor().zip(envelope.project.as_deref()),
@@ -1151,7 +1151,7 @@ impl Backend {
         refuse_dry_run(envelope)?;
         let opened = self.open(envelope.project.as_deref())?;
         let mut session = lock_project(&opened)?;
-        refuse_other_page(envelope, &session)?;
+        refuse_other_page(envelope, &mut session)?;
         let spec = match &change.spec {
             Some(spec) => spec.clone(),
             None => assemblash_server::generated::recorded_spec(session.document(), layer)?,
@@ -1211,15 +1211,8 @@ fn actor_of(envelope: &WriteEnvelope) -> Actor {
 }
 
 /// Generated layers go to the root page only in this release.
-fn refuse_other_page(envelope: &WriteEnvelope, session: &Session) -> Result<(), ApiError> {
-    match envelope.page()? {
-        Some(page) if page != session.document().id => Err(ApiError::new(
-            assemblash_server::StatusCode::UNPROCESSABLE_ENTITY,
-            "pageNotSupported",
-            "chart, table and QR code layers go to the root page only",
-        )),
-        _ => Ok(()),
-    }
+fn refuse_other_page(envelope: &WriteEnvelope, session: &mut Session) -> Result<(), ApiError> {
+    assemblash_server::generated::check_page(session, envelope.page()?.as_ref())
 }
 
 /// The report of a dry run on one page.

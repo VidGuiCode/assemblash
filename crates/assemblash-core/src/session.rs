@@ -103,7 +103,7 @@ struct LockContents {
 
 /// Exclusive claim on a project directory, released when dropped.
 #[derive(Debug)]
-struct ProjectLock {
+pub(crate) struct ProjectLock {
     path: PathBuf,
     /// False when the session was opened without taking the lock, so dropping
     /// it must not delete someone else's file.
@@ -120,7 +120,7 @@ struct ProjectLock {
 }
 
 impl ProjectLock {
-    fn acquire(project_dir: &Path, now: Option<u64>) -> Result<Self, SessionError> {
+    pub(crate) fn acquire(project_dir: &Path, now: Option<u64>) -> Result<Self, SessionError> {
         let path = project_dir.join(LOCK_FILE);
         let contents = serde_json::to_string(&LockContents {
             pid: std::process::id(),
@@ -400,6 +400,32 @@ pub struct Session {
     recovered: bool,
 }
 
+/// Whether the file is exactly the state that the newest entry, an undo,
+/// left behind.
+///
+/// Any other file ahead of its history is one whose history was trimmed, or
+/// one that a person changed by hand. That file stays as it is.
+fn interrupted_undo(document: &Document, history: &History) -> bool {
+    let position = history.position();
+    let undone = history
+        .entries()
+        .last()
+        .is_some_and(|entry| matches!(entry.kind, crate::history::EntryKind::Undone { .. }));
+    if !undone || document.version != position + 1 {
+        return false;
+    }
+    let Ok(mut before) = history.rebuild(position + 1) else {
+        return false;
+    };
+    // The page marker and the asset list change without a history entry.
+    let mut file = document.clone();
+    for state in [&mut file, &mut before] {
+        state.extra.remove(crate::pages::PAGE_MARKER_KEY);
+        state.assets.clear();
+    }
+    file == before
+}
+
 impl Session {
     /// Creates a project directory and starts its history.
     pub fn create(
@@ -415,6 +441,30 @@ impl Session {
             })
         })?;
         let lock = ProjectLock::acquire(project_dir, now)?;
+        // Callers check first, but another process can create a project here
+        // between their check and the lock. A history without a document, or
+        // the staging folder of a copy, is what an interrupted copy leaves:
+        // the next open would bring that project back over the new one.
+        for (name, why) in [
+            (storage::DOCUMENT_FILE, "a project is already there"),
+            (
+                crate::history::HISTORY_DIR,
+                "the folder has the history of another project; give another folder",
+            ),
+            (
+                crate::copy::STAGING_DIR,
+                "a copy into this folder was interrupted; give another folder",
+            ),
+        ] {
+            let path = project_dir.join(name);
+            if path.symlink_metadata().is_ok() {
+                return Err(SessionError::Storage(StorageError::Io {
+                    operation: "creating a project over",
+                    path,
+                    source: std::io::Error::new(std::io::ErrorKind::AlreadyExists, why),
+                }));
+            }
+        }
 
         storage::save(&document, project_dir)?;
         let mut history = History::open(project_dir)?;
@@ -470,7 +520,15 @@ impl Session {
     }
 
     /// Opens a project, recovering from an interrupted write if there was one.
+    ///
+    /// The folder of an additional page is refused: a write there would take
+    /// no project lock and would not reach the project's undo.
     pub fn open(project_dir: &Path, now: Option<u64>) -> Result<Self, SessionError> {
+        if let Some((project, page)) = crate::pages::project_of_page_folder(project_dir) {
+            return Err(
+                StorageError::from(crate::pages::PagesError::PageFolder { project, page }).into(),
+            );
+        }
         let lock = ProjectLock::acquire(project_dir, now)?;
         Self::open_with_lock(project_dir, lock)
     }
@@ -503,6 +561,12 @@ impl Session {
         Self::open_with_lock(project_dir, ProjectLock::unlocked())
     }
 
+    /// Reads an additional page at the state of its history. Writes nothing.
+    pub(crate) fn read_page(page_dir: &Path, assets_root: &Path) -> Result<Document, SessionError> {
+        Self::open_with(page_dir, assets_root, true, ProjectLock::unlocked())
+            .map(|session| session.document)
+    }
+
     fn open_with_lock(project_dir: &Path, lock: ProjectLock) -> Result<Self, SessionError> {
         Self::open_with(project_dir, project_dir, false, lock)
     }
@@ -527,6 +591,18 @@ impl Session {
         // silently revert their work every time they opened the project.
         let position = history.position();
         if document.version < position {
+            document = history.rebuild(position)?;
+            if lock.owned {
+                if page {
+                    storage::save_page(&document, project_dir)?;
+                } else {
+                    storage::save(&document, project_dir)?;
+                }
+            }
+            recovered = true;
+        } else if interrupted_undo(&document, &history) {
+            // The undo is in the journal, and the save after it did not
+            // finish: the file still shows the step that was undone.
             document = history.rebuild(position)?;
             if lock.owned {
                 if page {

@@ -155,7 +155,7 @@ The browser saves your panel layout when local storage is available.
 From 1.17.1, one project can hold more than one page.
 
 - Select **Add page** beside the zoom controls, or **+ Add page** below the last page.
-  The new page is blank. It has the size of the page before it.
+  The new page is blank and white. It has the size of the page before it.
 - The pages are stacked vertically in one scroll. Click a page to edit it.
   The page number and the page count show beside the zoom, for example **2 / 3**.
 - Use the arrows beside the page number to go to the previous page or the next page.

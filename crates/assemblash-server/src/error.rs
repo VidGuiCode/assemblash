@@ -365,6 +365,10 @@ impl From<PagesError> for ApiError {
                 Self::new(StatusCode::CONFLICT, "duplicatePage", message)
                     .with_details(json!({ "pageId": page.as_str() }))
             }
+            PagesError::PageFolder { page, .. } => {
+                Self::new(StatusCode::UNPROCESSABLE_ENTITY, "pageFolder", message)
+                    .with_details(json!({ "pageId": page.as_str() }))
+            }
             PagesError::LastPage => {
                 Self::new(StatusCode::UNPROCESSABLE_ENTITY, "lastPage", message)
             }

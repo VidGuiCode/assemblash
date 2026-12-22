@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 The document schema version is tracked separately from the release version; a
 schema change is always noted explicitly.
 
-## [1.17.1] — 2026-12-20
+## [1.17.1] — 2026-12-22
 
 **Pages of a project**
 
@@ -20,7 +20,7 @@ A project with more than one page needs 1.17.1 to show and edit every page. An o
 ### Added
 
 - One project can hold more than one page. The root page stays in `document.json`. Each other page is a normal document in `pages/<pageId>/document.json`. `pages.json` gives the order. All pages share `assets/`. See [Pages of a project](docs/document-model.md#pages-of-a-project).
-- Page changes: insert a blank page, insert one page for each image, duplicate, move and remove. Each change is one undo step. Remove keeps the page files, and undo restores the page. `expectedPages` refuses a change to a page list that changed (`pageListChanged`).
+- Page changes: insert a blank white page, insert one page for each image, duplicate, move and remove. Each change is one undo step. Remove keeps the page files, and undo restores the page. `expectedPages` refuses a change to a page list that changed (`pageListChanged`).
 - HTTP: `GET` and `POST /api/projects/{id}/pages`. An optional `pageId` on operations, operation batches, asset uploads, `document`, `preview.png`, `preview.svg`, `text-layout`, `overlaps` and `export`.
 - CLI: `page list`, `page add`, `page add-images`, `page duplicate`, `page move` and `page remove`. A global `--page <PAGE_ID>` for changes, `show`, `render`, `export`, `bounds` and `overlaps`.
 - MCP: `list_pages` and `change_pages`. An optional `pageId` on every change tool and on `get_document_state`, `list_layers`, `get_layer`, `get_canvas_preview`, `render_document`, `find_overlaps`, `export_document` and `import_asset`. The server has 65 tools.
@@ -28,6 +28,17 @@ A project with more than one page needs 1.17.1 to show and edit every page. An o
 - Undo and redo work on the full project. They reverse the newest step on any page.
 - Studio shows the pages stacked in one scroll. Click a page to edit it. The page number and the count show beside the zoom. **Add page** adds a page in one click. **+ Add page** is below the last page, and a small plus between pages inserts a page there. Each page has **Duplicate page** and **Add page** above it. A menu duplicates, moves and removes a page, and adds images as pages. Studio remembers the page that you edit.
 - `scripts/project_pages_browser.mjs`: a browser journey for the page controls and the page stack.
+
+### Fixed
+
+- `project export --history` now copies every file in `assets/`, also files that no page lists. A redo in the copy can need an image that the current state does not use.
+- `project export` now stops with an error when it cannot read a history folder. Before, it left the folder out and gave no error.
+- `new --from` refuses a folder that already has project files: `assets`, `history`, `pages`, `pages.json` or a temporary file of them. A failed copy does not replace or remove files that were there before.
+- A copy or an export during a change has one state of the project. It also holds an edit whose save was interrupted.
+- An undo whose save was interrupted is completed on the next open. Before, the layer stayed on the canvas.
+- A history journal that lost its last line end stays readable after the next change. A save that stopped inside a character, for example `é`, no longer stops the project from opening.
+- A copy is not a project until all its files are there. Before, another process could edit a copy that was not complete.
+- A new project refuses a folder that has the history of another project, or the files of an interrupted copy. Before, the next open replaced the new project with the old one.
 
 ### Known limits
 

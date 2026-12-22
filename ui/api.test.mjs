@@ -143,7 +143,7 @@ test("a write asks for the document it produced back in the same response", asyn
   };
   try {
     const { applyOperationBatch } = await import("./.test-dist/api.js");
-    const result = await applyOperationBatch("p", "move", [{ op: "move", id: "a", dx: 1, dy: 2 }], 1);
+    const result = await applyOperationBatch("p", null, "move", [{ op: "move", id: "a", dx: 1, dy: 2 }], 1);
 
     assert.equal(calls.length, 1);
     assert.equal(
@@ -169,11 +169,41 @@ test("a single write asks for the document back the same way", async () => {
   };
   try {
     const { applyOperation } = await import("./.test-dist/api.js");
-    await applyOperation("p", { op: "move", id: "a", dx: 1, dy: 2 }, 2);
+    await applyOperation("p", null, { op: "move", id: "a", dx: 1, dy: 2 }, 2);
 
     assert.equal(calls.length, 1);
     assert.equal(calls[0].path, "/api/projects/p/operations?includeDocument=true");
   } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("a write names the page it was made for, whatever page is active", async () => {
+  const api = await import("./.test-dist/api.js");
+  const calls = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = async (path, init) => {
+    calls.push({ path, body: typeof init.body === "string" ? JSON.parse(init.body) : null });
+    return Response.json({ version: 2 });
+  };
+  try {
+    api.setActivePage("deck", "doc_TWO");
+    const canvas = { op: "updateCanvas", width: 10 };
+    await api.applyOperation("deck", "doc_ONE", canvas, 1);
+    await api.applyOperationBatch("deck", "doc_ONE", "paste", [canvas], 1);
+    await api.uploadAsset("deck", "doc_ONE", new File(["x"], "a.png"));
+    // A project with one page sends no page id, as before 1.17.1.
+    await api.applyOperation("deck", null, canvas, 1);
+    await api.uploadAsset("deck", null, new File(["x"], "a.png"));
+    assert.deepEqual(calls.map((call) => call.body?.pageId ?? null), ["doc_ONE", "doc_ONE", null, null, null]);
+    assert.equal(calls[2].path, "/api/projects/deck/assets?filename=a.png&pageId=doc_ONE");
+    assert.equal(calls[4].path, "/api/projects/deck/assets?filename=a.png");
+    api.setPageRoot("deck", "doc_ONE");
+    await assert.rejects(api.addGeneratedLayer("deck", "doc_TWO", { spec: {} }, 1), { code: "pageNotSupported" });
+    assert.equal(calls.length, 5, "a refused page sends no request");
+  } finally {
+    api.setActivePage("deck", null);
+    api.setPageRoot("deck", null);
     globalThis.fetch = original;
   }
 });
