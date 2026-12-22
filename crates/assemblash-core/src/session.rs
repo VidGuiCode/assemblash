@@ -649,6 +649,7 @@ impl Session {
         if document.version < position {
             document = history.rebuild(position)?;
             if lock.owned {
+                history.complete_guide_snapshot(&document)?;
                 if page {
                     storage::save_page(&document, project_dir)?;
                 } else {
@@ -661,6 +662,7 @@ impl Session {
             // finish: the file still shows the step that was undone.
             document = history.rebuild(position)?;
             if lock.owned {
+                history.complete_guide_snapshot(&document)?;
                 if page {
                     storage::save_page(&document, project_dir)?;
                 } else {

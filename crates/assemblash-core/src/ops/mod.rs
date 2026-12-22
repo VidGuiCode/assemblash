@@ -34,7 +34,7 @@ pub use requests::{
     CanvasAnchor, CreateLayer, LayerPosition, NewLayerKind, UpdateCanvas, UpdateLayer,
 };
 
-use crate::document::{Document, LayerKind};
+use crate::document::{CanvasGuides, Document, GuideEntry, LayerKind};
 use crate::ids::{IdSource, LayerId};
 use crate::validate::validate;
 
@@ -312,6 +312,14 @@ impl Operation {
         }
     }
 
+    /// Whether the operation sets the guides of the canvas.
+    ///
+    /// Releases before 1.17.5 ignore `guides` in a replay, so the history
+    /// keeps a snapshot of the result of each such operation.
+    pub(crate) fn sets_guides(&self) -> bool {
+        matches!(self, Self::UpdateCanvas(request) if request.guides.is_some())
+    }
+
     /// Returns the JSON `op` value without serializing the operation payload.
     pub fn name(&self) -> &'static str {
         match self {
@@ -421,6 +429,7 @@ pub fn apply(
             OperationSemantics::StyledRunsV1,
         )?;
         crate::validate::check_canvas_update(request, &candidate.canvas)?;
+        crate::validate::check_guides_update(request, &document.canvas, &candidate.canvas)?;
         *document = candidate;
         return Ok(outcome);
     }
@@ -857,6 +866,19 @@ fn update_canvas(document: &mut Document, request: &UpdateCanvas) -> Result<OpOu
     }
     if let Some(margins) = &request.margins {
         document.canvas.margins = margins.clone();
+    }
+    // Also checked by `apply`. A replay takes the guides as they were
+    // accepted. A resize never moves them: releases before 1.17.5 do not
+    // either, and one history must give one document in each release.
+    if let Some(guides) = &request.guides {
+        let mut guides = guides.clone();
+        for entry in &mut guides {
+            if let GuideEntry::Guide(guide) = entry {
+                // One form of zero: this makes `-0.0` a plain zero.
+                guide.position += 0.0;
+            }
+        }
+        document.canvas.guides = (!guides.is_empty()).then_some(CanvasGuides::List(guides));
     }
     let mut changed = Vec::new();
     if moves_layers {

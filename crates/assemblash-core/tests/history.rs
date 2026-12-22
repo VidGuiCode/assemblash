@@ -61,6 +61,7 @@ fn set_background_image(image: BackgroundImage) -> Operation {
         anchor: None,
         bleed: None,
         margins: None,
+        guides: None,
     })
 }
 
@@ -74,6 +75,7 @@ fn clear_background_image() -> Operation {
         anchor: None,
         bleed: None,
         margins: None,
+        guides: None,
     })
 }
 
@@ -87,6 +89,7 @@ fn set_canvas_width(width: f64) -> Operation {
         anchor: None,
         bleed: None,
         margins: None,
+        guides: None,
     })
 }
 

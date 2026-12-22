@@ -19,6 +19,8 @@ export type Canvas = {
   bleed?: Insets | null;
   /** Print margins: the safe area inside each canvas edge. */
   margins?: Insets | null;
+  /** Guide lines: a layout aid for a person in an editor. */
+  guides?: Guide[] | null;
   [key: string]: unknown;
 };
 
@@ -146,6 +148,18 @@ export type Insets = {
   left?: number;
   [key: string]: unknown;
 };
+
+/// One guide line across the whole canvas.
+export type Guide = {
+  /** The direction of the line. */
+  axis: GuideAxis;
+  /** Distance in canvas pixels from the top edge of a horizontal line, or */
+  position: number;
+  [key: string]: unknown;
+};
+
+/// The direction of a guide line.
+export type GuideAxis = "horizontal" | "vertical";
 
 /// An imported file living under the project's `assets/` directory.
 export type Asset = {

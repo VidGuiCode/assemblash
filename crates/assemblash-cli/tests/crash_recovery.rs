@@ -221,3 +221,38 @@ fn a_locked_project_is_refused_to_a_second_process() {
     assert!(stderr.contains("424242"), "{stderr}");
     assert!(stderr.contains("another process"), "{stderr}");
 }
+
+/// Killed after the journal has a guide edit and before its snapshot. The
+/// next open must write the snapshot: a release before 1.17.5 replays the
+/// entry without its guides.
+#[test]
+fn a_kill_before_the_snapshot_of_a_guide_edit_writes_it_at_the_next_open() {
+    let (_workspace, project) = new_project();
+    let project_arg = project.to_str().unwrap();
+    let snapshot = project
+        .join("history")
+        .join("snapshots")
+        .join("000000000002.json");
+    let guides = || {
+        let shown: serde_json::Value = serde_json::from_str(&run(&["show", project_arg])).unwrap();
+        shown["canvas"]["guides"].clone()
+    };
+    run(&["canvas", "set", project_arg, "--background", "#ffffff"]);
+    run_crashing(
+        &["canvas", "set", project_arg, "--guides", "v:120,h:33.5"],
+        "before-snapshot",
+    );
+    assert!(!snapshot.exists());
+    run(&["unlock", project_arg]);
+
+    // A reader writes nothing.
+    assert_eq!(guides()[0]["position"], 120.0);
+    assert!(!snapshot.exists());
+
+    run(&["canvas", "set", project_arg, "--background", "#ff0000"]);
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&snapshot).unwrap()).unwrap();
+    assert_eq!(saved["canvas"]["guides"][1]["position"], 33.5);
+    run(&["undo", project_arg]);
+    assert_eq!(guides()[1]["position"], 33.5);
+}

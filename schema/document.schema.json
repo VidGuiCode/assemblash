@@ -131,6 +131,16 @@
               "type": "null"
             }
           ]
+        },
+        "guides": {
+          "description": "Guide lines: a layout aid for a person in an editor.\n\nAbsent means no guides. No export, preview or thumbnail reads this\nfield.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/Guide"
+          }
         }
       },
       "required": [
@@ -382,6 +392,41 @@
         }
       },
       "additionalProperties": true
+    },
+    "Guide": {
+      "description": "One guide line across the whole canvas.",
+      "type": "object",
+      "properties": {
+        "axis": {
+          "description": "The direction of the line.",
+          "$ref": "#/$defs/GuideAxis"
+        },
+        "position": {
+          "description": "Distance in canvas pixels from the top edge of a horizontal line, or\nfrom the left edge of a vertical line. A fraction is permitted.",
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "axis",
+        "position"
+      ],
+      "additionalProperties": true
+    },
+    "GuideAxis": {
+      "description": "The direction of a guide line.",
+      "oneOf": [
+        {
+          "description": "A line from left to right. Its position is a distance from the top edge.",
+          "type": "string",
+          "const": "horizontal"
+        },
+        {
+          "description": "A line from top to bottom. Its position is a distance from the left edge.",
+          "type": "string",
+          "const": "vertical"
+        }
+      ]
     },
     "Asset": {
       "description": "An imported file living under the project's `assets/` directory.",

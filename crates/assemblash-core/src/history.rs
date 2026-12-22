@@ -480,11 +480,7 @@ impl History {
         self.associate_branch_snapshots(position)?;
         self.append(entry)?;
 
-        // Snapshot on the interval, and always at position 1, so a rebuild
-        // never has to start from nothing.
-        if position == 1 || position.is_multiple_of(SNAPSHOT_INTERVAL) {
-            self.write_snapshot(position, document)?;
-        }
+        self.snapshot_if_due(position, document)?;
         Ok(transaction)
     }
 
@@ -513,10 +509,40 @@ impl History {
                 outcome: outcome.clone(),
             },
         })?;
-        if position == 1 || position.is_multiple_of(SNAPSHOT_INTERVAL) {
+        self.snapshot_if_due(position, document)?;
+        Ok(transaction)
+    }
+
+    /// Snapshots the state of a new entry, when a rebuild needs it.
+    fn snapshot_if_due(&self, position: u64, document: &Document) -> Result<(), HistoryError> {
+        // On the interval, and always at position 1, so a rebuild never has
+        // to start from nothing.
+        if position == 1 || position.is_multiple_of(SNAPSHOT_INTERVAL) || self.sets_guides(position)
+        {
+            crate::crash_point("before-snapshot");
             self.write_snapshot(position, document)?;
         }
-        Ok(transaction)
+        Ok(())
+    }
+
+    /// Whether the entry of a position sets the canvas guides.
+    ///
+    /// Releases 1.4.0 to 1.17.4 replay such an entry without the guides. With
+    /// a snapshot of its result, no release replays it: a rebuild starts at
+    /// the snapshot, or before the entry.
+    fn sets_guides(&self, position: u64) -> bool {
+        self.effective(position)
+            .is_some_and(|entry| entry.operations().iter().any(Operation::sets_guides))
+    }
+
+    /// Writes the snapshot that an interrupted write of a guide edit did not
+    /// reach. `document` is the rebuilt state of the current position.
+    pub(crate) fn complete_guide_snapshot(&self, document: &Document) -> Result<(), HistoryError> {
+        let position = self.position();
+        if self.sets_guides(position) && !self.valid_snapshots(position)?.contains_key(&position) {
+            self.write_snapshot(position, document)?;
+        }
+        Ok(())
     }
 
     /// Records the state a project starts from.

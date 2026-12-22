@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::document::{
     BackgroundImage, BlendMode, Clip, Color, Crop, Document, Effect, Extras, FontStyle, GroupLayer,
-    ImageFit, ImageLayer, Insets, Layer, LayerKind, LineMarker, ShapeKind, ShapeLayer, Stroke,
-    TextAlign, TextLayer, Transform, VerticalAlign,
+    Guide, GuideEntry, ImageFit, ImageLayer, Insets, Layer, LayerKind, LineMarker, ShapeKind,
+    ShapeLayer, Stroke, TextAlign, TextLayer, Transform, VerticalAlign,
 };
 use crate::ids::{AssetId, IdSource, LayerId};
 use crate::ops::error::OpError;
@@ -68,6 +68,25 @@ pub struct UpdateCanvas {
         deserialize_with = "deserialize_optional_nullable"
     )]
     pub margins: Option<Option<Insets>>,
+    /// The complete list of guide lines. Absent preserves the guides; an
+    /// empty list removes all of them. Send the document version that you read
+    /// with it, because the list replaces the guides of every other client.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_guides"
+    )]
+    #[schemars(with = "Option<Vec<Guide>>")]
+    pub guides: Option<Vec<GuideEntry>>,
+}
+
+/// `null` clears, as it does for `bleed` and `margins`.
+fn deserialize_guides<'de, D>(deserializer: D) -> Result<Option<Vec<GuideEntry>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<Vec<GuideEntry>>::deserialize(deserializer)
+        .map(|guides| Some(guides.unwrap_or_default()))
 }
 
 fn deserialize_optional_nullable<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>

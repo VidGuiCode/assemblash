@@ -44,11 +44,12 @@ pub mod workspace;
 /// Nothing about `assemblash_core::liveness::*` changed when it moved.
 pub use assemblash_liveness as liveness;
 pub use document::{
-    Asset, BackgroundImage, BlendMode, Canvas, Color, Document, Extras, FontStyle, GradientCenter,
-    GradientStop, GroupLayer, ImageFit, ImageLayer, Insets, Layer, LayerKind, LineCap, LineJoin,
-    LineMarker, LinearGradient, LinearTag, RadialGradient, RadialTag, ShapeKind, ShapeLayer,
-    SolidColor, Stroke, SvgLayer, TextAlign, TextLayer, Transform, UnknownGradient, VerticalAlign,
-    MAX_DASH_ENTRIES, MAX_GRADIENT_STOPS,
+    Asset, BackgroundImage, BlendMode, Canvas, CanvasGuides, Color, Document, Extras, FontStyle,
+    GradientCenter, GradientStop, GroupLayer, Guide, GuideAxis, GuideEntry, ImageFit, ImageLayer,
+    Insets, Layer, LayerKind, LineCap, LineJoin, LineMarker, LinearGradient, LinearTag,
+    RadialGradient, RadialTag, ShapeKind, ShapeLayer, SolidColor, Stroke, SvgLayer, TextAlign,
+    TextLayer, Transform, UnknownGradient, VerticalAlign, MAX_CANVAS_GUIDES, MAX_DASH_ENTRIES,
+    MAX_GRADIENT_STOPS,
 };
 pub use error::{ValidationError, ValidationErrors};
 pub use history::{Actor, ActorKind, History, HistoryError};
