@@ -2,13 +2,14 @@
 //
 // Every page of the project has its own colour, so one pixel says which page
 // an image is from. The check reads that pixel in each frame while it scrolls,
-// zooms and changes the page. It also compares a sharp region on the screen
-// with a direct render, and sends edits from the studio and from outside.
+// zooms and changes the page. It also compares a settled page on the screen
+// with a direct render at 100 to 800 %, and sends edits from the studio and from outside.
 //
 //   node scripts/page_view_browser.mjs --binary <assemblash> \
 //     --workspace <fresh folder> --output <result.json>
 //
-//   --ui <folder>   use this interface build, not the embedded one
+//   --ui <folder>    use this interface build, not the embedded one
+//   --density 1.25   the display scale
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -23,6 +24,7 @@ for (const key of ["binary", "workspace", "output"]) assert.ok(options[key], `Re
 const binary = resolve(options.binary);
 const workspace = resolve(options.workspace);
 const output = resolve(options.output);
+const density = Number(options.density ?? 1);
 assert.ok(!existsSync(join(workspace, "projects")), "Use a fresh workspace");
 mkdirSync(dirname(output), { recursive: true });
 
@@ -82,7 +84,7 @@ try {
     fills.push(answer.created[0]);
   }
   if (options.ui) front = await serveInterface(resolve(options.ui), server.base);
-  browser = await startBrowser(front?.base ?? server.base);
+  browser = await startBrowser(front?.base ?? server.base, 1400, 900, undefined, density);
   assert.ok(browser, "Chrome or Chromium is required");
   const { page } = browser;
   const requests = [];
@@ -219,44 +221,55 @@ try {
   check("pageChangeNeverShowsTheOtherPage", changes.wrong === 0, changes);
   check("pageChangeKeepsThePlace", moved <= 1.01, moved);
 
-  // 4. At 400 % each visible page has the pixels of a direct render.
+  // 4. A settled page has the pixels of a direct render at the same scale.
   const view = await page.evaluate(`(() => { const b = document.querySelector("#stage-viewport").getBoundingClientRect(); return { top: b.top, bottom: b.bottom }; })()`);
-  // The page with the most height in the view, and a point in its middle.
   const span = ({ box }) => [Math.max(view.top, box[1]), Math.min(view.bottom, box[1] + box[3])];
   const height = (one) => span(one)[1] - span(one)[0];
-  const before = (await still("before the sharp view")).filter((one) => !one.own).sort((a, b) => height(b) - height(a))[0];
-  const edge = { x: Math.round(before.box[0] + before.box[2] * 0.25), y: Math.round((span(before)[0] + span(before)[1]) / 2) };
-  await mouse("mouseMoved", edge.x, edge.y);
-  const from = before.box[2] / SIZE.width;
-  const ticks = Math.ceil(Math.log(4 / from) / Math.log(1.1));
-  for (let index = 0; index < ticks; index += 1) {
-    await mouse("mouseWheel", edge.x, edge.y, { deltaX: 0, deltaY: (-100 * Math.log(4 / from) / Math.log(1.1)) / ticks, modifiers: 2 });
-  }
+  // The other page with the most height in the view, and a point on its bars.
+  // It goes to the middle first, away from the panels at the edges of the view.
+  const first = (await still("before the sharp view")).filter((one) => !one.own).sort((a, b) => height(b) - height(a))[0];
+  await mouse("mouseWheel", centre.x, centre.y, { deltaX: 0, deltaY: Math.round(first.box[1] + first.box[3] / 2 - centre.y) });
   await pause(200);
-  await page.waitFor(`document.querySelector("#page-stack .page-ghost .page-region:not([hidden])")`, "a sharp region on another page", 10000).catch(() => undefined);
-  const shot = await page.send("Page.captureScreenshot", { format: "png" });
-  const sharp = await page.evaluate(`(async () => {
-    const id = ${JSON.stringify(ids[before.index])};
-    const ghost = document.querySelector('#page-stack .page-ghost[data-page-id="' + id + '"]');
-    const box = ghost.getBoundingClientRect();
-    const region = ghost.querySelector(".page-region");
-    const scale = Number(region?.dataset.scale ?? box.width / ${SIZE.width});
-    const load = async (response) => createImageBitmap(await response.blob(), { colorSpaceConversion: "none" });
-    const screen = await load(await fetch("data:image/png;base64,${shot.data}"));
-    const direct = await load(await fetch("/api/projects/deck/preview.png?scale=" + scale + "&pageId=" + id));
-    // In the middle of the view, where no panel covers the page.
-    const size = { width: 240, height: 200 }, x = ${centre.x} - 120, y = ${centre.y} - 100;
-    const pixels = (image, left, top) => {
-      const canvas = new OffscreenCanvas(size.width, size.height), context = canvas.getContext("2d");
-      context.drawImage(image, left, top, size.width, size.height, 0, 0, size.width, size.height);
-      return context.getImageData(0, 0, size.width, size.height).data;
-    };
-    const a = pixels(screen, x, y), b = pixels(direct, x - Math.round(box.left), y - Math.round(box.top));
-    let different = 0, most = 0;
-    for (let at = 0; at < a.length; at += 1) { const gap = Math.abs(a[at] - b[at]); if (gap > 2) different += 1; most = Math.max(most, gap); }
-    return { region: Boolean(region), scale, onGrid: Math.abs(box.left - Math.round(box.left)) + Math.abs(box.top - Math.round(box.top)), different, most, colours: new Set(new Uint32Array(a.buffer)).size };
-  })()`);
-  check("sharpRegionMatchesDirectRender", sharp.region && sharp.different === 0 && sharp.colours > 2, sharp);
+  const target = (await still("the page in the middle")).find((one) => one.index === first.index);
+  const spot = { x: Math.round(target.box[0] + target.box[2] * 0.25), y: centre.y };
+  await mouse("mouseMoved", spot.x, spot.y);
+  const sharp = [];
+  for (const zoom of [1, 2, 4, 8]) {
+    const from = (await read()).find((one) => one.index === target.index).box[2] / SIZE.width;
+    const ticks = Math.ceil(Math.abs(Math.log(zoom / from)) / Math.log(1.1));
+    for (let index = 0; index < ticks; index += 1) {
+      await mouse("mouseWheel", spot.x, spot.y, { deltaX: 0, deltaY: (-100 * Math.log(zoom / from) / Math.log(1.1)) / ticks, modifiers: 2 });
+    }
+    await pause(200);
+    await still(`the sharp view at ${zoom * 100} %`);
+    if (zoom * density > 1) {
+      await page.waitFor(`document.querySelector('#page-stack .page-ghost[data-page-id="${ids[target.index]}"] .page-region:not([hidden])')`, "a sharp region on another page", 10000).catch(() => undefined);
+    }
+    const shot = await page.send("Page.captureScreenshot", { format: "png" });
+    sharp.push({ zoom, ...await page.evaluate(`(async () => {
+      const id = ${JSON.stringify(ids[target.index])}, density = ${density};
+      const box = document.querySelector('#page-stack .page-ghost[data-page-id="' + id + '"]').getBoundingClientRect();
+      const region = document.querySelector('#page-stack .page-ghost[data-page-id="' + id + '"] .page-region:not([hidden])');
+      const scale = Number(region?.dataset.scale ?? 1);
+      const load = async (response) => {
+        if (!response.ok) throw new Error(await response.text());
+        return createImageBitmap(await response.blob(), { colorSpaceConversion: "none" });
+      };
+      const screen = await load(await fetch("data:image/png;base64,${shot.data}"));
+      const direct = await load(await fetch("/api/projects/deck/preview.png?scale=" + scale + "&pageId=" + id));
+      const size = { width: 200, height: 160 }, x = Math.round(${spot.x} * density) - 100, y = Math.round(${spot.y} * density) - 80;
+      const pixels = (image, left, top) => {
+        const canvas = new OffscreenCanvas(size.width, size.height), context = canvas.getContext("2d");
+        context.drawImage(image, left, top, size.width, size.height, 0, 0, size.width, size.height);
+        return context.getImageData(0, 0, size.width, size.height).data;
+      };
+      const a = pixels(screen, x, y), b = pixels(direct, x - Math.round(box.left * density), y - Math.round(box.top * density));
+      let different = 0, most = 0;
+      for (let at = 0; at < a.length; at += 1) { const gap = Math.abs(a[at] - b[at]); if (gap > 2) different += 1; most = Math.max(most, gap); }
+      return { region: Boolean(region), scale, different, most, colours: new Set(new Uint32Array(a.buffer)).size };
+    })()`) });
+  }
+  check("settledPageMatchesDirectRender", sharp.every((one) => one.region === one.scale > 1 && one.different === 0 && one.colours > 1), sharp);
 
   // 5. Edits from outside reach the previews of the other pages.
   await page.click("#zoom-fit");

@@ -14,7 +14,7 @@
 //
 //   --pages 1,10,50,100   the page counts; add `heavy` for the heavy project
 //   --long                more zoom steps, and three scrolls end to end
-//   --density 1.25        the device pixel ratio
+//   --density 1.25        the display scale
 //   --throttle 6          slow the main thread of the page down by this factor
 //   --ui <folder>         use this interface build, not the embedded one
 //   --trace <folder>      write one browser trace for each project
@@ -302,7 +302,7 @@ function browserMemory(root, kinds = {}) {
 
 async function measure(name, engine, base) {
   const opened = Date.now();
-  const browser = await startBrowser(base);
+  const browser = await startBrowser(base, 1400, 900, undefined, density);
   assert.ok(browser, "Chrome or Chromium is required");
   const { page, child } = browser;
   const result = { project: projectId(name), steps: {} };
@@ -387,7 +387,6 @@ async function measure(name, engine, base) {
   try {
     await page.send("Network.enable", { maxTotalBufferSize: 1000000, maxResourceBufferSize: 500000 });
     await page.send("Performance.enable");
-    if (density !== 1) await page.send("Emulation.setDeviceMetricsOverride", { width: 1400, height: 900, deviceScaleFactor: density, mobile: false });
     if (throttle !== 1) await page.send("Emulation.setCPUThrottlingRate", { rate: throttle });
     await page.evaluate(RECORDER);
     if (typeof options.trace === "string") {

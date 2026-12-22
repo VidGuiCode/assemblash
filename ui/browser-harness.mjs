@@ -155,13 +155,17 @@ class CdpPage {
   }
 }
 
-export async function startBrowser(url, width = 1400, height = 900, beforeNavigate) {
+// `scale` is the display scale. It is a browser flag, not an emulated pixel
+// ratio: with an emulated one the browser scrolls in whole CSS pixels, so a
+// page can stop between two device pixels, which a real display does not do.
+export async function startBrowser(url, width = 1400, height = 900, beforeNavigate, scale = 1) {
   const executable = browserExecutable();
   if (!executable) return null;
   const profile = mkdtempSync(join(tmpdir(), "assemblash-ui-test-"));
   const child = spawn(executable, [
     "--headless=new",
     "--disable-gpu",
+    ...(scale === 1 ? [] : [`--force-device-scale-factor=${scale}`]),
     "--no-first-run",
     "--no-default-browser-check",
     "--remote-debugging-port=0",
@@ -243,7 +247,7 @@ export async function startBrowser(url, width = 1400, height = 900, beforeNaviga
     const page = new CdpPage(socket);
     await page.send("Runtime.enable");
     await page.send("Page.enable");
-    await page.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+    await page.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: scale === 1 ? 1 : 0, mobile: false });
     if (beforeNavigate) await beforeNavigate(page);
     await page.send("Page.navigate", { url });
     await page.waitFor(`document.readyState === "complete" && document.querySelector("#status")?.textContent?.toLowerCase().includes("ready")`, "editor startup", STARTUP_MS);
