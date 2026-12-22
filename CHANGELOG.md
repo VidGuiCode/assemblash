@@ -23,7 +23,8 @@ The checks ran in a headless browser, on Linux. They did not run on a real scree
 - A page can have guides: horizontal and vertical lines that help you to position layers. The project keeps them. No export, preview or thumbnail shows them.
 - Studio: drag a guide from a ruler, drag it to a different place, or drag it onto its ruler or off the page to remove it. **Escape** stops the drag, and nothing changes. One drag is one undo step.
 - Studio: **Guides** in the canvas properties lists the guides of the page. Enter a position with the keyboard, also with a fraction, remove one guide, or select **Remove all guides**.
-- Studio: each guide has a grip beside the page, because a selected layer can cover the full page. When the rulers are hidden, **Guides** has a button that shows them. The command search has **Add guide**.
+- Studio: each guide has a grip beside the page, because a selected layer can cover the full page. The page buttons and the page name are above the grips. When the rulers are hidden, **Guides** has a button that shows them. The command search has **Add guide**, and finds the guides with "guide" in each language.
+- Studio: **Ctrl+Z** and **Ctrl+Shift+Z** also work from a guide field that has no text of its own.
 - Studio: a guide position follows the interface language. `1,500` is 1500 in English, and `1.500` is 1500 in German. A text that is no clear number in that language is refused.
 - Studio: **Show guides** in **View options** shows or hides the guides. It changes only the view.
 - CLI: `canvas set --guides v:120,h:337.5` sets the guides, and `--no-guides` removes them.
@@ -43,6 +44,7 @@ The checks ran in a headless browser, on Linux. They did not run on a real scree
 - The answer to an edit agrees with the history on the disk, also when the disk fails during the correction. "Refused" means that the entry is gone, and "saved" means that it stays. If the engine cannot know this, it answers `saveUncertain`. The document history and the page changes now use the same code for this.
 - Studio: a change of the canvas form or of the guides does not replace the work of another client that did an undo and a new edit. Studio reads the page again. It then makes the change of the guides again on top of it. It refuses the change of the form when the canvas is different.
 - Studio: a refused edit does not bring back an old state of the page that has the same version number.
+- Studio: the reason of a refused canvas form goes away when you apply the form again.
 - Studio: the bleed line has the colours of the theme. In the dark theme it was almost white.
 
 ### Known limits
@@ -55,6 +57,7 @@ The checks ran in a headless browser, on Linux. They did not run on a real scree
 - Studio shows only the guides of the page that you edit.
 - A drag stops at whole pixels. Enter a fraction in the list of guides.
 - Layers do not snap to guides.
+- The fields for the width, the height, the margins and the bleed are number fields of the browser. They follow the language of the browser, not the language of Studio. They drop a character that they do not know: `12,5` becomes `125` in an English browser. Release 1.17.4 did the same.
 - Studio sends the full list of guides. It rounds an integer above 9007199254740991 that a different program added to a guide.
 - Studio sends the other edits, such as a layer that you move, with the version only, as before. An import of a file by a different client changes the revision, and it must not stop these edits.
 - When a different client changes the page at the same time, the text "The project changed" stays until the next action, also after Studio shows the new state. Release 1.17.4 did the same.
