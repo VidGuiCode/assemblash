@@ -45,13 +45,13 @@ You do not need an account or an AI model.
 
 ## Quick start
 
-This guide covers **1.17.3**. See the [changelog](CHANGELOG.md) for other versions.
+This guide covers **1.17.4**. See the [changelog](CHANGELOG.md) for other versions.
 
 ### Start Studio on Windows
 
 1. Open [GitHub Releases](https://github.com/VidGuiCode/assemblash/releases/latest).
-2. Download `assemblash-v1.17.3-windows-x86_64-setup.exe` for Intel or AMD.
-   For Windows on ARM64, use `assemblash-v1.17.3-windows-aarch64-setup.exe`.
+2. Download `assemblash-v1.17.4-windows-x86_64-setup.exe` for Intel or AMD.
+   For Windows on ARM64, use `assemblash-v1.17.4-windows-aarch64-setup.exe`.
 3. Check the source, publisher information and release checksum before you open Setup.
 4. Open Setup and check the installation folder.
 5. Select the desktop shortcut if you want one.
@@ -65,7 +65,7 @@ If you start Studio again with the same workspace, it opens the running editor.
 <details>
 <summary>Windows portable ZIP, CLI access, repair and removal</summary>
 
-For a portable copy, download `assemblash-v1.17.3-windows-x86_64.zip` or `assemblash-v1.17.3-windows-aarch64.zip`.
+For a portable copy, download `assemblash-v1.17.4-windows-x86_64.zip` or `assemblash-v1.17.4-windows-aarch64.zip`.
 Extract the complete ZIP into a writable folder.
 Open `assemblash-studio.exe`. Keep `assemblash.exe` and the `.assemblash-portable` file beside it.
 If you move this folder, copy your MCP configuration again.
@@ -92,7 +92,7 @@ Find your file on the [release page](https://github.com/VidGuiCode/assemblash/re
 - **macOS or Linux archive** — Extract the `.tar.gz` file. Open `assemblash` in the extracted folder.
   Keep the terminal open while you work.
 - **Debian or Ubuntu** — Open a terminal in the download folder.
-  Run `sudo apt install ./assemblash_1.17.3-1_amd64.deb`. Use the `arm64` file on ARM64.
+  Run `sudo apt install ./assemblash_1.17.4-1_amd64.deb`. Use the `arm64` file on ARM64.
   Open Assemblash from the application menu.
 
 Studio opens in your browser.
@@ -146,6 +146,40 @@ The browser saves your panel layout when local storage is available.
   Studio lists each such layer after the export.
   **Page size** selects **Canvas points**, **A4**, **A3** or **Letter**.
   Studio shows the size in millimeters and any white padding before you export.
+
+</details>
+
+<details>
+<summary>Rulers, margins and bleed</summary>
+
+Select **View options** (the ruler icon) beside the zoom controls to show or hide these view aids:
+
+- **Show rulers** shows one ruler above the canvas and one at its left. The zero of each ruler is at the edge of the page that you edit. You can also press **Shift+R**.
+- **Show grid** shows lines at the numbers of the rulers.
+- **Show margins** shows the safe area of the page.
+- **Show trim and bleed** shows the page edge and the bleed edge.
+
+The lines show on the page that you edit only.
+The margin lines and the bleed lines show only when the page has these values.
+A switch changes only your view. It does not change the project, the undo history or an export.
+The browser saves the switches when local storage is available.
+
+To set the values:
+
+1. Select the canvas size beside the zoom controls. The canvas properties open.
+2. Clear **Same on all sides** if you want a different value for each side.
+   Then enter **Margins (px)** or **Bleed (px)**.
+3. Select **Apply changes**. One undo reverts all the values that you applied.
+
+Select **Clear margins** or **Clear bleed**, and then **Apply changes**, to remove the values.
+Fill all four sides, or empty all four. Studio does not accept one empty side beside a filled one.
+Studio does not accept margins that leave no room on the page. The message shows below the fields, and the project does not change.
+
+Values that you did not apply stay with their page when you select a layer or go to a different page.
+**Apply changes** changes only the fields that you edited. The other fields always show the saved values, also after a different client changed them.
+If a different client changed a field that you edited, your text stays and Studio shows the new saved value.
+Select **Reset** to show the saved values again.
+See [Print geometry](docs/document-model.md#print-geometry).
 
 </details>
 
@@ -210,7 +244,7 @@ This setting changes only the editor appearance.
 
 ### Check for an update
 
-**If you use 1.16.4 or earlier**, stop Assemblash before you install 1.17.3 from the [release page](https://github.com/VidGuiCode/assemblash/releases/latest).
+**If you use 1.16.4 or earlier**, stop Assemblash before you install 1.17.4 from the [release page](https://github.com/VidGuiCode/assemblash/releases/latest).
 Keep your existing workspace. For a managed installation, use the same package manager.
 
 **From 1.16.5**, use the local editor for the next update.
@@ -395,10 +429,10 @@ cargo install --locked --path crates/assemblash-cli
 
 Use the [Windows build guide](packaging/windows/README.md) to build the Studio launcher and Setup.
 
-After publication, use the release tag to install the 1.17.3 CLI.
+After publication, use the release tag to install the 1.17.4 CLI.
 
 ```sh
-cargo install --git https://github.com/VidGuiCode/assemblash --tag v1.17.3 assemblash-cli
+cargo install --git https://github.com/VidGuiCode/assemblash --tag v1.17.4 assemblash-cli
 ```
 
 <details>

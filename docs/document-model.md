@@ -113,6 +113,8 @@ assemblash canvas set ./poster --no-bleed --no-margins
 
 `--bleed` and `--margins` take one number for all sides, or four numbers in the order `top,right,bottom,left`.
 
+Studio edits the two fields in the canvas properties and sends them in one `updateCanvas` operation. It draws the margins, the trim box, and the bleed as lines above the page. The lines are a part of the view. They are not in the document, in the history, or in an export.
+
 ## Pages of a project
 
 From 1.17.1, one project can hold more than one page. Each page is a document with its own canvas, layers, and history. All pages use the same `assets/` folder.

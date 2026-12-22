@@ -65,7 +65,12 @@ import { mountNamePrompt } from "./name-prompt-mantine.js";
 import { CHART_TYPE_LABELS, mountGeneratedDialog } from "./generated-mantine.js";
 import { mountSettings, type SettingsGroup } from "./settings-mantine.js";
 import { updates } from "./studio-update.js";
-import { saveView, returnedView, forgetView, canSaveView, type CanvasDraft, type SavedView } from "./update-view.js";
+import { saveView, returnedView, forgetView, canSaveView, type SavedView } from "./update-view.js";
+import {
+  CANVAS_FIELDS, INSET_NAMES, canvasOperation, changeBackground, changeField, draftIsEmpty, draftResizes, emptyDraft,
+  fieldProblem, fieldText, mergeDrafts, noSafeArea, overtakenFields, pruneDraft, readDraft, sidesLinked, storedText,
+  type CanvasDraft, type CanvasField, type InsetName,
+} from "./canvas-draft.js";
 import { mountProjectPicker } from "./project-picker-mantine.js";
 import { mountTemplates, type TemplateDraft } from "./templates-mantine.js";
 import { MAX_TABS, TabList, parseOpenTabs, type TabEntry } from "./tabs.js";
@@ -74,6 +79,8 @@ import { refusalMessage } from "./refusals.js";
 import { mountProjectTabs } from "./project-tabs-mantine.js";
 import { SHORTCUTS, shortcutHint, shortcutScopes, type ShortcutId } from "./shortcuts.js";
 import { pagePreference, savePagePreference, panelPreference, savePanelPreference } from "./preferences.js";
+import { shownBleed, SIDES, type Side } from "./measure.js";
+import { overlaySwitches, PageOverlays, subscribeOverlays, toggleOverlay } from "./page-overlays.js";
 import { mountCommandPalette, type StudioCommand } from "./command-palette.js";
 import { mountStructurePanel, type DockView, type ReorderPosition, type StructureSnapshot } from "./structure-mantine.js";
 import { mountPaintInput, setPaintDocument } from "./paint-input.js";
@@ -88,7 +95,7 @@ import { mountContextMenu, type ContextMenuItem } from "./context-menu-mantine.j
 import { HOME_PAGE_SIZE, HomeModel, projectListKey, type ProjectList } from "./home.js";
 import { HomeThumbnails } from "./home-thumbnails.js";
 import { mountStudioHome } from "./studio-home.js";
-import { setPanelsHidden as setCanvasPanelsHidden } from "./canvas-surface.js";
+import { OVERLAYS, setPanelsHidden as setCanvasPanelsHidden } from "./canvas-surface.js";
 import {
   activeIndex, chooseActivePage, PageListReads, pageAfterRemoval, pageAfterStep, pageParameter, rememberPage, rememberedPage,
   setPageActions, setPageView, stackLayout,
@@ -1303,7 +1310,7 @@ function releasePages(project: string): void {
 function showDocument(project: string, doc: Document): void {
   if (state.document && state.document.id !== doc.id) {
     keepStackInPlace(doc.id);
-    if (tabs.active) keepCanvasDraft(tabs.active.record);
+    canvasForm?.keep();
     // A drag, a painted preview and a selection belong to the page that goes.
     if (state.drag) releaseDragCapture(state.drag);
     state.drag = null;
@@ -1313,7 +1320,7 @@ function showDocument(project: string, doc: Document): void {
   const page = pageOf({ project, document: doc.id });
   api.setActivePage(project, page);
   if (rememberedPage(project) !== page) rememberPage(project, page);
-  applyDocument(doc, false, true);
+  applyDocument(doc, true);
   drawPageControls();
 }
 
@@ -1444,7 +1451,11 @@ function drawPageStack(size: { width: number; height: number; scale: number }): 
   const pages = stackPages();
   const stack = stackLayout(pages, doc.id, size, size.scale, window.devicePixelRatio || 1);
   const listed = pages === pageLists.get(state.project)?.pages;
-  pageStack.layout({ project: state.project, pages, listed, active: doc.id, stack, width: size.width });
+  // The label of a page and its bleed line do not cross: the label goes out by
+  // the bleed. A line farther out than the label has its place above it.
+  const bleed = overlaySwitches().bleed ? (shownBleed(doc.canvas)?.top ?? 0) * size.scale : 0;
+  const labelRise = bleed >= 4 && bleed <= 36 ? bleed : 0;
+  pageStack.layout({ project: state.project, pages, listed, active: doc.id, stack, width: size.width, labelRise });
 }
 
 /**
@@ -1463,8 +1474,25 @@ function lookAtStack(moving = cameraGesture !== null || viewIdleTimer !== 0): vo
         height: gesture.view.height / ratio,
       }
     : { x: scrollSet.left - stageOrigin.x, y: scrollSet.top - stageOrigin.y, width: stageView.width, height: stageView.height };
+  pageOverlays.draw(state.document.canvas, {
+    x: -rect.x * ratio, y: -rect.y * ratio, scale: layoutScale * ratio, width: rect.width * ratio, height: rect.height * ratio,
+  });
   pageStack.look({ rect, zoom: layoutScale * ratio, density: window.devicePixelRatio || 1, moving });
 }
+
+/** The rulers, the grid and the print lines. They are in this page only. */
+const pageOverlays = new PageOverlays(el<HTMLDivElement>("rulers"), el<HTMLDivElement>("page-marks"));
+/** The rulers take their space from the free area, on the stage only. */
+function showRulerSpace(): void {
+  dom.workspace.classList.toggle("show-rulers", overlaySwitches().rulers);
+}
+showRulerSpace();
+subscribeOverlays(() => {
+  // The panel observer sees the class and lays the canvas out again.
+  showRulerSpace();
+  if (canvasSize) drawPageStack(canvasSize);
+  lookAtStack();
+});
 
 /** Adds a blank page at a position and shows it. */
 async function addPageAt(at: number): Promise<void> {
@@ -1591,12 +1619,7 @@ async function stepPage(step: number): Promise<void> {
  * with a write's own response, it is also what removes the second round trip
  * a read-after-write used to need.
  */
-function applyDocument(doc: Document, followingEdit = false, pagesRead = false): void {
-  // With no selection the inspector only uses canvas settings and assets.
-  // Keep the existing controls (and their draft) when an agent moves a layer.
-  const keepCanvasControls = followingEdit && !state.selection.length && state.document?.id === doc.id &&
-    JSON.stringify(state.document.canvas) === JSON.stringify(doc.canvas) &&
-    JSON.stringify(state.document.assets) === JSON.stringify(doc.assets);
+function applyDocument(doc: Document, pagesRead = false): void {
   const resize = state.drag?.mode === "resize" ? state.drag : pendingResize;
   if (resize && (doc.id !== state.document?.id || api.versionOf(doc) !== resize.version)) cancelResizeGesture();
   // Every document the page shows gets a number of its own; see
@@ -1661,7 +1684,10 @@ function applyDocument(doc: Document, followingEdit = false, pagesRead = false):
   else refreshRegion();
   drawLayers();
   drawOverlay();
-  if (!keepCanvasControls) drawInspector();
+  // The canvas form follows the document in place, so typed text and the focus stay.
+  if (canvasForm?.form.isConnected && !state.selection.length && canvasForm.target.project === state.project &&
+      canvasForm.target.document === doc.id) canvasForm.follow(doc);
+  else drawInspector();
   refreshDocumentPanels(pagesRead);
 }
 
@@ -2367,24 +2393,39 @@ function drawOverlay(): void {
   dom.overlay.append(box);
 }
 
-let readCanvasDraft: (() => CanvasDraft | undefined) | null = null;
+/** The canvas form on the screen. It exists while no layer is selected. */
+let canvasForm: {
+  target: EditTarget;
+  form: HTMLFormElement;
+  /** Shows a new document of the same page. What the person changed stays, with the focus. */
+  follow(doc: Document): void;
+  /** Stores the unapplied changes with the page. */
+  keep(): void;
+} | null = null;
+/** Why the engine refused the canvas settings of a page. The next draw of its form shows it. */
+let canvasRefusal: { document: string; message: string } | null = null;
 
-/** Keeps the canvas settings that are not applied yet, for the page on the screen only. */
-function keepCanvasDraft(record: TabRecord): void {
-  if (!state.document) return;
-  const draft = readCanvasDraft?.();
-  if (draft) record.canvasDrafts.set(state.document.id, draft);
-  else record.canvasDrafts.delete(state.document.id);
-}
+const PROBLEMS = {
+  dimension: "canvas.invalidDimension", inset: "canvas.invalidInset", side: "canvas.emptySide",
+} as const;
+const INSETS = {
+  margins: { label: "canvas.margins", hint: "canvas.marginsHint", clear: "canvas.clearMargins" },
+  bleed: { label: "canvas.bleed", hint: "canvas.bleedHint", clear: "canvas.clearBleed" },
+} as const;
 
-/** Canvas edits stay in one operation, so dimensions and placement undo together. */
+/**
+ * Canvas edits stay in one operation, so dimensions and placement undo
+ * together. `canvas-draft.ts` has the rule for unapplied changes.
+ */
 function drawCanvasInspector(target: HTMLElement): void {
   // The form shows one page. Its edits go to that page, also when a file
   // dialog answers after the page changed.
   const pageTarget = shownTarget();
   if (!state.document || !pageTarget) return;
-  const canvas = state.document.canvas;
-  const saved = tabs.active?.record.canvasDrafts.get(pageTarget.document);
+  let canvas = state.document.canvas;
+  let assets = state.document.assets ?? [];
+  const drafts = tabs.active?.record.canvasDrafts;
+  let draft = readDraft(drafts?.get(pageTarget.document), canvas);
   const form = document.createElement("form");
   form.id = "canvas-settings";
   form.className = "canvas-settings";
@@ -2398,60 +2439,126 @@ function drawCanvasInspector(target: HTMLElement): void {
     '<fieldset class="canvas-anchor-fieldset" aria-describedby="canvas-anchor-hint">',
     '<legend data-i18n="canvas.anchor">Anchor</legend><div class="canvas-size-anchor-grid" id="canvas-size-anchor-grid"></div>',
     '<p id="canvas-anchor-hint" class="hint" data-i18n="canvas.anchorHint">Keep this point fixed when resizing. Layers keep their size.</p></fieldset>',
-    '<div id="canvas-apply-mount"></div>',
+    ...INSET_NAMES.map((name) => `<fieldset class="canvas-insets" id="canvas-${name}" aria-describedby="canvas-${name}-hint">` +
+      `<legend data-i18n="${INSETS[name].label}"></legend><p id="canvas-${name}-hint" class="hint" data-i18n="${INSETS[name].hint}"></p>` +
+      `<div id="canvas-${name}-linked-mount"></div>` +
+      `<div class="property-grid">${SIDES.map((side) => `<div class="field" id="canvas-${name}-${side}-mount"></div>`).join("")}</div>` +
+      `<div id="canvas-${name}-clear-mount"></div></fieldset>`),
+    '<p id="canvas-overtaken" class="hint" role="status" hidden></p>',
+    '<p id="canvas-error" class="control-error" role="alert" hidden></p>',
+    '<div class="canvas-actions"><div id="canvas-reset-mount"></div><div id="canvas-apply-mount"></div></div>',
   ].join("");
-  const widthTarget = form.querySelector<HTMLElement>("#canvas-width-mount")!;
-  const heightTarget = form.querySelector<HTMLElement>("#canvas-height-mount")!;
-  let width: HTMLInputElement | null = null;
-  let height: HTMLInputElement | null = null;
-  let apply: HTMLButtonElement | null = null;
-  mountedInspectorWidgets.push(mountInspectorField(widthTarget, {
-    id: "canvas-width", label: () => translate("canvas.widthPx"), value: saved?.width ?? String(canvas.width),
-    type: "number", min: 0, step: "any", onMount: (element) => { width = element as HTMLInputElement; update(); }, onCommit: () => {},
-  }));
-  mountedInspectorWidgets.push(mountInspectorField(heightTarget, {
-    id: "canvas-height", label: () => translate("canvas.heightPx"), value: saved?.height ?? String(canvas.height),
-    type: "number", min: 0, step: "any", onMount: (element) => { height = element as HTMLInputElement; update(); }, onCommit: () => {},
-  }));
-  const transparentTarget = form.querySelector<HTMLElement>("#canvas-transparent-mount")!;
-  const anchorTarget = form.querySelector<HTMLElement>("#canvas-size-anchor-grid")!;
-  const anchorFieldset = form.querySelector<HTMLFieldSetElement>(".canvas-anchor-fieldset")!;
-  const applyTarget = form.querySelector<HTMLElement>("#canvas-apply-mount")!;
-  let backgroundDraft: api.Color = saved?.background ?? canvas.background ?? "#ffffff";
-  let backgroundImage: api.BackgroundImage | null = canvas.backgroundImage ?? null;
-  let transparentDraft = saved?.transparent ?? (canvas.background == null);
-  let anchorDraft: CanvasAnchor = saved?.anchor ?? "top-left";
-  readCanvasDraft = () => width && height && apply && !apply.disabled
-    ? { width: width.value, height: height.value, background: backgroundDraft, transparent: transparentDraft, anchor: anchorDraft }
-    : undefined;
-  mountPaint(form.querySelector<HTMLElement>("#canvas-background-paint")!, "canvas-background",
-    translate("common.background"), backgroundDraft, false, (value) => {
-      backgroundDraft = value;
-      transparentDraft = false;
-      mountTransparency();
-      update();
-    });
-  const transparencyProps = () => ({
-    id: "canvas-transparent",
-    label: () => translate("canvas.transparentBackground"),
-    checked: transparentDraft,
-    onChange(checked: boolean) { transparentDraft = checked; update(); },
-  });
-  let destroyTransparency = mountInspectorCheckbox(transparentTarget, transparencyProps());
-  mountedInspectorWidgets.push(() => destroyTransparency());
-  function mountTransparency(): void {
-    batchMantinePortals(() => {
-      destroyTransparency();
-      destroyTransparency = mountInspectorCheckbox(transparentTarget, transparencyProps());
-    });
+  for (const element of form.querySelectorAll<HTMLElement>(".canvas-insets [data-i18n]")) {
+    element.textContent = translate(element.dataset["i18n"] as MessageKey);
   }
-  const anchorPicker = mountCanvasAnchorPicker(anchorTarget, anchorDraft, true, (value) => {
-    anchorDraft = value;
-    update();
-  });
-  mountedInspectorWidgets.push(anchorPicker.destroy);
-  mountedInspectorWidgets.push(mountCanvasImageInput(form.querySelector<HTMLElement>("#canvas-background-image-mount")!, {
-    assets: state.document.assets ?? [], value: backgroundImage,
+  const part = (id: string): HTMLElement => form.querySelector<HTMLElement>(`#${id}`)!;
+  /** A control that can be drawn again with other values, in its own place. */
+  const redrawable = (mount: () => () => void): (() => void) => {
+    let destroy = mount();
+    mountedInspectorWidgets.push(() => destroy());
+    return () => batchMantinePortals(() => { destroy(); destroy = mount(); });
+  };
+
+  // --- the number fields
+  const inputs = new Map<CanvasField, HTMLInputElement>();
+  const fieldOf = new Map<EventTarget, CanvasField>();
+  let apply: HTMLButtonElement | null = null;
+  let reset: HTMLButtonElement | null = null;
+  const enable = (button: HTMLButtonElement, on: boolean): void => {
+    button.disabled = !on;
+    // Mantine draws the button from this attribute.
+    if (on) button.removeAttribute("data-disabled");
+    else button.setAttribute("data-disabled", "true");
+  };
+  const fieldLabel = (field: CanvasField): string => {
+    if (field === "width") return translate("canvas.widthPx");
+    if (field === "height") return translate("canvas.heightPx");
+    return translate(`canvas.side.${field.split(".")[1] as Side}`);
+  };
+  for (const field of CANVAS_FIELDS) {
+    const id = `canvas-${field.replace(".", "-")}`;
+    mountedInspectorWidgets.push(mountInspectorField(part(`${id}-mount`), {
+      id, label: () => fieldLabel(field), value: fieldText(draft, canvas, field), type: "number", step: "any",
+      ...(field.includes(".") ? {} : { min: 0 }),
+      onMount(element) {
+        if (inputs.get(field) === element) return;
+        const input = element as HTMLInputElement;
+        inputs.set(field, input);
+        fieldOf.set(input, field);
+        update();
+      },
+      onCommit: () => {},
+    }));
+  }
+
+  // --- linked sides
+  const linked = { margins: sidesLinked(draft, canvas, "margins"), bleed: sidesLinked(draft, canvas, "bleed") };
+  const lastSide: Partial<Record<InsetName, Side>> = {};
+  const drawLinked = Object.fromEntries(INSET_NAMES.map((name) => [name, redrawable(() =>
+    mountInspectorCheckbox(part(`canvas-${name}-linked-mount`), {
+      id: `canvas-${name}-linked`, label: () => translate("canvas.sidesLinked"), checked: linked[name],
+      onChange(checked) {
+        linked[name] = checked;
+        if (!checked || sidesLinked(draft, canvas, name)) return;
+        // One value for all: the side that the person edited last, or the top side.
+        const readable = SIDES.filter((side) => !draft.texts[`${name}.${side}`]?.bad);
+        const from = [lastSide[name], ...readable].find((side) => side && readable.includes(side));
+        if (!from) return;
+        const text = fieldText(draft, canvas, `${name}.${from}`);
+        for (const side of SIDES) setSide(`${name}.${side}`, text);
+        edited();
+      },
+    }))])) as Record<InsetName, () => void>;
+  for (const name of INSET_NAMES) {
+    mountedInspectorWidgets.push(mountInspectorButton(part(`canvas-${name}-clear-mount`), {
+      id: `canvas-${name}-clear`, label: () => translate(INSETS[name].clear), variant: "subtle",
+      onClick() {
+        for (const side of SIDES) setSide(`${name}.${side}`, "");
+        edited();
+      },
+    }));
+  }
+  function setSide(field: CanvasField, text: string): void {
+    const input = inputs.get(field);
+    if (input) input.value = text;
+    changeField(draft, canvas, field, text, false);
+  }
+
+  // --- the background
+  let color: api.Color = "#ffffff";
+  let transparent = false;
+  const readBackground = (): void => {
+    color = draft.background?.color ?? canvas.background ?? "#ffffff";
+    transparent = draft.background?.transparent ?? canvas.background == null;
+  };
+  readBackground();
+  const drawPaint = redrawable(() => mountPaintInput(part("canvas-background-paint"), {
+    id: "canvas-background", label: translate("common.background"), value: color, disabled: false, badText: draft.badColor,
+    onBadText(text) {
+      if (text === undefined) delete draft.badColor;
+      else draft.badColor = text;
+      update();
+    },
+    onCommit(value) {
+      color = value;
+      if (transparent) { transparent = false; drawTransparency(); }
+      changeBackground(draft, canvas, color, transparent);
+      update();
+    },
+  }));
+  const drawTransparency = redrawable(() => mountInspectorCheckbox(part("canvas-transparent-mount"), {
+    id: "canvas-transparent", label: () => translate("canvas.transparentBackground"), checked: transparent,
+    onChange(checked) {
+      transparent = checked;
+      // A transparent page needs no colour.
+      if (checked && draft.badColor !== undefined) { delete draft.badColor; drawPaint(); }
+      changeBackground(draft, canvas, color, transparent);
+      update();
+    },
+  }));
+  let backgroundImage: api.BackgroundImage | null = canvas.backgroundImage ?? null;
+  const drawImage = redrawable(() => mountCanvasImageInput(part("canvas-background-image-mount"), {
+    assets, value: backgroundImage,
     onChange(value) {
       backgroundImage = value;
       const operation: Operation = value
@@ -2474,42 +2581,159 @@ function drawCanvasInspector(target: HTMLElement): void {
       });
     },
   }));
-  mountedInspectorWidgets.push(mountInspectorButton(applyTarget, {
+
+  const anchorPicker = mountCanvasAnchorPicker(part("canvas-size-anchor-grid"), draft.anchor ?? "top-left", true, (value) => {
+    draft.anchor = value;
+    update();
+  });
+  mountedInspectorWidgets.push(anchorPicker.destroy);
+  const anchorFieldset = form.querySelector<HTMLFieldSetElement>(".canvas-anchor-fieldset")!;
+  const overtaken = part("canvas-overtaken");
+  const refusal = part("canvas-error");
+  if (canvasRefusal?.document === pageTarget.document) {
+    refusal.textContent = canvasRefusal.message;
+    refusal.hidden = false;
+  }
+  canvasRefusal = null;
+  mountedInspectorWidgets.push(mountInspectorButton(part("canvas-reset-mount"), {
+    id: "canvas-reset", type: "reset", label: () => translate("canvas.reset"), title: () => translate("canvas.resetHint"), disabled: true,
+    onMount: (button) => { reset = button; update(); }, onClick: () => {},
+  }));
+  mountedInspectorWidgets.push(mountInspectorButton(part("canvas-apply-mount"), {
     id: "canvas-apply", type: "submit", label: () => translate("canvas.applyChanges"),
     className: "primary", disabled: true, onMount: (button) => { apply = button; update(); }, onClick: () => {},
   }));
-  const resizing = (): boolean => Boolean(width && height && (Number(width.value) !== canvas.width || Number(height.value) !== canvas.height));
+
   function update(): void {
-    if (!width || !height || !apply) return;
-    for (const input of [width, height]) {
-      input.setCustomValidity(Number.isFinite(input.valueAsNumber) && input.valueAsNumber > 0
-        ? "" : translate("canvas.invalidDimension"));
+    // The controls mount one after the other.
+    if (!apply || !reset || inputs.size < CANVAS_FIELDS.length) return;
+    for (const [field, input] of inputs) {
+      const problem = fieldProblem(draft, canvas, field);
+      input.setCustomValidity(problem ? translate(PROBLEMS[problem]) : "");
     }
-    anchorFieldset.disabled = !resizing();
-    anchorPicker.setState(anchorDraft, !resizing());
-    apply.disabled = !resizing() && samePaint(transparentDraft ? null : backgroundDraft, canvas.background ?? null);
+    form.querySelector<HTMLInputElement>("input[data-paint-solid]")
+      ?.setCustomValidity(draft.badColor === undefined ? "" : translate("canvas.invalidColor"));
+    anchorFieldset.disabled = !draftResizes(draft);
+    anchorPicker.setState(draft.anchor ?? "top-left", !draftResizes(draft));
+    const changed = overtakenFields(draft, canvas).map((field) => {
+      if (field === "background") {
+        const stored = canvas.background ?? null;
+        const value = stored === null ? translate("canvas.transparentBackground")
+          : typeof stored === "string" ? stored : translate("paint.gradient");
+        return `${translate("common.background")}: ${value}`;
+      }
+      const name = field.includes(".") ? `${translate(INSETS[field.split(".")[0] as InsetName].label)} ` : "";
+      return `${name}${fieldLabel(field)}: ${storedText(canvas, field) || "–"}`;
+    });
+    const note = changed.length ? translate("canvas.overtaken", { fields: changed.join(", ") }) : "";
+    if (overtaken.textContent !== note) overtaken.textContent = note;
+    overtaken.hidden = !note;
+    enable(apply, !draftIsEmpty(draft));
+    enable(reset, !draftIsEmpty(draft));
   }
-  form.addEventListener("input", update);
-  form.addEventListener("change", update);
+  function edited(): void {
+    refusal.hidden = true;
+    update();
+  }
+  const read = (event: Event): void => {
+    const input = event.target;
+    const field = input instanceof HTMLInputElement ? fieldOf.get(input) : undefined;
+    if (field && input instanceof HTMLInputElement) {
+      // A field that came back invalid stays so until the person edits it.
+      if (event.type === "input" || !draft.texts[field]?.bad) {
+        changeField(draft, canvas, field, input.value, input.validity.badInput);
+      }
+      const name = INSET_NAMES.find((one) => field.startsWith(`${one}.`));
+      if (name && event.type === "input") lastSide[name] = field.split(".")[1] as Side;
+      // Text that is no number, such as the start of `-5`, stays in its own field.
+      if (name && linked[name] && event.type === "input" && !input.validity.badInput) {
+        for (const side of SIDES) if (`${name}.${side}` !== field) setSide(`${name}.${side}`, input.value);
+      }
+    }
+    edited();
+  };
+  form.addEventListener("input", read);
+  form.addEventListener("change", read);
+  form.addEventListener("reset", (event) => {
+    // The browser would show the values from when the form was drawn.
+    event.preventDefault();
+    const badColor = draft.badColor !== undefined;
+    draft = emptyDraft();
+    refusal.hidden = true;
+    if (badColor) drawPaint();
+    if (state.document?.id === pageTarget.document) follow(state.document);
+    // The button is off now, and the focus stays in the form.
+    inputs.get("width")?.focus();
+  });
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     update();
-    if (!apply || apply.disabled || !form.reportValidity() || !width || !height) return;
-    const nextBackground = transparentDraft ? null : backgroundDraft;
-    const operation: Operation = {
-      op: "updateCanvas",
-      ...(resizing() ? { width: Number(width.value), height: Number(height.value), anchor: anchorDraft } : {}),
-      ...(!samePaint(nextBackground, canvas.background ?? null) ? { background: nextBackground } : {}),
-    };
-    const drafts = tabs.active?.record.canvasDrafts;
-    const draft = readCanvasDraft?.();
-    apply.disabled = true;
-    drafts?.delete(pageTarget.document);
-    void send("update canvas", operation, () => {
-      // The page went away before the edit was sent. It keeps what was typed.
-      if (draft && !targetIsShown(pageTarget)) drafts?.set(pageTarget.document, draft);
+    if (!apply || apply.disabled || !form.reportValidity()) return;
+    const crowded = noSafeArea(draft, canvas);
+    if (crowded) {
+      refusal.textContent = translate(crowded.axis === "width" ? "canvas.noSafeWidth" : "canvas.noSafeHeight",
+        { total: formatNumber(crowded.total), size: formatNumber(crowded.size) });
+      refusal.hidden = false;
+      return;
+    }
+    const sent = draft;
+    const measures = Object.keys(sent.texts).length > 0;
+    draft = emptyDraft();
+    update();
+    keep();
+    void send("update canvas", (doc) => canvasOperation(sent, doc.canvas) as Operation, (error) => {
+      const shown = targetIsShown(pageTarget);
+      const live = shown && canvasForm?.target.document === pageTarget.document;
+      // What the person typed comes back, together with later changes.
+      if (live) canvasForm!.keep();
+      drafts?.set(pageTarget.document, mergeDrafts(sent, drafts.get(pageTarget.document)));
+      if (!live) return;
+      // The engine refused a size, margins or bleed. The document keeps its
+      // values. The form shows the typed numbers and the reason beside them.
+      if (measures && error instanceof api.ApiError && api.isRefusal(error)) {
+        canvasRefusal = { document: pageTarget.document, message: apiErrorMessage(error) };
+      }
+      canvasForm = null;
+      drawInspector();
     }, pageTarget);
   });
+
+  function keep(): void {
+    if (draftIsEmpty(draft)) drafts?.delete(pageTarget!.document);
+    else drafts?.set(pageTarget!.document, structuredClone(draft));
+  }
+  function follow(doc: Document): void {
+    const before = { color, transparent };
+    const old = canvas;
+    canvas = doc.canvas;
+    pruneDraft(draft, canvas);
+    for (const [field, input] of inputs) {
+      const stored = storedText(canvas, field);
+      if (!draft.texts[field] && (input.value !== stored || input.validity.badInput)) input.value = stored;
+    }
+    for (const name of INSET_NAMES) {
+      const equal = sidesLinked(draft, canvas, name);
+      const changed = SIDES.some((side) => draft.texts[`${name}.${side}`]);
+      // One number cannot stand for sides that are different now. Equal sides
+      // link again only when their stored value is new: the person can have
+      // cleared the box.
+      if (equal === linked[name] || (equal && (changed || JSON.stringify(old[name]) === JSON.stringify(canvas[name])))) continue;
+      linked[name] = equal;
+      drawLinked[name]();
+    }
+    readBackground();
+    // JSON that the person did not finish stays in its editor.
+    if (!samePaint(before.color, color) && !form.querySelector("[data-unapplied-paint]")) drawPaint();
+    if (before.transparent !== transparent) drawTransparency();
+    const image = canvas.backgroundImage ?? null;
+    if (!samePaint(image, backgroundImage) || !samePaint(assets, doc.assets ?? [])) {
+      backgroundImage = image;
+      assets = doc.assets ?? [];
+      drawImage();
+    }
+    update();
+  }
+  canvasForm = { target: pageTarget, form, follow, keep };
   update();
   target.append(form);
 }
@@ -2582,7 +2806,8 @@ function drawInspector(): void {
 }
 
 function drawInspectorContent(): void {
-  readCanvasDraft = null;
+  canvasForm?.keep();
+  canvasForm = null;
   for (const selector of mountedFontSelectors.splice(0)) selector.destroy();
   for (const destroy of mountedInspectorWidgets.splice(0)) destroy();
   for (const destroy of mountedInspectorSections.splice(0)) destroy();
@@ -4009,7 +4234,9 @@ async function submitRuns(draft: RunsDraft): Promise<RunsSubmit> {
 
 async function send(
   what: string,
-  operation: Operation,
+  // A function makes the operation when it is sent, from the document that is
+  // on the page then: an earlier action in the queue can change it.
+  operation: Operation | ((doc: Document) => Operation),
   onRefusal?: (error: unknown) => void,
   // The project and the page the edit belongs to are read here, at intent
   // time: dispatch may wait behind earlier actions, and by then the screen may
@@ -4019,17 +4246,17 @@ async function send(
   target: EditTarget | null = shownTarget(),
 ): Promise<void> {
   if (!target) return;
-  const restore = echoOnPage(target, [operation]);
+  const restore = echoOnPage(target, typeof operation === "function" ? [] : [operation]);
   let applied = false;
   await queue.enqueue({
     label: what,
-    coalesceKey: coalesceKeyOf(operation),
+    coalesceKey: typeof operation === "function" ? null : coalesceKeyOf(operation),
     run: async () => {
       const doc = requireShown(target);
       const result = await api.applyOperation(
         target.project,
         pageOf(target),
-        operation,
+        typeof operation === "function" ? operation(doc) : operation,
         api.versionOf(doc),
       );
       applied = true;
@@ -5596,7 +5823,7 @@ function captureTab(record: TabRecord): void {
   record.addSection = dom.addPanel.classList.contains("collapsed") ? null : openAddSection;
   record.templateDraft = templates.draft();
   record.templateOpen = record.addSection === "add-template-section" && dom.openTemplates.hidden;
-  keepCanvasDraft(record);
+  canvasForm?.keep();
 }
 
 updates.configure({
@@ -6695,7 +6922,7 @@ dom.editCanvas.addEventListener("click", () => {
   setPanelsHidden(false, false);
   setStructureOpen(true);
 });
-dom.stageViewport.addEventListener("wheel", (event) => {
+function stageWheel(event: WheelEvent): void {
   if (!(event.ctrlKey || event.metaKey)) return;
   event.preventDefault();
   // A layer drag and a marquee measure from where they began.
@@ -6707,6 +6934,16 @@ dom.stageViewport.addEventListener("wheel", (event) => {
       : event.deltaY;
   const factor = Math.exp((-delta * Math.log(1.1)) / 100);
   zoomGesture(factor, event.clientX, event.clientY);
+}
+dom.stageViewport.addEventListener("wheel", stageWheel, { passive: false });
+// A ruler covers a part of the stage. The wheel does there what it does beside it.
+el("rulers").addEventListener("wheel", (event) => {
+  if (event.ctrlKey || event.metaKey) stageWheel(event);
+  else {
+    const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? dom.stageViewport.clientHeight : 1;
+    const [x, y] = event.shiftKey && event.deltaX === 0 ? [event.deltaY, 0] : [event.deltaX, event.deltaY];
+    dom.stageViewport.scrollBy(x * unit, y * unit);
+  }
 }, { passive: false });
 // A scroll this code did not make — the scroll bars, the wheel — moves the
 // canvas too: the tab remembers it, and the sharp region follows.
@@ -6944,6 +7181,7 @@ function showCommands(): void {
     if (!dom.redo.disabled) action("history.redo", "ph-arrow-clockwise", () => dom.redo.click());
     action("shortcuts.panelsToggle", "ph-sidebar", () => dom.panelsToggle.click());
     action("editor.canvasSizeBackground", "ph-frame-corners", () => dom.editCanvas.click());
+    for (const { name, label, icon } of OVERLAYS) action(label, icon, () => toggleOverlay(name), "view.menu");
     for (const [view, key] of [["properties", "properties.tab"], ["layers", "layers.tab"],
       ["history", "history.tab"], ["activity", "activity.tab"]] as const) {
       action(key, "ph-sidebar-simple", () => {
@@ -7063,6 +7301,12 @@ window.addEventListener("keydown", (event) => {
     spacePressed = true;
     dom.stageViewport.classList.add("pan-ready");
     event.preventDefault();
+    return;
+  }
+  if (matches("rulers")) {
+    if (dom.canvas.hidden) return;
+    event.preventDefault();
+    toggleOverlay("rulers");
     return;
   }
   if (matches("undo") || matches("redo")) {
@@ -7620,6 +7864,8 @@ document.addEventListener("focusout", (event) => {
  * page (an inline editor that closed) does not always report focusout. */
 function stillTyping(): boolean {
   if (typingIn instanceof Node && !typingIn.isConnected) typingIn = null;
+  // The number fields of the canvas form keep their text and the focus.
+  if (typingIn instanceof HTMLInputElement && typingIn.type === "number" && canvasForm?.form.contains(typingIn)) return false;
   return typingIn !== null;
 }
 
@@ -7709,7 +7955,7 @@ async function followDocument(change: Change): Promise<void> {
     const unchanged = api.versionOf(held) === api.versionOf(doc) && JSON.stringify(held) === JSON.stringify(doc);
     if (entry === tabs.active) {
       if (unchanged) refreshDocumentPanels();
-      else applyDocument(doc, true);
+      else applyDocument(doc);
       if (edit?.actor.kind === "agent" && edit.version === api.versionOf(doc)) {
         markAgentEdit([...edit.created, ...edit.changed], edit.actor.detail ?? null, unchanged ? held : doc);
       }
@@ -7866,11 +8112,12 @@ void guard("start", async () => {
   }
   await Promise.all([sets, initialFonts]);
   if (returned) {
+    const dropped = returned.canvasDropped ? ` ${translate("updates.canvasDropped")}` : "";
     if (returned.view.tabs.some((item) => tabs.find(item.id)?.record.state.document?.id !== item.document)) {
-      say(translate("updates.partial"), "error");
+      say(`${translate("updates.partial")}${dropped}`, "error");
     } else {
       forgetView();
-      say(translate(returned.rolledBack ? "updates.restored" : "updates.completed", { version: info.version }),
+      say(`${translate(returned.rolledBack ? "updates.restored" : "updates.completed", { version: info.version })}${dropped}`,
         returned.rolledBack ? "error" : "info");
     }
   } else say(translate("status.ready", { version: info.version }));

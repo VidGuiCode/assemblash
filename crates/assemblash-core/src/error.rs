@@ -64,7 +64,7 @@ pub enum ValidationError {
 
     /// The canvas margins leave no safe area on one axis.
     #[error(
-        "canvas margins {first} and {second} add up to {total},          which is not less than the canvas {dimension} {size}"
+        "canvas margins {first} and {second} add up to {total}, which is not less than the canvas {dimension} {size}"
     )]
     CanvasMarginsTooLarge {
         /// `width` or `height`.

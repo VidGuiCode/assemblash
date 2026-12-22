@@ -16,6 +16,8 @@ export interface StackPageInfo extends PageVersion { pageId: string; width: numb
 
 /** The settled layout of the stack, in CSS pixels from the corner of the active page. */
 export interface StackLayout {
+  /** How far the label of the active page moves up, in CSS pixels: its bleed line has the usual place. */
+  labelRise: number;
   project: string;
   pages: readonly StackPageInfo[];
   /** `pages` is the page list of the project, not the open document alone. */
@@ -319,17 +321,18 @@ export class PageStackView {
 
   private position(page: MountedPage, slot: StackSlot): void {
     const layout = this.layoutNow!;
+    const labelY = slot.y - 34 - (slot.pageId === layout.active ? layout.labelRise : 0);
     page.slot = slot;
     const index = slot.index + 1;
     if (page.name) {
       const text = this.host.text("name", index);
       if (page.name.textContent !== text) page.name.textContent = text;
-      place(page.name, slot.x, slot.y - 34);
+      place(page.name, slot.x, labelY);
     }
     if (!this.hasActions(page)) page.actions.remove();
     relabel(page.duplicate, this.host.text("duplicate", index));
     relabel(page.addAfter, this.host.text("addAfter", index));
-    page.actions.style.top = `${slot.y - 34}px`;
+    page.actions.style.top = `${labelY}px`;
     page.actions.style.right = `${layout.width - slot.x - slot.width}px`;
     if (page.insert) {
       relabel(page.insert, this.host.text("insert", index));

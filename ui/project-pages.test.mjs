@@ -73,7 +73,7 @@ async function startPageServer() {
   function apply(page, command, created) {
     const layer = page.layers.find((one) => one.id === command.id);
     if (command.op === "updateCanvas") {
-      for (const key of ["width", "height", "background", "backgroundImage"]) {
+      for (const key of ["width", "height", "background", "backgroundImage", "margins", "bleed"]) {
         if (Object.hasOwn(command, key)) page.canvas[key] = command[key];
       }
     } else if (command.op === "create") {
@@ -117,6 +117,8 @@ async function startPageServer() {
     return { dryRun: false, transaction: "tx", pageIds: made, pages: pages.map((page) => page.id) };
   }
 
+  /** The answers after an update of Studio, with the deck as the open project. */
+  let restarted = null;
   const server = createServer((request, response) => {
     const url = new URL(request.url, "http://localhost");
     const send = (status, body) => {
@@ -139,7 +141,9 @@ async function startPageServer() {
         return send(200, { families: ["Noto Sans"], faces: [{ family: "Noto Sans", style: "normal", weight: 400, file: "a.ttf", hash: "sha256:a", faceIndex: 0 }] });
       }
       if (collection === "open-tabs" && !get) return body((raw) => send(200, JSON.parse(raw)));
-      if (collection === "open-tabs") return send(200, { projects: [], active: null });
+      if (collection === "open-tabs") return send(200, restarted ? { projects: ["deck"], active: "deck" } : { projects: [], active: null });
+      if (collection === "agent-access" && restarted) return send(200, restarted.access);
+      if (collection === "update-status" && restarted) return send(200, restarted.status);
       if (collection === "agent-sessions") return send(200, { count: 0 });
       if (collection === "update-status") return send(200, { current: "ui-test", newer: false, consent: "off" });
       if (collection !== "projects") return send(404, { error: { code: "notFound", message: url.pathname } });
@@ -233,6 +237,13 @@ async function startPageServer() {
     writes,
     reset,
     page: (id) => structuredClone(pages.find((page) => page.id === id)),
+    /** Another client changes the canvas of a page. Studio learns it from its next poll. */
+    change(id, canvas) {
+      const page = pages.find((one) => one.id === id);
+      Object.assign(page.canvas, canvas);
+      page.version += 1;
+    },
+    restarted(answers) { restarted = answers; },
     /** Keeps the document of a page back until the returned function runs. */
     hold(id) {
       let open;
@@ -539,6 +550,173 @@ test("the page on the screen, the page controls and the target of an edit agree"
     await settled();
     assert.deepEqual(fixture.writes.map((write) => write.page), [ONE]);
     untouched("an edit went to the page that did not load");
+  });
+
+  const uniform = (value) => ({ top: value, right: value, bottom: value, left: value });
+  /** Types with the keyboard, so the browser sees text that is no number too. The focus stays. */
+  const typeKeys = async (id, text) => {
+    if (!(await page.evaluate(`document.getElementById(${JSON.stringify(id)}).getClientRects().length > 0`))) await page.click("#edit-canvas");
+    await page.evaluate(`(() => { const input = document.getElementById(${JSON.stringify(id)}); input.focus(); input.select(); })()`);
+    assert.equal(await page.evaluate(`document.activeElement.id`), id);
+    await page.send("Input.insertText", { text });
+  };
+  const values = (...ids) => page.evaluate(`${JSON.stringify(ids)}.map((id) => document.getElementById(id).value)`);
+  const sent = () => fixture.writes.map((write) => write.commands);
+  const goTo = async (id, text, width) => { await page.click(id); await shows(text, width); await settled(); };
+
+  await t.test("an unapplied margin does not take back what another client changed on its page", async () => {
+    await openDeck();
+    await typeKeys("canvas-margins-top", "21");
+    await goTo("#page-next", "2 / 2", 800);
+    fixture.change(ONE, { bleed: uniform(9), height: 1234, background: "#123456" });
+    await goTo("#page-previous", "1 / 2", 1000);
+    assert.deepEqual(await values("canvas-margins-left", "canvas-bleed-left", "canvas-height"), ["21", "9", "1234"]);
+    await page.click("#canvas-apply");
+    await until(() => fixture.writes.length === 1, "the margins");
+    await settled();
+    assert.deepEqual(sent(), [[{ op: "updateCanvas", margins: uniform(21) }]]);
+    const { canvas } = fixture.page(ONE);
+    assert.deepEqual([canvas.bleed, canvas.height, canvas.background], [uniform(9), 1234, "#123456"]);
+    assert.equal(await page.evaluate(`document.querySelector("#canvas-apply").disabled`), true);
+  });
+
+  await t.test("a field with an incomplete number stays invalid after a page change and blocks Apply", async () => {
+    await openDeck();
+    fixture.change(ONE, { margins: uniform(21) });
+    await page.waitFor(`document.querySelector("#canvas-margins-top").value === "21"`, "the margins of another client", 15000);
+    await typeKeys("canvas-margins-top", "-");
+    const state = () => page.evaluate(`(() => { const input = document.querySelector("#canvas-margins-top");
+      return [input.validity.valid, input.validationMessage, document.querySelector("#canvas-apply").disabled]; })()`);
+    const blocked = [false, "Enter a number of zero or more.", false];
+    assert.deepEqual(await state(), blocked);
+    assert.deepEqual(await values("canvas-margins-right", "canvas-margins-left"), ["21", "21"], "the linked sides wait for a number");
+    await goTo("#page-next", "2 / 2", 800);
+    await goTo("#page-previous", "1 / 2", 1000);
+    assert.deepEqual(await state(), blocked);
+    await page.click("#canvas-apply");
+    await settled();
+    assert.deepEqual(fixture.writes, []);
+    assert.deepEqual(fixture.page(ONE).canvas.margins, uniform(21));
+    await typeKeys("canvas-margins-top", "8");
+    await page.click("#canvas-apply");
+    await until(() => fixture.writes.length === 1, "the corrected margins");
+    await settled();
+    assert.deepEqual(sent(), [[{ op: "updateCanvas", margins: uniform(8) }]]);
+  });
+
+  await t.test("text in a canvas field stays, with the focus, when another client changes the page", async () => {
+    await openDeck();
+    await page.click("#edit-canvas");
+    await page.click("#canvas-margins-linked");
+    fixture.change(ONE, { height: 1300 });
+    await page.waitFor(`document.querySelector("#canvas-height").value === "1300"`, "the height of another client", 15000);
+    assert.equal(await page.evaluate(`document.querySelector("#canvas-margins-linked").checked`), false, "an unrelated change links the sides again");
+    await typeKeys("canvas-margins-top", "6");
+    fixture.change(ONE, { bleed: uniform(9) });
+    await page.waitFor(`document.querySelector("#canvas-bleed-top").value === "9"`, "the bleed of another client", 15000);
+    assert.deepEqual(await values("canvas-margins-top", "canvas-margins-left"), ["6", ""]);
+    assert.equal(await page.evaluate(`document.activeElement.id`), "canvas-margins-top");
+    assert.equal(await page.evaluate(`document.querySelector("#canvas-overtaken").hidden`), true);
+
+    // The same field: the text stays, and the form says what is stored now.
+    fixture.change(ONE, { margins: { ...uniform(3), top: 15 } });
+    await page.waitFor(`!document.querySelector("#canvas-overtaken").hidden`, "the note about the stored value", 15000);
+    assert.match(await page.evaluate(`document.querySelector("#canvas-overtaken").textContent`), /Margins \(px\) Top: 15\./);
+    assert.deepEqual(await values("canvas-margins-top", "canvas-margins-left"), ["6", "3"]);
+
+    // A selection and the way back keep it too.
+    const at = await page.evaluate(`(() => { const box = document.querySelector('.layer-hitbox[data-id="layer_one"]').getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()`);
+    for (const type of ["mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, ...at, button: "left", buttons: type === "mousePressed" ? 1 : 0, clickCount: 1 });
+    await page.waitFor(`!document.querySelector("#canvas-width")`, "the layer properties");
+    await page.click("#edit-canvas");
+    await page.waitFor(`document.querySelector("#canvas-margins-top")?.value === "6"`, "the text again");
+    await page.click("#canvas-apply");
+    await until(() => fixture.writes.length === 1, "the margins");
+    await settled();
+    assert.deepEqual(sent(), [[{ op: "updateCanvas", margins: { ...uniform(3), top: 6 } }]]);
+    assert.deepEqual(fixture.page(ONE).canvas.bleed, uniform(9));
+    assert.equal(await page.evaluate(`document.querySelector("#canvas-overtaken").hidden`), true);
+  });
+
+  await t.test("text that is no colour blocks Apply, stays with its page, and Reset takes it away", async () => {
+    await openDeck();
+    fixture.change(ONE, { background: "#ffffff" });
+    await page.waitFor(`document.querySelector("#canvas-background-solid").value === "#ffffff" && !document.querySelector("#canvas-transparent").checked`, "the background of another client", 15000);
+    const colour = async (text) => { await typeKeys("canvas-background-solid", text); await page.evaluate(`document.activeElement.blur()`); };
+    const field = () => page.evaluate(`(() => { const input = document.querySelector("#canvas-background-solid"); return [input.value, input.validationMessage, document.querySelector("#canvas-apply").disabled]; })()`);
+    await colour("#112233");
+    assert.deepEqual(await field(), ["#112233", "", false]);
+    await colour("#12");
+    const blocked = ["#12", "Enter a colour such as #1a2b3c.", false];
+    assert.deepEqual(await field(), blocked);
+    await page.click("#canvas-apply");
+    await settled();
+    assert.deepEqual(fixture.writes, []);
+    await goTo("#page-next", "2 / 2", 800);
+    await goTo("#page-previous", "1 / 2", 1000);
+    assert.deepEqual(await field(), blocked);
+
+    // Another client changes the background: the form names the stored one.
+    for (const [background, name] of [["#00ff00", "#00ff00"], [null, "Transparent background"], [{ kind: "linear", angle: 0, stops: [] }, "Gradient"]]) {
+      fixture.change(ONE, { background });
+      await page.waitFor(`document.querySelector("#canvas-overtaken").textContent.includes(${JSON.stringify(`Background: ${name}.`)})`, `the stored background ${name}`, 15000);
+    }
+    fixture.change(ONE, { background: "#00ff00" });
+    await page.waitFor(`document.querySelector("#canvas-overtaken").textContent.includes("#00ff00")`, "the stored colour", 15000);
+    assert.equal((await field())[0], "#12");
+    await page.click("#canvas-reset");
+    await page.waitFor(`document.querySelector("#canvas-background-solid").value === "#00ff00"`, "the stored colour in the field");
+    assert.deepEqual(await field(), ["#00ff00", "", true]);
+    await colour("#445566");
+    await page.click("#canvas-apply");
+    await until(() => fixture.writes.length === 1, "the background");
+    await settled();
+    assert.deepEqual(sent(), [[{ op: "updateCanvas", background: "#445566" }]]);
+    assert.deepEqual(await field(), ["#445566", "", true]);
+  });
+
+  await t.test("after an update, canvas values that an older release saved are dropped with a message", async () => {
+    await openDeck();
+    const identity = { current: "1.17.2", target: "1.17.4", requestId: "a".repeat(32), workspace: "/w", executable: "/x" };
+    const tab = { id: "deck", document: ONE, selection: [], zoom: null, pan: null, group: null, changed: false, layerQuery: "", activeDock: "properties" };
+    const all = { width: "1300", height: "800", anchor: "top-left", transparent: false, background: "#ffffff" };
+    const status = () => page.evaluate(`document.querySelector("#status").textContent`);
+    fixture.restarted({
+      status: { current: "1.17.4", newer: false, consent: "off", studio: { restart: { requestId: identity.requestId, rolledBack: false } } },
+      access: { mcpUrl: "", workspace: "/w", executable: "/x", tokenRequired: false },
+    });
+    try {
+      for (const [canvas, width, off, dropped] of [[all, "1000", true, true], [{ texts: { width: { text: "1300", base: "1000" } } }, "1300", false, false]]) {
+        const view = { identity, home: false, active: "deck", runs: [], tabs: [{ ...tab, canvas }] };
+        await page.evaluate(`sessionStorage.setItem("assemblash-restart-v1", ${JSON.stringify(JSON.stringify(view))})`);
+        await page.send("Page.navigate", { url: new URL(`?run=${Math.random()}`, fixture.url).href });
+        await page.waitFor(`document.querySelector("#status")?.textContent.includes("Studio updated to version") && document.querySelector("#canvas-width")`, "the view after the update");
+        assert.equal((await status()).includes("were not kept"), dropped);
+        assert.deepEqual(await values("canvas-width"), [width]);
+        assert.equal(await page.evaluate(`document.querySelector("#canvas-apply").disabled`), off);
+      }
+    } finally {
+      fixture.restarted(null);
+    }
+    assert.deepEqual(fixture.writes, []);
+  });
+
+  await t.test("linking the sides gives all four the value of the last edited side", async () => {
+    await openDeck();
+    await page.click("#edit-canvas");
+    fixture.change(ONE, { margins: { top: 22, right: 24, bottom: 23, left: 22 }, bleed: { top: 5, right: 6, bottom: 7, left: 8 } });
+    await page.waitFor(`document.querySelector("#canvas-margins-right").value === "24"`, "the margins of another client", 15000);
+    const four = (name) => values(...["top", "right", "bottom", "left"].map((side) => `canvas-${name}-${side}`));
+    await typeKeys("canvas-margins-right", "30");
+    await page.click("#canvas-margins-linked");
+    assert.deepEqual(await four("margins"), ["30", "30", "30", "30"]);
+    // Nobody edited a bleed side: the top side counts.
+    await page.click("#canvas-bleed-linked");
+    assert.deepEqual(await four("bleed"), ["5", "5", "5", "5"]);
+    await page.click("#canvas-apply");
+    await until(() => fixture.writes.length === 1, "the linked sides");
+    await settled();
+    assert.deepEqual(sent(), [[{ op: "updateCanvas", margins: uniform(30), bleed: uniform(5) }]]);
   });
 
   await t.test("an unapplied canvas draft stays with its page", async () => {

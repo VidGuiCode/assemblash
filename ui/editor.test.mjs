@@ -188,7 +188,7 @@ function findLayer(document, id) {
 
 function applyMockOperation(document, operation, created) {
   if (operation.op === "updateCanvas") {
-    for (const key of ["width", "height", "background", "backgroundImage"]) {
+    for (const key of ["width", "height", "background", "backgroundImage", "margins", "bleed"]) {
       if (Object.hasOwn(operation, key)) document.canvas[key] = operation[key];
     }
     if (operation.clearBackgroundImage) delete document.canvas.backgroundImage;
@@ -2454,8 +2454,8 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
       if (geometry.projectOpen) {
         check(geometry.zoomControlsVisible, `${name}: zoom controls are hidden while a project is open`);
         check(isInside(geometry.zoomControls, geometry.stageViewport), `${name}: zoom controls are outside the canvas viewport`);
-        // The zoom pill: document size, zoom out, zoom value, zoom in, 100 %, Fit, hide panels.
-        assertAlignedControls(geometry.zoomButtons, `${name} zoom controls`, { expectedCount: 7, equalSpacing: true });
+        // The zoom pill: document size, zoom out, zoom value, zoom in, 100 %, Fit, view options, hide panels.
+        assertAlignedControls(geometry.zoomButtons, `${name} zoom controls`, { expectedCount: 8, equalSpacing: true });
         assertNoOverlaps(geometry.zoomButtons, `${name} zoom controls`);
         // The page group after them: previous page, next page, Add page, page menu.
         assertAlignedControls(geometry.pageButtons, `${name} page controls`, { expectedCount: 4 });
@@ -3052,6 +3052,78 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     assert.equal(await page.evaluate(`document.querySelector("#canvas-transparent").checked`), true);
     assert.equal(JSON.parse(fixture.documentJson()).canvas.background, null);
     await page.evaluate(`document.querySelector("#settings-dialog").close("cancel")`);
+  });
+
+  await t.test("margins and bleed apply once, keep what was typed after a refusal, and clear", async () => {
+    fixture.reset();
+    await openProject(page);
+    await page.click("#edit-canvas");
+    const type = (id, value) => page.evaluate(`(() => {
+      const input = document.getElementById(${JSON.stringify(id)});
+      input.value = ${JSON.stringify(value)};
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+    const typed = (field) => page.evaluate(`["top", "right", "bottom", "left"].map((side) => document.querySelector("#canvas-${field}-" + side).value).join()`);
+    const applied = async (operation) => {
+      await page.click("#canvas-apply");
+      await waitForWrites(fixture);
+      await waitForSaved(page);
+      assert.equal(fixture.writes.length, 1);
+      assert.deepEqual(fixture.writes[0].body.operation, { op: "updateCanvas", ...operation });
+      fixture.writes.length = 0;
+    };
+    assert.equal(await typed("margins"), ",,,");
+    // Linked: one number goes to all four sides. Margins and bleed are one edit.
+    await type("canvas-margins-top", "12.5");
+    assert.equal(await typed("margins"), "12.5,12.5,12.5,12.5");
+    await type("canvas-bleed-left", "9");
+    await applied({ margins: { top: 12.5, right: 12.5, bottom: 12.5, left: 12.5 }, bleed: { top: 9, right: 9, bottom: 9, left: 9 } });
+    assert.equal(await page.evaluate(`document.querySelector("#canvas-apply").disabled`), true);
+    assert.deepEqual(await page.evaluate(`[".page-margins", ".page-trim", ".page-bleed"].map((line) => document.querySelector(line).hidden)`), [false, false, false]);
+
+    // Not linked: a refusal keeps the typed numbers and the stored margins.
+    await page.click("#canvas-margins-linked");
+    await type("canvas-margins-left", "5000");
+    await page.click("#canvas-apply");
+    assert.match(await page.evaluate(`document.querySelector("#canvas-error").textContent`), /^These margins leave no room on the page\. Left and right are 5,012\.5 px together/);
+    assert.equal(fixture.writes.length, 0, "Studio finds it before a request");
+    await type("canvas-margins-left", "50");
+    assert.equal(await page.evaluate(`document.querySelector("#canvas-error").hidden`), true);
+    assert.equal(await typed("margins"), "12.5,12.5,12.5,50");
+    const line = await page.evaluate(`document.querySelector(".page-margins").style.inset`);
+    fixture.armWriteRefusal("operationRefused", "the engine says no");
+    await page.click("#canvas-apply");
+    await page.waitFor(`!document.querySelector("#canvas-error").hidden`, "the refusal beside the fields");
+    assert.match(await page.evaluate(`document.querySelector("#canvas-error").textContent`), /the engine says no/);
+    assert.equal(await typed("margins"), "12.5,12.5,12.5,50");
+    assert.equal(await page.evaluate(`document.querySelector(".page-margins").style.inset`), line);
+    assert.equal(JSON.parse(fixture.documentJson()).canvas.margins.left, 12.5);
+    assert.equal(await page.evaluate(`document.querySelector("#canvas-apply").disabled`), false);
+    assert.equal(fixture.writes.length, 0);
+
+    // The next number takes the message away. A negative side is not sent.
+    await type("canvas-margins-left", "-1");
+    assert.equal(await page.evaluate(`document.querySelector("#canvas-error").hidden`), true);
+    await page.click("#canvas-apply");
+    assert.equal(await page.evaluate(`document.querySelector("#canvas-margins-left").validity.valid`), false);
+    assert.equal(fixture.writes.length, 0);
+    // One empty side is not zero.
+    await type("canvas-margins-left", "");
+    await page.click("#canvas-apply");
+    assert.equal(await page.evaluate(`document.querySelector("#canvas-margins-left").validationMessage`), "Enter a number for this side, or empty all four sides.");
+    assert.equal(fixture.writes.length, 0);
+    // Reset shows the stored values, and the buttons look as they work.
+    const buttons = () => page.evaluate(`["#canvas-apply", "#canvas-reset"].map((id) => { const node = document.querySelector(id); return [node.disabled, node.hasAttribute("data-disabled"), getComputedStyle(node).cursor === "not-allowed"].join(); })`);
+    assert.deepEqual(await buttons(), ["false,false,false", "false,false,false"]);
+    await page.click("#canvas-reset");
+    assert.equal(await typed("margins"), "12.5,12.5,12.5,12.5");
+    assert.equal(await page.evaluate(`document.querySelector("#canvas-margins-left").validity.valid`), true);
+    assert.deepEqual(await buttons(), ["true,true,true", "true,true,true"]);
+    await page.click("#canvas-margins-clear");
+    await applied({ margins: null });
+    assert.equal(await page.evaluate(`document.querySelector(".page-margins").hidden`), true);
+    assert.equal(await typed("bleed"), "9,9,9,9");
   });
 
   await t.test("canvas gradients apply once, remain editable after a refusal, and clear transparently", async () => {

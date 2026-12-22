@@ -1,19 +1,11 @@
 import * as api from "./api.js";
-import type { CanvasAnchor } from "./canvas-anchor-mantine.js";
+import { namesItsChanges, type CanvasDraft } from "./canvas-draft.js";
 import type { DockView } from "./structure-mantine.js";
 import { matchesRestart, type RestartIdentity } from "./studio-update.js";
 import type { TabGroup } from "./tabs.js";
 import type { RunsDraft } from "./text-runs.js";
 
 const KEY = "assemblash-restart-v1";
-
-export interface CanvasDraft {
-  width: string;
-  height: string;
-  anchor: CanvasAnchor;
-  transparent: boolean;
-  background: api.Color;
-}
 
 export interface SavedView {
   identity: RestartIdentity;
@@ -64,7 +56,8 @@ export function forgetView(): void {
   try { sessionStorage.removeItem(KEY); } catch { /* Storage is disabled. */ }
 }
 
-export async function returnedView(): Promise<{ view: SavedView; rolledBack: boolean } | null> {
+/** `canvasDropped` says that an older release saved canvas values that this one does not use. */
+export async function returnedView(): Promise<{ view: SavedView; rolledBack: boolean; canvasDropped: boolean } | null> {
   try {
     const raw = sessionStorage.getItem(KEY);
     if (!raw) return null;
@@ -81,7 +74,13 @@ export async function returnedView(): Promise<{ view: SavedView; rolledBack: boo
       if (tab.template && (!Array.isArray(tab.template.batch) || !Array.isArray(tab.template.values) ||
         !tab.template.values.every((pair) => Array.isArray(pair) && pair.every((s) => typeof s === "string")))) return null;
     }
-    return { view, rolledBack: status.studio?.restart?.rolledBack ?? false };
+    let canvasDropped = false;
+    for (const tab of view.tabs) {
+      if (tab.canvas && !namesItsChanges(tab.canvas)) { delete tab.canvas; canvasDropped = true; }
+      const pages = tab.pageCanvases?.filter(([, draft]) => namesItsChanges(draft));
+      if (pages && pages.length !== tab.pageCanvases!.length) { tab.pageCanvases = pages; canvasDropped = true; }
+    }
+    return { view, rolledBack: status.studio?.restart?.rolledBack ?? false, canvasDropped };
   } catch {
     // An ordinary launch must still work when the browser blocks storage.
     return null;

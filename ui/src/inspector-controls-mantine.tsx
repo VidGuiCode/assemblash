@@ -84,7 +84,7 @@ export interface InspectorButtonProps {
   id: string;
   label: InspectorLabel;
   title?: InspectorLabel;
-  type?: "button" | "submit";
+  type?: "button" | "submit" | "reset";
   icon?: string;
   iconOnly?: boolean;
   /** Show the label in a Mantine tooltip. Use it for a button that can hide its label. */

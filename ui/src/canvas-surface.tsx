@@ -1,10 +1,11 @@
 import { useSyncExternalStore } from "react";
-import { ActionIcon, Button, Menu } from "@mantine/core";
+import { ActionIcon, Button, Kbd, Menu } from "@mantine/core";
 import { mountMantinePortal, useLocaleRevision } from "./mantine-root.js";
-import { t } from "./i18n.js";
+import { t, type MessageKey } from "./i18n.js";
 import { DocumentDimensions } from "./status-chrome.js";
 import { shortcutHint } from "./shortcuts.js";
 import { pageView, runPageAction, subscribePageView } from "./pages.js";
+import { overlaySwitches, subscribeOverlays, toggleOverlay, type OverlayName } from "./page-overlays.js";
 
 const icon = (name: string) => <i className={`ph ${name}`} aria-hidden="true" />;
 
@@ -17,6 +18,8 @@ function CanvasSurface() {
   return <>
     <div id="canvas" hidden tabIndex={0} aria-label={t("canvas.label")}>
       <img id="canvas-image" alt="" />
+      {/* The grid and the print lines. `page-overlays.ts` fills it. */}
+      <div id="page-marks" aria-hidden="true" />
       <div id="overlay" />
       {/* The other pages of the project, their labels and the page actions. The controller fills it. */}
       <div id="page-stack" />
@@ -82,7 +85,33 @@ function PageControls() {
   </div>;
 }
 
-/** The zoom pill: document size, zoom controls, Fit, and the hide-panels button. */
+/** The lines that Studio can draw over a page, in the order of the menu. */
+export const OVERLAYS = [
+  { name: "rulers", label: "view.rulers", icon: "ph-ruler" },
+  { name: "grid", label: "view.grid", icon: "ph-grid-four" },
+  { name: "margins", label: "view.margins", icon: "ph-selection" },
+  { name: "bleed", label: "view.bleed", icon: "ph-crop" },
+] as const satisfies readonly { name: OverlayName; label: MessageKey; icon: string }[];
+
+/** One switch for each overlay. The menu stays open, so more than one can change. */
+function ViewMenu() {
+  useLocaleRevision();
+  const shown = useSyncExternalStore(subscribeOverlays, overlaySwitches);
+  return <Menu id="view-menu" position="top-end" shadow="md" withinPortal closeOnItemClick={false}>
+    <Menu.Target>
+      <ActionIcon type="button" size={36} variant="subtle" color="gray"
+        title={t("view.menu")} aria-label={t("view.menu")}>{icon("ph-ruler")}</ActionIcon>
+    </Menu.Target>
+    <Menu.Dropdown>
+      {OVERLAYS.map(({ name, label }) => <Menu.Item key={name} role="menuitemcheckbox" aria-checked={shown[name]}
+        data-overlay={name} leftSection={<i className="ph ph-check" aria-hidden="true" style={{ opacity: shown[name] ? 1 : 0 }} />}
+        rightSection={name === "rulers" ? <Kbd size="xs">{shortcutHint("rulers")}</Kbd> : undefined}
+        onClick={() => toggleOverlay(name)}>{t(label)}</Menu.Item>)}
+    </Menu.Dropdown>
+  </Menu>;
+}
+
+/** The zoom pill: document size, zoom controls, Fit, the view switches, and the hide-panels button. */
 function CanvasControls() {
   useLocaleRevision();
   const hidden = useSyncExternalStore(subscribePanels, () => panelsHidden);
@@ -98,6 +127,7 @@ function CanvasControls() {
       <ActionIcon id="zoom-in" type="button" size={36} variant="subtle" color="gray" title={t("canvas.zoomIn")} aria-label={t("canvas.zoomIn")}>{icon("ph-plus")}</ActionIcon>
       <Button id="zoom-100" type="button" title={t("canvas.zoomSet100")} variant="subtle" color="gray">100%</Button>
       <ActionIcon id="zoom-fit" type="button" size={36} variant="subtle" color="gray" title={t("canvas.zoomFitButton")} aria-label={t("canvas.zoomFitButton")}>{icon("ph-corners-out")}</ActionIcon>
+      <ViewMenu />
       <ActionIcon id="panels-toggle" type="button" size={36} variant="subtle" color="gray" aria-pressed={hidden}
         title={panelsLabel} aria-label={panelsLabel}>{icon(hidden ? "ph-eye-slash" : "ph-eye")}</ActionIcon>
       <PageControls />

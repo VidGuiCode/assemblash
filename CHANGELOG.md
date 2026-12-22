@@ -8,6 +8,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 The document schema version is tracked separately from the release version; a
 schema change is always noted explicitly.
 
+## [1.17.4] — 2026-12-22
+
+**Rulers, margins and bleed in Studio**
+
+`schemaVersion` stays 1. The document format, the operation API and the exports do not change.
+
+The checks ran in a headless browser, on Linux. They did not run on a real screen, on Windows or on macOS.
+
+### Added
+
+- **Show rulers** (**Shift+R**) shows a ruler above the canvas and one at its left. The zero of each ruler is at the edge of the page that you edit, also after a zoom, a pan or a change of the panels.
+- **Show grid** shows lines at the numbers of the rulers.
+- **Show margins** shows the safe area of a page with margins. **Show trim and bleed** shows the page edge and the bleed edge of a page with bleed.
+- **View options** beside the zoom controls holds the four switches. The command search has them too. A switch changes only the view: it does not change the project, its history or an export. The browser keeps the switches.
+- The canvas properties edit the margins and the bleed, with one value for all sides or one for each side. **Apply changes** sends them in one operation, so one undo reverts them. **Clear margins** and **Clear bleed** remove them.
+- Studio does not send margins that leave no room on the page, one empty side beside a filled one, or text that is not a number. It says why, and the entered values stay.
+- **Reset** in the canvas properties shows the saved values again.
+
+### Changed
+
+- A page that has margins or bleed from the CLI, MCP or HTTP now shows its lines in Studio. The rulers and the grid are off until you select them.
+- Canvas values that you did not apply stay with their page when you select a layer, go to a different page or undo. Studio says when a different client changed the same value.
+- On a narrow window, the zoom controls scroll sideways. Before, some of them were outside the window.
+
+### Fixed
+
+- **Apply changes** in the canvas properties could take back the edits of a different client. After you went to a different tab or page and came back, it sent the old width, height and background together with your change. Now it sends only the fields that you edited. This problem is in 1.17.1 too.
+- A colour text that is not complete, such as `#12`, stops **Apply changes** in the canvas properties. Before, Studio applied the colour that you entered before it.
+- Text that you entered in a canvas field and did not apply was lost when a different client changed the same page.
+- **Apply changes** in the canvas properties looked switched off when it was not.
+- The message of the engine about margins that are too large had extra spaces.
+
+### Known limits
+
+- The lines show only on the page that you edit.
+- The canvas does not show artwork in the bleed area.
+- A new page does not take over the margins and the bleed of the page before it.
+- An update from a release before 1.17.4 does not keep canvas values that you did not apply. Studio says so after the update.
+- The browser does not give Studio the text of an incomplete number, such as `-`. After a change of page, the field is empty and stays invalid until you enter a number.
+- A different message of the engine about refused canvas values is in English in each language.
+- In a window of about 900 x 700 pixels, the properties cover the bar with the zoom controls.
+- Layers do not snap to the grid, the margins or the bleed.
+
 ## [1.17.3] — 2026-12-22
 
 **Export selected pages**
