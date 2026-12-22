@@ -46,6 +46,7 @@ An export request without the new fields gives the same files as in 1.17.1. The 
 - `new` in the folder of an interrupted copy says that the folder is not free. Before, it said that another process had the project open.
 - Error messages do not name the internal files of a project.
 - HTTP and MCP errors about a damaged file name the project, the page and a path in the project. They do not show a path of the server.
+- `assemblash mcp --project` does not show the path of the workspace of the computer in an error.
 
 ### Known limits
 

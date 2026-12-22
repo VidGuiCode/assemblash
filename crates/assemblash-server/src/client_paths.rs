@@ -50,7 +50,11 @@ impl ClientPaths {
             folders: written(directory)
                 .map(|folder| (folder, Some(name.to_owned())))
                 .collect(),
-            roots: Vec::new(),
+            // Its fonts come from the workspace of this machine.
+            roots: Workspace::default_dir()
+                .iter()
+                .flat_map(|root| written(root))
+                .collect(),
         }
     }
 
