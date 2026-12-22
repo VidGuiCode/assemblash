@@ -169,6 +169,8 @@ From 1.17.1, one project can hold more than one page.
 - Undo reverses the newest step on any page and shows that page.
   Undo also restores a removed page.
 - Studio remembers the page that you edit.
+- Studio keeps images only for the pages in view and the next page on each side.
+  It also keeps up to 64 MiB of encoded previews. During a fast scroll, a page that you did not see before can be blank for a short time.
 - Charts, tables and QR codes go on the root page only.
   The root page is the first page of a project, unless you moved it.
 

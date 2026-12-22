@@ -8,6 +8,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 The document schema version is tracked separately from the release version; a
 schema change is always noted explicitly.
 
+## [Unreleased]
+
+**Zoom, pan and scroll in projects with many pages**
+
+`schemaVersion` stays 1. The document format, the operation API, the CLI and the MCP tools do not change.
+
+### Changed
+
+- Studio keeps elements and images only for the pages in view and the next page on each side. Before, each page of the project kept both.
+- Studio asks for the previews of the visible pages first. It asks for at most two at a time. When the view moves on, it cancels the requests that it does not need.
+- Studio keeps the encoded previews of a project with more than one page, up to 64 MiB. A page that comes back into view shows its stored preview at once.
+- Each visible page gets a sharp region above 100 % zoom, not only the page that you edit.
+- The positions of the pages follow the device pixels of the display.
+
+### Fixed
+
+- After a change of page, the canvas showed the image of the previous page until the new preview arrived.
+- A change to the root page by another client did not show in Studio while you edited another page.
+
+### Added
+
+- `scripts/page_view_benchmark.mjs`: a browser benchmark for zoom, pan and scroll with 1 to 100 pages.
+- `scripts/page_view_browser.mjs`: a browser check that each page shows its own content during and after zoom, scroll, page changes and edits.
+
 ## [1.17.1] — 2026-12-22
 
 **Pages of a project**
