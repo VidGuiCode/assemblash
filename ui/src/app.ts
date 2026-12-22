@@ -1176,15 +1176,18 @@ function showCanvasHint(): void {
 /** Refreshes issued later own the page state; a stale response steps aside. */
 let refreshSequence = 0;
 
-/** Reads the visible project again. Shows the page `wanted` when it is in the project. */
-async function refresh(wanted: string | null = null): Promise<void> {
+/**
+ * Reads the visible project again. Shows the page `wanted` when it is in the
+ * project. With `only`, no other page is shown when `wanted` does not load.
+ */
+async function refresh(wanted: string | null = null, only = false): Promise<void> {
   cancelResizeGesture();
   const project = state.project;
   if (!project) return;
   const sequence = ++refreshSequence;
   const page = await syncPages(project, wanted);
   if (sequence !== refreshSequence || state.project !== project) return;
-  const doc = await api.openDocument(project, page);
+  const doc = await (only ? api.getDocument : api.openDocument)(project, page);
   if (sequence !== refreshSequence || state.project !== project) return;
   showDocument(project, doc);
 }
@@ -1228,7 +1231,7 @@ async function syncPages(project: string, wanted: string | null = null): Promise
   if (ended(true)) {
     pageLists.set(project, answer);
     api.setPageRoot(project, answer?.root ?? null);
-    if (answer && shown) pageStack.note(project, answer.pages, shown);
+    if (answer && shown) pageStack.note(project, answer.pages, shown, true);
   }
   const list = pageLists.get(project) ?? null;
   const known = wanted !== null && list?.pages.some((page) => page.pageId === wanted);
@@ -1440,7 +1443,8 @@ function drawPageStack(size: { width: number; height: number; scale: number }): 
   }
   const pages = stackPages();
   const stack = stackLayout(pages, doc.id, size, size.scale, window.devicePixelRatio || 1);
-  pageStack.layout({ project: state.project, pages, active: doc.id, stack, width: size.width });
+  const listed = pages === pageLists.get(state.project)?.pages;
+  pageStack.layout({ project: state.project, pages, listed, active: doc.id, stack, width: size.width });
 }
 
 /**
@@ -1480,7 +1484,7 @@ async function duplicatePageOf(page: string): Promise<void> {
 async function showPage(page: string): Promise<void> {
   const project = state.project;
   if (!project) return;
-  await refresh(page);
+  await refresh(page, true);
   const ids = visiblePageIds();
   say(translate("pages.shown", { index: ids.indexOf(shownPage() ?? "") + 1, count: ids.length }));
 }

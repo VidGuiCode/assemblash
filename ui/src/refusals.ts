@@ -31,6 +31,7 @@ const PLAIN: Readonly<Record<string, MessageKey>> = {
   invalidPageSelection: "refusals.invalidPageSelection",
   colorSpaceNotSupported: "refusals.colorSpaceNotSupported",
   exportEncodingFailed: "refusals.exportEncodingFailed",
+  pageDocumentMismatch: "refusals.pageDocumentMismatch",
   invalidPageSetName: "refusals.invalidPageSetName",
   pageSetUnreadable: "refusals.pageSetUnreadable",
 };

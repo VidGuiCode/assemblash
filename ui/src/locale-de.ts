@@ -804,6 +804,7 @@ export const de: Record<keyof typeof en, string> = {
   "refusals.invalidPageSelection": "Die Seitenauswahl ist ungültig.",
   "refusals.colorSpaceNotSupported": "Die Engine exportiert nur sRGB. CMYK wird nicht unterstützt.",
   "refusals.exportEncodingFailed": "Die Engine konnte den Export nicht kodieren.",
+  "refusals.pageDocumentMismatch": "Der Ordner einer Seite enthält das Dokument einer anderen Seite. Reparieren Sie das Projekt und versuchen Sie es erneut.",
   "refusals.invalidPageSetName": "Der Name des Seitensatzes ist ungültig.",
   "refusals.pageSetUnreadable": "Die Engine konnte die Datei des Seitensatzes nicht lesen.",
   "refusals.pageSetNotFound": "Seitensatz {set} existiert nicht.",

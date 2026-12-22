@@ -18,6 +18,8 @@ export interface StackPageInfo extends PageVersion { pageId: string; width: numb
 export interface StackLayout {
   project: string;
   pages: readonly StackPageInfo[];
+  /** `pages` is the page list of the project, not the open document alone. */
+  listed: boolean;
   active: string;
   stack: PageStack;
   /** The size of the active page. */
@@ -155,7 +157,7 @@ export class PageStackView {
       this.root.replaceChildren();
       return;
     }
-    this.note(next.project, next.pages, next.active);
+    this.note(next.project, next.pages, next.active, next.listed);
     const slots = new Map(next.stack.slots.map((slot) => [slot.pageId, slot]));
     for (const page of [...this.mounted.values()]) {
       const slot = slots.get(page.pageId);
@@ -173,8 +175,11 @@ export class PageStackView {
     place(this.add, (next.width - width) / 2, next.stack.addY, width);
   }
 
-  /** States the pages that a project has now, from its page list. */
-  note(project: string, pages: readonly StackPageInfo[], active: string): void {
+  /**
+   * States the pages that a project has now. With `listed` they are its page
+   * list: each other page of the project is gone and gives its pictures back.
+   */
+  note(project: string, pages: readonly StackPageInfo[], active: string, listed: boolean): void {
     const keys = new Set<string>();
     for (const page of pages) {
       const key = PageStackView.key(project, page.pageId);
@@ -184,8 +189,10 @@ export class PageStackView {
       const before = this.store.content(key);
       if (this.store.note(key, page) !== before) this.retries.forget((one) => one === key);
     }
-    // The page is gone from the project.
-    this.retries.forget((one) => !keys.has(one));
+    if (!listed) return;
+    const gone = (one: string): boolean => one.startsWith(`${project}\n`) && !keys.has(one);
+    this.store.forget(gone);
+    this.retries.forget(gone);
   }
 
   /** Shows the pages for one position of the view, and asks for the pixels they need. */

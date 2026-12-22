@@ -422,7 +422,7 @@ function nt(e, t, n) {
 function Wn(e) {
   return e.parent && Object.getPrototypeOf(e.parent) ? e.frameElement : null;
 }
-const ma = ["top", "right", "bottom", "left"], Te = Math.min, Ee = Math.max, on = Math.round, Wt = Math.floor, Ke = (e) => ({
+const ma = ["top", "right", "bottom", "left"], Te = Math.min, Ce = Math.max, on = Math.round, Wt = Math.floor, Ke = (e) => ({
   x: e,
   y: e
 }), ha = {
@@ -432,7 +432,7 @@ const ma = ["top", "right", "bottom", "left"], Te = Math.min, Ee = Math.max, on 
   top: "bottom"
 };
 function ts(e, t, n) {
-  return Ee(e, Te(t, n));
+  return Ce(e, Te(t, n));
 }
 function ze(e, t) {
   return typeof e == "function" ? e(t) : e;
@@ -962,7 +962,7 @@ const Va = function(e) {
   };
 };
 function ns(e) {
-  const t = Te(...e.map((s) => s.left)), n = Te(...e.map((s) => s.top)), o = Ee(...e.map((s) => s.right)), r = Ee(...e.map((s) => s.bottom));
+  const t = Te(...e.map((s) => s.left)), n = Te(...e.map((s) => s.top)), o = Ce(...e.map((s) => s.right)), r = Ce(...e.map((s) => s.bottom));
   return {
     x: t,
     y: n,
@@ -1011,7 +1011,7 @@ const Wa = function(e) {
               height: I - $
             });
           }
-          const b = Be(n) === "left", v = Ee(...m.map((S) => S.right)), x = Te(...m.map((S) => S.left)), R = m.filter((S) => b ? S.left === x : S.right === v), w = R[0].top, j = R[R.length - 1].bottom;
+          const b = Be(n) === "left", v = Ce(...m.map((S) => S.right)), x = Te(...m.map((S) => S.left)), R = m.filter((S) => b ? S.left === x : S.right === v), w = R[0].top, j = R[R.length - 1].bottom;
           return ot({
             x,
             y: w,
@@ -1200,7 +1200,7 @@ const qa = function(e) {
       u === "top" || u === "bottom" ? (y = u, g = p === (await (r.isRTL == null ? void 0 : r.isRTL(s.floating)) ? "start" : "end") ? "left" : "right") : (g = u, y = p === "end" ? "top" : "bottom");
       const b = h - c.top - c.bottom, v = d - c.left - c.right, x = Te(h - c[y], b), R = Te(d - c[g], v), w = t.middlewareData.shift, j = !w;
       let S = x, k = R;
-      w != null && w.enabled.x && (k = v), w != null && w.enabled.y && (S = b), j && !p && (m ? k = d - 2 * Ee(c.left, c.right) : S = h - 2 * Ee(c.top, c.bottom)), await i({
+      w != null && w.enabled.x && (k = v), w != null && w.enabled.y && (S = b), j && !p && (m ? k = d - 2 * Ce(c.left, c.right) : S = h - 2 * Ce(c.top, c.bottom)), await i({
         ...t,
         availableWidth: k,
         availableHeight: S
@@ -1317,10 +1317,10 @@ function tc(e) {
   return e.getClientRects ? Array.from(e.getClientRects()) : [];
 }
 function nc(e) {
-  const t = bn(e), n = e.ownerDocument.body, o = Ee(e.scrollWidth, e.clientWidth, n.scrollWidth, n.clientWidth), r = Ee(e.scrollHeight, e.clientHeight, n.scrollHeight, n.clientHeight);
+  const t = bn(e), n = e.ownerDocument.body, o = Ce(e.scrollWidth, e.clientWidth, n.scrollWidth, n.clientWidth), r = Ce(e.scrollHeight, e.clientHeight, n.scrollHeight, n.clientHeight);
   let s = -t.scrollLeft + vn(e);
   const i = -t.scrollTop;
-  return Me(n).direction === "rtl" && (s += Ee(e.clientWidth, n.clientWidth) - o), {
+  return Me(n).direction === "rtl" && (s += Ce(e.clientWidth, n.clientWidth) - o), {
     width: o,
     height: r,
     x: s,
@@ -1399,7 +1399,7 @@ function ac(e) {
   let c = a.top, u = a.right, p = a.bottom, m = a.left;
   for (let d = 1; d < i.length; d++) {
     const h = ur(t, i[d], r);
-    c = Ee(h.top, c), u = Te(h.right, u), p = Te(h.bottom, p), m = Ee(h.left, m);
+    c = Ce(h.top, c), u = Te(h.right, u), p = Te(h.bottom, p), m = Ce(h.left, m);
   }
   return {
     width: u - m,
@@ -1516,7 +1516,7 @@ function pc(e, t, n) {
       return;
     const v = Wt(y), x = Wt(s.clientWidth - (h + g)), R = Wt(s.clientHeight - (y + b)), w = Wt(h), S = {
       rootMargin: -v + "px " + -x + "px " + -R + "px " + -w + "px",
-      threshold: Ee(0, Te(1, m)) || 1
+      threshold: Ce(0, Te(1, m)) || 1
     };
     let k = !0;
     function T($) {
@@ -3363,12 +3363,12 @@ function de(e) {
     classNames: x,
     styles: R,
     props: t
-  }), we = f.useRef(null), [Je, gt] = f.useState(null), [Ze, Ut] = f.useState(null), { dir: Ht } = ht(), Vt = Gr(), Mt = Yr(P), Q = ll({
+  }), Re = f.useRef(null), [Je, gt] = f.useState(null), [Ze, Ut] = f.useState(null), { dir: Ht } = ht(), Vt = Gr(), Mt = Yr(P), Q = ll({
     middlewares: m,
     width: p,
     position: gs(Ht, o),
     offset: typeof r == "number" ? r + (d ? h / 2 : 0) : r,
-    arrowRef: we,
+    arrowRef: Re,
     arrowOffset: y,
     onPositionChange: s,
     opened: i,
@@ -3410,7 +3410,7 @@ function de(e) {
       arrowX: Q.floating?.middlewareData?.arrow?.x,
       arrowY: Q.floating?.middlewareData?.arrow?.y,
       opened: Q.opened,
-      arrowRef: we,
+      arrowRef: Re,
       transitionProps: {
         ...a,
         onExited: jn,
@@ -4724,17 +4724,17 @@ function Ys(e, t) {
   return [n, n ? null : Gl(t)];
 }
 function Xs(e, t, n) {
-  if (Re(e.size))
-    if (Re(t) && Re(n)) {
+  if (Ee(e.size))
+    if (Ee(t) && Ee(n)) {
       if (e.size > n) return [!1, Mr(n)];
       if (e.size < t) return [!1, Tr(t)];
     } else {
-      if (Re(t) && e.size < t) return [!1, Tr(t)];
-      if (Re(n) && e.size > n) return [!1, Mr(n)];
+      if (Ee(t) && e.size < t) return [!1, Tr(t)];
+      if (Ee(n) && e.size > n) return [!1, Mr(n)];
     }
   return [!0, null];
 }
-function Re(e) {
+function Ee(e) {
   return e != null;
 }
 function Yl(e) {
@@ -4798,8 +4798,8 @@ function Lt(e) {
   return Array.isArray(e) ? e : typeof e == "string" ? [e] : [];
 }
 function Js(e) {
-  if (Re(e))
-    return Array.isArray(e) ? e.filter((t) => Re(t) && Re(t.accept)) : [{ accept: e }];
+  if (Ee(e))
+    return Array.isArray(e) ? e.filter((t) => Ee(t) && Ee(t.accept)) : [{ accept: e }];
 }
 function nu(e) {
   const t = [], n = Object.keys(e);
@@ -4808,7 +4808,7 @@ function nu(e) {
 }
 function ou(e) {
   const t = Js(e);
-  if (!Re(t)) return;
+  if (!Ee(t)) return;
   const n = {};
   for (const o of t) for (const [r, s] of Object.entries(o.accept)) {
     const i = n[r] ?? (n[r] = []);
@@ -4818,21 +4818,21 @@ function ou(e) {
 }
 function ru(e) {
   const t = Js(e);
-  if (!Re(t)) return;
+  if (!Ee(t)) return;
   const n = t.map((o) => {
     const r = Object.entries(o.accept).filter(([s, i]) => {
       let a = !0;
       return Zs(s) || (console.warn(`Skipped "${s}" because it is not a valid MIME type. Check https://developer.mozilla.org/en-US/docs/Web/HTTP/Basics_of_HTTP/MIME_types/Common_types for a list of valid MIME types.`), a = !1), (!(Array.isArray(i) || typeof i == "string") || !Lt(i).every(Jn)) && (console.warn(`Skipped "${s}" because an invalid file extension was provided.`), a = !1), a;
     }).reduce((s, [i, a]) => (s[i] = Lt(a), s), {});
     return {
-      description: Re(o.description) && o.description !== "" ? o.description : nu(r),
+      description: Ee(o.description) && o.description !== "" ? o.description : nu(r),
       accept: r
     };
   }).filter((o) => Object.keys(o.accept).length > 0);
   return n.length > 0 ? n : void 0;
 }
 function Ir(e, { omitWildcardMimeTypesWithExtensions: t = !1 } = {}) {
-  if (Re(e)) return Object.entries(e).reduce((n, [o, r]) => {
+  if (Ee(e)) return Object.entries(e).reduce((n, [o, r]) => {
     const s = Lt(r);
     return t && cu(o) && s.some(Jn) ? n.push(...s) : n.push(o, ...s), n;
   }, []).filter((n) => Zs(n) || Jn(n)).join(",");
@@ -5002,7 +5002,7 @@ function Qs(e = {}) {
     P,
     u,
     S
-  ]), we = f.useCallback(async (D, U, V) => {
+  ]), Re = f.useCallback(async (D, U, V) => {
     const Se = (ce, me) => I ? {
       ...ce,
       message: I(ce, me)
@@ -5078,7 +5078,7 @@ function Qs(e = {}) {
             q(U);
             return;
           }
-          return we(V, D, U);
+          return Re(V, D, U);
         }
       }).catch((V) => {
         U.aborted || (q(U), J(V));
@@ -5086,7 +5086,7 @@ function Qs(e = {}) {
     }
   }, [
     o,
-    we,
+    Re,
     J,
     S,
     K,
@@ -5101,14 +5101,14 @@ function Qs(e = {}) {
           q(U);
           return;
         }
-        return we(V, D, U);
+        return Re(V, D, U);
       }
     }).catch((V) => {
       U.aborted || (q(U), J(V));
     });
   }, [
     o,
-    we,
+    Re,
     J,
     S,
     K,
@@ -5123,7 +5123,7 @@ function Qs(e = {}) {
       let U;
       window.showOpenFilePicker(D).then((V) => (U = K(), o(V))).then((V) => {
         if (M({ type: "closeDialog" }), !U.aborted)
-          return we(V, null, U);
+          return Re(V, null, U);
       }).catch((V) => {
         U && q(U), su(V) ? (F(V), M({ type: "closeDialog" })) : iu(V) || au(V) ? (oe.current = !1, C.current ? (C.current.value = "", C.current.click()) : J(/* @__PURE__ */ new Error("Cannot open the file picker because the https://developer.mozilla.org/en-US/docs/Web/API/File_System_Access_API is not supported and no <input> was provided."))) : J(V);
       });
@@ -5135,7 +5135,7 @@ function Qs(e = {}) {
     _,
     F,
     b,
-    we,
+    Re,
     J,
     E,
     i,
@@ -5362,12 +5362,12 @@ const pu = {
     ...P ? { getFilesFromEvent: fu(P) } : null
   });
   tn(x, ye);
-  const pe = J && re, Xe = J && ae, we = !pe && !Xe;
+  const pe = J && re, Xe = J && ae, Re = !pe && !Xe;
   return /* @__PURE__ */ l.jsx(El, {
     value: {
       accept: pe,
       reject: Xe,
-      idle: we
+      idle: Re
     },
     children: /* @__PURE__ */ l.jsxs(at, {
       ...Y(),
@@ -5376,7 +5376,7 @@ const pu = {
       mod: [{
         accept: pe,
         reject: Xe,
-        idle: we,
+        idle: Re,
         disabled: u,
         loading: p,
         "activate-on-click": S
@@ -5482,7 +5482,7 @@ function ti(e) {
 function gu(e) {
   return e.version ?? 0;
 }
-class Ce extends Error {
+class we extends Error {
   code;
   details;
   /** The HTTP status of the answer, when the caller recorded it. */
@@ -5494,7 +5494,7 @@ class Ce extends Error {
 async function H(e, t) {
   const n = await fetch(e, t);
   if (n.status === 401)
-    throw En(), new Ce("unauthorized", "this server needs an access token", null);
+    throw En(), new we("unauthorized", "this server needs an access token", null);
   if (!n.ok) {
     let o = `http${n.status}`, r = n.statusText, s = null;
     try {
@@ -5502,7 +5502,7 @@ async function H(e, t) {
       i?.error && (o = i.error.code ?? o, r = i.error.message ?? r, s = i.error.details ?? null);
     } catch {
     }
-    throw new Ce(o, r, s, n.status);
+    throw new we(o, r, s, n.status);
   }
   if (n.status !== 204)
     return await n.json();
@@ -5587,20 +5587,28 @@ async function Od(e, t, n) {
 function oi(e, t) {
   const n = Qn.get(e);
   if (t && n && t !== n)
-    throw new Ce("pageNotSupported", "chart, table and QR code layers go to the first page only", null);
+    throw new we("pageNotSupported", "chart, table and QR code layers go to the first page only", null);
 }
 const Qn = /* @__PURE__ */ new Map();
 function Ld(e, t) {
   t === null ? Qn.delete(e) : Qn.set(e, t);
 }
 async function Or(e, t) {
-  return H(Cn(t, `/api/projects/${encodeURIComponent(e)}/document`));
+  const n = await H(Cn(t, `/api/projects/${encodeURIComponent(e)}/document`));
+  if (t !== null && n.id !== t)
+    throw new we(
+      "pageDocumentMismatch",
+      `the document of page ${t} is the document of page ${n.id}`,
+      { pageId: t, foundPageId: n.id },
+      422
+    );
+  return n;
 }
 async function Fd(e, t) {
   try {
     return await Or(e, t);
   } catch (n) {
-    if (t !== null && n instanceof Ce && n.code === "noSuchPage") return Or(e, null);
+    if (t !== null && n instanceof we && n.code === "noSuchPage") return Or(e, null);
     throw n;
   }
 }
@@ -5618,7 +5626,7 @@ async function Bt(e, t, n) {
   const o = await fetch(e, { ...t, method: t?.method ?? "GET" });
   if (o.status === 404 || o.status === 405) return n;
   if (o.status === 401)
-    throw En(), new Ce("unauthorized", "this server needs an access token", null);
+    throw En(), new we("unauthorized", "this server needs an access token", null);
   if (!o.ok) {
     let r = `http${o.status}`, s = o.statusText, i = null;
     try {
@@ -5626,7 +5634,7 @@ async function Bt(e, t, n) {
       r = a?.error?.code ?? r, s = a?.error?.message ?? s, i = a?.error?.details ?? null;
     } catch {
     }
-    throw new Ce(r, s, i, o.status);
+    throw new we(r, s, i, o.status);
   }
   return await o.json();
 }
@@ -5804,7 +5812,7 @@ async function lf(e, t, n) {
     }
   );
   if (o.status === 401)
-    throw En(), new Ce("unauthorized", "this server needs an access token", null);
+    throw En(), new we("unauthorized", "this server needs an access token", null);
   if (!o.ok) {
     let r = `http${o.status}`, s = o.statusText;
     try {
@@ -5812,7 +5820,7 @@ async function lf(e, t, n) {
       r = i?.error?.code ?? r, s = i?.error?.message ?? s;
     } catch {
     }
-    throw new Ce(r, s, null);
+    throw new we(r, s, null);
   }
   return await o.json();
 }
@@ -6004,7 +6012,7 @@ function Nf(e) {
   return typeof e == "object" && e !== null && e.name === "AbortError";
 }
 function Of(e) {
-  return e instanceof Ce ? e.status === null ? !0 : e.status < 500 && ![408, 425, 429].includes(e.status) : !1;
+  return e instanceof we ? e.status === null ? !0 : e.status < 500 && ![408, 425, 429].includes(e.status) : !1;
 }
 async function ri(e, t) {
   return await (await si(e, t)).blob();
@@ -6016,7 +6024,7 @@ async function Lf(e, t) {
 async function si(e, t) {
   const n = await fetch(e, t ? { signal: t, cache: "no-store" } : { cache: "no-store" });
   if (n.status === 401)
-    throw En(), new Ce("unauthorized", "this server needs an access token", null);
+    throw En(), new we("unauthorized", "this server needs an access token", null);
   if (!n.ok) {
     let o = `http${n.status}`, r = n.statusText, s = null;
     try {
@@ -6024,7 +6032,7 @@ async function si(e, t) {
       i?.error && (o = i.error.code ?? o, r = i.error.message ?? r, s = i.error.details ?? null);
     } catch {
     }
-    throw new Ce(o, r, s, n.status);
+    throw new we(o, r, s, n.status);
   }
   return n;
 }
@@ -6165,7 +6173,7 @@ async function Cu(e) {
     try {
       o = await Su(await ri(t));
     } catch (a) {
-      const c = a instanceof Ce ? a.status : null;
+      const c = a instanceof we ? a.status : null;
       r = c !== null && c >= 400 && c < 500;
     }
   })(), i = { project: e.project, done: s };
@@ -7271,7 +7279,7 @@ export {
   nf as N,
   xn as O,
   de as P,
-  Ce as Q,
+  we as Q,
   hl as R,
   Af as S,
   gu as T,

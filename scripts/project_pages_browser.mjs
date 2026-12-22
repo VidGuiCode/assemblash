@@ -17,7 +17,7 @@
 //     --workspace <fresh folder> --output <result.json>
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { startBrowser } from "../ui/browser-harness.mjs";
@@ -408,6 +408,38 @@ try {
   await until(async () => (await talk(talkTwo)).layers.length === 1, "the next edit goes to the page that came back");
   assert.equal((await talk(talkOne)).layers.length, 0, "page 1 is unchanged after the undo of Remove page");
   result.checks.pageStepShowsItsPage = true;
+
+  // The folder of page 2 gets the document of page 3. Studio shows the error,
+  // and never page 3 in the place of page 2. No edit reaches the two pages.
+  const talkThree = (await pages("talk"))[2];
+  const fileOf = (id) => join(workspace, "projects", "talk", "pages", id, "document.json");
+  await quiet();
+  await page.click("#page-previous");
+  await shown("1 / 3");
+  await quiet();
+  copyFileSync(fileOf(talkThree), fileOf(talkTwo));
+  const damaged = readFileSync(fileOf(talkTwo), "utf8");
+  const refused = `document.querySelector("#status").dataset.kind === "error" &&
+    document.querySelector("#status").textContent.includes("The folder of a page contains the document of another page")`;
+  await page.click(`#page-stack .page-ghost[data-page-id="${talkTwo}"]`);
+  await page.waitFor(refused, "the refusal of page 2");
+  await quiet();
+  assert.equal(await indicator(), "1 / 3", "page 1 stays on the screen");
+  await applyWidth(420);
+  await until(async () => (await talk(talkOne)).canvas.width === 420, "the edit of page 1");
+  await quiet();
+  for (const id of [talkTwo, talkThree]) assert.equal(readFileSync(fileOf(id), "utf8"), damaged, "the edit reaches page 1 only");
+  // The project does not open again before its files are repaired.
+  await page.evaluate(`location.reload()`);
+  await page.waitFor(`document.readyState === "complete" && document.querySelector("#project-add") && document.querySelector("#status")?.textContent`, "the reload", 15000);
+  await quiet();
+  await page.click("#project-add");
+  await page.waitFor(`document.querySelector('#project-options [data-project-id="talk"]')`, "talk in the picker");
+  await page.click(`#project-options [data-project-id="talk"]`);
+  await page.waitFor(refused, "the refusal of the project");
+  await quiet();
+  for (const id of [talkTwo, talkThree]) assert.equal(readFileSync(fileOf(id), "utf8"), damaged, "a refusal changes no page");
+  result.checks.otherDocumentIsRefused = true;
   result.ok = true;
 } catch (error) {
   result.error = String(error.stack ?? error);

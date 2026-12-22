@@ -389,9 +389,17 @@ export function setPageRoot(project: string, root: string | null): void {
   else pageRoots.set(project, root);
 }
 
-/** The document of one page. */
+/**
+ * The document of one page. An answer with the document of another page is
+ * refused: the id of a document says which page an edit goes to.
+ */
 export async function getDocument(project: string, page: string | null): Promise<Document> {
-  return request<Document>(onPage(page, `/api/projects/${encodeURIComponent(project)}/document`));
+  const document = await request<Document>(onPage(page, `/api/projects/${encodeURIComponent(project)}/document`));
+  if (page !== null && document.id !== page) {
+    throw new ApiError("pageDocumentMismatch", `the document of page ${page} is the document of page ${document.id}`,
+      { pageId: page, foundPageId: document.id }, 422);
+  }
+  return document;
 }
 
 /**

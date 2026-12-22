@@ -28,11 +28,13 @@ Smoothness was measured in a headless browser without a graphics card, on Linux.
 ### Fixed
 
 - The SVG export in Studio failed for each project since 1.17.1. `preview.svg` refused the `v` in the URL that Studio sends (400).
+- A page folder that holds the document of another page is refused with `pageDocumentMismatch` (422), for each read and each change. Before, Studio could open the other page, and an edit then changed it. Studio also refuses a document that is not the document of the page that it asked for.
 - After a change of page, the canvas showed the image of the previous page until the new preview arrived.
 - A change to the root page by another client did not show in Studio while you edited another page.
 - A page whose preview request failed one time could stay blank. Studio now asks again after a growing wait, at most five times. It also asks again when the page comes back into view. It does not repeat a request that the server refused, for example with 404.
 - A page could keep an old image when its version number came back with other content, for example after an undo and a new edit by another client. Studio now compares the `revision` of the page.
 - Without the event connection, Studio did not show a change by another client to the page that you edit, when that page is not the root page.
+- A deleted page kept its previews in the memory of the browser while its project was open.
 - A deleted project kept its previews and page data in the memory of the browser.
 
 ### Added
@@ -44,6 +46,8 @@ Smoothness was measured in a headless browser without a graphics card, on Linux.
 
 ### Known limits
 
+- When one page of a project gives `pageDocumentMismatch`, the page list gives it too. Studio then does not open the project until the files are repaired.
+- A server before 1.17.2 sends no `revision`. When Studio polls such a server, a page can keep an old preview. Studio always comes with its own server, so this is not a usual case.
 - The memory use of the browser is not lower than in 1.17.1. The stored previews use part of it.
 - During a fast scroll, a page that you did not see before can be blank for a short time.
 - At 400 % and 800 % zoom, the sharp region of a page with a photo and a shadow can take some seconds.

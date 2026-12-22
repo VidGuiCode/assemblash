@@ -16,6 +16,7 @@ import { startBrowser } from "./browser-harness.mjs";
 const dist = join(dirname(fileURLToPath(import.meta.url)), "dist");
 const ONE = "doc_ONE";
 const TWO = "doc_TWO";
+const THREE = "doc_THREE";
 const RED = [200, 30, 30];
 const GREEN = [30, 160, 60];
 const BLUE = [40, 60, 200];
@@ -46,7 +47,7 @@ function pageDocument(id, width) {
 
 async function startPictureServer() {
   const streams = new Set();
-  let pages, paints, faults, previews, projects, holdRegions, holdPage, eventsOn;
+  let pages, paints, swapped, faults, previews, projects, holdRegions, holdPage, eventsOn;
   // A server from 1.17.2 names the content of each page. An older one does not.
   let named = true;
   const changes = new Map();
@@ -56,6 +57,7 @@ async function startPictureServer() {
   const reset = () => {
     pages = [pageDocument(ONE, 1000), pageDocument(TWO, 800)];
     paints = new Map([[ONE, BLUE], [TWO, RED]]);
+    swapped = new Map();
     faults = new Map();
     previews = [];
     projects = new Map([["deck", "deck"], ["plain", "plain"]]);
@@ -153,14 +155,14 @@ async function startPictureServer() {
       if (route === "history") return send(200, { position: 0, head: 0, entries: [] });
       if (route === "pages") {
         const fault = faults.get("list")?.shift();
-        if (fault) return refuse(fault, "busy");
+        if (fault) return refuse(fault, fault === 422 ? "pageDocumentMismatch" : "busy");
         return send(200, {
           root: own[0].id,
           pages: own.map((one) => ({ pageId: one.id, width: one.canvas.width, height: one.canvas.height, version: one.version, layers: 0, ...(named ? { revision: revision(one.id) } : {}) })),
           canUndo: false, canRedo: false,
         });
       }
-      if (route === "document") return page ? send(200, page) : refuse(404, "noSuchPage");
+      if (route === "document") return page ? send(200, swapped.get(id) ?? page) : refuse(404, "noSuchPage");
       return refuse(404, "notFound");
     }
     const file = resolve(dist, url.pathname === "/" ? "index.html" : decodeURIComponent(url.pathname.slice(1)));
@@ -177,6 +179,11 @@ async function startPictureServer() {
     /** Other content for a page. An undo and a new edit keep its version number. */
     paint: (page, colour) => { paints.set(page, colour); change(page); },
     edit: (page) => { pages.find((one) => one.id === page).version += 1; change(page); },
+    /** Another page is after the others. */
+    add(id, colour) { pages.push(pageDocument(id, 800)); paints.set(id, colour); },
+    remove(id) { pages = pages.filter((one) => one.id !== id); },
+    /** The document of `other` comes as the document of `page`, as from a server before 1.17.2. */
+    swap: (page, other) => swapped.set(page, pages.find((one) => one.id === other)),
     /** Whether the server sends the revision of each page. */
     names: (on) => { named = on; },
     /** The answers to the next previews of a page (of its regions: `<page> region`; of the page list: `list`): a status, or `cut` for no answer. */
@@ -476,6 +483,45 @@ test("a page beside the canvas shows its content as it is now", { timeout: 12000
     await drag(0);
     await page.waitFor(`document.querySelector("#page-indicator").textContent.trim() === "2 / 2"`, "a normal click still opens page 2");
   });
+
+  await t.test("a deleted page gives its pictures back, and the other pages keep theirs", async () => {
+    await openRed();
+    const others = await page.evaluate("[...window.__kept]");
+    fixture.add(THREE, GREEN);
+    fixture.event({ type: "workspace" });
+    const third = `document.querySelector('#page-stack .page-ghost[data-page-id="${THREE}"]')`;
+    await page.waitFor(third, "page 3");
+    // Page 2 becomes the canvas, so page 3 comes into view.
+    await page.click(`#page-stack .page-ghost[data-page-id="${TWO}"]`);
+    await page.waitFor(`${third}?.querySelector("img")?.naturalWidth > 0`, "the picture of page 3");
+    const src = await page.evaluate(`${third}.querySelector("img").src`);
+    assert.ok((await page.evaluate("[...window.__kept]")).includes(src), "Studio holds the picture of page 3");
+    fixture.remove(THREE);
+    fixture.event({ type: "workspace" });
+    await page.waitFor(`!${third}`, "page 3 gone");
+    await page.waitFor(`!window.__kept.has(${JSON.stringify(src)})`, "the picture of page 3 given back", 2000);
+    const after = await page.evaluate("[...window.__kept]");
+    assert.ok(others.some((url) => after.includes(url)), "the pictures of the other pages stay");
+  });
+
+  for (const [name, damage] of [
+    ["the page list is refused", () => fixture.fault("list", Array(20).fill(422))],
+    ["the server sends the document of another page", () => fixture.swap(TWO, THREE)],
+  ]) {
+    await t.test(`a click never opens another page: ${name}`, async () => {
+      await openRed();
+      fixture.add(THREE, GREEN);
+      fixture.event({ type: "workspace" });
+      await page.waitFor(`document.querySelector("#page-indicator").textContent.trim() === "1 / 3"`, "three pages");
+      damage();
+      await page.click(`#page-stack .page-ghost[data-page-id="${TWO}"]`);
+      await page.waitFor(`document.querySelector("#status").dataset.kind === "error"`, "the error");
+      assert.match(await page.evaluate(`document.querySelector("#status").textContent`), /The folder of a page contains the document of another page/);
+      await pause(300);
+      assert.equal(await page.evaluate(`document.querySelector("#page-indicator").textContent.trim()`), "1 / 3");
+      assert.equal(await page.evaluate(`document.querySelector("#canvas-image").naturalWidth > 0`), true, "page 1 stays on the screen");
+    });
+  }
 
   await t.test("a deleted project gives its pictures back", async () => {
     await openRed();

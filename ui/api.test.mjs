@@ -35,6 +35,23 @@ test("gallery options stay opt-in and older listings never trigger a locking thu
   }
 });
 
+test("a document of another page than the one asked for is refused", async () => {
+  const { getDocument, openDocument } = await import("./.test-dist/api.js");
+  const original = globalThis.fetch;
+  globalThis.fetch = async () => Response.json({ id: "doc_THREE" });
+  try {
+    const refused = (error) => error.code === "pageDocumentMismatch" &&
+      error.details.pageId === "doc_TWO" && error.details.foundPageId === "doc_THREE";
+    await assert.rejects(getDocument("deck", "doc_TWO"), refused);
+    await assert.rejects(openDocument("deck", "doc_TWO"), refused);
+    assert.equal((await getDocument("deck", "doc_THREE")).id, "doc_THREE");
+    // A project with one page has no page id in its requests.
+    assert.equal((await getDocument("deck", null)).id, "doc_THREE");
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
 test("hue rotation starts neutral and exposes degrees", async () => {
   const { newEffect, effectFields } = await import("./.test-dist/api.js");
   assert.deepEqual(newEffect("hueRotate"), { type: "hueRotate", degrees: 0 });
