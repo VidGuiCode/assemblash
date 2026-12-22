@@ -4590,6 +4590,7 @@ function beginDrag(
   mode: "move" | "resize" | "rotate",
   handle?: string,
 ): void {
+  if (event.button !== 0) return;
   event.preventDefault();
   if (!state.document || dom.canvas.getBoundingClientRect().width === 0) return;
   if (state.drag && state.drag.pointerId !== event.pointerId) return;
@@ -5002,7 +5003,10 @@ function dragHolds(drag: NonNullable<State["drag"]>, moved: { x: number; y: numb
     const lines = snapLines({ canvas: doc.canvas, layers: api.layersOf(doc), moving: new Set(ids), guides: true, margins: true });
     const flat = api.flatten(api.layersOf(doc));
     const near = (value: number, wanted: number): boolean => Math.abs(value - wanted) < 1e-6;
-    return marks.every((mark) => hasLine(lines, mark)) && (drag.mode === "resize" || origins.every((origin) => {
+    if (!marks.every((mark) => hasLine(lines, mark))) return false;
+    // A resize goes out for one version only, and the page shows its new size already.
+    if (drag.mode === "resize" && !sent) return true;
+    return origins.every((origin) => {
       const entry = flat.find(({ layer }) => layer.id === origin.id);
       const offset = entry ? ancestorOffset(flat, entry.parent) : null;
       if (!entry || !offset) return false;
@@ -5011,7 +5015,7 @@ function dragHolds(drag: NonNullable<State["drag"]>, moved: { x: number; y: numb
       const at = { x: transform.x + offset.x, y: transform.y + offset.y };
       return (near(at.x, origin.absoluteX) && near(at.y, origin.absoluteY)) ||
         (!sent && near(at.x, origin.absoluteX + moved.x) && near(at.y, origin.absoluteY + moved.y));
-    }));
+    });
   };
 }
 

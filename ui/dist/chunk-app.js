@@ -17164,7 +17164,7 @@ function Dv(e) {
   };
 }
 function qc(e, t, n, o) {
-  if (e.preventDefault(), !b.document || S.canvas.getBoundingClientRect().width === 0 || b.drag && b.drag.pointerId !== e.pointerId || n === "resize" && !kl()) return;
+  if (e.button !== 0 || (e.preventDefault(), !b.document || S.canvas.getBoundingClientRect().width === 0) || b.drag && b.drag.pointerId !== e.pointerId || n === "resize" && !kl()) return;
   jo();
   const r = S.canvas, s = S.canvas.getBoundingClientRect();
   if (b.drag = {
@@ -17430,14 +17430,14 @@ function op(e, t) {
   return (s, a) => {
     if (!a && !n.length) return !0;
     const c = Og({ canvas: s.canvas, layers: Ie(s), moving: new Set(r), guides: !0, margins: !0 }), l = Be(Ie(s)), d = (u, p) => Math.abs(u - p) < 1e-6;
-    return n.every((u) => SC(c, u)) && (e.mode === "resize" || o.every((u) => {
+    return n.every((u) => SC(c, u)) ? e.mode === "resize" && !a ? !0 : o.every((u) => {
       const p = l.find(({ layer: y }) => y.id === u.id), h = p ? sc(l, p.parent) : null;
       if (!p || !h) return !1;
       const { transform: v } = p.layer;
       if (v.width !== u.width || v.height !== u.height || (v.rotation ?? 0) !== u.rotation) return !1;
       const g = { x: v.x + h.x, y: v.y + h.y };
       return d(g.x, u.absoluteX) && d(g.y, u.absoluteY) || !a && d(g.x, u.absoluteX + t.x) && d(g.y, u.absoluteY + t.y);
-    }));
+    }) : !1;
   };
 }
 function AE(e) {
