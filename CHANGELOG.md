@@ -27,6 +27,7 @@ Smoothness was measured in a headless browser without a graphics card, on Linux.
 
 ### Fixed
 
+- The SVG export in Studio failed for each project since 1.17.1. `preview.svg` refused the `v` in the URL that Studio sends (400).
 - After a change of page, the canvas showed the image of the previous page until the new preview arrived.
 - A change to the root page by another client did not show in Studio while you edited another page.
 - A page whose preview request failed one time could stay blank. Studio now asks again after a growing wait, at most five times. It also asks again when the page comes back into view. It does not repeat a request that the server refused, for example with 404.
@@ -39,6 +40,7 @@ Smoothness was measured in a headless browser without a graphics card, on Linux.
 - Each page in the page list has a `revision`: `GET /api/projects/{id}/pages`, `assemblash page list --json` and `list_pages` (MCP). It is an opaque text that names the content of the page. It never comes back for other content. `preview.png` sends it in the `X-Assemblash-Revision` header.
 - `scripts/page_view_benchmark.mjs`: a browser benchmark for zoom, pan and scroll with 1 to 100 pages.
 - `scripts/page_view_browser.mjs`: a browser check that each page shows its own content during and after zoom, scroll, page changes and edits.
+- `scripts/export_formats_browser.mjs`: a browser check that exports PNG, JPEG, WebP, SVG, raster PDF and vector PDF from Studio, in a project with one page and in a project with three pages. It checks the format, the size and the page of each file.
 
 ### Known limits
 

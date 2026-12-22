@@ -4882,6 +4882,26 @@ fn previews_and_exports_reach_one_page_and_a_pdf_holds_every_page() {
 }
 
 #[test]
+fn both_previews_accept_the_version_that_studio_adds() {
+    let harness = Harness::start();
+    let pages = paged_project(&harness, "deck");
+    let preview = |file: &str, query: &str| {
+        http::get(&harness.url(&format!("/api/projects/deck/{file}?{query}")))
+    };
+    // `v` is only for the cache of the browser: the answer stays the same.
+    for file in ["preview.svg", "preview.png"] {
+        for page in ["", &format!("pageId={}", pages[1])] {
+            let plain = preview(file, page);
+            assert_eq!(plain.status, 200, "{file}?{page}");
+            let versioned = preview(file, format!("v=7&{page}").trim_end_matches('&'));
+            assert_eq!(versioned.status, 200, "{file}?v=7&{page}");
+            assert_eq!(versioned.body, plain.body, "{file}?v=7&{page}");
+        }
+    }
+    assert_eq!(preview("preview.svg", "version=7").status, 400);
+}
+
+#[test]
 fn a_page_revision_names_the_content_in_the_list_and_on_the_preview() {
     let harness = Harness::start();
     let pages = paged_project(&harness, "deck");
