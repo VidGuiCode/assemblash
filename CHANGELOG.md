@@ -23,7 +23,8 @@ The checks ran in a headless browser, on Linux. They did not run on a real scree
 - Studio: **Snap to guides and layers** in **View options** and in the command search turns snapping off and on. The browser keeps the switch.
 - Studio: hold **Ctrl** (**Command** on macOS) during a drag to turn snapping off for that moment. The list of shortcuts has this key.
 - **View options** says how to turn snapping off during a drag.
-- `scripts/snapping_browser.mjs` and `scripts/queued_edits_browser.mjs`: browser checks for snapping and for edits that wait for the server.
+- Studio: the browser asks before it closes or reloads the page while edits wait for the server.
+- `scripts/snapping_browser.mjs`, `scripts/queued_edits_browser.mjs` and `scripts/queued_actions_browser.mjs`: browser checks for snapping and for edits that wait for the server. The last one checks each type of edit with a slow server, a different client, a lost answer and a second project.
 
 ### Changed
 
@@ -35,7 +36,8 @@ The checks ran in a headless browser, on Linux. They did not run on a real scree
 - A move without a snap goes in whole pixels during the drag too. Before, only the saved position was rounded.
 - A drag of layers stays below the pointer when you scroll or when a panel changes the size of the page.
 - During a drag of a layer, no key except the keys of the drag changes the page.
-- When a different client changed something else on the page before an edit of a layer arrived, Studio reads the page and makes the edit again on top of it. Before, it refused the edit.
+- When a different client changed something else on the page before a move, a change of size or a rotation arrived, Studio reads the page and makes the edit again on top of it. This applies to the pointer and to the arrow keys. Before, Studio refused the edit. A new name or colour of the layer does not stop the move.
+- Studio sends each other edit one time, for the page that you saw. If a different client changed the page first, Studio refuses the edit and says so. This now also applies to the guides: 1.17.5 made a change of the guides again.
 - After a conflict, the message says that the last change was not saved and that the page shows the current state. The message goes with the next edit that is saved.
 
 ### Fixed
@@ -51,6 +53,12 @@ The checks ran in a headless browser, on Linux. They did not run on a real scree
 - A change of size directly after another edit is saved. Before, a slow connection could drop it.
 - The tools above a selection do not take a quick press for the layer below them. Before, a quick move could be lost without a message.
 - An undo directly after an edit that was not saved does not take back the step before it.
+- An edit that waits goes to the project and the page where you made it. Before, **Undo** and a change of the pages could go to a different project that you opened in the meantime. This was also in earlier releases.
+- A text that you type on the canvas does not replace the text of a different client. Studio keeps your text in the editor and says so.
+- When the connection is cut during an edit, Studio says so and shows the saved page. It does not send later edits that build on the lost one. Before, the message was a technical text of the browser.
+- A double click on a text layer on the canvas opens the text editor. This did not work in 1.17.5.
+- The context menu of a layer stays in the window and scrolls when it is too high. This was also in earlier releases.
+- A field that lost the keyboard focus without a report of the browser no longer stops the page from showing the changes of other clients. This was also in earlier releases.
 
 ### Known limits
 
@@ -58,6 +66,8 @@ The checks ran in a headless browser, on Linux. They did not run on a real scree
 - A rotated layer snaps when you move it. When you change its size, it does not.
 - The grid and the bleed line do not attract. The lines of other pages do not attract.
 - Studio shows the change of a different client after the drag, not during it. If that change moved the dragged layer or removed the line, Studio does not save the move and says so.
+- **Undo** takes back the last step of the project, also when a different client made it. This was also in earlier releases.
+- A request that never gets an answer stops the edits after it until you reload the page. This was also in earlier releases.
 - The fields for the width, the height, the margins and the bleed are still number fields of the browser, as in 1.17.5.
 
 ## [1.17.5] — 2026-12-22
