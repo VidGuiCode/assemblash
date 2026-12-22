@@ -40,12 +40,15 @@ The checks ran in a headless browser, on Linux. They did not run on a real scree
 ### Fixed
 
 - A refused change can no longer come back. When the disk did not accept the snapshot or the document of a change, the engine refused it, but its entry stayed in the history. A later undo or redo, or the next open, showed the refused change. Now the entry goes out of the history again. This was also in earlier releases, for each change that writes a snapshot, for each failed save, and for a page that was added, moved or removed.
+- The answer to an edit agrees with the history on the disk, also when the disk fails during the correction. "Refused" means that the entry is gone, and "saved" means that it stays. If the engine cannot know this, it answers `saveUncertain`. The document history and the page changes now use the same code for this.
 - Studio: a change of the canvas form or of the guides does not replace the work of another client that did an undo and a new edit. Studio reads the page again. It then makes the change of the guides again on top of it. It refuses the change of the form when the canvas is different.
 - Studio: a refused edit does not bring back an old state of the page that has the same version number.
 - Studio: the bleed line has the colours of the theme. In the dark theme it was almost white.
 
 ### Known limits
 
+- If the disk fails two times in sequence, an edit can be in the history although the open project does not show it. The disk did not confirm the edit, and then it did not let the engine take the edit back. The engine says that the edit may have been saved. It makes no other change of the project before the correction works. If you open the project in a new process before the correction, the edit is there. Earlier releases called this edit refused.
+- A snapshot file that was changed by hand, or by a damaged disk, can be used when its checksum does not match. This occurs only if no undo was followed by a new edit before it. The engine cannot refuse such a file: releases 1.17.0 to 1.17.4 write the checksum after the snapshot, and a stop between the two leaves the same files in a healthy project.
 - If Assemblash stops during a change of the guides, after the journal entry and before the snapshot, open the project with 1.17.5 or newer first. It writes the missing snapshot. An older release that opens the project first loses this one change of the guides.
 - MCP and the CLI refuse a change of the guides when the running editor is older than 1.17.5. The message says so. An MCP server of 1.17.4 or earlier ignores `guides` in `update_canvas` and reports success.
 - A change of the canvas size does not move the guides. A guide that is then outside the page does not show on it. It stays in the list of guides.
