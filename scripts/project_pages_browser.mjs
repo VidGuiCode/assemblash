@@ -5,7 +5,8 @@
 // 1 / 1 to 2 / 2, a studio edit goes to the shown page only, the other pages
 // show in a stack around the canvas, undo shows the page it changed, a reload
 // shows the same page again, and + Add page and the plus between pages insert
-// pages at their place. Run it once:
+// pages at their place. A middle-button pan goes across the page edges, and an
+// empty click between two pages clears the selection only. Run it once:
 //
 //   node scripts/project_pages_browser.mjs --binary target/debug/assemblash \
 //     --workspace <fresh folder> --output <result.json>
@@ -177,6 +178,75 @@ try {
   assert.equal(order[3], third);
   assert.equal(await layersOn(first), 1, "page 1 is unchanged");
   result.checks.stackInsertsPages = true;
+  // Real pointer input across the page edges. Page 1 has a rectangle to select.
+  await page.click("#page-previous");
+  await page.waitFor(`document.querySelector("#page-indicator")?.textContent.trim() === "1 / 4"`, "1 / 4 before the pointer checks");
+  await page.waitFor(`document.querySelectorAll("#layers .layer[data-id]").length === 1`, "the layer list of page 1");
+  await page.click("#layers .layer[data-id]");
+  await page.waitFor(`document.querySelector(".handle-box")`, "a selected layer on page 1");
+  const mouse = (type, x, y, button, buttons) =>
+    page.send("Input.dispatchMouseEvent", { type, x, y, button, buttons, clickCount: type === "mouseMoved" ? 0 : 1 });
+  const settle = () => page.evaluate(`new Promise((done) => setTimeout(() => requestAnimationFrame(() => done(true)), 400))`);
+  const view = () => page.evaluate(`(() => {
+    const canvas = document.querySelector("#canvas").getBoundingClientRect();
+    const ghost = document.querySelector('#page-stack .page-ghost[data-page-id="${order[1]}"]').getBoundingClientRect();
+    const box = (r) => ({ x: r.x, y: r.y, width: r.width, height: r.height, bottom: r.bottom });
+    return { canvas: box(canvas), ghost: box(ghost), selected: Boolean(document.querySelector(".handle-box")) };
+  })()`);
+  const near = (actual, expected, name) =>
+    assert.ok(Math.abs(actual - expected) <= 2, `${name}: ${actual}, expected ${expected}`);
+  async function middleDrag(from, to, name) {
+    const before = await view();
+    await mouse("mousePressed", from.x, from.y, "middle", 4);
+    for (let step = 1; step <= 5; step += 1) {
+      await mouse("mouseMoved", from.x + (to.x - from.x) * step / 5, from.y + (to.y - from.y) * step / 5, "middle", 4);
+    }
+    await mouse("mouseReleased", to.x, to.y, "middle", 0);
+    await settle();
+    const after = await view();
+    near(after.canvas.y - before.canvas.y, to.y - from.y, `${name}: the shown page follows the pointer`);
+    near(after.ghost.y - before.ghost.y, to.y - from.y, `${name}: the next page follows the pointer`);
+    assert.equal(await indicator(), "1 / 4", `${name}: the shown page stays the same`);
+    assert.ok(after.selected, `${name}: the selection stays`);
+  }
+  await settle();
+  const at = await view();
+  const middleX = Math.round(at.canvas.x + at.canvas.width / 2);
+  const onCanvas = { x: middleX, y: Math.round(at.canvas.bottom - 20) };
+  const onNextPage = { x: middleX, y: Math.round(at.ghost.y + 20) };
+  await middleDrag(onNextPage, onCanvas, "from page 2 to page 1");
+  const moved = await view();
+  const back = { x: middleX, y: Math.round(moved.canvas.bottom - 20) };
+  await middleDrag(back, { x: middleX, y: back.y + onNextPage.y - onCanvas.y }, "from page 1 to page 2");
+  assert.deepEqual(await pages(), order, "a pan leaves the page order alone");
+  result.checks.middlePanCrossesPages = true;
+
+  // An empty click between two pages clears the selection only.
+  const gap = await page.evaluate(`(() => {
+    const canvas = document.querySelector("#canvas").getBoundingClientRect();
+    const ghost = document.querySelector('#page-stack .page-ghost[data-page-id="${order[1]}"]').getBoundingClientRect();
+    const viewport = document.querySelector(".stage-viewport");
+    for (let y = canvas.bottom + 6; y < ghost.top - 6; y += 2) {
+      for (let x = canvas.left + 10; x < canvas.right - 10; x += 10) {
+        const node = document.elementFromPoint(x, y);
+        if (node && viewport.contains(node) && !node.closest("button, .handle-box, .handle, .page-name")) return { x, y };
+      }
+    }
+    return null;
+  })()`);
+  assert.ok(gap, "an empty point between page 1 and page 2");
+  const beforeClick = await view();
+  assert.ok(beforeClick.selected, "a layer is selected before the empty click");
+  await mouse("mousePressed", gap.x, gap.y, "left", 1);
+  await mouse("mouseReleased", gap.x, gap.y, "left", 0);
+  await page.waitFor(`!document.querySelector(".handle-box")`, "the empty click clears the selection");
+  await settle();
+  const afterClick = await view();
+  assert.equal(await indicator(), "1 / 4", "the empty click keeps the shown page");
+  near(afterClick.canvas.y, beforeClick.canvas.y, "the empty click keeps the view");
+  assert.deepEqual(await pages(), order, "the empty click adds no page");
+  assert.equal(await layersOn(first), 1, "the empty click changes no layer");
+  result.checks.emptyClickBetweenPages = true;
   // A picture of the stack, for a person to look at.
   const picture = await page.send("Page.captureScreenshot", { format: "png" });
   writeFileSync(join(dirname(output), "stack.png"), Buffer.from(picture.data, "base64"));
