@@ -1379,7 +1379,7 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         // This undo takes pages out of the list. Work on them that the
         // project journal does not know would go out of sight with them.
         for page in entry.pages.iter().filter(|page| !before.contains(page)) {
-            if self.has_unrecorded_steps(page)? {
+            if self.has_steps_of_its_own(page)? {
                 return Err(PagesError::PageHistoryChanged { page: page.clone() });
             }
         }
@@ -1478,19 +1478,27 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         Ok(transaction)
     }
 
-    /// Whether the history of a page differs from its last recorded state.
-    fn has_unrecorded_steps(&self, page: &DocumentId) -> Result<bool, PagesError> {
+    /// Whether a page has steps that the project journal does not undo first.
+    ///
+    /// Asked when the project is back at the step that added the page. All
+    /// its edits in the project journal are undone then, so a page that is
+    /// not at its first state holds other work. The recorded state alone
+    /// does not show this: a later edit records the position of the page,
+    /// with the unknown steps below it.
+    fn has_steps_of_its_own(&self, page: &DocumentId) -> Result<bool, PagesError> {
         let recorded = self.last_state(page).cloned().unwrap_or(PageState {
             page: page.clone(),
             position: 0,
             journal_len: 0,
         });
-        if page == self.root_id() {
-            return Ok(state_of(page, self.root.borrow().history()) != recorded);
-        }
-        let history = crate::history::History::open(&page_dir(&self.project_dir, page))
-            .map_err(|e| PagesError::Session(SessionError::History(e)))?;
-        Ok(state_of(page, &history) != recorded)
+        let actual = if page == self.root_id() {
+            state_of(page, self.root.borrow().history())
+        } else {
+            let history = crate::history::History::open(&page_dir(&self.project_dir, page))
+                .map_err(|e| PagesError::Session(SessionError::History(e)))?;
+            state_of(page, &history)
+        };
+        Ok(actual != recorded || actual.position != 0)
     }
 
     /// The newest recorded state of a page's history.

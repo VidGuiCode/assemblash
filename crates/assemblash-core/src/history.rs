@@ -1024,11 +1024,23 @@ fn end_last_line(path: &Path) -> std::io::Result<()> {
 
 /// Reads a journal, tolerating a truncated last line.
 fn read_journal(path: &Path) -> Result<Vec<JournalEntry>, HistoryError> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
+    let mut bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(source) => return Err(HistoryError::io("reading", path, source)),
     };
+    // A write can stop inside a character. Only the last line can be torn.
+    if !bytes.ends_with(b"\n") && std::str::from_utf8(&bytes).is_err() {
+        let end = bytes
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .map_or(0, |at| at + 1);
+        bytes.truncate(end);
+    }
+    let text = String::from_utf8(bytes).map_err(|error| {
+        let source = std::io::Error::new(std::io::ErrorKind::InvalidData, error);
+        HistoryError::io("reading", path, source)
+    })?;
 
     let lines: Vec<&str> = text.lines().collect();
     let mut entries = Vec::with_capacity(lines.len());

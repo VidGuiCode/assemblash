@@ -1540,3 +1540,115 @@ fn links_and_read_only_images_keep_the_rules() {
     symlink(elsewhere.path().join("moved"), &folder).unwrap();
     assert!(Session::open(&folder, Some(4)).is_err());
 }
+
+// --- defects found in the third review --------------------------------------
+
+#[test]
+fn a_page_history_torn_inside_a_character_is_repaired() {
+    let dir = tempfile::tempdir().unwrap();
+    let (root, second) = two_pages(dir.path());
+    let actor = Actor::named(ActorKind::Human, "Mélanie");
+    for page in [&root, &second] {
+        let folder = if *page == root {
+            dir.path().to_path_buf()
+        } else {
+            page_dir(dir.path(), page)
+        };
+        let document = std::fs::read(folder.join(DOCUMENT_FILE)).unwrap();
+        let project_journal = std::fs::read(journal_file(dir.path())).unwrap();
+        let mut pages = ProjectPages::open(dir.path(), Some(3)).unwrap();
+        pages
+            .apply(page, &rect(1.0), &actor, None, None, &mut UlidIdSource)
+            .unwrap();
+        drop(pages);
+        // The crash: half the history entry, and nothing after it.
+        let path = folder
+            .join(crate::history::HISTORY_DIR)
+            .join(crate::history::JOURNAL_FILE);
+        let bytes = std::fs::read(&path).unwrap();
+        let at = bytes.windows(2).rposition(|w| w == "é".as_bytes()).unwrap();
+        std::fs::write(&path, &bytes[..=at]).unwrap();
+        std::fs::write(folder.join(DOCUMENT_FILE), document).unwrap();
+        std::fs::write(journal_file(dir.path()), project_journal).unwrap();
+
+        let mut pages = ProjectPages::open(dir.path(), Some(4)).unwrap();
+        assert_eq!(layer_count(&pages, page), 0);
+        add_rect(&mut pages, page, 2.0);
+        drop(pages);
+        let pages = ProjectPages::open(dir.path(), Some(5)).unwrap();
+        assert_eq!(layer_count(&pages, page), 1);
+    }
+}
+
+#[test]
+fn a_new_edit_does_not_let_undo_hide_unrecorded_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, second) = two_pages(dir.path());
+    let journal = std::fs::read(journal_file(dir.path())).unwrap();
+    let mut pages = ProjectPages::open(dir.path(), Some(3)).unwrap();
+    add_rect(&mut pages, &second, 1.0);
+    add_rect(&mut pages, &second, 2.0);
+    drop(pages);
+    std::fs::write(journal_file(dir.path()), journal).unwrap();
+    let mut pages = ProjectPages::open(dir.path(), Some(4)).unwrap();
+    add_rect(&mut pages, &second, 3.0);
+    pages.undo(&human(), None, &mut UlidIdSource).unwrap();
+    assert!(matches!(
+        pages.undo(&human(), None, &mut UlidIdSource),
+        Err(PagesError::PageHistoryChanged { page }) if page == second
+    ));
+    assert_eq!(pages.pages().len(), 2);
+    assert_eq!(layer_count(&pages, &second), 2);
+}
+
+/// Nobody can edit a copy before it is complete, and a copy that starts
+/// again removes no file but its own.
+#[test]
+fn a_copy_is_not_a_project_before_it_is_complete() {
+    for duplicate in [false, true] {
+        for existed in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (root, _) = two_pages(dir.path());
+            let place = tempfile::tempdir().unwrap();
+            let target = place.path().join("copy");
+            if existed {
+                std::fs::create_dir(&target).unwrap();
+            }
+            let (source, out) = (dir.path().to_path_buf(), target.clone());
+            crate::copy::tests::during_copy(move || {
+                assert!(Session::open(&out, None).is_err());
+                std::fs::write(out.join("mine.txt"), "mine").unwrap();
+                let mut pages = ProjectPages::open(&source, None).unwrap();
+                add_rect(&mut pages, &root, 1.0);
+            });
+            if duplicate {
+                crate::copy::duplicate(dir.path(), &target, None, None, &mut UlidIdSource).unwrap();
+            } else {
+                crate::copy::export_copy(dir.path(), &target, Default::default()).unwrap();
+            }
+            assert_eq!(layers_in(&target), [1, 0]);
+            assert_eq!(
+                std::fs::read_to_string(target.join("mine.txt")).unwrap(),
+                "mine"
+            );
+            assert!(!target.join(".assemblash-copy").exists());
+        }
+    }
+}
+
+/// A project that another process made in the target during the copy stays.
+#[test]
+fn a_copy_never_replaces_a_project_that_appears_in_the_target() {
+    let dir = tempfile::tempdir().unwrap();
+    two_pages(dir.path());
+    let place = tempfile::tempdir().unwrap();
+    let target = place.path().join("copy");
+    let out = target.clone();
+    crate::copy::tests::during_copy(move || {
+        single_page(&out);
+    });
+    crate::copy::duplicate(dir.path(), &target, None, None, &mut UlidIdSource).unwrap_err();
+    assert_eq!(layers_in(&target), [0]);
+    assert!(!target.join(".assemblash-copy").exists());
+    assert!(!target.join(PAGES_DIR).exists());
+}

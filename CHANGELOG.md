@@ -36,7 +36,8 @@ A project with more than one page needs 1.17.1 to show and edit every page. An o
 - `new --from` refuses a folder that already has project files: `assets`, `history`, `pages`, `pages.json` or a temporary file of them. A failed copy does not replace or remove files that were there before.
 - A copy or an export during a change has one state of the project. It also holds an edit whose save was interrupted.
 - An undo whose save was interrupted is completed on the next open. Before, the layer stayed on the canvas.
-- A history journal that lost its last line end stays readable after the next change.
+- A history journal that lost its last line end stays readable after the next change. A save that stopped inside a character, for example `é`, no longer stops the project from opening.
+- A copy is not a project until all its files are there. Before, another process could edit a copy that was not complete.
 
 ### Known limits
 
