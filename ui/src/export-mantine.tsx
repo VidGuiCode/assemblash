@@ -509,13 +509,13 @@ function ExportView({ host, controller }: { host: ExportHost; controller: { curr
           for (const file of files) {
             const base = file.path.slice(file.path.lastIndexOf("/") + 1);
             const dot = base.lastIndexOf(".");
-            entries.push({ name: base, data: await api.fetchBlob(api.exportUrl(project, base.slice(0, dot), base.slice(dot + 1))) });
+            entries.push({ name: base, data: await api.fetchExport(api.exportUrl(project, base.slice(0, dot), base.slice(dot + 1)), file) });
             if (stale()) return;
           }
           blob = await zipOf(entries);
           filename = `${cleanName}.zip`;
         } else {
-          blob = await api.fetchBlob(target.url);
+          blob = direct ? await api.fetchBlob(target.url) : await api.fetchExport(target.url, result);
         }
         if (stale()) return;
         heldUrl.current = URL.createObjectURL(blob);

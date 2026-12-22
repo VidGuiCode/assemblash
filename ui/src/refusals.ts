@@ -35,6 +35,10 @@ const PLAIN: Readonly<Record<string, MessageKey>> = {
   separateFilesNeedImage: "refusals.separateFilesNeedImage",
   pageListChanged: "refusals.pageListChanged",
   noSuchPage: "refusals.noSuchPage",
+  exportReplaced: "refusals.exportReplaced",
+  exportOutsideProject: "refusals.exportOutsideProject",
+  exportOverProjectFile: "refusals.exportOverProjectFile",
+  exportOverSpecialFile: "refusals.exportOverSpecialFile",
   invalidPageSetName: "refusals.invalidPageSetName",
   pageSetUnreadable: "refusals.pageSetUnreadable",
 };

@@ -831,6 +831,10 @@ const s = {
   "refusals.separateFilesNeedImage": "Separate files need an image format.",
   "refusals.pageListChanged": "The page list changed. Check the pages, then try again.",
   "refusals.noSuchPage": "A page is no longer in the project. Check the pages, then try again.",
+  "refusals.exportReplaced": "Another export replaced this file before the download. Export again.",
+  "refusals.exportOutsideProject": "The exports folder, or a file in it, leads out of the project folder. Remove the link, then export again.",
+  "refusals.exportOverProjectFile": "This export would replace a file of a project. Use another file name.",
+  "refusals.exportOverSpecialFile": "The output is a special file, not an ordinary file. Use another file name.",
   "refusals.projectNameUnfinishedCopy": "A copy to {project} is not finished or was interrupted. Choose another name.",
   "refusals.projectNameClaimed": "Another program uses the name {project}, or was interrupted there. Choose another name.",
   "refusals.projectNameLeftovers": "The name {project} has files of an earlier project. Choose another name.",
@@ -1803,6 +1807,10 @@ const s = {
   "refusals.separateFilesNeedImage": "Des fichiers séparés demandent un format d’image.",
   "refusals.pageListChanged": "La liste des pages a changé. Vérifiez les pages, puis réessayez.",
   "refusals.noSuchPage": "Une page n’est plus dans le projet. Vérifiez les pages, puis réessayez.",
+  "refusals.exportReplaced": "Un autre export a remplacé ce fichier avant le téléchargement. Exportez à nouveau.",
+  "refusals.exportOutsideProject": "Le dossier exports, ou un fichier qu’il contient, mène hors du dossier du projet. Supprimez le lien, puis exportez à nouveau.",
+  "refusals.exportOverProjectFile": "Cet export remplacerait un fichier d’un projet. Utilisez un autre nom de fichier.",
+  "refusals.exportOverSpecialFile": "La sortie est un fichier spécial, pas un fichier ordinaire. Utilisez un autre nom de fichier.",
   "refusals.projectNameUnfinishedCopy": "Une copie vers {project} n’est pas terminée ou a été interrompue. Choisissez un autre nom.",
   "refusals.projectNameClaimed": "Un autre programme utilise le nom {project}, ou y a été interrompu. Choisissez un autre nom.",
   "refusals.projectNameLeftovers": "Le nom {project} contient des fichiers d’un ancien projet. Choisissez un autre nom.",
@@ -2775,6 +2783,10 @@ const s = {
   "refusals.separateFilesNeedImage": "Getrennte Dateien brauchen ein Bildformat.",
   "refusals.pageListChanged": "Die Seitenliste hat sich geändert. Prüfen Sie die Seiten und versuchen Sie es erneut.",
   "refusals.noSuchPage": "Eine Seite ist nicht mehr im Projekt. Prüfen Sie die Seiten und versuchen Sie es erneut.",
+  "refusals.exportReplaced": "Ein anderer Export hat diese Datei vor dem Download ersetzt. Exportieren Sie erneut.",
+  "refusals.exportOutsideProject": "Der Ordner exports oder eine Datei darin führt aus dem Projektordner hinaus. Entfernen Sie den Link und exportieren Sie erneut.",
+  "refusals.exportOverProjectFile": "Dieser Export würde eine Datei eines Projekts ersetzen. Verwenden Sie einen anderen Dateinamen.",
+  "refusals.exportOverSpecialFile": "Die Ausgabe ist eine Spezialdatei, keine normale Datei. Verwenden Sie einen anderen Dateinamen.",
   "refusals.projectNameUnfinishedCopy": "Eine Kopie nach {project} ist nicht fertig oder wurde unterbrochen. Wählen Sie einen anderen Namen.",
   "refusals.projectNameClaimed": "Ein anderes Programm verwendet den Namen {project} oder wurde dort unterbrochen. Wählen Sie einen anderen Namen.",
   "refusals.projectNameLeftovers": "Unter dem Namen {project} liegen Dateien eines früheren Projekts. Wählen Sie einen anderen Namen.",
@@ -2929,17 +2941,17 @@ function x() {
     return "en";
   }
 }
-let a = typeof window > "u" ? "en" : x();
+let r = typeof window > "u" ? "en" : x();
 function A() {
-  return a;
+  return r;
 }
 function z(e) {
-  a = v(e);
+  r = v(e);
   try {
-    window.localStorage.setItem(f, a);
+    window.localStorage.setItem(f, r);
   } catch {
   }
-  document.documentElement.lang = a === "pseudo" ? "en" : a, g(), window.dispatchEvent(new Event("assemblash:localechange"));
+  document.documentElement.lang = r === "pseudo" ? "en" : r, g(), window.dispatchEvent(new Event("assemblash:localechange"));
 }
 function w(e) {
   return `⟦${e.replace(
@@ -2948,22 +2960,22 @@ function w(e) {
   )}⟧`;
 }
 function u(e, t = {}) {
-  const r = (a === "pseudo" ? s[e] : k[a][e]) ?? s[e] ?? `[${e}]`;
-  return (a === "pseudo" ? w(r) : r).replace(
+  const a = (r === "pseudo" ? s[e] : k[r][e]) ?? s[e] ?? `[${e}]`;
+  return (r === "pseudo" ? w(a) : a).replace(
     /\{([a-zA-Z][a-zA-Z0-9]*)\}/g,
     (o, i) => Object.hasOwn(t, i) ? String(t[i]) : o
   );
 }
 let p;
 function b() {
-  const e = a === "pseudo" ? "en" : a;
+  const e = r === "pseudo" ? "en" : r;
   return p?.language !== e && (p = { language: e, numbers: new Intl.NumberFormat(e), plurals: new Intl.PluralRules(e) }), p;
 }
 function P(e) {
   return b().numbers.format(e);
 }
 function C(e, t, n = {}) {
-  const r = b().plurals.select(t), o = `${e}.${r}`, i = `${e}.other`, l = Object.hasOwn(s, o) ? o : i;
+  const a = b().plurals.select(t), o = `${e}.${a}`, i = `${e}.other`, l = Object.hasOwn(s, o) ? o : i;
   return u(l, { ...n, count: P(t) });
 }
 const j = /* @__PURE__ */ new Set(["title", "placeholder", "aria-label", "aria-description", "alt"]);
@@ -2971,8 +2983,8 @@ function g(e = document) {
   const t = [];
   e instanceof Element && t.push(e), t.push(...e.querySelectorAll("[data-i18n], [data-i18n-attr], [data-i18n-count]"));
   for (const n of t) {
-    const r = n.getAttribute("data-i18n");
-    r && Object.hasOwn(s, r) && (n.textContent = u(r));
+    const a = n.getAttribute("data-i18n");
+    a && Object.hasOwn(s, a) && (n.textContent = u(a));
     const o = n.getAttribute("data-i18n-count"), i = Number(n.getAttribute("data-count"));
     o && Number.isFinite(i) && Object.hasOwn(s, `${o}.other`) && (n.textContent = C(o, i));
     const l = n.getAttribute("data-i18n-attr");
@@ -2986,12 +2998,12 @@ function g(e = document) {
   }
 }
 if (typeof document < "u") {
-  document.documentElement.lang = a === "pseudo" ? "en" : a;
+  document.documentElement.lang = r === "pseudo" ? "en" : r;
   const e = () => {
     g(), new MutationObserver((t) => {
       for (const n of t)
-        for (const r of n.addedNodes)
-          r instanceof Element && g(r);
+        for (const a of n.addedNodes)
+          a instanceof Element && g(a);
     }).observe(document.body, { childList: !0, subtree: !0 });
   };
   document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", e, { once: !0 }) : e();

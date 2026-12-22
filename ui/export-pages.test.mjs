@@ -149,7 +149,8 @@ test("the ZIP holds the files as they are, and the same files give the same ZIP"
 
 test("each refusal of an export selection has a text, and no text has a hole", () => {
   for (const code of ["separateFilesNeedImage", "pageListChanged", "noSuchPage", "pagesNeedPdf", "invalidPageSelection",
-    "exportPixelLimitExceeded", "pdfPixelLimitExceeded"]) {
+    "exportPixelLimitExceeded", "pdfPixelLimitExceeded", "exportReplaced", "exportOutsideProject",
+    "exportOverProjectFile", "exportOverSpecialFile", "pageDocumentMismatch"]) {
     assert.ok(refusalMessage({ code, details: null }), code);
   }
   assert.match(refusalMessage({ code: "exportPageLimitExceeded", details: { pages: 201, limit: 200 } }), /201 .*200/);

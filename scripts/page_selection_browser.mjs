@@ -277,6 +277,60 @@ try {
   assert.equal(reader.stdout.toString().trim(), "deck-1.jpg,deck-3.jpg", reader.stderr.toString());
   result.checks.separateImages = true;
 
+  // Another client exports to the same file names after the answer and before
+  // the download. Studio shows an error, and gives no file.
+  await page.evaluate(`(() => {
+    const send = window.fetch;
+    window.fetch = async (path, init) => {
+      const answer = await send(path, init);
+      if (init?.method !== "POST" || !String(path).endsWith("/export")) return answer;
+      window.fetch = send;
+      const other = await send(path, { ...init, body: JSON.stringify({ ...JSON.parse(init.body), quality: 20 }) });
+      window.otherExport = other.status;
+      return answer;
+    };
+  })()`);
+  await page.click("#export-confirm");
+  await page.waitFor(`document.querySelector("#export-error")?.dataset.errorCode === "exportReplaced"`, "the replaced file is found", 30000);
+  assert.equal(await page.evaluate("window.otherExport"), 200);
+  assert.equal(await value("#export-download", "hidden"), true, "a replaced file is not offered");
+  assert.match(await value("#export-error", "textContent"), /another export replaced this file/i);
+  assert.equal(hash((await runExport()).bytes), hash(zip.bytes), "the next export is correct");
+  result.checks.replacedFileIsNoDownload = true;
+
+  // Each format, for the page on the screen. The bytes are the engine's.
+  const engine = async (body) => hash(await direct(body));
+  const formats = {
+    png: [{ format: "png", pageId: second }, "deck.png"],
+    svg: [{ format: "svg", pageId: second }, "deck.svg"],
+    jpeg: [{ format: "jpeg", quality: 90, pageId: second }, "deck.jpg"],
+    webp: [{ format: "webp", pageId: second }, "deck.webp"],
+  };
+  result.formats = {};
+  for (const [format, [body, name]] of Object.entries(formats)) {
+    await choose("format", format);
+    await choose("pages", "this");
+    const file = await runExport();
+    assert.equal(file.name, name);
+    assert.equal(hash(file.bytes), await engine(body), format);
+    result.formats[format] = file.bytes.length;
+  }
+  await choose("format", "pdf");
+  for (const pdfMode of ["raster", "vector"]) {
+    await choose("pdf-mode", pdfMode);
+    for (const [pages, body] of Object.entries({ this: { pageIds: [second] }, all: { pageIds: [first, second, third] } })) {
+      await choose("pages", pages);
+      const file = await runExport();
+      assert.equal(file.name, "deck.pdf");
+      assert.equal(hash(file.bytes), await engine({ format: "pdf", pdfMode, ...body }), `${pdfMode} PDF, ${pages}`);
+      result.formats[`pdf-${pdfMode}-${pages}`] = file.bytes.length;
+    }
+  }
+  result.checks.eachFormat = true;
+  await choose("pages", "selected");
+  await type("#export-range", "1,3");
+  await runExport();
+
   // Another client moves page 3 to the front while the dialog is open.
   await choose("format", "pdf");
   const old = hash(written("deck.pdf"));

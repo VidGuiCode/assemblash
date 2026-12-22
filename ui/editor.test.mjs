@@ -567,7 +567,7 @@ async function startFixtureServer() {
       return;
     }
     if (request.method === "GET" && isDemo && segments[3] === "exports") {
-      response.writeHead(200, { "content-type": "image/png" });
+      response.writeHead(200, { "content-type": "image/png", "x-assemblash-hash": "sha256:fixture" });
       return response.end(png);
     }
     // Every call the font manager can make is recorded, because two of the

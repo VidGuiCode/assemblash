@@ -736,12 +736,16 @@ export interface ExportedFile {
   bytes: number;
   width: number;
   height: number;
+  /** `sha256:<hex>` of the file. */
+  hash?: string;
 }
 
 /** What the engine wrote for an export. */
 export interface ExportResult {
   path: string;
   bytes: number;
+  /** `sha256:<hex>` of the file at `path`. */
+  hash?: string;
   width: number;
   height: number;
   /** Structured warnings returned by the engine. */
@@ -1467,6 +1471,24 @@ export function isRefusal(error: unknown): boolean {
  */
 export async function fetchBlob(url: string, signal?: AbortSignal): Promise<Blob> {
   return await (await fetchFile(url, signal)).blob();
+}
+
+/**
+ * The file that an export wrote, checked against the answer of that export.
+ *
+ * The files have fixed names in the project, so a second export can replace
+ * one before this request. The server sends the hash of the bytes that it
+ * serves. The browser does not calculate it, because its hash functions are
+ * not available over plain HTTP on a local network.
+ */
+export async function fetchExport(url: string, written: { hash?: string; bytes: number }): Promise<Blob> {
+  const response = await fetchFile(url);
+  const blob = await response.blob();
+  const other = written.hash !== undefined && response.headers.get("x-assemblash-hash") !== written.hash;
+  if (other || blob.size !== written.bytes) {
+    throw new ApiError("exportReplaced", "another export replaced this file before the download", null);
+  }
+  return blob;
 }
 
 /** A rendered preview, and the `revision` of the page that it shows, when the server says it. */
