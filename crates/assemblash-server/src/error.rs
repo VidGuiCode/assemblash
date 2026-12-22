@@ -344,6 +344,9 @@ impl From<SessionError> for ApiError {
             SessionError::History(HistoryError::Uncertain { .. }) => {
                 Self::new(StatusCode::INTERNAL_SERVER_ERROR, "saveUncertain", message)
             }
+            SessionError::History(HistoryError::Changed) => {
+                Self::new(StatusCode::CONFLICT, "projectFilesChanged", message)
+            }
             SessionError::History(_) => {
                 Self::new(StatusCode::UNPROCESSABLE_ENTITY, "historyRefused", message)
             }
@@ -768,6 +771,15 @@ mod tests {
         assert_eq!(error.code(), "saveUncertain");
         assert!(error.message().contains("may have been saved"));
         assert!(!error.message().contains("/home"));
+    }
+
+    #[test]
+    fn files_that_another_program_changed_ask_for_a_new_open() {
+        let changed = SessionError::History(HistoryError::Changed);
+        let error = ApiError::from(PagesError::Session(changed));
+        assert_eq!(error.status(), StatusCode::CONFLICT);
+        assert_eq!(error.code(), "projectFilesChanged");
+        assert!(error.message().contains("open the project again"));
     }
 
     #[test]

@@ -35,7 +35,7 @@ use sha2::{Digest, Sha256};
 
 use crate::document::Document;
 use crate::ids::{DocumentId, IdSource, TransactionId};
-use crate::journal_file::{faults, AppendError, Fate, JournalFile};
+use crate::journal_file::{faults, AppendError, Fate, JournalFile, Line};
 use crate::ops::{OpError, OpOutcome, Operation};
 
 /// Directory holding history, inside a project.
@@ -260,6 +260,10 @@ pub enum HistoryError {
         /// What did not work.
         source: std::io::Error,
     },
+    /// Another program, such as a sync program, changed a journal that has to
+    /// be corrected first. Nothing was written.
+    #[error("the project files changed outside this program: open the project again")]
+    Changed,
     /// A history file could not be read or written.
     #[error("{operation} {}: {source}", crate::storage::shown(.path))]
     Io {
@@ -366,6 +370,14 @@ struct SnapshotAssociation {
 }
 
 impl HistoryError {
+    fn append(path: &Path, error: AppendError) -> Self {
+        match error {
+            AppendError::Refused(what, source) => Self::io(what, path, source),
+            AppendError::Changed => Self::Changed,
+            AppendError::Uncertain(source) => Self::Uncertain { source },
+        }
+    }
+
     fn io(operation: &'static str, path: impl Into<PathBuf>, source: std::io::Error) -> Self {
         Self::Io {
             operation,
@@ -385,6 +397,9 @@ pub struct History {
     /// The document of this history, when it is a page of a project.
     document: Option<DocumentId>,
     file: JournalFile,
+    /// A half-written last line that the open dropped. It goes before the
+    /// next entry.
+    torn: Option<Box<Line>>,
 }
 
 /// A snapshot that is written and flushed beside its place.
@@ -402,7 +417,7 @@ impl History {
     /// opens with an empty history rather than failing.
     pub fn open(project_dir: &Path) -> Result<Self, HistoryError> {
         let dir = project_dir.join(HISTORY_DIR);
-        let entries = read_journal(&dir.join(JOURNAL_FILE))?;
+        let (entries, torn) = read_journal(&dir.join(JOURNAL_FILE))?;
         let max_applied_position = entries
             .iter()
             .filter(|entry| entry.is_applied())
@@ -415,6 +430,7 @@ impl History {
             max_applied_position,
             document: None,
             file: JournalFile::default(),
+            torn: torn.map(Box::new),
         })
     }
 
@@ -554,6 +570,9 @@ impl History {
         entry: JournalEntry,
         snapshot: Option<&Document>,
     ) -> Result<(), HistoryError> {
+        if let Some(torn) = self.torn.take() {
+            self.file.owe(*torn);
+        }
         self.settle()?;
         let position = entry.position;
         let transaction = if entry.is_applied() {
@@ -592,6 +611,7 @@ impl History {
         let error = match self.file.take_back(&self.dir.join(JOURNAL_FILE)) {
             Fate::Stays => return Ok(()),
             Fate::Gone => error,
+            Fate::Changed => HistoryError::Changed.into(),
             Fate::Unknown(source) => HistoryError::Uncertain { source }.into(),
         };
         self.entries.pop();
@@ -610,7 +630,7 @@ impl History {
         let path = self.dir.join(JOURNAL_FILE);
         self.file
             .settle(&path)
-            .map_err(|source| HistoryError::io("repairing", &path, source))
+            .map_err(|error| HistoryError::append(&path, error))
     }
 
     /// Whether the entry of a position sets the canvas guides.
@@ -782,13 +802,10 @@ impl History {
         let mut line = serde_json::to_string(&entry).unwrap_or_default();
         line.push('\n');
 
-        end_last_line(&path).map_err(|source| HistoryError::io("repairing", &path, source))?;
+        end_last_line(&path)?;
         self.file
             .append(&path, &line)
-            .map_err(|error| match error {
-                AppendError::Refused(what, source) => HistoryError::io(what, &path, source),
-                AppendError::Uncertain(source) => HistoryError::Uncertain { source },
-            })?;
+            .map_err(|error| HistoryError::append(&path, error))?;
 
         if entry.is_applied() {
             self.max_applied_position = self.max_applied_position.max(entry.position);
@@ -1186,54 +1203,65 @@ impl IdSource for ReplayIds {
 }
 
 /// Makes the journal end with a line end, so that the next entry gets a line
-/// of its own. A complete last entry gets its line end. A half-written one,
-/// which reading drops, is removed.
-fn end_last_line(path: &Path) -> std::io::Result<()> {
+/// of its own. A half-written one that the open dropped is gone already, so
+/// another one is from another program.
+fn end_last_line(path: &Path) -> Result<(), HistoryError> {
     use std::io::{Read as _, Seek as _, SeekFrom};
+    let io = |source| HistoryError::io("repairing", path, source);
     let mut file = match std::fs::File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
+        Err(error) => return Err(io(error)),
     };
-    if file.metadata()?.len() == 0 {
+    if file.metadata().map_err(io)?.len() == 0 {
         return Ok(());
     }
     // The usual case reads one byte, however long the journal is.
     let mut last = [0; 1];
-    file.seek(SeekFrom::End(-1))?;
-    file.read_exact(&mut last)?;
+    file.seek(SeekFrom::End(-1)).map_err(io)?;
+    file.read_exact(&mut last).map_err(io)?;
     if last == *b"\n" {
         return Ok(());
     }
     drop(file);
-    let bytes = std::fs::read(path)?;
+    let bytes = std::fs::read(path).map_err(io)?;
     let start = bytes
         .iter()
         .rposition(|byte| *byte == b'\n')
         .map_or(0, |at| at + 1);
-    let mut file = std::fs::OpenOptions::new().write(true).open(path)?;
-    if serde_json::from_slice::<JournalEntry>(&bytes[start..]).is_ok() {
-        file.seek(SeekFrom::End(0))?;
-        file.write_all(b"\n")
-    } else {
-        file.set_len(start as u64)
+    let tail = &bytes[start..];
+    if !tail.trim_ascii().is_empty() && serde_json::from_slice::<JournalEntry>(tail).is_err() {
+        return Err(HistoryError::Changed);
     }
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(b"\n"))
+        .map_err(io)
 }
 
-/// Reads a journal, tolerating a truncated last line.
-fn read_journal(path: &Path) -> Result<Vec<JournalEntry>, HistoryError> {
+/// Reads a journal, tolerating a truncated last line, which it also answers.
+fn read_journal(path: &Path) -> Result<(Vec<JournalEntry>, Option<Line>), HistoryError> {
     let mut bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok((Vec::new(), None))
+        }
         Err(source) => return Err(HistoryError::io("reading", path, source)),
     };
     // A write can stop inside a character. Only the last line can be torn.
+    let start = bytes
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map_or(0, |at| at + 1);
+    let tail = Line {
+        start: start as u64,
+        bytes: bytes[start..].to_vec(),
+    };
+    let mut torn = false;
     if !bytes.ends_with(b"\n") && std::str::from_utf8(&bytes).is_err() {
-        let end = bytes
-            .iter()
-            .rposition(|byte| *byte == b'\n')
-            .map_or(0, |at| at + 1);
-        bytes.truncate(end);
+        bytes.truncate(start);
+        torn = true;
     }
     let text = String::from_utf8(bytes).map_err(|error| {
         let source = std::io::Error::new(std::io::ErrorKind::InvalidData, error);
@@ -1270,6 +1298,7 @@ fn read_journal(path: &Path) -> Result<Vec<JournalEntry>, HistoryError> {
                 // before that operation, which is consistent with everything
                 // else on disk. Anywhere else, the file is damaged.
                 if is_last && !ends_cleanly {
+                    torn = true;
                     break;
                 }
                 return Err(HistoryError::CorruptJournal {
@@ -1280,7 +1309,7 @@ fn read_journal(path: &Path) -> Result<Vec<JournalEntry>, HistoryError> {
             }
         }
     }
-    Ok(entries)
+    Ok((entries, torn.then_some(tail)))
 }
 
 #[cfg(test)]

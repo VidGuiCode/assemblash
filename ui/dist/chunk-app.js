@@ -14846,6 +14846,7 @@ const kE = {
   projectExists: "errors.projectExists",
   versionConflict: "errors.versionConflict",
   saveUncertain: "errors.saveUncertain",
+  projectFilesChanged: "errors.projectFilesChanged",
   projectLocked: "errors.projectLocked",
   invalidProjectId: "errors.invalidProjectId",
   malformedRequest: "errors.malformedRequest",

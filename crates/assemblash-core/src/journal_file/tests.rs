@@ -9,7 +9,7 @@ use super::faults::{self, Fault};
 use crate::history::{Actor, ActorKind};
 use crate::ids::{DocumentId, UlidIdSource};
 use crate::ops::Operation;
-use crate::pages::{is_uncertain, PagesError, ProjectPages};
+use crate::pages::{is_changed, is_uncertain, PagesError, ProjectPages};
 use crate::session::LOCK_FILE;
 use crate::{Document, Session};
 
@@ -359,4 +359,129 @@ fn the_answer_agrees_when_the_snapshot_does_not_get_to_its_place() {
         make(&mut pages, &page, Step::Edit).unwrap();
         assert_eq!(reopened(dir.path()), state(&pages), "{cut:?}");
     }
+}
+
+/// A sync program replaces a journal after a write that did not work, and
+/// before the next one. Nothing of it is cut, and nothing goes on top of it.
+#[test]
+fn a_repair_cuts_only_its_own_line() {
+    let kinds = [
+        (Project::Single, Step::Edit, "history"),
+        (Project::Structure, Step::Reorder, "pages"),
+    ];
+    for (project, step, folder) in kinds {
+        let from = tempfile::tempdir().unwrap();
+        let page = prepare(from.path(), project, step);
+        let journal = Path::new(folder).join("journal.jsonl");
+        let old = std::fs::read(from.path().join(&journal)).unwrap();
+        // The same project on another computer, with more steps.
+        let other = tempfile::tempdir().unwrap();
+        copy(from.path(), other.path());
+        let mut pages = ProjectPages::open(other.path(), None).unwrap();
+        for to in [1, 2] {
+            match step {
+                Step::Edit => pages
+                    .apply(
+                        &page,
+                        &height(660 + to),
+                        &human(),
+                        None,
+                        None,
+                        &mut UlidIdSource,
+                    )
+                    .map(drop),
+                _ => pages
+                    .move_page(&page, to as usize, &human(), None, &mut UlidIdSource)
+                    .map(drop),
+            }
+            .unwrap();
+        }
+        drop(pages);
+        let longer = std::fs::read(other.path().join(&journal)).unwrap();
+        assert!(longer.starts_with(&old));
+        let last_line = old[..old.len() - 1].iter().rposition(|byte| *byte == b'\n');
+        let open_end = longer[..longer.len() - 1].to_vec();
+        let shorter = old[..last_line.unwrap() + 1].to_vec();
+
+        let theirs = [
+            Some(longer),
+            Some(open_end),
+            Some(shorter),
+            Some(Vec::new()),
+            None,
+        ];
+        for (case, theirs) in theirs.into_iter().enumerate() {
+            for fault in [Fault::Write, Fault::Flush] {
+                let case = format!("{folder}, {case}, {fault:?}");
+                let dir = tempfile::tempdir().unwrap();
+                copy(from.path(), dir.path());
+                let path = dir.path().join(&journal);
+                let mut pages = ProjectPages::open(dir.path(), None).unwrap();
+                let before = state(&pages);
+                faults::set(folder, &[fault, Fault::Cut]);
+                make(&mut pages, &page, step).unwrap_err();
+                faults::set("", &[]);
+                let own = std::fs::read(&path).unwrap();
+                assert!(own.len() > old.len() && own.starts_with(&old), "{case}");
+                let Some(theirs) = theirs.as_ref() else {
+                    // Our own line, in part or in full, goes.
+                    pages.undo(&human(), None, &mut UlidIdSource).unwrap();
+                    assert!(std::fs::read(&path).unwrap().starts_with(&old), "{case}");
+                    assert_eq!(reopened(dir.path()), state(&pages), "{case}");
+                    continue;
+                };
+                std::fs::write(&path, theirs).unwrap();
+                for step in [step, Step::Undo, Step::Add] {
+                    let error = make(&mut pages, &page, step).unwrap_err();
+                    assert!(is_changed(&error), "{case}: {step:?}: {error:?}");
+                    assert_eq!(&std::fs::read(&path).unwrap(), theirs, "{case}: {step:?}");
+                }
+                assert_eq!(state(&pages), before, "{case}");
+                drop(pages);
+                let mut pages = ProjectPages::open(dir.path(), None).unwrap();
+                // A shorter project journal has fewer pages to reorder.
+                let next = match step {
+                    Step::Reorder => Step::Add,
+                    step => step,
+                };
+                make(&mut pages, &page, next).unwrap();
+                assert_eq!(reopened(dir.path()), state(&pages), "{case}");
+            }
+        }
+    }
+}
+
+/// The open drops a half line. The next entry removes that line only.
+#[test]
+fn the_half_line_of_an_open_is_the_only_one_that_goes() {
+    let dir = tempfile::tempdir().unwrap();
+    let page = prepare(dir.path(), Project::Single, Step::Edit);
+    let path = dir.path().join("history/journal.jsonl");
+    let old = std::fs::read(&path).unwrap();
+    let half = [&old[..], b"{\"half\":\"li"].concat();
+    let line = old
+        .split_inclusive(|byte| *byte == b'\n')
+        .next_back()
+        .unwrap();
+    let others = [
+        [&old[..], line].concat(),
+        [&half[..], b"more"].concat(),
+        old[..old.len() / 2].to_vec(),
+    ];
+    for theirs in others {
+        std::fs::write(&path, &half).unwrap();
+        let mut pages = ProjectPages::open(dir.path(), None).unwrap();
+        std::fs::write(&path, &theirs).unwrap();
+        for _ in 0..2 {
+            let error = make(&mut pages, &page, Step::Edit).unwrap_err();
+            assert!(is_changed(&error), "{error:?}");
+            assert_eq!(std::fs::read(&path).unwrap(), theirs);
+        }
+    }
+    std::fs::write(&path, &half).unwrap();
+    let mut pages = ProjectPages::open(dir.path(), None).unwrap();
+    make(&mut pages, &page, Step::Edit).unwrap();
+    let now = std::fs::read(&path).unwrap();
+    assert!(now.starts_with(&old) && !now.starts_with(&half));
+    assert_eq!(reopened(dir.path()), state(&pages));
 }

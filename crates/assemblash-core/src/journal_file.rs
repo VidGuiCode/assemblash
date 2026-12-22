@@ -17,11 +17,16 @@
 //! Each cut that did not work, or that was not flushed, is made again before
 //! the next entry. Without it, nothing is written.
 //!
+//! A cut takes out only the line that it is for, or a beginning of it. A sync
+//! program can replace the file after the failure. When something else is
+//! there, nothing is cut and nothing is written:
+//! [`crate::history::HistoryError::Changed`].
+//!
 //! Every write to the two files goes through [`JournalFile`], except the
 //! repair of the last line when a journal is read, and the replacement of the
 //! full project journal in one rename.
 
-use std::io::Write as _;
+use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::Path;
 
 /// What the file has of an entry that had to go.
@@ -32,42 +37,60 @@ pub(crate) enum Fate {
     /// The entry was written and flushed, and it is still there: the edit
     /// stands.
     Stays,
+    /// Another program changed the file.
+    Changed,
     /// The length of the file cannot be read.
     Unknown(std::io::Error),
 }
 
-/// An entry that was not appended.
+/// An entry that was not appended, or a cut that was not made.
 #[derive(Debug)]
 pub(crate) enum AppendError {
     /// The file has no such entry. The text says what did not work.
     Refused(&'static str, std::io::Error),
+    /// Another program changed the file, so nothing was written.
+    Changed,
     /// The entry can be in the file, but the disk did not confirm it.
     Uncertain(std::io::Error),
+}
+
+/// A line of a journal, and where it starts.
+#[derive(Debug, Clone)]
+pub(crate) struct Line {
+    pub(crate) start: u64,
+    pub(crate) bytes: Vec<u8>,
 }
 
 /// What must be known to append to a journal file and to cut it back.
 #[derive(Debug, Default)]
 pub(crate) struct JournalFile {
-    /// The lengths before and after the newest entry, while that entry can
-    /// still be taken back.
-    newest: Option<(u64, u64)>,
-    /// The length that the file must be cut back to before the next entry.
-    owed: Option<u64>,
+    /// The newest entry, while it can still be taken back.
+    newest: Option<Line>,
+    /// The line that must go before the next entry.
+    owed: Option<Line>,
 }
 
 impl JournalFile {
     /// A file that was just made with all its entries, which can go together.
-    pub(crate) fn made(length: u64) -> Self {
+    pub(crate) fn made(text: String) -> Self {
         Self {
-            newest: Some((0, length)),
+            newest: Some(Line {
+                start: 0,
+                bytes: text.into_bytes(),
+            }),
             owed: None,
         }
     }
 
+    /// Names a half-written last line that reading dropped.
+    pub(crate) fn owe(&mut self, line: Line) {
+        self.owed = Some(line);
+    }
+
     /// Makes a cut that did not work before.
-    pub(crate) fn settle(&mut self, path: &Path) -> std::io::Result<()> {
-        if let Some(length) = self.owed {
-            cut_file(path, length)?;
+    pub(crate) fn settle(&mut self, path: &Path) -> Result<(), AppendError> {
+        if let Some(line) = &self.owed {
+            cut_file(path, line)?;
             self.owed = None;
         }
         Ok(())
@@ -79,7 +102,7 @@ impl JournalFile {
     pub(crate) fn append(&mut self, path: &Path, line: &str) -> Result<(), AppendError> {
         let refused = |what| move |error| AppendError::Refused(what, error);
         self.newest = None;
-        self.settle(path).map_err(refused("repairing"))?;
+        self.settle(path)?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(refused("creating the folder of"))?;
         }
@@ -88,18 +111,22 @@ impl JournalFile {
             .append(true)
             .open(path)
             .map_err(refused("opening"))?;
-        let before = file.metadata().map_err(refused("reading"))?.len();
-        let after = before + line.len() as u64;
+        let start = file.metadata().map_err(refused("reading"))?.len();
         let written = write_line(&mut file, line.as_bytes(), path)
             .map_err(|error| ("appending to", error))
             .and_then(|()| flush(&file, path).map_err(|error| ("flushing", error)));
         drop(file);
+        let line = Line {
+            start,
+            bytes: line.as_bytes().to_vec(),
+        };
         let Err((what, error)) = written else {
-            self.newest = Some((before, after));
+            self.newest = Some(line);
             return Ok(());
         };
-        match self.cut(path, before, after) {
+        match self.cut(path, line) {
             Fate::Gone => Err(AppendError::Refused(what, error)),
+            Fate::Changed => Err(AppendError::Changed),
             Fate::Stays | Fate::Unknown(_) => Err(AppendError::Uncertain(error)),
         }
     }
@@ -107,28 +134,30 @@ impl JournalFile {
     /// Takes the newest entry out again, because a later step of the edit did
     /// not work.
     pub(crate) fn take_back(&mut self, path: &Path) -> Fate {
-        let Some((before, after)) = self.newest.take() else {
+        let Some(line) = self.newest.take() else {
             return Fate::Stays;
         };
-        let fate = self.cut(path, before, after);
+        let fate = self.cut(path, line);
         if matches!(fate, Fate::Stays) {
             self.owed = None;
         }
         fate
     }
 
-    /// Cuts the file back to `before`, from an entry that ends at `after`.
-    fn cut(&mut self, path: &Path, before: u64, after: u64) -> Fate {
-        if cut_file(path, before).is_ok() {
+    /// Cuts `line` out of the end of the file.
+    fn cut(&mut self, path: &Path, line: Line) -> Fate {
+        if cut_file(path, &line).is_ok() {
             return Fate::Gone;
         }
-        self.owed = Some(before);
-        match length_of(path) {
+        let fate = match rest_of(path, &line) {
             // An entry without its line end is an entry too.
-            Ok(length) if length + 1 < after => Fate::Gone,
-            Ok(_) => Fate::Stays,
+            Ok(Some(rest)) if rest + 1 < line.bytes.len() => Fate::Gone,
+            Ok(Some(_)) => Fate::Stays,
+            Ok(None) => Fate::Changed,
             Err(error) => Fate::Unknown(error),
-        }
+        };
+        self.owed = Some(line);
+        fate
     }
 }
 
@@ -147,30 +176,57 @@ fn flush(file: &std::fs::File, path: &Path) -> std::io::Result<()> {
     file.sync_all()
 }
 
-/// Cuts a file back to a length that it had, and flushes that.
-fn cut_file(path: &Path, length: u64) -> std::io::Result<()> {
+/// Cuts a file back to the start of `line`, and flushes that. Only `line`, or
+/// a beginning of it, can go.
+fn cut_file(path: &Path, line: &Line) -> Result<(), AppendError> {
+    let refused = |error| AppendError::Refused("repairing", error);
     if faults::fails(faults::Fault::Cut, path) {
-        return Err(faults::error());
+        return Err(refused(faults::error()));
     }
-    let file = match std::fs::OpenOptions::new().write(true).open(path) {
+    let mut file = match std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+    {
         Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
+        // The journal of the first page change goes as a file.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && line.start == 0 => {
+            return Ok(());
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(AppendError::Changed);
+        }
+        Err(error) => return Err(refused(error)),
     };
-    if file.metadata()?.len() > length {
-        file.set_len(length)?;
+    match rest_in(&mut file, line).map_err(refused)? {
+        None => return Err(AppendError::Changed),
+        Some(0) => {}
+        Some(_) => file.set_len(line.start).map_err(refused)?,
     }
     if faults::fails(faults::Fault::CutFlush, path) {
-        return Err(faults::error());
+        return Err(refused(faults::error()));
     }
-    file.sync_all()
+    file.sync_all().map_err(refused)
 }
 
-fn length_of(path: &Path) -> std::io::Result<u64> {
+fn rest_of(path: &Path, line: &Line) -> std::io::Result<Option<usize>> {
     if faults::fails(faults::Fault::Length, path) {
         return Err(faults::error());
     }
-    Ok(std::fs::metadata(path)?.len())
+    rest_in(&mut std::fs::File::open(path)?, line)
+}
+
+/// How much of `line` the file ends with. `None` when the file is shorter
+/// than before `line`, or when something else is there.
+fn rest_in(file: &mut std::fs::File, line: &Line) -> std::io::Result<Option<usize>> {
+    if file.metadata()?.len() < line.start {
+        return Ok(None);
+    }
+    file.seek(SeekFrom::Start(line.start))?;
+    let mut rest = Vec::new();
+    file.take(line.bytes.len() as u64 + 1)
+        .read_to_end(&mut rest)?;
+    Ok(line.bytes.starts_with(&rest).then_some(rest.len()))
 }
 
 /// Failures that no file on the disk can cause on each platform. Only unit

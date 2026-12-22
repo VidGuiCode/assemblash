@@ -351,6 +351,12 @@ pub enum PagesError {
     Interrupted(&'static str),
 }
 
+impl From<HistoryError> for PagesError {
+    fn from(error: HistoryError) -> Self {
+        Self::Session(SessionError::History(error))
+    }
+}
+
 impl From<PagesError> for StorageError {
     /// Keeps a storage error as it is, so a caller that only knows
     /// [`StorageError`] still sees, for example, a missing asset file.
@@ -591,8 +597,8 @@ fn read_journal(path: &Path) -> Result<(Vec<PageJournalEntry>, JournalEnd), Page
 }
 
 /// Replaces the journal in one step: all of `entries`, or the old file. The
-/// next append starts on a line of its own. Answers the new length.
-fn rewrite_journal(path: &Path, entries: &[PageJournalEntry]) -> Result<u64, PagesError> {
+/// next append starts on a line of its own. Answers the new text.
+fn rewrite_journal(path: &Path, entries: &[PageJournalEntry]) -> Result<String, PagesError> {
     let mut text = String::new();
     for entry in entries {
         text.push_str(&serde_json::to_string(entry).unwrap_or_default());
@@ -611,7 +617,7 @@ fn rewrite_journal(path: &Path, entries: &[PageJournalEntry]) -> Result<u64, Pag
     drop(file);
     step("page-journal-tmp-written")?;
     std::fs::rename(&temporary, path).map_err(|e| PagesError::io("replacing", path, e))?;
-    Ok(text.len() as u64)
+    Ok(text)
 }
 
 /// The answer to an edit whose entry may be in a journal.
@@ -623,6 +629,13 @@ pub(crate) fn is_uncertain(error: &PagesError) -> bool {
     matches!(
         error,
         PagesError::Session(SessionError::History(HistoryError::Uncertain { .. }))
+    )
+}
+
+pub(crate) fn is_changed(error: &PagesError) -> bool {
+    matches!(
+        error,
+        PagesError::Session(SessionError::History(HistoryError::Changed))
     )
 }
 
@@ -1871,7 +1884,7 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
                 }
                 self.take_back(error).inspect_err(|error| {
                     // The project had no journal. An empty one is the same.
-                    if !is_uncertain(error) {
+                    if !is_uncertain(error) && !is_changed(error) {
                         let _ = std::fs::remove_file(&path);
                     }
                 })?;
@@ -1929,6 +1942,7 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         match self.file.take_back(&self.journal_path()) {
             Fate::Stays => Ok(()),
             Fate::Gone => Err(error),
+            Fate::Changed => Err(HistoryError::Changed.into()),
             Fate::Unknown(source) => Err(uncertain(source)),
         }
     }
@@ -1938,9 +1952,8 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
     fn settle(&mut self) -> Result<(), PagesError> {
         self.root.borrow_mut().settle()?;
         let path = self.journal_path();
-        self.file
-            .settle(&path)
-            .map_err(|e| PagesError::io("repairing", &path, e))?;
+        let settled = self.file.settle(&path);
+        settled.map_err(|e| self.append_error(e))?;
         if self.unsettled {
             self.adopt_trailing_edits()?;
             self.unsettled = false;
@@ -2012,6 +2025,7 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
     fn append_error(&self, error: AppendError) -> PagesError {
         let (what, source) = match error {
             AppendError::Refused(what, source) => (what, source),
+            AppendError::Changed => return HistoryError::Changed.into(),
             AppendError::Uncertain(source) => ("flushing", source),
         };
         PagesError::io(what, self.journal_path(), source)

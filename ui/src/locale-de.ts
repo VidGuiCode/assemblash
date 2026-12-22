@@ -589,6 +589,7 @@ export const de: Record<keyof typeof en, string> = {
   "errors.projectExists": "Ein Projekt mit diesem Namen ist bereits vorhanden.",
   "errors.versionConflict": "Das Projekt wurde geändert. Laden Sie es neu und versuchen Sie es erneut.",
   "errors.saveUncertain": "Die Festplatte hat das Speichern nicht bestätigt. Die Änderung wurde möglicherweise gespeichert. Öffnen Sie das Projekt erneut, um den Stand zu sehen.",
+  "errors.projectFilesChanged": "Die Projektdateien wurden außerhalb von Assemblash geändert. Es wurde nichts gespeichert. Schließen Sie das Projekt und öffnen Sie es erneut.",
   "errors.projectLocked": "Ein anderer Prozess hat dieses Projekt geöffnet.",
   "errors.invalidProjectId": "Ungültiger Projektname.",
   "errors.malformedRequest": "Die Anfrage ist ungültig.",
