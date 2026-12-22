@@ -159,6 +159,7 @@ Select **View options** (the ruler icon) beside the zoom controls to show or hid
 - **Show margins** shows the safe area of the page.
 - **Show trim and bleed** shows the page edge and the bleed edge.
 - **Show guides** shows the guides of the page.
+- **Snap to guides and layers** turns snapping on or off. See below.
 
 The lines show on the page that you edit only.
 The margin lines and the bleed lines show only when the page has these values.
@@ -190,6 +191,17 @@ A guide is a line across the page that helps you to position layers. The project
 
 Each change is one undo step. Hide the rulers to make sure that a drag does not move a guide.
 See [Guides](docs/document-model.md#guides).
+
+From 1.17.6, a layer snaps when you move it or change its size with the mouse:
+
+- An edge or the centre of the layer stops at the nearest line that is not more than 6 screen pixels away.
+  The lines are the guides, the margins, the edges and the centre of the page, and the edges and the centres of the other layers.
+- A line shows where the layer snapped. The project saves exactly this position.
+- Hidden guides, hidden margins and hidden layers do not attract.
+- Hold **Ctrl** (**Command** on macOS) during the drag to turn snapping off for that moment.
+  You can also zoom in, or use the arrow keys to move the layer by one pixel. The arrow keys do not snap.
+- Press **Escape** during the drag to change nothing.
+- Several selected layers and a group snap as one box. A rotated layer snaps when you move it, but not when you change its size.
 
 </details>
 
