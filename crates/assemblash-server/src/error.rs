@@ -318,6 +318,12 @@ impl From<SessionError> for ApiError {
                 Self::new(StatusCode::CONFLICT, "versionConflict", message)
                     .with_details(json!({ "expected": expected, "actual": actual }))
             }
+            // The same code: for a client, it is the same refusal with the
+            // same answer, to read the document again.
+            SessionError::RevisionConflict { expected, actual } => {
+                Self::new(StatusCode::CONFLICT, "versionConflict", message)
+                    .with_details(json!({ "expectedRevision": expected, "actualRevision": actual }))
+            }
             // Not the core text: over HTTP and MCP the reader is often an
             // agent, and the one thing it must never do is delete the lock
             // file while the editor that holds it is alive.

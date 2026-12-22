@@ -42,7 +42,7 @@ pub struct WriteEnvelope {
     /// Report what would happen and change nothing.
     #[serde(default)]
     pub dry_run: bool,
-    /// Who to record in the audit trail. Recorded as an agent either way.
+    /// Who to record in the audit trail, always as an agent.
     #[serde(default)]
     pub actor: Option<String>,
     /// The page to change, in a project with more than one page.
@@ -53,6 +53,10 @@ pub struct WriteEnvelope {
     /// page: they step through the whole project.
     #[serde(default)]
     pub page_id: Option<String>,
+    /// The revision that this change was written against. Not in the schema
+    /// of each tool: only the tools that replace a whole list take it.
+    #[serde(skip)]
+    pub expected_revision: Option<String>,
 }
 
 impl WriteEnvelope {
@@ -106,6 +110,7 @@ fn page_target(
 ) -> Result<PageTarget, ApiError> {
     let named = envelope.page()?;
     let page = pages.target_page_of(named.as_ref(), layers)?;
+    pages.check_revision(&page, envelope.expected_revision.as_deref())?;
     let document = pages.page_document(&page)?;
     Ok(PageTarget {
         report: named.is_some() || pages.is_paged(),

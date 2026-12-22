@@ -398,7 +398,7 @@ impl AssemblashMcp {
     /// The whole document.
     #[tool(
         description = "Read a project's whole document: canvas, assets, and the nested layer \
-                       tree, plus the version number a later mutation must quote."
+                       tree, plus the version and revision to send with a later change."
     )]
     async fn get_document_state(
         &self,

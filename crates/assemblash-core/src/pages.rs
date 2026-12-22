@@ -952,6 +952,26 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         load_page(&self.project_dir, page)
     }
 
+    /// Refuses a change that was made for other content than the page has
+    /// now. Use it with the project held, before the change.
+    pub fn check_revision(
+        &self,
+        page: &DocumentId,
+        expected: Option<&str>,
+    ) -> Result<(), PagesError> {
+        let Some(expected) = expected else {
+            return Ok(());
+        };
+        let (_, actual) = self.page_at_revision(page)?;
+        if actual == expected {
+            return Ok(());
+        }
+        Err(PagesError::Session(SessionError::RevisionConflict {
+            expected: expected.to_owned(),
+            actual,
+        }))
+    }
+
     fn require_known(&self, page: &DocumentId) -> Result<(), PagesError> {
         // The page list first: the usual page is there, and the journal is long.
         let listed = |index: &PageIndex| index.pages.contains(page);

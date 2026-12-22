@@ -77,6 +77,16 @@ pub enum SessionError {
         /// What the document actually is.
         actual: u64,
     },
+
+    /// The caller's expected revision does not match the document. The
+    /// version can be the same: after an undo, a new edit uses it again.
+    #[error("document has moved on: it is not at the expected revision any more")]
+    RevisionConflict {
+        /// What the caller expected.
+        expected: String,
+        /// The [`Session::revision`] of the document.
+        actual: String,
+    },
 }
 
 impl From<HistoryError> for SessionError {

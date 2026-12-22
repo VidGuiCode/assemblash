@@ -885,13 +885,17 @@ const GUIDES_SINCE: [u64; 3] = [1, 17, 5];
 /// Why an older editor cannot run this call, when it cannot.
 ///
 /// The tools of an editor ignore an argument that they do not know. So an
-/// `update_canvas` with `guides` would change no guide and report success.
+/// `update_canvas` with `guides` would change no guide and report success, and
+/// a change with `expectedRevision` would not be checked.
 fn needs_newer_editor(message: &Value, editor: &str) -> Option<String> {
     let params = message.get("params")?;
-    let sets_guides = message["method"] == "tools/call"
-        && params["name"] == "update_canvas"
-        && params["arguments"].get("guides").is_some();
-    if !sets_guides {
+    let has = |argument: &str| params["arguments"].get(argument).is_some();
+    let new = match params["name"].as_str()? {
+        "update_canvas" if has("guides") => "guides need",
+        "update_canvas" | "apply_operations" if has("expectedRevision") => "expectedRevision needs",
+        _ => return None,
+    };
+    if message["method"] != "tools/call" {
         return None;
     }
     let mut parts = editor
@@ -900,7 +904,7 @@ fn needs_newer_editor(message: &Value, editor: &str) -> Option<String> {
     let version = [(); 3].map(|()| parts.next().unwrap_or(0));
     (version < GUIDES_SINCE).then(|| {
         format!(
-            "the running editor is Assemblash {editor}, and guides need 1.17.5 or newer. Nothing \
+            "the running editor is Assemblash {editor}, and {new} 1.17.5 or newer. Nothing \
              was changed. Close the editor, start the newer version, and send the request again"
         )
     })
@@ -1038,6 +1042,13 @@ mod tests {
         }
         for new in ["1.17.5", "1.17.10", "1.18.0", "2.0.0"] {
             assert_eq!(needs_newer_editor(&guides, new), None, "{new}");
+        }
+        for tool in ["update_canvas", "apply_operations"] {
+            let mut checked = call(json!({ "project": "poster", "expectedRevision": "1-a" }));
+            checked["params"]["name"] = json!(tool);
+            let reason = needs_newer_editor(&checked, "1.17.4");
+            assert!(reason.is_some_and(|text| text.contains("expectedRevision needs 1.17.5")));
+            assert_eq!(needs_newer_editor(&checked, "1.17.5"), None);
         }
         let width = call(json!({ "project": "poster", "width": 100 }));
         assert_eq!(needs_newer_editor(&width, "1.17.4"), None);

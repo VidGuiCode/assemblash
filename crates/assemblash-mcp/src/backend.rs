@@ -297,6 +297,9 @@ pub struct DocumentState {
     pub project: String,
     /// The version to send back with a mutation, once mutations exist.
     pub version: u64,
+    /// For `expectedRevision`: a version can come back after an undo and a
+    /// new edit, a revision does not.
+    pub revision: String,
     /// The document itself.
     #[schemars(schema_with = "crate::layer_schema::document_schema")]
     pub document: Document,
@@ -926,12 +929,7 @@ impl Backend {
 
     /// The document a project holds.
     pub fn document_state(&self, project: Option<&str>) -> Result<DocumentState, ApiError> {
-        let (name, document) = self.read(project)?;
-        Ok(DocumentState {
-            project: name,
-            version: document.version,
-            document,
-        })
+        self.page_document_state(project, None)
     }
 
     /// The document of one page: the page `page` names, or the root page.
@@ -940,10 +938,15 @@ impl Backend {
         project: Option<&str>,
         page: Option<&str>,
     ) -> Result<DocumentState, ApiError> {
-        let (name, document, _) = self.read_page(project, page)?;
+        let name = self.project_name(project);
+        let opened = self.open(project)?;
+        let mut session = lock_project(&opened)?;
+        let (document, revision) =
+            assemblash_server::pages::read_page_at_revision(&mut session, page)?;
         Ok(DocumentState {
             project: name,
             version: document.version,
+            revision,
             document,
         })
     }

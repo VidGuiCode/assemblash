@@ -1563,20 +1563,30 @@ async fn get_document(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(query): Query<PageQuery>,
-) -> Result<Json<Document>, ApiError> {
+) -> Result<impl IntoResponse, ApiError> {
     let id = ProjectId::new(id)?;
     let page = parse_page_id(query.page_id)?;
     let project = state.project(&id, now_millis())?;
     let mut session = lock_project(&project)?;
     let Some(page) = page else {
-        return Ok(Json(session.document().clone()));
+        let revision = session.revision();
+        return Ok(document_at_revision(session.document().clone(), revision));
     };
     let directory = session.project_dir().to_path_buf();
     let pages = ProjectPages::attach(&mut *session, &directory, now_millis())?;
     if !pages.pages().contains(&page) {
         return Err(assemblash_core::pages::PagesError::UnknownPage(page).into());
     }
-    Ok(Json(pages.page_document(&page)?))
+    let (document, revision) = pages.page_at_revision(&page)?;
+    Ok(document_at_revision(document, revision))
+}
+
+/// A document, with its revision beside it.
+fn document_at_revision(
+    document: Document,
+    revision: String,
+) -> ([(&'static str, String); 1], Json<Document>) {
+    ([(PAGE_REVISION_HEADER, revision)], Json(document))
 }
 
 #[derive(Debug, Serialize)]
@@ -1703,6 +1713,11 @@ struct OperationRequest {
     actor: ActorRequest,
     #[serde(default)]
     expected_version: Option<u64>,
+    /// The revision of the page that this change was made for, from
+    /// `x-assemblash-revision` or from an earlier answer (1.17.5). A version
+    /// can come back after an undo and a new edit. A revision does not.
+    #[serde(default)]
+    expected_revision: Option<String>,
     #[serde(default)]
     dry_run: bool,
     /// The page to change, in a project with several pages. Without it the
@@ -1770,6 +1785,10 @@ struct OperationResponse {
     /// shape.
     #[serde(skip_serializing_if = "Option::is_none")]
     document: Option<Document>,
+    /// The revision of `document`, for the `expectedRevision` of the next
+    /// write.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    revision: Option<String>,
 }
 
 /// Query flags the write routes take.
@@ -1828,6 +1847,10 @@ async fn apply_operation(
                            page: &DocumentId| {
             (named || pages.is_paged()).then(|| page.as_str().to_owned())
         };
+        if let Some(expected) = &request.expected_revision {
+            let page = pages.target_page(page_id.as_ref(), std::slice::from_ref(&operation))?;
+            pages.check_revision(&page, Some(expected))?;
+        }
 
         if dry_run {
             let (page, outcome) = pages.dry_run(
@@ -1844,6 +1867,7 @@ async fn apply_operation(
                 outcome,
                 warnings: Vec::new(),
                 document: None,
+                revision: None,
             });
         }
 
@@ -1855,7 +1879,7 @@ async fn apply_operation(
             expected_version,
             &mut UlidIdSource,
         )?;
-        let document = pages.page_document(&page)?;
+        let (document, revision) = written_page(&pages, &page, include_document)?;
         let reported = report_page(&pages, &page);
         let on_root = page == *pages.root_id();
         drop(pages);
@@ -1878,11 +1902,26 @@ async fn apply_operation(
             outcome,
             warnings,
             document: include_document.then_some(document),
+            revision,
         })
     })
     .await
     .map_err(join_error)??;
     Ok(Json(response))
+}
+
+/// The page as a write left it, with its revision when the answer has the
+/// document.
+fn written_page(
+    pages: &ProjectPages<&mut assemblash_core::Session>,
+    page: &DocumentId,
+    with_revision: bool,
+) -> Result<(Document, Option<String>), ApiError> {
+    if !with_revision {
+        return Ok((pages.page_document(page)?, None));
+    }
+    let (document, revision) = pages.page_at_revision(page)?;
+    Ok((document, Some(revision)))
 }
 
 /// What a write made worse, for the layers it touched (DEF-28).
@@ -1950,6 +1989,9 @@ enum OperationBatchMacro {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct OperationBatchRequest {
     expected_version: u64,
+    /// As [`OperationRequest::expected_revision`].
+    #[serde(default)]
+    expected_revision: Option<String>,
     label: String,
     /// The commands, still as JSON, for the same reason as
     /// [`OperationRequest::operation`]: each one is property-checked before
@@ -1978,6 +2020,9 @@ struct OperationBatchResponse {
     /// absent otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     document: Option<Document>,
+    /// As [`OperationResponse::revision`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    revision: Option<String>,
 }
 
 /// Applies several existing operations as one reversible UI command.
@@ -2040,6 +2085,7 @@ async fn apply_operation_batch(
                 })
                 .collect();
             let page = pages.target_page(page_id.as_ref(), &plain)?;
+            pages.check_revision(&page, request.expected_revision.as_deref())?;
             let mut candidate = pages.page_document(&page)?;
             if expected_version != candidate.version {
                 return Err(SessionError::VersionConflict {
@@ -2106,7 +2152,7 @@ async fn apply_operation_batch(
                 Some(expected_version),
                 &mut replay,
             )?;
-            let document = pages.page_document(&page)?;
+            let (document, revision) = written_page(&pages, &page, include_document)?;
             let reported = (named || pages.is_paged()).then(|| page.as_str().to_owned());
             let on_root = page == *pages.root_id();
             drop(pages);
@@ -2121,6 +2167,7 @@ async fn apply_operation_batch(
                 transaction_id: transaction.to_string(),
                 outcome,
                 document: include_document.then_some(document),
+                revision,
             })
         })
         .await
@@ -2825,7 +2872,7 @@ async fn preview(
     Ok(response)
 }
 
-/// The `revision` of the page that a preview shows; see
+/// The `revision` of the page that a preview shows or a document is; see
 /// [`crate::pages::PageSummary`].
 const PAGE_REVISION_HEADER: &str = "x-assemblash-revision";
 

@@ -1344,6 +1344,41 @@ async fn canvas_tool_sets_preserves_and_clears_guides() {
         assert!(refused.is_err() || refused.as_ref().unwrap().is_error == Some(true));
     }
     assert_eq!(std::fs::read(&path).unwrap(), unchanged);
+
+    // The version of a state that was undone comes back with a new edit. The
+    // revision does not.
+    let send = async |tool: &'static str, mut fields: Value| {
+        fields["project"] = json!("poster");
+        client.call_tool(call(tool, arguments(fields))).await
+    };
+    let state = async || structured(&send("get_document_state", json!({})).await.unwrap());
+    let seen = state().await;
+    send("undo", json!({})).await.unwrap();
+    let theirs = json!([{ "axis": "vertical", "position": 50.0 }]);
+    send("update_canvas", json!({ "guides": theirs }))
+        .await
+        .unwrap();
+    assert_eq!(state().await["version"], seen["version"]);
+    let operations = json!([{ "op": "updateCanvas", "guides": [] }]);
+    let stale = [
+        ("update_canvas", json!({ "guides": [] })),
+        ("update_canvas", json!({ "guides": [], "dryRun": true })),
+        (
+            "apply_operations",
+            json!({ "label": "clear", "operations": operations }),
+        ),
+    ];
+    for (tool, mut fields) in stale {
+        fields["expectedVersion"] = seen["version"].clone();
+        fields["expectedRevision"] = seen["revision"].clone();
+        let refused = send(tool, fields.clone()).await.expect_err("a stale list");
+        assert!(format!("{refused:?}").contains("versionConflict"));
+        assert_eq!(read()["canvas"]["guides"], theirs);
+
+        fields["expectedRevision"] = state().await["revision"].clone();
+        fields["dryRun"] = json!(true);
+        send(tool, fields).await.unwrap();
+    }
     client.cancel().await.unwrap();
 }
 
