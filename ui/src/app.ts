@@ -83,6 +83,7 @@ import { shownBleed, SIDES, type Side } from "./measure.js";
 import { GuideGesture, type GuideDrag } from "./guide-gesture.js";
 import { guideProblemMessage, mountGuidePanel, showGuides } from "./guides-mantine.js";
 import { editedGuides, GuideProblem, guidesOf, guidesOperation, onPage, type GuideEdit } from "./guides.js";
+import { DRAG_START, hasLine, resizeMarks, SNAP_DISTANCE, snapLines, snapMove, snapResize, type SnapLines, type SnapMark } from "./snapping.js";
 import { guidePlace, overlaySwitches, PageOverlays, RULER_SIZE, subscribeOverlays, toggleOverlay } from "./page-overlays.js";
 import { mountCommandPalette, type StudioCommand } from "./command-palette.js";
 import { mountStructurePanel, type DockView, type ReorderPosition, type StructureSnapshot } from "./structure-mantine.js";
@@ -176,6 +177,22 @@ interface State {
     /** Text boxes resize their layout area; their rendered glyphs never scale. */
     preserveSelectionScale?: boolean;
     lastDelta?: { x: number; y: number };
+    /** The pointer went far enough. Until then this is a click, and it changes nothing. */
+    moved: boolean;
+    /** Where the pointer is now, in CSS pixels. */
+    pointer: { x: number; y: number };
+    /** Where the canvas was in the window at the start, in CSS pixels, and its canvas pixels for each CSS pixel. */
+    start: { left: number; top: number; scale: number };
+    /** The person holds the key that turns snapping off. */
+    free: boolean;
+    /** The canvas box of the layers with their rotation. This box snaps. */
+    box: { x: number; y: number; width: number; height: number };
+    /** The lines that attract, for one state of the page and the switches. */
+    snap?: { key: string; lines: SnapLines | null };
+    /** The lines that show. The release saves exactly these places. */
+    marks: SnapMark[];
+    /** The rotation of the drag, in degrees. */
+    turn: number;
     previewActive?: boolean;
     /**
      * Where the adopted painted preview already sits, in document units.
@@ -644,7 +661,7 @@ const projectPicker = mountProjectPicker({
   openProject: (projectId) => openFromQueue(projectId),
   search: () => { void guard("search", async () => { await loadProjects(undefined, true); }); },
   openPageSet: (name) => {
-    cancelResizeGesture();
+    cancelDrag();
     void guard("open page set", () => openPageSet(name));
   },
   openChanged: (open) => {
@@ -1486,6 +1503,7 @@ function lookAtStack(moving = cameraGesture !== null || viewIdleTimer !== 0): vo
   });
   pageStack.look({ rect, zoom: layoutScale * ratio, density: window.devicePixelRatio || 1, moving });
   guideGesture.viewChanged();
+  if (state.drag?.moved) followPointer(state.drag);
 }
 
 /** The rulers, the grid and the print lines. They are in this page only. */
@@ -1819,8 +1837,10 @@ function applyDocument(doc: Document, pagesRead = false): void {
   // one — another actor's commit, an undo — the painted pixels are wrong
   // from this moment, so they go now rather than misleading until a render
   // happens to replace them.
-  if (paintedPreviewVersion !== null && api.versionOf(doc) !== paintedPreviewVersion) {
+  const drag = state.drag?.mode === "resize" ? null : state.drag;
+  if ((paintedPreviewVersion !== null || (drag && changed)) && api.versionOf(doc) !== paintedPreviewVersion) {
     unmountDragPreview();
+    if (drag) { drag.previewActive = false; drag.adoptedDelta = undefined; }
   }
 
   // The canvas takes its size from the document, not from the image: the
@@ -1837,6 +1857,7 @@ function applyDocument(doc: Document, pagesRead = false): void {
   else refreshRegion();
   drawLayers();
   drawOverlay();
+  dragFollowsPage();
   // The canvas form follows the document in place, so typed text and the focus stay.
   if (canvasForm?.form.isConnected && !state.selection.length && canvasForm.target.project === state.project &&
       canvasForm.target.document === doc.id) canvasForm.follow(doc);
@@ -2504,7 +2525,7 @@ function drawOverlay(): void {
   });
   const editable = selected.every(({ layer }) => editableLayer(layer));
   if (editable) {
-    box.addEventListener("pointerdown", (event) => beginDrag(event, selected, bounds, "move"));
+    box.addEventListener("pointerdown", (event) => beginDrag(event, selected, "move"));
     box.addEventListener("dblclick", (event) => {
       event.stopPropagation();
       const text = selected.length === 1 && selected[0]?.layer.type === "text"
@@ -2525,7 +2546,7 @@ function drawOverlay(): void {
       grip.dataset["i18nAttr"] = "title:canvas.resizeHelp;aria-description:canvas.resizeHelp";
       grip.addEventListener("pointerdown", (event) => {
         event.stopPropagation();
-        beginDrag(event, selected, bounds, "resize", handle);
+        beginDrag(event, selected, "resize", handle);
       });
       box.append(grip);
     }
@@ -2537,7 +2558,7 @@ function drawOverlay(): void {
     rotate.innerHTML = '<i class="ph ph-arrow-clockwise" aria-hidden="true"></i>';
     rotate.addEventListener("pointerdown", (event) => {
       event.stopPropagation();
-      beginDrag(event, selected, bounds, "rotate");
+      beginDrag(event, selected, "rotate");
     });
     box.append(rotate);
   } else {
@@ -4345,6 +4366,8 @@ function snapshotForEcho(): () => void {
       drawLayers();
       drawOverlay();
       drawInspector();
+      if (state.drag) state.drag.previewActive = false;
+      dragFollowsPage();
       return;
     }
     void guard("reload", refresh);
@@ -4420,7 +4443,7 @@ async function send(
     coalesceKey: typeof operation === "function" ? null : coalesceKeyOf(operation),
     run: async () => {
       const doc = requireShown(target);
-      const result = typeof operation === "function" ? await applyMade(target, doc, operation, again)
+      const result = typeof operation === "function" ? await applyMade(target, doc, (now) => api.applyOperation(target.project, pageOf(target), operation(now), api.versionOf(now), false, api.revisionOf(now)), again)
         : await api.applyOperation(target.project, pageOf(target), operation, api.versionOf(doc));
       applied = true;
       say(translate("status.editDone", { version: result.version }));
@@ -4448,14 +4471,14 @@ async function send(
  * version number alone can be the one of other content after an undo.
  *
  * When somebody else changed the page, the page shows that change first. Then
- * the operation is made again on top of it, or it is refused.
+ * `attempt` makes the operation again on top of it, or it is refused.
  */
-async function applyMade(
+async function applyMade<Result>(
   target: EditTarget,
   shown: Document,
-  make: (doc: Document) => Operation,
+  attempt: (doc: Document) => Promise<Result>,
   again: (before: Document, now: Document) => boolean,
-): Promise<api.OperationResult> {
+): Promise<Result> {
   const read = async (): Promise<Document> => {
     const fresh = await api.getDocument(target.project, pageOf(target));
     if (targetIsShown(target)) applyDocument(fresh);
@@ -4464,7 +4487,7 @@ async function applyMade(
   let doc = api.revisionOf(shown) === null ? await read() : shown;
   for (let left = 2; ; left--) {
     try {
-      return await api.applyOperation(target.project, pageOf(target), make(doc), api.versionOf(doc), false, api.revisionOf(doc));
+      return await attempt(doc);
     } catch (error) {
       if (!(error instanceof api.ApiError && error.code === "versionConflict")) throw error;
       const now = await read();
@@ -4489,6 +4512,11 @@ async function sendBatch(
   operations: api.OperationBatchCommand[],
   resize?: NonNullable<State["drag"]>,
   target: EditTarget | null = resize ?? shownTarget(),
+  // Whether the operations still give what the person saw. The batch goes out
+  // only for the exact content that the check read, and one more time when
+  // another client changed something else. `sent` is false before the first
+  // attempt, when the page can show the edit already.
+  stands?: (doc: Document, sent: boolean) => boolean,
 ): Promise<void> {
   if (!target || operations.length === 0) return;
   // A batch is a delta intent — one drag, one paste — so it never coalesces:
@@ -4502,19 +4530,23 @@ async function sendBatch(
     coalesceKey: null,
     run: async () => {
       const doc = requireShown(target);
-      if (resize && !resizeContextValid(resize)) {
+      if ((resize && !resizeContextValid(resize)) || (stands && !stands(doc, false))) {
         restore();
         unmountDragPreview();
-        say(translate("status.editNotSent"), "error");
+        say(translate(targetIsShown(target) ? "status.layersChanged" : "status.editNotSent"), "error");
         return;
       }
-      const result = await api.applyOperationBatch(
+      const attempt = (now: Document) => api.applyOperationBatch(
         target.project,
         pageOf(target),
         what,
         operations,
-        resize?.version ?? api.versionOf(doc),
+        resize?.version ?? api.versionOf(now),
+        stands ? api.revisionOf(now) : null,
       );
+      const result = stands
+        ? await applyMade(target, doc, attempt, (_, now) => (!resize || resizeContextValid(resize)) && stands(now, true))
+        : await attempt(doc);
       applied = true;
       if (result.created?.length) state.selection = result.created;
       say(translate("status.editDone", { version: result.version }));
@@ -4528,10 +4560,33 @@ async function sendBatch(
   });
 }
 
+/** The boxes of the layers of a drag, in canvas pixels. */
+function dragLayers(
+  placed: Array<{ layer: Layer; x: number; y: number; width: number; height: number }>,
+): Pick<NonNullable<State["drag"]>, "bounds" | "box" | "origins"> {
+  const box = selectionBounds(placed.map(({ layer, x, y, width, height }) => ({ x, y, width, height, rotation: layer.transform.rotation ?? 0 })));
+  const one = placed.length === 1 ? placed[0]! : null;
+  return {
+    // The handles of one layer turn with it, so they use its own box.
+    bounds: one ? { x: one.x, y: one.y, width: one.width, height: one.height } : box,
+    box,
+    origins: placed.map(({ layer, x, y, width, height }) => ({
+      id: layer.id,
+      x: layer.transform.x,
+      y: layer.transform.y,
+      absoluteX: x,
+      absoluteY: y,
+      width,
+      height,
+      rotation: layer.transform.rotation ?? 0,
+      layer: structuredClone(layer),
+    })),
+  };
+}
+
 function beginDrag(
   event: PointerEvent,
   selected: Array<{ layer: Layer; x: number; y: number; width: number; height: number }>,
-  bounds: { x: number; y: number; width: number; height: number },
   mode: "move" | "resize" | "rotate",
   handle?: string,
 ): void {
@@ -4541,6 +4596,7 @@ function beginDrag(
   if (mode === "resize" && !canvasResizeAvailable()) return;
   cancelResizeGesture();
   const capture = dom.canvas;
+  const place = dom.canvas.getBoundingClientRect();
   state.drag = {
     ids: selected.map(({ layer }) => layer.id),
     mode,
@@ -4556,18 +4612,13 @@ function beginDrag(
     shift: event.shiftKey,
     alt: event.altKey,
     epoch: 0,
-    bounds,
-    origins: selected.map(({ layer, x, y, width, height }) => ({
-      id: layer.id,
-      x: layer.transform.x,
-      y: layer.transform.y,
-      absoluteX: x,
-      absoluteY: y,
-      width,
-      height,
-      rotation: layer.transform.rotation ?? 0,
-      layer: structuredClone(layer),
-    })),
+    moved: false,
+    pointer: { x: event.clientX, y: event.clientY },
+    start: { left: place.left, top: place.top, scale: dragScale() },
+    free: event.ctrlKey || event.metaKey,
+    marks: [],
+    turn: 0,
+    ...dragLayers(selected),
     preserveSelectionScale:
       mode === "resize" && selected.length === 1 && selected[0]?.layer.type === "text",
   };
@@ -4585,7 +4636,7 @@ function beginDrag(
     }
   }
   try { capture.setPointerCapture?.(event.pointerId); }
-  catch { if (event.isTrusted) cancelResizeGesture(); }
+  catch { if (event.isTrusted) cancelDrag(); }
 }
 
 /**
@@ -4743,6 +4794,19 @@ function cancelResizeGesture(): void {
   drawOverlay();
 }
 
+/** Ends each drag of layers and changes nothing. */
+function cancelDrag(): void {
+  const drag = state.drag;
+  if (!drag || drag.mode === "resize") return cancelResizeGesture();
+  drag.cancelled = true;
+  state.drag = null;
+  releaseDragCapture(drag);
+  // The pixels of the edit before this drag stay, where that edit left them.
+  if (drag.adoptedDelta) updateDragPreview(drag, 0, 0);
+  else unmountDragPreview();
+  drawOverlay();
+}
+
 function dragResizedBounds(drag: NonNullable<State["drag"]>, dx: number, dy: number) {
   const result = modifierResizedBounds(drag.bounds, drag.origins.length === 1 ? drag.origins[0]!.rotation : 0,
     drag.handle ?? "se", dx, dy, { ratio: resizeRatio(drag), centre: drag.alt }, drag.origins);
@@ -4878,13 +4942,8 @@ function updateDragPreview(drag: NonNullable<State["drag"]>, dx: number, dy: num
   if (drag.mode === "move") {
     selection.style.transform = `translate(${((drag.adoptedDelta?.x ?? 0) + dx) / canvas.width * 100}%, ${((drag.adoptedDelta?.y ?? 0) + dy) / canvas.height * 100}%)`;
   } else {
-    const rect = dom.canvas.getBoundingClientRect();
-    const centreX = rect.left + (drag.bounds.x + drag.bounds.width / 2) / canvas.width * rect.width;
-    const centreY = rect.top + (drag.bounds.y + drag.bounds.height / 2) / canvas.height * rect.height;
-    const start = Math.atan2(drag.startY - centreY, drag.startX - centreX);
-    const current = Math.atan2(drag.startY + dy / dragScale() - centreY, drag.startX + dx / dragScale() - centreX);
     selection.style.transformOrigin = `${(drag.bounds.x + drag.bounds.width / 2) / canvas.width * 100}% ${(drag.bounds.y + drag.bounds.height / 2) / canvas.height * 100}%`;
-    selection.style.transform = `rotate(${(current - start) * 180 / Math.PI}deg)`;
+    selection.style.transform = `rotate(${drag.turn}deg)`;
   }
 }
 
@@ -4893,54 +4952,190 @@ function dragScale(): number {
   return state.document && rect.width !== 0 ? state.document.canvas.width / rect.width : 1;
 }
 
-function resizeModifierEvent(event: KeyboardEvent): boolean {
+/** A key during a drag of layers. Answers whether the key belongs to the drag. */
+function dragKeyEvent(event: KeyboardEvent): boolean {
   const drag = state.drag;
-  if (drag?.mode !== "resize") return false;
-  if (event.key === "Escape") { event.preventDefault(); cancelResizeGesture(); return true; }
-  if (event.key !== "Shift" && event.key !== "Alt") return false;
-  const shift = event.key === "Shift" ? event.type === "keydown" : event.shiftKey;
-  const alt = event.key === "Alt" ? event.type === "keydown" : event.altKey;
-  if (shift !== drag.shift || alt !== drag.alt) {
-    drag.shift = shift; drag.alt = alt; drag.epoch += 1; drag.measurement = undefined;
-    refreshResizeDrag(drag);
+  if (!drag) return false;
+  const down = event.type === "keydown";
+  if (event.key === "Escape") {
+    if (down) { event.preventDefault(); cancelDrag(); }
+    return true;
   }
+  if (event.key === "Control" || event.key === "Meta") {
+    const free = down || event.ctrlKey || event.metaKey;
+    if (free !== drag.free) { drag.free = free; followPointer(drag); }
+    return true;
+  }
+  if (event.key !== "Shift" && event.key !== "Alt") return false;
+  resizeModifiers(drag, event.key === "Shift" ? down : event.shiftKey, event.key === "Alt" ? down : event.altKey);
+  followPointer(drag);
   return true;
 }
 
-window.addEventListener("pointermove", (event) => {
+function resizeModifiers(drag: NonNullable<State["drag"]>, shift: boolean, alt: boolean): void {
+  if (drag.shift === shift && drag.alt === alt) return;
+  drag.shift = shift; drag.alt = alt; drag.epoch += 1; drag.measurement = undefined;
+}
+
+/** The lines that attract the layers of a drag now, or `null` with snapping off. */
+function dragLines(drag: NonNullable<State["drag"]>): SnapLines | null {
+  const { snap, guides, margins } = overlaySwitches();
+  // The side of a rotated box is not parallel to a line, so its resize is free.
+  if (!state.document || drag.free || !snap || (drag.mode === "resize" && drag.origins.some(({ rotation }) => rotation % 360 !== 0))) return null;
+  const canvas = guideCanvas(state.document);
+  const key = `${documentRevision}:${guides}:${margins}:${canvas === state.document.canvas ? "" : JSON.stringify(canvas.guides)}`;
+  if (drag.snap?.key !== key) {
+    drag.snap = { key, lines: snapLines({ canvas, layers: api.layersOf(state.document), moving: new Set(drag.ids), guides, margins }) };
+  }
+  return drag.snap.lines;
+}
+
+/**
+ * Whether a drag still gives what it showed. After a conflict, the layers must
+ * be where they were. On a snap line, that is so before the first attempt too,
+ * and the line must be there. The page can then show the new place already.
+ */
+function dragHolds(drag: NonNullable<State["drag"]>, moved: { x: number; y: number }): (doc: Document, sent: boolean) => boolean {
+  const { marks, origins, ids } = drag;
+  return (doc, sent) => {
+    if (!sent && !marks.length) return true;
+    const lines = snapLines({ canvas: doc.canvas, layers: api.layersOf(doc), moving: new Set(ids), guides: true, margins: true });
+    const flat = api.flatten(api.layersOf(doc));
+    const near = (value: number, wanted: number): boolean => Math.abs(value - wanted) < 1e-6;
+    return marks.every((mark) => hasLine(lines, mark)) && (drag.mode === "resize" || origins.every((origin) => {
+      const entry = flat.find(({ layer }) => layer.id === origin.id);
+      const offset = entry ? ancestorOffset(flat, entry.parent) : null;
+      if (!entry || !offset) return false;
+      const { transform } = entry.layer;
+      if (transform.width !== origin.width || transform.height !== origin.height || (transform.rotation ?? 0) !== origin.rotation) return false;
+      const at = { x: transform.x + offset.x, y: transform.y + offset.y };
+      return (near(at.x, origin.absoluteX) && near(at.y, origin.absoluteY)) ||
+        (!sent && near(at.x, origin.absoluteX + moved.x) && near(at.y, origin.absoluteY + moved.y));
+    }));
+  };
+}
+
+/** Takes the layers of a drag as the page has them now. False when one of them is gone or cannot change. */
+function refreshDragLayers(drag: NonNullable<State["drag"]>): boolean {
+  if (!state.document || !targetIsShown(drag)) return false;
+  const flat = api.flatten(api.layersOf(state.document));
+  const placed = drag.ids.flatMap((id) => {
+    const entry = flat.find(({ layer }) => layer.id === id);
+    const offset = entry ? canvasAncestorOffset(flat, entry.parent) : null;
+    if (!entry || !offset || !editableLayer(entry.layer)) return [];
+    const { x, y, width, height } = entry.layer.transform;
+    return [{ layer: entry.layer, x: x + offset.x, y: y + offset.y, width, height }];
+  });
+  if (placed.length !== drag.ids.length) return false;
+  Object.assign(drag, dragLayers(placed));
+  return true;
+}
+
+/** The page changed below a drag, for example with the answer to the edit before it. The drag goes on over the new page. */
+function dragFollowsPage(): void {
   const drag = state.drag;
-  if (!drag || !state.document || event.pointerId !== drag.pointerId) return;
-  let dx = (event.clientX - drag.startX) * dragScale();
-  let dy = (event.clientY - drag.startY) * dragScale();
-  dom.overlay.querySelectorAll(".smart-guide").forEach((guide) => guide.remove());
-  if (drag.mode === "move") ({ dx, dy } = snapMove(dx, dy, drag.bounds, drag.ids, dragScale()));
-  if (drag.mode === "resize" && (drag.shift !== event.shiftKey || drag.alt !== event.altKey)) {
-    drag.shift = event.shiftKey; drag.alt = event.altKey; drag.epoch += 1; drag.measurement = undefined;
+  if (!drag || drag.mode === "resize") return;
+  drag.snap = undefined;
+  if (!refreshDragLayers(drag)) {
+    cancelDrag();
+    say(translate("status.layersChanged"), "error");
+    return;
+  }
+  if (!drag.previewActive) void prepareDragPreview(drag.ids).then(() => { if (state.drag === drag) mountDragPreview(drag); });
+  if (drag.moved) followPointer(drag);
+}
+
+/** The snap lines on the page. */
+let markLines: { key: string; nodes: HTMLElement[] } = { key: "", nodes: [] };
+function drawMarks(marks: readonly SnapMark[]): void {
+  if (!state.document) return;
+  const { canvas } = state.document;
+  const key = marks.map(({ axis, at }) => `${axis}${at}`).join();
+  if (key === markLines.key && markLines.nodes.every((node) => node.isConnected)) return;
+  for (const node of markLines.nodes) node.remove();
+  markLines = { key, nodes: marks.map(({ axis, at }) => {
+    const node = document.createElement("div");
+    node.className = `smart-guide ${axis}`;
+    node.dataset["position"] = String(at);
+    node.style[axis === "vertical" ? "left" : "top"] = guidePlace(canvas, { axis, position: at });
+    return node;
+  }) };
+  dom.overlay.append(...markLines.nodes);
+}
+
+/**
+ * Moves the layers of a drag to the pointer. Runs for each pointer move, and
+ * when the canvas moved or got another size below a pointer that rests.
+ */
+function followPointer(drag: NonNullable<State["drag"]>, event?: PointerEvent): void {
+  if (!state.document) return;
+  if (event) {
+    drag.pointer = { x: event.clientX, y: event.clientY };
+    drag.free = event.ctrlKey || event.metaKey;
+    if (drag.mode === "resize") resizeModifiers(drag, event.shiftKey, event.altKey);
+  }
+  if (!drag.moved && Math.hypot(drag.pointer.x - drag.startX, drag.pointer.y - drag.startY) <= DRAG_START) return;
+  const rect = dom.canvas.getBoundingClientRect();
+  if (rect.width === 0) return;
+  drag.moved = true;
+  const scale = dragScale();
+  const { start } = drag;
+  // The way of the pointer on the canvas. The first form has no rounding
+  // error for a canvas that has its size from the start.
+  const way = (now: number, from: number, side: number, before: number): number =>
+    scale === start.scale ? (now - from - (side - before)) * scale : (now - side) * scale - (from - before) * start.scale;
+  let dx = way(drag.pointer.x, drag.startX, rect.left, start.left);
+  let dy = way(drag.pointer.y, drag.startY, rect.top, start.top);
+  drag.marks = [];
+  if (drag.mode === "move") {
+    ({ dx, dy, marks: drag.marks } = snapMove(drag.box, dx, dy, dragLines(drag), SNAP_DISTANCE * scale));
+  } else if (drag.mode === "resize") {
+    const lines = dragLines(drag);
+    if (lines) ({ dx, dy, marks: drag.marks } = snapResize(drag.box, drag.handle ?? "se", dx, dy, { ratio: resizeRatio(drag), centre: drag.alt }, lines, SNAP_DISTANCE * scale));
+  } else {
+    const centre = { x: drag.bounds.x + drag.bounds.width / 2, y: drag.bounds.y + drag.bounds.height / 2 };
+    const from = { x: (drag.startX - start.left) * start.scale - centre.x, y: (drag.startY - start.top) * start.scale - centre.y };
+    drag.turn = (Math.atan2(from.y + dy, from.x + dx) - Math.atan2(from.y, from.x)) * 180 / Math.PI;
   }
   drag.lastDelta = { x: dx, y: dy };
   updateDragPreview(drag, dx, dy);
+  if (drag.mode === "resize") {
+    if (state.drag !== drag) return;
+    drag.marks = drag.next ? resizeMarks(drag.next, drag.marks) : [];
+  }
+  drawMarks(drag.marks);
   const box = dom.overlay.querySelector<HTMLElement>(".handle-box");
   if (!box) return;
   if (drag.mode === "move") {
     box.style.left = `${(drag.bounds.x + dx) / state.document.canvas.width * 100}%`;
     box.style.top = `${(drag.bounds.y + dy) / state.document.canvas.height * 100}%`;
   } else if (drag.mode === "rotate") {
-    const rect = dom.canvas.getBoundingClientRect();
-    const x = rect.left + (drag.bounds.x + drag.bounds.width / 2) / state.document.canvas.width * rect.width;
-    const y = rect.top + (drag.bounds.y + drag.bounds.height / 2) / state.document.canvas.height * rect.height;
-    const delta = (Math.atan2(event.clientY - y, event.clientX - x) - Math.atan2(drag.startY - y, drag.startX - x)) * 180 / Math.PI;
-    box.style.transform = `rotate(${(drag.origins.length === 1 ? drag.origins[0]!.rotation : 0) + delta}deg)`;
+    box.style.transform = `rotate(${(drag.origins.length === 1 ? drag.origins[0]!.rotation : 0) + drag.turn}deg)`;
   }
+}
+
+/** The selected layers without those inside another selected layer: a group moves its children. */
+function outermost(ids: readonly string[]): string[] {
+  if (!state.document || ids.length < 2) return [...ids];
+  const parents = new Map(api.flatten(api.layersOf(state.document)).map(({ layer, parent }) => [layer.id, parent]));
+  return ids.filter((id) => {
+    for (let parent = parents.get(id); parent; parent = parents.get(parent)) if (ids.includes(parent)) return false;
+    return true;
+  });
+}
+
+window.addEventListener("pointermove", (event) => {
+  if (state.drag && event.pointerId === state.drag.pointerId) followPointer(state.drag, event);
 });
 
 window.addEventListener("pointerup", async (event) => {
   const drag = state.drag;
   if (!drag || event.pointerId !== drag.pointerId) return;
+  followPointer(drag, event);
+  if (state.drag !== drag) return;
+  drawMarks([]);
   if (drag.mode === "resize") {
-    if (drag.shift !== event.shiftKey || drag.alt !== event.altKey) {
-      drag.shift = event.shiftKey; drag.alt = event.altKey; drag.epoch += 1; drag.measurement = undefined;
-    }
-    drag.lastDelta = { x: (event.clientX - drag.startX) * dragScale(), y: (event.clientY - drag.startY) * dragScale() };
+    drag.lastDelta ??= { x: 0, y: 0 };
     refreshResizeDrag(drag);
     state.drag = null; pendingResize = drag;
     releaseDragCapture(drag);
@@ -4961,163 +5156,29 @@ window.addEventListener("pointerup", async (event) => {
     if (!operations.length) { unmountDragPreview(); drawOverlay(); return; }
     paintedPreviewVersion = drag.previewActive ? drag.version + 1 : null;
     paintedPreviewOrigin = null;
-    await sendBatch("resize selection", operations, drag);
+    await sendBatch("resize selection", operations, drag, drag, dragHolds(drag, { x: 0, y: 0 }));
     delete dom.canvas.dataset["resizePreview"];
     return;
   }
   state.drag = null;
   releaseDragCapture(drag);
-  const dx = Math.round(drag.lastDelta?.x ?? (event.clientX - drag.startX) * dragScale());
-  const dy = Math.round(drag.lastDelta?.y ?? (event.clientY - drag.startY) * dragScale());
-  if (dx === 0 && dy === 0) { if (paintedPreviewVersion === null) unmountDragPreview(); return; }
+  const { x: dx, y: dy } = drag.lastDelta ?? { x: 0, y: 0 };
+  const operations = drag.mode === "move"
+    ? dx === 0 && dy === 0 ? [] : outermost(drag.ids).map((id) => ({ op: "move", id, dx, dy } as Operation))
+    : !drag.turn ? [] : drag.origins.map((origin) => ({ op: "rotate", id: origin.id, degrees: Math.round((origin.rotation + drag.turn) * 10) / 10 } as Operation));
+  if (!operations.length) {
+    if (paintedPreviewVersion === null) unmountDragPreview();
+    return;
+  }
   paintedPreviewVersion = api.versionOf(state.document!) + 1;
   paintedPreviewOrigin = drag.mode === "move" ? { x: (drag.adoptedDelta?.x ?? 0) + dx, y: (drag.adoptedDelta?.y ?? 0) + dy } : null;
-  if (drag.mode === "move") {
-    void sendBatch("move selection", drag.ids.map((id) => ({ op: "move", id, dx, dy } as Operation)), undefined, drag);
-  } else {
-    const rect = dom.canvas.getBoundingClientRect();
-    const x = rect.left + (drag.bounds.x + drag.bounds.width / 2) / state.document!.canvas.width * rect.width;
-    const y = rect.top + (drag.bounds.y + drag.bounds.height / 2) / state.document!.canvas.height * rect.height;
-    const delta = (Math.atan2(event.clientY - y, event.clientX - x) - Math.atan2(drag.startY - y, drag.startX - x)) * 180 / Math.PI;
-    void sendBatch("rotate selection", drag.origins.map((origin) => ({ op: "rotate", id: origin.id, degrees: Math.round((origin.rotation + delta) * 10) / 10 } as Operation)), undefined, drag);
-  }
+  void sendBatch(drag.mode === "move" ? "move selection" : "rotate selection", operations, undefined, drag,
+    dragHolds(drag, { x: dx, y: dy }));
 });
 
-window.addEventListener("pointercancel", (event) => { if (state.drag?.pointerId === event.pointerId) cancelResizeGesture(); });
-window.addEventListener("lostpointercapture", (event) => { if (state.drag?.pointerId === event.pointerId) cancelResizeGesture(); }, true);
-window.addEventListener("blur", cancelResizeGesture);
-
-function snapMove(
-  dx: number,
-  dy: number,
-  bounds: { x: number; y: number; width: number; height: number },
-  ids: string[],
-  screenScale: number,
-): { dx: number; dy: number } {
-  if (!state.document) return { dx, dy };
-  const threshold = 6 * screenScale;
-  // This runs on every pointermove of a drag, so the layer tree is walked
-  // once here and every lookup below reads that one pass.
-  const flat = api.flatten(api.layersOf(state.document));
-  // A single selection's handle DOM is its local box plus CSS rotation. Use
-  // its actual canvas extents for snapping while leaving that DOM geometry
-  // untouched. Multi-selection bounds already contain rotated extents.
-  let snappingBounds = bounds;
-  if (ids.length === 1) {
-    const one = flat.find(({ layer }) => layer.id === ids[0]);
-    const offset = one ? ancestorOffset(flat, one.parent) : null;
-    if (one && offset) {
-      snappingBounds = rotatedRectBounds({
-        x: one.layer.transform.x + offset.x,
-        y: one.layer.transform.y + offset.y,
-        width: one.layer.transform.width,
-        height: one.layer.transform.height,
-        rotation: one.layer.transform.rotation ?? 0,
-      });
-    }
-  }
-  const movingX = [
-    snappingBounds.x + dx,
-    snappingBounds.x + snappingBounds.width / 2 + dx,
-    snappingBounds.x + snappingBounds.width + dx,
-  ];
-  const movingY = [
-    snappingBounds.y + dy,
-    snappingBounds.y + snappingBounds.height / 2 + dy,
-    snappingBounds.y + snappingBounds.height + dy,
-  ];
-  const targetsX = [0, state.document.canvas.width / 2, state.document.canvas.width];
-  const targetsY = [0, state.document.canvas.height / 2, state.document.canvas.height];
-  const otherBounds: Array<{ left: number; right: number; top: number; bottom: number }> = [];
-  for (const { layer, parent } of flat) {
-    if (ids.includes(layer.id)) continue;
-    const offset = ancestorOffset(flat, parent);
-    if (!offset) continue;
-    const visual = rotatedRectBounds({
-      x: layer.transform.x + offset.x,
-      y: layer.transform.y + offset.y,
-      width: layer.transform.width,
-      height: layer.transform.height,
-      rotation: layer.transform.rotation ?? 0,
-    });
-    otherBounds.push({
-      left: visual.x,
-      right: visual.x + visual.width,
-      top: visual.y,
-      bottom: visual.y + visual.height,
-    });
-    targetsX.push(visual.x, visual.x + visual.width / 2, visual.x + visual.width);
-    targetsY.push(visual.y, visual.y + visual.height / 2, visual.y + visual.height);
-  }
-  const snapAxis = (moving: number[], targets: number[]): { delta: number; target: number } | null => {
-    let best: { delta: number; target: number } | null = null;
-    for (const movingValue of moving) for (const target of targets) {
-      const delta = target - movingValue;
-      if (Math.abs(delta) <= threshold && (!best || Math.abs(delta) < Math.abs(best.delta))) best = { delta, target };
-    }
-    return best;
-  };
-  const horizontal = snapAxis(movingX, targetsX);
-  const vertical = snapAxis(movingY, targetsY);
-  if (horizontal) {
-    dx += horizontal.delta;
-    addSmartGuide("vertical", horizontal.target);
-  }
-  if (vertical) {
-    dy += vertical.delta;
-    addSmartGuide("horizontal", vertical.target);
-  }
-
-
-  // Equal-spacing snap: when the moving bounds sit between two neighbours,
-  // offer the point that gives both gaps the same size. The same normal move
-  // operation commits it, so the renderer and history still own the result.
-  const movedLeft = snappingBounds.x + dx;
-  const movedRight = movedLeft + snappingBounds.width;
-  const left = otherBounds
-    .filter((one) => one.right <= movedLeft + threshold)
-    .sort((a, b) => b.right - a.right)[0];
-  const right = otherBounds
-    .filter((one) => one.left >= movedRight - threshold)
-    .sort((a, b) => a.left - b.left)[0];
-  if (left && right) {
-    const equalLeft = left.right + (right.left - left.right - snappingBounds.width) / 2;
-    const correction = equalLeft - movedLeft;
-    if (Math.abs(correction) <= threshold) {
-      dx += correction;
-      addSmartGuide("vertical", left.right);
-      addSmartGuide("vertical", right.left);
-    }
-  }
-
-  const movedTop = snappingBounds.y + dy;
-  const movedBottom = movedTop + snappingBounds.height;
-  const above = otherBounds
-    .filter((one) => one.bottom <= movedTop + threshold)
-    .sort((a, b) => b.bottom - a.bottom)[0];
-  const below = otherBounds
-    .filter((one) => one.top >= movedBottom - threshold)
-    .sort((a, b) => a.top - b.top)[0];
-  if (above && below) {
-    const equalTop = above.bottom + (below.top - above.bottom - snappingBounds.height) / 2;
-    const correction = equalTop - movedTop;
-    if (Math.abs(correction) <= threshold) {
-      dy += correction;
-      addSmartGuide("horizontal", above.bottom);
-      addSmartGuide("horizontal", below.top);
-    }
-  }
-  return { dx, dy };
-}
-
-function addSmartGuide(axis: "horizontal" | "vertical", position: number): void {
-  if (!state.document) return;
-  const guide = document.createElement("div");
-  guide.className = `smart-guide ${axis}`;
-  if (axis === "vertical") guide.style.left = `${(position / state.document.canvas.width) * 100}%`;
-  else guide.style.top = `${(position / state.document.canvas.height) * 100}%`;
-  dom.overlay.append(guide);
-}
+window.addEventListener("pointercancel", (event) => { if (state.drag?.pointerId === event.pointerId) cancelDrag(); });
+window.addEventListener("lostpointercapture", (event) => { if (state.drag?.pointerId === event.pointerId) cancelDrag(); }, true);
+window.addEventListener("blur", cancelDrag);
 
 function selectionGeometry(): Array<{
   layer: Layer;
@@ -5909,7 +5970,7 @@ function alignFromContextMenu(
  * on their own project, and the open follows them.
  */
 function openFromQueue(project: string | null): void {
-  cancelResizeGesture();
+  cancelDrag();
   void guard("open", () => openTab(project));
 }
 
@@ -5939,11 +6000,11 @@ const projectTabs = mountProjectTabs({
   images: tabImages,
   activate: (id) => {
     if (tabs.active?.id === id) return;
-    cancelResizeGesture();
+    cancelDrag();
     void guard("switch tab", () => openTab(id));
   },
   close: (id) => {
-    cancelResizeGesture();
+    cancelDrag();
     void guard("close tab", () => closeTab(id));
   },
   move: (id, to) => {
@@ -6093,7 +6154,7 @@ function stashVisibleTab(): void {
   const entry = tabs.active;
   if (!entry) return;
   const record = entry.record;
-  cancelResizeGesture();
+  cancelDrag();
   guideGesture.cancel();
   settleCamera();
   notePan();
@@ -6441,7 +6502,7 @@ function requestHome(): void {
     dom.canvasEmpty.scrollTop = 0;
     return;
   }
-  cancelResizeGesture();
+  cancelDrag();
   void guard("home", showHome);
 }
 
@@ -7232,7 +7293,7 @@ function focusCanvasFromPointer(event: PointerEvent): void {
 }
 
 window.addEventListener("keyup", (event) => {
-  if (resizeModifierEvent(event)) return;
+  if (dragKeyEvent(event)) return;
   if (event.code === "Space") {
     // The key was the pan key: it must not also activate a button on release.
     if (spacePressed) event.preventDefault();
@@ -7458,6 +7519,10 @@ window.addEventListener("keydown", (event) => {
     if (event.key === "Escape") guideGesture.cancel();
     return;
   }
+  if (state.drag) {
+    if (!dragKeyEvent(event)) event.preventDefault();
+    return;
+  }
   const matches = (id: ShortcutId) => shortcutScopes(id, event).length > 0;
   const inDialog = event.target instanceof Element && event.target.closest(KEYBOARD_OWNERS);
   if (!inDialog && !settings.isOpen() && !state.editingText && !state.drag && !pendingResize &&
@@ -7470,7 +7535,6 @@ window.addEventListener("keydown", (event) => {
   if (!state.project && event.key !== "Escape") return;
   // Mantine dialogs and menus own navigation, deletion and dismissal.
   if (inDialog && !settings.isOpen() && !contextMenuController.isOpen()) return;
-  if (resizeModifierEvent(event)) return;
   if (event.key === "Escape" && pendingResize) {
     event.preventDefault();
     cancelResizeGesture();
@@ -7622,9 +7686,9 @@ window.addEventListener("keydown", (event) => {
   const nudge = nudges[event.key];
   if (nudge && (matches("nudge") || matches("nudgeLarge"))) {
     event.preventDefault();
-    void sendBatch("nudge selection", layers.map((one) => ({
+    void sendBatch("nudge selection", outermost(layers.map((one) => one.id)).map((id) => ({
       op: "move",
-      id: one.id,
+      id,
       dx: nudge[0],
       dy: nudge[1],
     } as Operation)));
@@ -7636,7 +7700,7 @@ window.addEventListener("keydown", (event) => {
  * and the picker keeps listing what the workspace still holds.
  */
 function showNoProject(): void {
-  cancelResizeGesture();
+  cancelDrag();
   // The button that shows the panels again is in the zoom pill, and the
   // zoom pill shows only with a project.
   setPanelsHidden(false, false);

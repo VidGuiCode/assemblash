@@ -85,13 +85,14 @@ function PageControls() {
   </div>;
 }
 
-/** The lines that Studio can draw over a page, in the order of the menu. */
+/** The lines that Studio can draw over a page, then snapping, in the order of the menu. */
 export const OVERLAYS = [
   { name: "rulers", label: "view.rulers", icon: "ph-ruler" },
   { name: "grid", label: "view.grid", icon: "ph-grid-four" },
   { name: "margins", label: "view.margins", icon: "ph-selection" },
   { name: "bleed", label: "view.bleed", icon: "ph-crop" },
   { name: "guides", label: "view.guides", icon: "ph-line-segments" },
+  { name: "snap", label: "view.snap", icon: "ph-magnet" },
 ] as const satisfies readonly { name: OverlayName; label: MessageKey; icon: string }[];
 
 /** One switch for each overlay. The menu stays open, so more than one can change. */

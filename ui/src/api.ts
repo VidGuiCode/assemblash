@@ -581,6 +581,7 @@ export async function applyOperationBatch(
   label: string,
   commands: OperationBatchCommand[],
   expectedVersion: number,
+  expectedRevision: string | null = null,
 ): Promise<OperationBatchResult> {
   const result = await request<OperationBatchResult>(
     `/api/projects/${encodeURIComponent(project)}/operation-batches?includeDocument=true`,
@@ -589,6 +590,7 @@ export async function applyOperationBatch(
       headers: { "content-type": "application/json" },
       body: JSON.stringify(withPage(page, {
         expectedVersion,
+        ...(expectedRevision === null ? {} : { expectedRevision }),
         label,
         commands,
         actor: { kind: "human", name: "reference UI" },
