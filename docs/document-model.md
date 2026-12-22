@@ -448,7 +448,7 @@ A path shape paints its fill and its stroke. The stroke of a path is centred on 
 
 Assemblash saves every change immediately. There is no Save button.
 
-Every successful operation is one journal entry with its actor and transaction ID. A refused operation does not change the document. You can undo and redo an operation, also after a restart. Undo rebuilds the state by replaying the journal onto the nearest snapshot. From 1.17.5, each change of the guides also writes a snapshot. See [Compatibility](#compatibility).
+Every successful operation is one journal entry with its actor and transaction ID. A refused operation does not change the document. When the disk fails two times in sequence, the engine cannot know whether the entry stays. It then answers `saveUncertain`, and not a refusal. You can undo and redo an operation, also after a restart. Undo rebuilds the state by replaying the journal onto the nearest snapshot. From 1.17.5, each change of the guides also writes a snapshot. See [Compatibility](#compatibility).
 
 In a project with more than one page, undo and redo work on the full project. See [Undo and redo across pages](#undo-and-redo-across-pages).
 

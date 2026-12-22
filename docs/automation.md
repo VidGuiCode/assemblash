@@ -504,6 +504,7 @@ An error has one envelope. The common codes are:
 - `400` for a malformed request.
 - `401` for a missing or wrong token.
 - `409` for `versionConflict` or `projectLocked`.
+- `500` with `saveUncertain` (from 1.17.5) when the disk did not confirm an edit and the engine could not take it back. The edit may have been saved. Do not send it again. Open the project again and read it first.
 - `409` for a project name that is not free: `projectExists` when a project has it, or `projectNameNotFree` when its folder has other files. `details` has the `id` and the `reason`: `leftovers`, `unfinishedCopy`, `claimed`, or `notEmpty`. Choose another name.
 - `404` for `pageSetNotFound` or `noSuchPage`.
 - A page refusal, such as `pageListChanged`. See [Page errors](document-model.md#page-errors).
