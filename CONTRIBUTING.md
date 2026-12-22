@@ -8,7 +8,7 @@ Please also read the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Project status
 
-This branch contains version **1.17.3**. Released binaries support six targets.
+This branch contains version **1.17.4**. Released binaries support six targets.
 See [README.md](README.md) for implemented features.
 See [PRD.md](PRD.md) for the product requirements.
 

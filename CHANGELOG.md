@@ -8,6 +8,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 The document schema version is tracked separately from the release version; a
 schema change is always noted explicitly.
 
+## [1.17.4] — 2026-12-22
+
+**Rulers, margins and bleed in Studio**
+
+`schemaVersion` stays 1. The document format, the operation API and the exports do not change.
+
+The checks ran in a headless browser, on Linux. They did not run on a real screen, on Windows or on macOS.
+
+### Added
+
+- **Show rulers** (**Shift+R**) shows a ruler above the canvas and one at its left. The zero of each ruler is at the edge of the page that you edit, also after a zoom, a pan or a change of the panels.
+- **Show grid** shows lines at the numbers of the rulers.
+- **Show margins** shows the safe area of a page with margins. **Show trim and bleed** shows the page edge and the bleed edge of a page with bleed.
+- **View options** beside the zoom controls holds the four switches. The command search has them too. A switch changes only the view: it does not change the project, its history or an export. The browser keeps the switches.
+- The canvas properties edit the margins and the bleed, with one value for all sides or one for each side. **Apply changes** sends them in one operation, so one undo reverts them. **Clear margins** and **Clear bleed** remove them.
+- When the engine refuses the values, for example margins that leave no safe area, the message shows below the fields. The numbers that you entered stay, and the project does not change.
+
+### Changed
+
+- A page that has margins or bleed from the CLI, MCP or HTTP now shows its lines in Studio. The rulers and the grid are off until you select them.
+- On a narrow window, the zoom controls scroll sideways. Before, some of them were outside the window.
+
+### Known limits
+
+- The lines show only on the page that you edit.
+- The message of the engine about refused values is in English in each language.
+- Layers do not snap to the grid, the margins or the bleed.
+
 ## [1.17.3] — 2026-12-22
 
 **Export selected pages**
