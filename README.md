@@ -150,6 +150,33 @@ The browser saves your panel layout when local storage is available.
 </details>
 
 <details>
+<summary>Rulers, margins and bleed</summary>
+
+Select **View options** (the ruler icon) beside the zoom controls to show or hide these view aids:
+
+- **Show rulers** shows one ruler above the canvas and one at its left. The zero of each ruler is at the edge of the page that you edit. You can also press **Shift+R**.
+- **Show grid** shows lines at the numbers of the rulers.
+- **Show margins** shows the safe area of the page.
+- **Show trim and bleed** shows the page edge and the bleed edge.
+
+The lines show on the page that you edit only.
+The margin lines and the bleed lines show only when the page has these values.
+A switch changes only your view. It does not change the project, the undo history or an export.
+The browser saves the switches when local storage is available.
+
+To set the values:
+
+1. Select the canvas size beside the zoom controls. The canvas properties open.
+2. Enter **Margins (px)** or **Bleed (px)**. Clear **Same on all sides** to give each side its own value.
+3. Select **Apply changes**. One undo reverts all the values that you applied.
+
+Select **Clear margins** or **Clear bleed**, and then **Apply changes**, to remove the values.
+Margins that leave no safe area are refused. The message shows below the fields, and the project does not change.
+See [Print geometry](docs/document-model.md#print-geometry).
+
+</details>
+
+<details>
 <summary>Pages of a project</summary>
 
 From 1.17.1, one project can hold more than one page.
