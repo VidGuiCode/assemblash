@@ -18,6 +18,9 @@ use assemblash_core::storage::{is_project_folder, PROJECT_NAMES};
 /// The most links that one path can go through, as on Linux.
 const MAX_LINKS: usize = 40;
 
+/// How many times a name is asked for that comes while it is asked for.
+const MAX_TRIES: usize = 3;
+
 /// What makes a file or a folder the same one under two paths.
 ///
 /// Unix has a number for each file, which also finds a second name (a hard
@@ -78,15 +81,9 @@ impl Folder {
                 }
                 Component::Normal(name) if folder.missing.is_empty() => {
                     let next = folder.there.join(name);
-                    match std::fs::canonicalize(&next) {
-                        Ok(real) => folder.there = real,
-                        Err(error)
-                            if error.kind() != ErrorKind::NotFound
-                                || next.symlink_metadata().is_ok() =>
-                        {
-                            return Err(error);
-                        }
-                        Err(_) => folder.missing.push(name.to_owned()),
+                    match real_path(&next, |path| std::fs::canonicalize(path))? {
+                        Some(real) => folder.there = real,
+                        None => folder.missing.push(name.to_owned()),
                     }
                 }
                 Component::Normal(name) => folder.missing.push(name.to_owned()),
@@ -106,6 +103,29 @@ impl Folder {
     pub(crate) fn is_in(&self, other: &Path) -> bool {
         let other = Id::of(other);
         other.is_some() && self.there.ancestors().any(|folder| Id::of(folder) == other)
+    }
+}
+
+/// The real path of `path`, or `None` when nothing has this name.
+///
+/// Another export can make the folder between the two questions, so a name
+/// that is there after all is asked again. It then follows the same rules as
+/// a name that was there from the start. A link that leads nowhere has no
+/// real path each time, and stays an error.
+fn real_path(
+    path: &Path,
+    mut follow: impl FnMut(&Path) -> Result<PathBuf>,
+) -> Result<Option<PathBuf>> {
+    let mut left = MAX_TRIES;
+    loop {
+        left -= 1;
+        match follow(path) {
+            Ok(real) => return Ok(Some(real)),
+            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+            Err(_) if path.symlink_metadata().is_err() => return Ok(None),
+            Err(error) if left == 0 => return Err(error),
+            Err(_) => {}
+        }
     }
 }
 
@@ -376,4 +396,51 @@ fn same_name(project: &Path, one: &OsStr, other: &OsStr) -> bool {
                 let id = Id::of(&project.join(name));
                 id.is_some() && id == Id::of(&project.join(name.to_ascii_uppercase()))
             }))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    /// Asks for `exports`, and `between` runs directly after the first
+    /// question found nothing. Also answers the number of questions.
+    fn asked(between: impl Fn(&Path)) -> (tempfile::TempDir, Result<Option<PathBuf>>, usize) {
+        let directory = tempfile::tempdir().unwrap();
+        let mut count = 0;
+        let found = real_path(&directory.path().join("exports"), |path| {
+            count += 1;
+            let answer = std::fs::canonicalize(path);
+            if count == 1 {
+                between(path);
+            }
+            answer
+        });
+        (directory, found, count)
+    }
+
+    #[test]
+    fn a_folder_that_comes_between_two_questions_is_used() {
+        let (directory, found, _) = asked(|path| std::fs::create_dir(path).unwrap());
+        let real = std::fs::canonicalize(directory.path().join("exports")).unwrap();
+        assert_eq!(found.unwrap(), Some(real));
+        assert_eq!(asked(|_| {}).1.unwrap(), None);
+    }
+
+    /// The rules see where the link leads, as if it was there from the start.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_comes_between_two_questions_is_followed_or_refused() {
+        use std::os::unix::fs::symlink;
+        let outside = tempfile::tempdir().unwrap();
+        let (_directory, found, _) = asked(|path| symlink(outside.path(), path).unwrap());
+        let real = std::fs::canonicalize(outside.path()).unwrap();
+        assert_eq!(found.unwrap(), Some(real));
+
+        let nowhere = outside.path().join("later");
+        let (_directory, found, count) = asked(|path| symlink(&nowhere, path).unwrap());
+        assert_eq!(found.unwrap_err().kind(), ErrorKind::NotFound);
+        assert_eq!(count, MAX_TRIES);
+    }
 }

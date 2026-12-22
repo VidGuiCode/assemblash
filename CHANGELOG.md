@@ -42,6 +42,7 @@ The checks ran in a headless browser, on Linux. They did not run on a real scree
 
 - A refused change can no longer come back. When the disk did not accept the snapshot or the document of a change, the engine refused it, but its entry stayed in the history. A later undo or redo, or the next open, showed the refused change. Now the entry goes out of the history again. This was also in earlier releases, for each change that writes a snapshot, for each failed save, and for a page that was added, moved or removed.
 - The answer to an edit agrees with the history on the disk, also when the disk fails during the correction. "Refused" means that the entry is gone, and "saved" means that it stays. If the engine cannot know this, it answers `saveUncertain`. The document history and the page changes now use the same code for this.
+- Two first exports of a project at the same time both work. Before, one of them could be refused with "No such file or directory", because the other one made the `exports` folder in the same moment. This was also in 1.17.3 and 1.17.4.
 - Studio: a change of the canvas form or of the guides does not replace the work of another client that did an undo and a new edit. Studio reads the page again. It then makes the change of the guides again on top of it. It refuses the change of the form when the canvas is different.
 - Studio: a refused edit does not bring back an old state of the page that has the same version number.
 - Studio: the reason of a refused canvas form goes away when you apply the form again.
