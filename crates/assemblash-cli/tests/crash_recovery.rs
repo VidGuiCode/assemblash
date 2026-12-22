@@ -256,3 +256,65 @@ fn a_kill_before_the_snapshot_of_a_guide_edit_writes_it_at_the_next_open() {
     run(&["undo", project_arg]);
     assert_eq!(guides()[1]["position"], 33.5);
 }
+
+/// Killed at each step of a guide edit, on a new line of edits and on one
+/// that replaces an undone guide edit, whose snapshot has the same position.
+/// The next open shows the state before the edit or the edit, never the
+/// guides that were undone, and undo and redo go on from there.
+#[test]
+fn a_kill_at_each_step_of_a_guide_edit_keeps_one_whole_state() {
+    // Each step, and whether the edit is in the journal by then.
+    let steps = [
+        ("snapshot-prepared", false),
+        ("before-snapshot", true),
+        ("snapshot-renamed", true),
+        ("snapshot-installed", true),
+        ("journal-appended", true),
+        ("document-tmp-written", true),
+    ];
+    std::thread::scope(|scope| {
+        for (step, made) in steps {
+            scope.spawn(move || {
+                for replaces in [false, true] {
+                    kill_a_guide_edit(step, made, replaces);
+                }
+            });
+        }
+    });
+}
+
+#[track_caller]
+fn kill_a_guide_edit(step: &str, made: bool, replaces: bool) {
+    let (_workspace, project) = new_project();
+    let project_arg = project.to_str().unwrap();
+    let guide = || {
+        let shown: serde_json::Value = serde_json::from_str(&run(&["show", project_arg])).unwrap();
+        shown["canvas"]["guides"][0]["position"].as_f64()
+    };
+    let set = |guides: &str| run(&["canvas", "set", project_arg, "--guides", guides]);
+    let case = format!("{step}, replaces an undone edit: {replaces}");
+
+    set("v:10");
+    if replaces {
+        set("v:20");
+        run(&["undo", project_arg]);
+    }
+    run_crashing(&["canvas", "set", project_arg, "--guides", "v:35"], step);
+    run(&["unlock", project_arg]);
+
+    let now = if made { 35.0 } else { 10.0 };
+    assert_eq!(guide(), Some(now), "{case}");
+    if made {
+        run(&["undo", project_arg]);
+        assert_eq!(guide(), Some(10.0), "{case}, undo");
+        run(&["redo", project_arg]);
+        assert_eq!(guide(), Some(35.0), "{case}, redo");
+    } else if replaces {
+        run(&["redo", project_arg]);
+        assert_eq!(guide(), Some(20.0), "{case}, redo");
+        run(&["undo", project_arg]);
+    }
+    set("v:50");
+    run(&["undo", project_arg]);
+    assert_eq!(guide(), Some(now), "{case}, undo of the next edit");
+}

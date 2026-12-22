@@ -373,6 +373,20 @@ pub struct History {
     max_applied_position: u64,
     /// The document of this history, when it is a page of a project.
     document: Option<DocumentId>,
+    /// The length of the journal before its newest entry, while that entry can
+    /// still be taken back.
+    before_last: Option<u64>,
+    /// A length that the journal file must be cut back to before the next
+    /// entry: an earlier cut did not work.
+    unsettled: Option<u64>,
+}
+
+/// A snapshot that is written and flushed beside its place.
+struct PreparedSnapshot {
+    position: u64,
+    temporary: PathBuf,
+    path: PathBuf,
+    association: SnapshotAssociation,
 }
 
 impl History {
@@ -394,6 +408,8 @@ impl History {
             entries,
             max_applied_position,
             document: None,
+            before_last: None,
+            unsettled: None,
         })
     }
 
@@ -459,7 +475,7 @@ impl History {
         &mut self,
         operation: &Operation,
         outcome: &OpOutcome,
-        document: &Document,
+        (before, document): (&Document, &Document),
         actor: &Actor,
         recorded_at: Option<u64>,
         ids: &mut dyn IdSource,
@@ -478,9 +494,8 @@ impl History {
             },
         };
         self.associate_branch_snapshots(position)?;
-        self.append(entry)?;
-
-        self.snapshot_if_due(position, document)?;
+        let snapshot = snapshot_is_due(position, before, document).then_some(document);
+        self.commit(entry, snapshot)?;
         Ok(transaction)
     }
 
@@ -489,7 +504,7 @@ impl History {
         &mut self,
         batch: (&str, &[Operation]),
         outcome: &OpOutcome,
-        document: &Document,
+        (before, document): (&Document, &Document),
         actor: &Actor,
         recorded_at: Option<u64>,
         ids: &mut dyn IdSource,
@@ -497,7 +512,8 @@ impl History {
         let position = self.position() + 1;
         let transaction = TransactionId::generate(ids);
         self.associate_branch_snapshots(position)?;
-        self.append(JournalEntry {
+        let snapshot = snapshot_is_due(position, before, document).then_some(document);
+        let entry = JournalEntry {
             transaction: transaction.clone(),
             position,
             actor: actor.clone(),
@@ -508,19 +524,108 @@ impl History {
                 operations: batch.1.to_vec(),
                 outcome: outcome.clone(),
             },
-        })?;
-        self.snapshot_if_due(position, document)?;
+        };
+        self.commit(entry, snapshot)?;
         Ok(transaction)
     }
 
-    /// Snapshots the state of a new entry, when a rebuild needs it.
-    fn snapshot_if_due(&self, position: u64, document: &Document) -> Result<(), HistoryError> {
-        // On the interval, and always at position 1, so a rebuild never has
-        // to start from nothing.
-        if position == 1 || position.is_multiple_of(SNAPSHOT_INTERVAL) || self.sets_guides(position)
-        {
-            crate::crash_point("before-snapshot");
-            self.write_snapshot(position, document)?;
+    /// Writes an entry, and the snapshot of its result when there is one.
+    ///
+    /// The steps, and what a failure or a stop at each one leaves:
+    ///
+    /// 1. The snapshot goes to a temporary file, and its hash to the index.
+    ///    Nothing reads them for another entry, because no entry has this
+    ///    transaction yet.
+    /// 2. The entry goes to the journal. From here on, a stop keeps the edit:
+    ///    the next open rebuilds the document.
+    /// 3. The snapshot takes its place.
+    ///
+    /// A failure is a refusal: the journal is cut back to its old length. The
+    /// caller saves the document next, and calls [`History::take_back`] when
+    /// that fails. When the journal cannot be cut back, the entry stands, so
+    /// the edit is not refused.
+    fn commit(
+        &mut self,
+        entry: JournalEntry,
+        snapshot: Option<&Document>,
+    ) -> Result<(), HistoryError> {
+        self.settle()?;
+        let position = entry.position;
+        let transaction = if entry.is_applied() {
+            Some(entry.transaction.clone())
+        } else {
+            self.transaction_at(position).cloned()
+        };
+        let prepared = snapshot
+            .map(|document| self.prepare_snapshot(position, transaction, document))
+            .transpose()?
+            .flatten();
+        crate::crash_point("snapshot-prepared");
+        if let Err(error) = self.append(entry) {
+            discard(prepared.as_ref());
+            return Err(error);
+        }
+        let Some(prepared) = prepared else {
+            return Ok(());
+        };
+        crate::crash_point("before-snapshot");
+        if let Err(error) = self.install_snapshot(&prepared) {
+            discard(Some(&prepared));
+            if self.take_back() {
+                return Err(error);
+            }
+        }
+        crate::crash_point("snapshot-installed");
+        Ok(())
+    }
+
+    /// Takes the newest entry out of the journal, because the edit is refused
+    /// after all. Answers `false` when the entry had to stay: then the edit
+    /// stands, and the caller must not refuse it.
+    ///
+    /// A snapshot of the entry can stay in its place. No rebuild uses it,
+    /// because it names a transaction that the journal does not have.
+    pub(crate) fn take_back(&mut self) -> bool {
+        let Some(length) = self.before_last.take() else {
+            return false;
+        };
+        if !self.cut(length) {
+            return false;
+        }
+        self.entries.pop();
+        self.max_applied_position = self
+            .entries
+            .iter()
+            .filter(|entry| entry.is_applied())
+            .map(|entry| entry.position)
+            .max()
+            .unwrap_or(0);
+        true
+    }
+
+    /// Cuts the journal file. `true` when the file has that length now. When
+    /// the cut is not flushed to the disk, the next entry does it again.
+    fn cut(&mut self, length: u64) -> bool {
+        let path = self.dir.join(JOURNAL_FILE);
+        let cut = cut_file(&path, length);
+        if cut.is_err() {
+            self.unsettled = Some(length);
+        }
+        let shorter =
+            cut.is_ok() || std::fs::metadata(&path).is_ok_and(|metadata| metadata.len() == length);
+        if !shorter {
+            self.unsettled = None;
+        }
+        shorter
+    }
+
+    /// Completes a cut of the journal that did not work before.
+    fn settle(&mut self) -> Result<(), HistoryError> {
+        if let Some(length) = self.unsettled {
+            let path = self.dir.join(JOURNAL_FILE);
+            cut_file(&path, length)
+                .map_err(|source| HistoryError::io("repairing", &path, source))?;
+            self.unsettled = None;
         }
         Ok(())
     }
@@ -539,7 +644,9 @@ impl History {
     /// reach. `document` is the rebuilt state of the current position.
     pub(crate) fn complete_guide_snapshot(&self, document: &Document) -> Result<(), HistoryError> {
         let position = self.position();
-        if self.sets_guides(position) && !self.valid_snapshots(position)?.contains_key(&position) {
+        if self.sets_guides(position)
+            && !matches!(self.base_snapshot(position)?, Some((at, _)) if at == position)
+        {
             self.write_snapshot(position, document)?;
         }
         Ok(())
@@ -596,17 +703,17 @@ impl History {
         let document = self.rebuild(target)?;
 
         let transaction = TransactionId::generate(ids);
-        self.append(JournalEntry {
+        let entry = JournalEntry {
             transaction: transaction.clone(),
             position: target,
             actor: actor.clone(),
             recorded_at,
             operation_semantics: None,
             kind: EntryKind::Undone { target: undone },
-        })?;
+        };
         // Snapshot every undo and redo: it costs one small file and means a
         // rebuild never has to reason about what an undo entry meant.
-        self.write_snapshot(target, &document)?;
+        self.commit(entry, Some(&document))?;
         Ok((document, transaction))
     }
 
@@ -628,28 +735,26 @@ impl History {
             .unwrap_or_else(|| TransactionId::new("txn_unknown"));
 
         let transaction = TransactionId::generate(ids);
-        self.append(JournalEntry {
+        let entry = JournalEntry {
             transaction: transaction.clone(),
             position: target,
             actor: actor.clone(),
             recorded_at,
             operation_semantics: None,
             kind: EntryKind::Redone { target: redone },
-        })?;
-        self.write_snapshot(target, &document)?;
+        };
+        self.commit(entry, Some(&document))?;
         Ok((document, transaction))
     }
 
     /// Rebuilds the document as it was at a position.
     pub fn rebuild(&self, position: u64) -> Result<Document, HistoryError> {
-        let snapshots = self.valid_snapshots(position)?;
-        let (base_position, path) = snapshots
-            .range(..=position)
-            .next_back()
+        let (base_position, path) = self
+            .base_snapshot(position)?
             .ok_or(HistoryError::NoBaseSnapshot { position })?;
 
         let bytes =
-            std::fs::read(path).map_err(|source| HistoryError::io("reading", path, source))?;
+            std::fs::read(&path).map_err(|source| HistoryError::io("reading", &path, source))?;
         let mut document: Document =
             serde_json::from_slice(&bytes).map_err(|source| HistoryError::CorruptSnapshot {
                 path: path.clone(),
@@ -698,18 +803,32 @@ impl History {
         let mut line = serde_json::to_string(&entry).unwrap_or_default();
         line.push('\n');
 
+        self.before_last = None;
         end_last_line(&path).map_err(|source| HistoryError::io("repairing", &path, source))?;
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&path)
             .map_err(|source| HistoryError::io("opening", &path, source))?;
-        file.write_all(line.as_bytes())
-            .map_err(|source| HistoryError::io("appending to", &path, source))?;
+        let length = file
+            .metadata()
+            .map_err(|source| HistoryError::io("reading", &path, source))?
+            .len();
         // Flushed to disk before the caller is told it happened: a journal
         // that lives only in the page cache is not an audit trail.
-        file.sync_all()
-            .map_err(|source| HistoryError::io("flushing", &path, source))?;
+        let written = write_line(&mut file, line.as_bytes())
+            .and_then(|()| file.sync_all())
+            .map_err(|source| HistoryError::io("appending to", &path, source));
+        drop(file);
+        if let Err(error) = written {
+            // The line can be there in part, or in full but not flushed. If
+            // it cannot go now, it goes before the next entry.
+            if cut_file(&path, length).is_err() {
+                self.unsettled = Some(length);
+            }
+            return Err(error);
+        }
+        self.before_last = Some(length);
 
         if entry.is_applied() {
             self.max_applied_position = self.max_applied_position.max(entry.position);
@@ -840,38 +959,91 @@ impl History {
     }
 
     fn write_snapshot(&self, position: u64, document: &Document) -> Result<(), HistoryError> {
+        let transaction = self.transaction_at(position).cloned();
+        let Some(prepared) = self.prepare_snapshot(position, transaction, document)? else {
+            return Ok(());
+        };
+        self.install_snapshot(&prepared)
+            .inspect_err(|_| discard(Some(&prepared)))
+    }
+
+    /// Writes a snapshot beside its place, and says in the index what it is.
+    ///
+    /// Until the snapshot takes its place, the file of an older snapshot can
+    /// be there. The index names the new one then, and the file beside the
+    /// older one still names that. So each release can tell, after a stop at
+    /// any step, which of the two is in place.
+    ///
+    /// `None` when the snapshot is there already, as after most undo steps.
+    fn prepare_snapshot(
+        &self,
+        position: u64,
+        transaction: Option<TransactionId>,
+        document: &Document,
+    ) -> Result<Option<PreparedSnapshot>, HistoryError> {
         let dir = self.dir.join(SNAPSHOTS_DIR);
         std::fs::create_dir_all(&dir)
             .map_err(|source| HistoryError::io("creating", &dir, source))?;
         let path = dir.join(format!("{position:012}.json"));
-
         let mut json = serde_json::to_string(document).unwrap_or_default();
         json.push('\n');
 
-        let temporary = path.with_extension("json.tmp");
-        std::fs::write(&temporary, &json)
-            .map_err(|source| HistoryError::io("writing", &temporary, source))?;
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(&temporary)
-            .and_then(|file| file.sync_all())
-            .map_err(|source| HistoryError::io("flushing", &temporary, source))?;
-        std::fs::rename(&temporary, &path)
-            .map_err(|source| HistoryError::io("replacing", &path, source))?;
-        sync_parent_directory(&path)
-            .map_err(|source| HistoryError::io("flushing directory for", &path, source))?;
-
-        let mut index = self.read_snapshot_index()?;
-        let transaction = self
-            .effective(position)
-            .map(|entry| entry.transaction.clone());
         let association = SnapshotAssociation {
             transaction,
             sha256: snapshot_hash(json.as_bytes()),
         };
-        self.write_snapshot_association(position, &association)?;
-        index.insert(position, association);
-        self.write_snapshot_index(&index)?;
+        let mut index = self.read_snapshot_index()?;
+        let old = match std::fs::read(&path) {
+            Ok(bytes) => {
+                let sha256 = snapshot_hash(&bytes);
+                self.snapshot_association(&index, position, &sha256)?
+                    .filter(|old| old.sha256 == sha256)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(source) => return Err(HistoryError::io("reading", &path, source)),
+        };
+        if old.as_ref() == Some(&association) && index.get(&position) == Some(&association) {
+            return Ok(None);
+        }
+
+        let prepared = PreparedSnapshot {
+            position,
+            temporary: path.with_extension("json.tmp"),
+            path,
+            association: association.clone(),
+        };
+        write_and_flush(&prepared.temporary, json.as_bytes())?;
+        let announced = old
+            .map_or(Ok(()), |old| {
+                self.write_snapshot_association(position, &old)
+            })
+            .and_then(|()| {
+                index.insert(position, association);
+                self.write_snapshot_index(&index)
+            });
+        if let Err(error) = announced {
+            discard(Some(&prepared));
+            return Err(error);
+        }
+        Ok(Some(prepared))
+    }
+
+    /// Moves a prepared snapshot to its place.
+    fn install_snapshot(&self, prepared: &PreparedSnapshot) -> Result<(), HistoryError> {
+        let path = &prepared.path;
+        #[cfg(test)]
+        if tests::fails(tests::Fault::Install) {
+            let source = std::io::Error::other("a test stopped the rename");
+            return Err(HistoryError::io("replacing", path, source));
+        }
+        std::fs::rename(&prepared.temporary, path)
+            .map_err(|source| HistoryError::io("replacing", path, source))?;
+        sync_parent_directory(path)
+            .map_err(|source| HistoryError::io("flushing directory for", path, source))?;
+        crate::crash_point("snapshot-renamed");
+        // A second copy of what the index says already. The snapshot is good
+        // without it, so a failure here does not refuse the edit.
+        let _ = self.write_snapshot_association(prepared.position, &prepared.association);
         Ok(())
     }
 
@@ -901,46 +1073,34 @@ impl History {
         Ok(found)
     }
 
-    fn valid_snapshots(&self, at_or_before: u64) -> Result<BTreeMap<u64, PathBuf>, HistoryError> {
+    /// The newest snapshot at or before a position that a rebuild can start
+    /// from. It reads the files from the newest one back, and stops at the
+    /// first good one: an older snapshot has nothing more to say.
+    fn base_snapshot(&self, position: u64) -> Result<Option<(u64, PathBuf)>, HistoryError> {
         let snapshots = self.snapshots()?;
         let index = self.read_snapshot_index()?;
-        let mut valid = BTreeMap::new();
-        let mut ambiguous = None;
-        for (position, path) in snapshots.range(..=at_or_before) {
-            let bytes =
-                std::fs::read(path).map_err(|source| HistoryError::io("reading", path, source))?;
+        for (at, path) in snapshots.into_iter().rev() {
+            if at > position {
+                continue;
+            }
+            let bytes = std::fs::read(&path)
+                .map_err(|source| HistoryError::io("reading", &path, source))?;
             let sha256 = snapshot_hash(&bytes);
-            let Some(association) = self.snapshot_association(&index, *position, &sha256)? else {
-                if self.legacy_snapshot_is_unambiguous(*position) {
-                    valid.insert(*position, path.clone());
-                } else {
-                    ambiguous = Some((*position, path.clone()));
-                }
-                continue;
+            let association = self
+                .snapshot_association(&index, at, &sha256)?
+                .filter(|association| association.sha256 == sha256);
+            let good = match association {
+                Some(association) => association.transaction.as_ref() == self.transaction_at(at),
+                None if self.legacy_snapshot_is_unambiguous(at) => true,
+                // Nothing newer holds the state that a replay needs. Without
+                // it, a replay could lose imported metadata or revive a branch.
+                None => return Err(HistoryError::UnassociatedSnapshot { position: at, path }),
             };
-
-            if association.sha256 != sha256 {
-                if self.legacy_snapshot_is_unambiguous(*position) {
-                    valid.insert(*position, path.clone());
-                } else {
-                    ambiguous = Some((*position, path.clone()));
-                }
-                continue;
-            }
-
-            let current = self.effective(*position).map(|entry| &entry.transaction);
-            if association.transaction.as_ref() == current {
-                valid.insert(*position, path.clone());
+            if good {
+                return Ok(Some((at, path)));
             }
         }
-        if let Some((position, path)) = ambiguous {
-            // A later verified snapshot contains the state needed for replay.
-            // Otherwise replay could lose imported metadata or revive a branch.
-            if valid.range(position..).next().is_none() {
-                return Err(HistoryError::UnassociatedSnapshot { position, path });
-            }
-        }
-        Ok(valid)
+        Ok(None)
     }
 
     fn legacy_snapshot_is_unambiguous(&self, position: u64) -> bool {
@@ -958,15 +1118,61 @@ impl History {
     }
 }
 
-fn write_snapshot_metadata(path: &Path, bytes: &[u8]) -> Result<(), HistoryError> {
-    let temporary = path.with_extension("json.tmp");
-    std::fs::write(&temporary, bytes)
-        .map_err(|source| HistoryError::io("writing", &temporary, source))?;
+/// Whether the state after an entry gets a snapshot.
+fn snapshot_is_due(position: u64, before: &Document, after: &Document) -> bool {
+    // On the interval, and always at position 1, so a rebuild never has to
+    // start from nothing.
+    position == 1
+        || position.is_multiple_of(SNAPSHOT_INTERVAL)
+        // Releases 1.4.0 to 1.17.4 replay the entry without the guides. With a
+        // snapshot of its result, no release replays it: a rebuild starts at
+        // the snapshot, or before the entry. An entry that leaves the guides
+        // as they were gives them the same result.
+        || before.canvas.guides != after.canvas.guides
+}
+
+/// Removes the temporary file of a snapshot that is not used. A file that
+/// stays is harmless: nothing reads it, and the next one replaces it.
+fn discard(prepared: Option<&PreparedSnapshot>) {
+    if let Some(prepared) = prepared {
+        let _ = std::fs::remove_file(&prepared.temporary);
+    }
+}
+
+fn write_line(file: &mut std::fs::File, line: &[u8]) -> std::io::Result<()> {
+    #[cfg(test)]
+    if tests::fails(tests::Fault::HalfALine) {
+        file.write_all(&line[..line.len() / 2])?;
+        return Err(std::io::Error::other("a test stopped the write"));
+    }
+    file.write_all(line)
+}
+
+/// Cuts a file back to a length that it had, and flushes that.
+fn cut_file(path: &Path, length: u64) -> std::io::Result<()> {
+    #[cfg(test)]
+    if tests::fails(tests::Fault::Cut) {
+        return Err(std::io::Error::other("a test stopped the cut"));
+    }
+    let file = std::fs::OpenOptions::new().write(true).open(path)?;
+    if file.metadata()?.len() > length {
+        file.set_len(length)?;
+    }
+    file.sync_all()
+}
+
+fn write_and_flush(path: &Path, bytes: &[u8]) -> Result<(), HistoryError> {
+    std::fs::write(path, bytes).map_err(|source| HistoryError::io("writing", path, source))?;
     std::fs::OpenOptions::new()
         .write(true)
-        .open(&temporary)
+        .open(path)
         .and_then(|file| file.sync_all())
-        .map_err(|source| HistoryError::io("flushing", &temporary, source))?;
+        .map_err(|source| HistoryError::io("flushing", path, source))
+}
+
+fn write_snapshot_metadata(path: &Path, bytes: &[u8]) -> Result<(), HistoryError> {
+    let temporary = path.with_extension("json.tmp");
+    write_and_flush(&temporary, bytes)?;
     std::fs::rename(&temporary, path)
         .map_err(|source| HistoryError::io("replacing", path, source))?;
     sync_parent_directory(path)
@@ -1146,6 +1352,137 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use super::*;
+    use std::cell::Cell;
+
+    /// A failure that no file on the disk can cause on each platform.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum Fault {
+        /// Half of a journal line is written.
+        HalfALine,
+        /// The snapshot does not get to its place.
+        Install,
+        /// The journal cannot be cut back.
+        Cut,
+    }
+
+    thread_local! {
+        static FAULTS: Cell<[Option<Fault>; 2]> = const { Cell::new([None; 2]) };
+    }
+
+    pub(super) fn fails(fault: Fault) -> bool {
+        FAULTS.get().contains(&Some(fault))
+    }
+
+    fn canvas(fields: serde_json::Value) -> Operation {
+        Operation::UpdateCanvas(serde_json::from_value(fields).unwrap())
+    }
+
+    fn guide(position: f64) -> Operation {
+        canvas(serde_json::json!({ "guides": [{ "axis": "vertical", "position": position }] }))
+    }
+
+    fn apply(
+        session: &mut crate::Session,
+        operation: &Operation,
+        ids: &mut crate::ids::SequentialIdSource,
+    ) -> Result<(), crate::SessionError> {
+        let actor = Actor::new(ActorKind::Human);
+        session
+            .apply(operation, &actor, None, None, ids)
+            .map(|_| ())
+    }
+
+    fn with_one_guide() -> (
+        tempfile::TempDir,
+        crate::Session,
+        crate::ids::SequentialIdSource,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ids = crate::ids::SequentialIdSource::new();
+        let document = Document::new(&mut ids, 600.0, 800.0);
+        let mut session = crate::Session::create(&dir.path().join("p"), document, None).unwrap();
+        apply(&mut session, &guide(20.0), &mut ids).unwrap();
+        (dir, session, ids)
+    }
+
+    /// Half a line in the journal: refused, and gone before the next entry,
+    /// also when it could not be cut away at once.
+    #[test]
+    fn half_a_journal_line_goes_before_the_next_entry() {
+        for faults in [
+            [Some(Fault::HalfALine), None],
+            [Some(Fault::HalfALine), Some(Fault::Cut)],
+        ] {
+            let (dir, mut session, mut ids) = with_one_guide();
+            let path = dir.path().join("p");
+            let journal = path.join(HISTORY_DIR).join(JOURNAL_FILE);
+            let before = (std::fs::read(&journal).unwrap(), session.document().clone());
+            FAULTS.set(faults);
+            assert!(apply(&mut session, &guide(35.0), &mut ids).is_err());
+            // It is still not possible to write: refused again.
+            assert!(apply(&mut session, &guide(36.0), &mut ids).is_err());
+            FAULTS.set([None; 2]);
+            assert_eq!(session.document(), &before.1);
+            assert_eq!(session.history().entries().len(), 1);
+            let opened = crate::Session::open_read_only(&path).unwrap();
+            assert_eq!(opened.document(), &before.1, "another reader");
+            if faults[1].is_none() {
+                assert_eq!(std::fs::read(&journal).unwrap(), before.0);
+            }
+            apply(
+                &mut session,
+                &canvas(serde_json::json!({ "height": 700 })),
+                &mut ids,
+            )
+            .unwrap();
+            let last = session.document().clone();
+            drop(session);
+            let session = crate::Session::open(&path, None).unwrap();
+            assert_eq!(session.document(), &last);
+            assert_eq!(session.history().entries().len(), 2);
+        }
+    }
+
+    /// The document cannot be saved, and the journal cannot be cut back. The
+    /// entry stands, so the edit is not refused, and the next open completes it.
+    #[test]
+    fn an_entry_that_cannot_be_taken_back_is_an_edit_that_was_made() {
+        for fault in [None, Some(Fault::Install)] {
+            let (dir, mut session, mut ids) = with_one_guide();
+            let path = dir.path().join("p");
+            let block = path.join("document.json.tmp");
+            std::fs::create_dir_all(&block).unwrap();
+            FAULTS.set([fault, Some(Fault::Cut)]);
+            apply(&mut session, &guide(35.0), &mut ids).unwrap();
+            FAULTS.set([None; 2]);
+            std::fs::remove_dir_all(&block).unwrap();
+            let after = session.document().clone();
+            assert_eq!(after.version, 2);
+            assert_eq!(session.history().entries().len(), 2);
+            drop(session);
+            let mut session = crate::Session::open(&path, None).unwrap();
+            assert_eq!(session.document(), &after);
+            let actor = Actor::new(ActorKind::Human);
+            session.undo(&actor, None, &mut ids).unwrap();
+            session.redo(&actor, None, &mut ids).unwrap();
+            assert_eq!(session.document(), &after);
+        }
+    }
+
+    #[test]
+    fn a_snapshot_that_does_not_get_to_its_place_refuses_the_edit() {
+        let (dir, mut session, mut ids) = with_one_guide();
+        let journal = dir.path().join("p").join(HISTORY_DIR).join(JOURNAL_FILE);
+        let before = (std::fs::read(&journal).unwrap(), session.document().clone());
+        FAULTS.set([Some(Fault::Install), None]);
+        assert!(apply(&mut session, &guide(35.0), &mut ids).is_err());
+        FAULTS.set([None; 2]);
+        assert_eq!(std::fs::read(&journal).unwrap(), before.0);
+        assert_eq!(session.document(), &before.1);
+        assert_eq!(session.history().head(), 1);
+        apply(&mut session, &guide(40.0), &mut ids).unwrap();
+        assert_eq!(session.document().version, 2);
+    }
 
     #[test]
     fn a_missing_journal_reads_as_empty() {

@@ -649,7 +649,8 @@ impl Session {
         if document.version < position {
             document = history.rebuild(position)?;
             if lock.owned {
-                history.complete_guide_snapshot(&document)?;
+                // For older releases only: the project must open without it.
+                let _ = history.complete_guide_snapshot(&document);
                 if page {
                     storage::save_page(&document, project_dir)?;
                 } else {
@@ -662,7 +663,8 @@ impl Session {
             // finish: the file still shows the step that was undone.
             document = history.rebuild(position)?;
             if lock.owned {
-                history.complete_guide_snapshot(&document)?;
+                // For older releases only: the project must open without it.
+                let _ = history.complete_guide_snapshot(&document);
                 if page {
                     storage::save_page(&document, project_dir)?;
                 } else {
@@ -802,12 +804,15 @@ impl Session {
         // Journal first. A crash after this and before the save leaves the
         // document behind the journal, which `open` repairs; the reverse
         // would lose the operation with nothing to repair it from.
-        let transaction = self
-            .history
-            .record_applied(operation, &outcome, &candidate, actor, now, ids)?;
-        crate::crash_point("journal-appended");
-        self.persist(&candidate)?;
-        self.document = candidate;
+        let transaction = self.history.record_applied(
+            operation,
+            &outcome,
+            (&self.document, &candidate),
+            actor,
+            now,
+            ids,
+        )?;
+        self.save_recorded(candidate)?;
         Ok((outcome, transaction))
     }
 
@@ -842,14 +847,12 @@ impl Session {
         let transaction = self.history.record_applied_batch(
             (label, operations),
             &aggregate,
-            &candidate,
+            (&self.document, &candidate),
             actor,
             now,
             ids,
         )?;
-        crate::crash_point("journal-appended");
-        self.persist(&candidate)?;
-        self.document = candidate;
+        self.save_recorded(candidate)?;
         Ok((aggregate, transaction))
     }
 
@@ -895,8 +898,7 @@ impl Session {
         ids: &mut dyn IdSource,
     ) -> Result<TransactionId, SessionError> {
         let (document, transaction) = self.history.undo(actor, now, ids)?;
-        self.persist(&document)?;
-        self.document = document;
+        self.save_recorded(document)?;
         Ok(transaction)
     }
 
@@ -908,8 +910,7 @@ impl Session {
         ids: &mut dyn IdSource,
     ) -> Result<TransactionId, SessionError> {
         let (document, transaction) = self.history.redo(actor, now, ids)?;
-        self.persist(&document)?;
-        self.document = document;
+        self.save_recorded(document)?;
         Ok(transaction)
     }
 
@@ -946,6 +947,22 @@ impl Session {
     /// The folder whose `assets/` holds this document's assets.
     pub fn assets_root(&self) -> &Path {
         &self.assets_root
+    }
+
+    /// Saves the document of the entry that the journal just got.
+    ///
+    /// When that fails, the edit is refused, and its entry goes out of the
+    /// journal again. If the entry cannot go, the edit stands: the next save
+    /// or the next open completes the file from the journal.
+    fn save_recorded(&mut self, document: Document) -> Result<(), SessionError> {
+        crate::crash_point("journal-appended");
+        if let Err(error) = self.persist(&document) {
+            if self.history.take_back() {
+                return Err(error);
+            }
+        }
+        self.document = document;
+        Ok(())
     }
 
     fn persist(&self, document: &Document) -> Result<(), SessionError> {
