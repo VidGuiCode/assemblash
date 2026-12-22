@@ -125,7 +125,7 @@ try {
   /** Sets the switches with the view menu. */
   async function switches(wanted) {
     await page.click("#view-menu");
-    await page.waitFor(`document.querySelectorAll("[data-overlay]").length === 5`, "the view menu");
+    await page.waitFor(`document.querySelectorAll("[data-overlay]").length === 6`, "the view menu");
     for (const name of names) {
       const on = await page.evaluate(`document.querySelector('[data-overlay="${name}"]').getAttribute("aria-checked") === "true"`);
       if (name in wanted && on !== wanted[name]) await page.click(`[data-overlay="${name}"]`);
@@ -499,7 +499,7 @@ try {
     await pause(200);
     await page.evaluate(`document.querySelector("#view-menu").scrollIntoView({ block: "nearest", inline: "nearest" })`);
     await page.click("#view-menu");
-    await page.waitFor(`document.querySelectorAll("[data-overlay]").length === 5 && document.querySelector("[data-overlay]").getBoundingClientRect().height > 0`, "the view menu");
+    await page.waitFor(`document.querySelectorAll("[data-overlay]").length === 6 && document.querySelector("[data-overlay]").getBoundingClientRect().height > 0`, "the view menu");
     await pause(200);
     const look = await page.evaluate(`(() => {
       const inside = (node) => { const b = node.getBoundingClientRect(); return b.width > 0 && b.left >= -0.5 && b.top >= -0.5 && b.right <= innerWidth + 0.5 && b.bottom <= innerHeight + 0.5; };
