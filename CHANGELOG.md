@@ -41,6 +41,7 @@ An export request without the new fields gives the same files as in 1.17.1. The 
 - An export never replaces a file of a project. The CLI refuses such an output (`exportOverProjectFile`).
 - An export over HTTP or MCP, or of selected pages, that fails while it writes keeps the file that was there before.
 - Studio: if another program replaces the file of an export before the download, Studio shows an error.
+- A project whose `pages.json` is missing or damaged never gets the document of another page as its first page. The project gives `pageDocumentMismatch`, and no file changes.
 - A duplicate or a new project with a name that is not free gives `409` with the project ID. Before, a folder with other files gave `500` and showed a path of the server. The new code is `projectNameNotFree`.
 - `new` in the folder of an interrupted copy says that the folder is not free. Before, it said that another process had the project open.
 - Error messages do not name the internal files of a project.

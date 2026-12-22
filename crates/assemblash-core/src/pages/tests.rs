@@ -1957,6 +1957,157 @@ fn an_interrupted_undo_is_not_completed_from_another_page() {
     refuses_the_document_of(dir.path(), &root, &asked, &other);
 }
 
+/// Puts back the `document.json` from before the newest edit of the root
+/// page, and removes the snapshot of that edit: the edit is in the journal,
+/// and its save did not finish. The next open rebuilds the page.
+fn interrupt_root_save(dir: &Path, before: &[u8]) {
+    std::fs::write(dir.join(DOCUMENT_FILE), before).unwrap();
+    for file in snapshot_files(dir, 1) {
+        std::fs::remove_file(file).unwrap();
+    }
+}
+
+/// The page list says which document the root page is. Without it, the
+/// document of the root page says so.
+#[test]
+fn a_root_page_without_a_page_list_is_not_rebuilt_from_another_page() {
+    for index in [None, Some("{"), Some("")] {
+        for damaged in [true, false] {
+            let what = format!("{index:?}, damaged: {damaged}");
+            let dir = tempfile::tempdir().unwrap();
+            let (root, second, other) = blank_pages(dir.path());
+            let mut pages = ProjectPages::open(dir.path(), None).unwrap();
+            let before = std::fs::read(dir.path().join(DOCUMENT_FILE)).unwrap();
+            add_rect(&mut pages, &root, 1.0);
+            drop(pages);
+            interrupt_root_save(dir.path(), &before);
+            let list = dir.path().join(PAGE_INDEX_FILE);
+            let kept = std::fs::read(&list).unwrap();
+            match index {
+                Some(text) => std::fs::write(&list, text).unwrap(),
+                None => std::fs::remove_file(&list).unwrap(),
+            }
+            if damaged {
+                take_first_snapshot(&page_dir(dir.path(), &other), dir.path());
+                writes_nothing(dir.path(), &what, || {
+                    let error = ProjectPages::open(dir.path(), None).unwrap_err();
+                    assert_wrong_document(error, &root, &other, &what);
+                    let error = Session::open_read_only(dir.path()).unwrap_err();
+                    assert_wrong_document(error.into(), &root, &other, &what);
+                });
+                continue;
+            }
+            // The same interruption in a healthy project is repaired.
+            assert_eq!(Session::open(dir.path(), None).unwrap().document().id, root);
+            if index.is_some() {
+                assert!(ProjectPages::open(dir.path(), None).is_err(), "{what}");
+                std::fs::write(&list, kept).unwrap();
+            }
+            let mut pages = ProjectPages::open(dir.path(), None).unwrap();
+            assert_eq!(pages.pages(), [&root, &second, &other].map(Clone::clone));
+            assert_eq!(layer_count(&pages, &root), 1, "{what}");
+            undo(&mut pages).unwrap();
+            assert_eq!(layer_count(&pages, &root), 0, "{what}");
+        }
+    }
+}
+
+/// A project gets its page list while it is open.
+#[test]
+fn the_first_page_list_names_the_root_page_for_the_open_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = single_page(dir.path());
+    let mut pages = ProjectPages::open(dir.path(), None).unwrap();
+    let other = pages
+        .insert_blank(1, 100.0, 100.0, &human(), None, &mut UlidIdSource)
+        .unwrap();
+    add_rect(&mut pages, &root, 1.0);
+    take_first_snapshot(&page_dir(dir.path(), &other), dir.path());
+    writes_nothing(dir.path(), "a refused undo", || {
+        assert_wrong_document(undo(&mut pages).unwrap_err(), &root, &other, "undo");
+    });
+    assert_eq!(pages.page_document(&root).unwrap().id, root);
+    assert_eq!(layer_count(&pages, &root), 1);
+}
+
+/// Opens a project, and undoes and redoes its newest edit of the root page.
+fn opens_and_steps(dir: &Path, root: &DocumentId, layers: usize) {
+    let mut pages = ProjectPages::open(dir, None).unwrap();
+    assert_eq!(pages.page_document(root).unwrap().id, *root);
+    assert_eq!(layer_count(&pages, root), layers);
+    undo(&mut pages).unwrap();
+    assert_eq!(layer_count(&pages, root), layers - 1);
+    redo(&mut pages).unwrap();
+    assert_eq!(layer_count(&pages, root), layers);
+}
+
+#[test]
+fn each_healthy_project_opens_and_keeps_its_steps() {
+    let copied = crate::copy::ExportCopyOptions {
+        history: true,
+        ..Default::default()
+    };
+    for paged in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = if paged {
+            blank_pages(dir.path()).0
+        } else {
+            single_page(dir.path())
+        };
+        let before = std::fs::read(dir.path().join(DOCUMENT_FILE)).unwrap();
+        // A build before 1.17.1 edits the root page only.
+        let mut session = Session::open(dir.path(), None).unwrap();
+        session
+            .apply(&rect(1.0), &human(), None, None, &mut UlidIdSource)
+            .unwrap();
+        drop(session);
+        interrupt_root_save(dir.path(), &before);
+        opens_and_steps(dir.path(), &root, 1);
+        assert_eq!(dir.path().join(PAGE_INDEX_FILE).exists(), paged);
+
+        let parent = tempfile::tempdir().unwrap();
+        let copy = parent.path().join("copy");
+        crate::copy::export_copy(dir.path(), &copy, copied).unwrap();
+        opens_and_steps(&copy, &root, 1);
+
+        // A duplicate has a new id, and a history of its own.
+        let twin = parent.path().join("twin");
+        crate::copy::duplicate(dir.path(), &twin, None, None, &mut UlidIdSource).unwrap();
+        let mut pages = ProjectPages::open(&twin, None).unwrap();
+        let id = pages.root_session().document().id.clone();
+        assert_ne!(id, root);
+        add_rect(&mut pages, &id, 9.0);
+        drop(pages);
+        opens_and_steps(&twin, &id, 2);
+    }
+}
+
+/// A person can put another document into a project with one page. An undo
+/// goes back to that document, and never further.
+#[test]
+fn a_document_that_a_person_put_in_place_is_the_start_of_its_steps() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = single_page(dir.path());
+    let mut pages = ProjectPages::open(dir.path(), None).unwrap();
+    add_rect(&mut pages, &old, 1.0);
+    drop(pages);
+    let mut document = Document::new(&mut UlidIdSource, 300.0, 200.0);
+    document.version = 1;
+    let new = document.id.clone();
+    storage::save(&document, dir.path()).unwrap();
+
+    let mut pages = ProjectPages::open(dir.path(), None).unwrap();
+    add_rect(&mut pages, &new, 2.0);
+    drop(pages);
+    opens_and_steps(dir.path(), &new, 1);
+    let mut pages = ProjectPages::open(dir.path(), None).unwrap();
+    undo(&mut pages).unwrap();
+    assert_eq!(pages.page_document(&new).unwrap().canvas.width, 300.0);
+    writes_nothing(dir.path(), "an undo behind the new document", || {
+        assert_wrong_document(undo(&mut pages).unwrap_err(), &new, &old, "undo");
+    });
+}
+
 // --- the revision of a page ----------------------------------------------
 
 /// The revisions that a page had, for a test that none of them comes back.

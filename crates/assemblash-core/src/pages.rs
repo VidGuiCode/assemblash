@@ -1835,6 +1835,8 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
                 .unwrap_or_default(),
         };
         write_index(&self.project_dir, &index)?;
+        // The open session can be older than the first page list.
+        self.root.borrow_mut().expect_document(index.root.clone());
         self.index = Some(index);
         step("page-index-written")?;
         self.update_marker()

@@ -502,6 +502,7 @@ impl Session {
 
         storage::save(&document, project_dir)?;
         let mut history = History::open(project_dir)?;
+        history.expect_document(document.id.clone());
         // The state the project starts from, so a rebuild always has
         // somewhere to start.
         history.record_base(&document)?;
@@ -625,11 +626,15 @@ impl Session {
             require_page_document(project_dir, &document)?;
         }
         let mut history = History::open(project_dir)?;
-        if page {
-            history.expect_document(document.id.clone());
-        } else if let Ok(Some(index)) = crate::pages::read_index(project_dir) {
-            history.expect_document(index.root);
-        }
+        // The page list names the root page. A project with one page has no
+        // list, and a list can be damaged: the document names itself then.
+        let listed = if page {
+            None
+        } else {
+            crate::pages::read_index(project_dir).ok().flatten()
+        };
+        let named = page || listed.is_some();
+        history.expect_document(listed.map_or_else(|| document.id.clone(), |index| index.root));
         let mut recovered = false;
 
         // Reconcile against the *version*, not against the content.
@@ -682,6 +687,9 @@ impl Session {
         if lock.owned && !recovered {
             let diverged = match history.rebuild(position) {
                 Ok(recorded) => recorded != document,
+                // A person put another document in place. No page list says
+                // that it is the wrong one, so its steps start here.
+                Err(HistoryError::WrongDocument { .. }) => !named,
                 // Nothing to compare against — `ensure_base` will lay the
                 // foundation on the first mutation.
                 Err(_) => false,
@@ -718,7 +726,7 @@ impl Session {
     }
 
     /// Names the page of this session for its history. For the root page,
-    /// whose session can be older than the page index.
+    /// whose session can be older than the page list.
     pub(crate) fn expect_document(&mut self, document: DocumentId) {
         self.history.expect_document(document);
     }
