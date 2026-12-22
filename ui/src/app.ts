@@ -567,10 +567,12 @@ const structurePanel = mountStructurePanel(el<HTMLElement>("structure-panel"), {
     void send("reorder layer", { op: "reorder", id: draggedId, to } as Operation);
   },
   groupSelection() {
-    if (state.selection.length < 2) return;
-    void send("group", { op: "group", ids: [...state.selection] } as Operation);
+    actOnSelection(() => {
+      if (chosenIds().length > 1) void send("group", { op: "group", ids: [...chosenIds()] } as Operation);
+    });
   },
-  deleteSelection() { deleteSelection(); },
+  deleteSelection() { actOnSelection(() => deleteSelection()); },
+  pressSelection() { floatingTools.press(); },
   undo() { dom.undo.click(); },
   redo() { dom.redo.click(); },
   showDock(view) { showDock(view); },
@@ -4614,6 +4616,12 @@ function drawSelectionTools(): void {
   }
   const same = old && old.ids?.join() === state.selection.join() && targetIsShown(old.target);
   floatingTools.set(selectionCommands(layers, same ? old : openFor("tools")), layers.some((one) => Boolean(one.protected)));
+}
+
+/** A button for the selection in another panel. It has the press and the basis of the tools above the selection. */
+function actOnSelection(run: () => void): void {
+  actOn(openedFor.get("tools") ?? null, run);
+  floatingTools.release();
 }
 
 /** The own step whose document reaches the page next. Another version is not only that step. */

@@ -25,6 +25,8 @@ export interface StructureCommands {
   /** The field for a new name opens. */
   renameStarts?(id: string): void;
   rename(id: string, name: string): void;
+  /** A button for the selection is down. Until its click the selection stays. */
+  pressSelection(): void;
   reorder(draggedId: string, targetId: string, position: ReorderPosition): void;
   groupSelection(): void;
   deleteSelection(): void;
@@ -354,7 +356,9 @@ export function StructurePanel({ snapshot, commands }: { snapshot: StructureSnap
         <LayerTree snapshot={snapshot} commands={commands} />
         {/* The actions show only when they can act. The buttons stay in the
             document, because the controller holds them by id. */}
-        <Group className="structure-actions" gap="xs" wrap="nowrap" hidden={!editable}>
+        <Group className="structure-actions" gap="xs" wrap="nowrap" hidden={!editable}
+          onPointerDown={(event) => { if (event.button === 0) commands.pressSelection(); }}
+          onKeyDown={(event) => { if (event.key === " ") commands.pressSelection(); }}>
           <Button id="group-layers" variant="default" size="xs" hidden={!canGroup} disabled={!canGroup}
             leftSection={icon("ph-stack")} onClick={commands.groupSelection}>{t("layers.groupButton")}</Button>
           <Button id="delete-layer" variant="subtle" color="red" size="xs" hidden={!editable} disabled={!editable}

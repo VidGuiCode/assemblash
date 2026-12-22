@@ -843,6 +843,49 @@ try {
     await quiet();
     check(at(await read(), "b") === -1 && (await spoken()).length === 0, "the tools were refused again after the message");
   });
+  // The buttons of the Layers panel for the selection have the same press.
+  const spot = (selector) => page.evaluate(`(() => { const box = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()`);
+  const keyEvent = (type, key) => page.send("Input.dispatchKeyEvent", { type, key, code: key === " " ? "Space" : key, ...(type === "keyDown" ? { text: key === " " ? " " : "\r" } : {}), windowsVirtualKeyCode: key === " " ? 32 : 13 });
+  const PANEL_BUTTONS = {
+    "#delete-layer": [["b"], (doc) => at(doc, "b") === -1, (doc) => doc.layers.length === 4],
+    "#group-layers": [["b", "c"], (doc) => doc.layers.some((one) => one.type === "group" && one.children.map((child) => child.id).sort().join() === [id.b, id.c].sort().join()), (doc) => doc.layers.length === 5],
+  };
+  for (const [button, [names, made, copies]] of Object.entries(PANEL_BUTTONS)) {
+    for (const how of ["mouse", " ", "Enter"]) await testCase(`Layers panel, a copy arrives during the press on ${button}, ${how === " " ? "Space" : how}`, async (check) => {
+      await select(...names);
+      await run("gate.hold = true;");
+      await press("d", ", ctrlKey: true");
+      await wait("gate.held.length", "the copy on its way");
+      const point = await spot(button);
+      if (how === "mouse") { await mouse("mouseMoved", point); await mouse("mousePressed", point); }
+      else { await mouse("mouseMoved", { x: 700, y: 10 }); await run(`document.querySelector("${button}").focus();`); await keyEvent("keyDown", how); }
+      await release("pass", false);
+      await wait(`document.querySelectorAll(".layer[data-id]").length >= 5`, "the copy");
+      await pause(150);
+      if (how === "mouse") await mouse("mouseReleased", point); else await keyEvent("keyUp", how);
+      await quiet();
+      const after = await read();
+      check(made(after) && copies(after), "the command was not for the layers of the press");
+      check((await spoken()).length === 0, "a refusal without a reason");
+      // The panel follows the selection again.
+      await select("a");
+      await run(`document.querySelector("#delete-layer").click();`);
+      await quiet();
+      check(at(await read(), "a") === -1, "the button stayed with the layers before");
+    });
+    await testCase(`Layers panel, another client changes the layer before ${button}`, async (check) => {
+      await select(...names);
+      await edit({ op: "update", id: id.b, fill: "#00aa00" });
+      await pause(400);
+      const before = content(await read());
+      await run(`document.querySelector("${button}").click();`);
+      await quiet();
+      check(content(await read()) === before && (await spoken()).length > 0, "the command changed a layer that changed after the selection");
+      await run(`document.querySelector("${button}").click();`);
+      await quiet();
+      check(made(await read()), "the next press after the message was refused too");
+    });
+  }
   const PAGES = { "Duplicate page": (pages, [one, two]) => pages.length === 3 && pages[0] === one && pages[2] === two, "Move page down": (pages, [one, two]) => pages.join() === [two, one].join(), "Remove page": (pages, [, two]) => pages.join() === two };
   for (const [label, made] of Object.entries(PAGES)) await testCase(`the page menu keeps its page: ${label}`, async (check) => {
     const before = await pagesOf();

@@ -90,6 +90,9 @@ export function selectionTools(target: HTMLElement, viewport: HTMLElement, inset
   let destroy: (() => void) | undefined;
   return {
     reposition,
+    // Other buttons for the same selection share the press.
+    press,
+    release,
     pressed: () => pressed,
     set(items: ContextMenuItem[], protectedLayer: boolean) {
       if (!items.length) {
