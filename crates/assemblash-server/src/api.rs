@@ -2264,7 +2264,7 @@ async fn add_generated_layer(
         let project = state.project(&id, now_millis())?;
         let mut session = lock_project(&project)?;
         let page = request.page_id.map(assemblash_core::DocumentId::new);
-        crate::generated::check_page(&session, page.as_ref())?;
+        crate::generated::check_page(&mut session, page.as_ref())?;
         let outcome = crate::generated::with_asset_notice(
             &mut session,
             Some((&state, id.as_str())),
@@ -2311,7 +2311,7 @@ async fn regenerate_layer(
         let project = state.project(&id, now_millis())?;
         let mut session = lock_project(&project)?;
         let page = request.page_id.map(assemblash_core::DocumentId::new);
-        crate::generated::check_page(&session, page.as_ref())?;
+        crate::generated::check_page(&mut session, page.as_ref())?;
         // The fonts follow the spec that will be drawn, which may be the
         // recorded one.
         let spec = match &request.spec {

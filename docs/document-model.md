@@ -171,7 +171,7 @@ A caller that sends no `pageId` gets the same results as from 1.17.0 for a proje
 
 Undo and redo work on the full project. Undo reverses the newest step: a page change or an edit on one page. Undo and redo take no `pageId`. A new change after an undo ends the steps that you can redo.
 
-Another program can change a page after a step, for example a build before 1.17.1. Then undo stops with `pageHistoryChanged`. It does not undo the work of the other program.
+A build before 1.17.1 can change the root page. When you open the project again, the engine adds one such step to the project journal. Undo then reverses it as the newest step. After two or more such steps on a page, undo stops at that page with `pageHistoryChanged`. Undo also stops when it would remove a page that has steps outside the project journal.
 
 ### Interrupted writes
 
@@ -181,6 +181,7 @@ A page change writes the new page files first. Then it adds one line to the proj
 - If a write stops after the journal line, the next open writes `pages.json` again from the journal.
 - One edit, undo or redo can be in the page history but not in the project journal. Then the next open adds it to the project journal.
 - A read, a copy and an export use the project journal and the page history. They do not miss a page or an edit that `pages.json` or `document.json` does not have yet.
+- A duplicate or an export during a change starts again. If the project changes during each of five attempts, the copy stops with an error.
 
 No part of the engine deletes a page folder.
 

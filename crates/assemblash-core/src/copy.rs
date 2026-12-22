@@ -76,18 +76,16 @@ pub fn duplicate(
     now: Option<u64>,
     ids: &mut dyn IdSource,
 ) -> Result<Document, crate::SessionError> {
-    let source = storage::load(source_dir)?;
-    let mut copy = duplicate_document(&source, ids)?;
-    if let Some(name) = name {
-        copy.name = Some(name);
-    }
     let existed = target_dir.exists();
-    // A failed copy removes these again, and must not remove the ones of
-    // someone else. A folder with one of them is not a place for a copy.
+    // A failed copy removes what it wrote, and must not touch a file that
+    // was there before. So a folder with one of these is refused.
     for name in [
+        ASSETS_DIR,
         HISTORY_DIR,
-        crate::pages::PAGE_INDEX_FILE,
         crate::pages::PAGES_DIR,
+        crate::pages::PAGE_INDEX_FILE,
+        "document.json.tmp",
+        "pages.json.tmp",
     ] {
         let path = target_dir.join(name);
         if path.symlink_metadata().is_ok() {
@@ -102,6 +100,40 @@ pub fn duplicate(
             .into());
         }
     }
+    unchanged_during(source_dir, || {
+        let result = duplicate_once(source_dir, target_dir, name.clone(), now, &mut *ids);
+        (result, Box::new(|| remove_copy(target_dir, existed)))
+    })
+}
+
+/// Removes what [`duplicate_once`] wrote.
+fn remove_copy(target_dir: &Path, existed: bool) {
+    if !existed {
+        let _ = std::fs::remove_dir_all(target_dir);
+        return;
+    }
+    for name in [DOCUMENT_FILE, crate::pages::PAGE_INDEX_FILE] {
+        let _ = std::fs::remove_file(target_dir.join(name));
+        let _ = std::fs::remove_file(target_dir.join(format!("{name}.tmp")));
+    }
+    for name in [ASSETS_DIR, HISTORY_DIR, crate::pages::PAGES_DIR] {
+        let _ = std::fs::remove_dir_all(target_dir.join(name));
+    }
+}
+
+fn duplicate_once(
+    source_dir: &Path,
+    target_dir: &Path,
+    name: Option<String>,
+    now: Option<u64>,
+    ids: &mut dyn IdSource,
+) -> Result<Document, crate::SessionError> {
+    let source = committed_root(source_dir)?;
+    let mut copy = duplicate_document(&source, ids)?;
+    if let Some(name) = name {
+        copy.name = Some(name);
+    }
+    let existed = target_dir.exists();
     std::fs::create_dir_all(target_dir)
         .map_err(|error| StorageError::io("creating", target_dir, error))?;
     let claim = target_dir.join(DOCUMENT_FILE);
@@ -118,44 +150,104 @@ pub fn duplicate(
         file.write_all(text.as_bytes())
             .map_err(|error| StorageError::io("writing", &claim, error))?;
     }
-    let assets: Vec<_> = copy
-        .assets
-        .iter()
-        .filter(|asset| !storage::asset_path(target_dir, asset).exists())
-        .cloned()
-        .collect();
-    let paged = crate::pages::has_pages(source_dir);
     let result = copy_assets(&copy, source_dir, target_dir)
         .map_err(crate::SessionError::from)
-        .and_then(|()| crate::Session::create(target_dir, copy, now))
         // The session, and with it the lock, ends here: the pages are
         // copied under a lock of their own.
-        .map(|session| session.document().clone())
-        .and_then(|document| {
-            if !paged {
-                return Ok(document);
-            }
+        .and_then(|()| crate::Session::create(target_dir, copy, now).map(drop))
+        .and_then(|()| {
+            #[cfg(test)]
+            tests::between_root_and_pages();
             crate::pages::duplicate_pages(source_dir, target_dir, now, ids)
                 .map_err(StorageError::from)?;
             Ok(storage::load(target_dir)?)
         });
     if result.is_err() {
-        if existed {
-            // The folder was there and had no project: remove only this
-            // copy's files. Asset files that only other pages use can stay
-            // behind in `assets/` as unlisted files; nothing reads them.
-            let _ = std::fs::remove_file(&claim);
-            let _ = std::fs::remove_dir_all(target_dir.join(HISTORY_DIR));
-            let _ = std::fs::remove_file(target_dir.join(crate::pages::PAGE_INDEX_FILE));
-            let _ = std::fs::remove_dir_all(target_dir.join(crate::pages::PAGES_DIR));
-            for asset in &assets {
-                let _ = std::fs::remove_file(storage::asset_path(target_dir, asset));
-            }
-        } else {
-            let _ = std::fs::remove_dir_all(target_dir);
-        }
+        remove_copy(target_dir, existed);
     }
     result
+}
+
+/// How often a copy starts again when the source changes under it.
+const COPY_ATTEMPTS: usize = 5;
+
+/// Runs a copy, and runs it again if the source changed in the meantime.
+///
+/// A copy takes no lock, because the editor can have the project open. A
+/// change during the copy could give a mix of two states, or a page without
+/// its files. `attempt` answers its result and how to remove the copy.
+fn unchanged_during<'a, T, E: From<StorageError>>(
+    source_dir: &Path,
+    mut attempt: impl FnMut() -> (Result<T, E>, Box<dyn FnOnce() + 'a>),
+) -> Result<T, E> {
+    for _ in 0..COPY_ATTEMPTS {
+        let before = source_stamp(source_dir)?;
+        let (result, remove) = attempt();
+        if source_stamp(source_dir)? == before {
+            return result;
+        }
+        if result.is_ok() {
+            remove();
+        }
+    }
+    Err(StorageError::io(
+        "copying",
+        source_dir,
+        std::io::Error::new(
+            std::io::ErrorKind::ResourceBusy,
+            "the project changed during each attempt; try again when no one edits it",
+        ),
+    )
+    .into())
+}
+
+/// The size and the time of each file that a change of the project writes.
+type SourceStamp = Vec<(
+    std::path::PathBuf,
+    Option<(u64, Option<std::time::SystemTime>)>,
+)>;
+
+fn source_stamp(source_dir: &Path) -> Result<SourceStamp, StorageError> {
+    let journal = Path::new(HISTORY_DIR).join(crate::history::JOURNAL_FILE);
+    let pages = source_dir.join(crate::pages::PAGES_DIR);
+    let mut files = vec![
+        source_dir.join(DOCUMENT_FILE),
+        source_dir.join(&journal),
+        source_dir.join(crate::pages::PAGE_INDEX_FILE),
+        pages.join(crate::pages::PAGE_JOURNAL_FILE),
+    ];
+    if pages.is_dir() {
+        let entries = std::fs::read_dir(&pages)
+            .and_then(Iterator::collect::<std::io::Result<Vec<_>>>)
+            .map_err(|error| StorageError::io("reading", &pages, error))?;
+        for entry in entries {
+            files.push(entry.path().join(DOCUMENT_FILE));
+            files.push(entry.path().join(&journal));
+        }
+    }
+    files.sort();
+    Ok(files
+        .into_iter()
+        .map(|file| {
+            let stamp = std::fs::metadata(&file)
+                .ok()
+                .map(|metadata| (metadata.len(), metadata.modified().ok()));
+            (file, stamp)
+        })
+        .collect())
+}
+
+/// The root page at the state of its history, read without the lock.
+///
+/// An interrupted write can leave `document.json` behind the history. With a
+/// history that cannot be read, the file itself is the best there is: a copy
+/// is then the way to rescue the project.
+fn committed_root(source_dir: &Path) -> Result<Document, StorageError> {
+    match crate::Session::open_read_only(source_dir) {
+        Ok(session) => Ok(session.document().clone()),
+        Err(crate::SessionError::Storage(error)) => Err(error),
+        Err(_) => storage::load(source_dir),
+    }
 }
 
 /// Replaces every string, and every object key, that is exactly an old id.
@@ -260,7 +352,6 @@ pub fn export_copy(
     target_dir: &Path,
     options: ExportCopyOptions,
 ) -> Result<Vec<String>, StorageError> {
-    let document = storage::load(source_dir)?;
     if target_dir.exists() {
         let mut entries = std::fs::read_dir(target_dir)
             .map_err(|error| StorageError::io("reading", target_dir, error))?;
@@ -278,16 +369,24 @@ pub fn export_copy(
     let existed = target_dir.exists();
     std::fs::create_dir_all(target_dir)
         .map_err(|error| StorageError::io("creating", target_dir, error))?;
-    let result = export_into(source_dir, target_dir, &document, options);
-    if result.is_err() {
-        // The target was absent or empty before, so nothing in it is
-        // someone else's.
+    // The target was absent or empty before, so nothing in it is someone
+    // else's.
+    let clear = || {
         let _ = std::fs::remove_dir_all(target_dir);
         if existed {
             let _ = std::fs::create_dir_all(target_dir);
         }
-    }
-    result
+    };
+    unchanged_during(source_dir, || {
+        let result = std::fs::create_dir_all(target_dir)
+            .map_err(|error| StorageError::io("creating", target_dir, error))
+            .and_then(|()| committed_root(source_dir))
+            .and_then(|document| export_into(source_dir, target_dir, &document, options));
+        if result.is_err() {
+            clear();
+        }
+        (result, Box::new(clear))
+    })
 }
 
 /// [`export_copy`] after the checks: the target exists and is empty.
@@ -315,10 +414,18 @@ fn export_into(
     }
 
     let mut written = Vec::new();
-    copy_file(
-        &source_dir.join(DOCUMENT_FILE),
-        &target_dir.join(DOCUMENT_FILE),
-    )?;
+    // The file as it is, unless an interrupted write left it behind the
+    // history and the copy has no history to repair it from.
+    let mut file = storage::load(source_dir)?;
+    file.version = document.version;
+    if options.history || file == *document {
+        copy_file(
+            &source_dir.join(DOCUMENT_FILE),
+            &target_dir.join(DOCUMENT_FILE),
+        )?;
+    } else {
+        storage::save(document, target_dir)?;
+    }
     written.push(DOCUMENT_FILE.to_owned());
     copy_assets(document, source_dir, target_dir)?;
     for asset in &document.assets {
@@ -329,14 +436,19 @@ fn export_into(
     }
     if options.history {
         copy_tree(source_dir, target_dir, Path::new(HISTORY_DIR), &mut written)?;
-        // A redo can need an asset that the current state does not list.
-        copy_tree(source_dir, target_dir, Path::new(ASSETS_DIR), &mut written)?;
     }
     written.extend(crate::pages::export_pages(
         source_dir,
         target_dir,
         options.history,
     )?);
+    #[cfg(test)]
+    tests::between_root_and_pages();
+    if options.history {
+        // A redo can need an asset that the current state does not list.
+        // Last, because a copied file keeps its permissions.
+        copy_tree(source_dir, target_dir, Path::new(ASSETS_DIR), &mut written)?;
+    }
     written.sort();
     written.dedup();
     Ok(written)
@@ -376,9 +488,9 @@ pub(crate) fn copy_tree(
     for entry in entries {
         let name = entry.file_name();
         let child = relative.join(&name);
-        let Ok(kind) = entry.file_type() else {
-            continue;
-        };
+        let kind = entry
+            .file_type()
+            .map_err(|error| StorageError::io("reading", entry.path(), error))?;
         if kind.is_dir() {
             copy_tree(source_root, target_root, &child, written)?;
         } else if kind.is_file() {
@@ -397,7 +509,23 @@ pub(crate) fn copy_tree(
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod tests {
+pub(crate) mod tests {
+    thread_local! {
+        static BETWEEN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Runs `change` once in the middle of the next copy.
+    pub(crate) fn during_copy(change: impl FnOnce() + 'static) {
+        BETWEEN.with(|cell| *cell.borrow_mut() = Some(Box::new(change)));
+    }
+
+    pub(super) fn between_root_and_pages() {
+        if let Some(change) = BETWEEN.with(|cell| cell.borrow_mut().take()) {
+            change();
+        }
+    }
+
     use super::*;
     use crate::document::{Extras, GroupLayer, Transform};
     use crate::ids::SequentialIdSource;

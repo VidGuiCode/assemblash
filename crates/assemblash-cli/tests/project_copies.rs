@@ -652,3 +652,27 @@ fn writes_that_miss_their_page_are_refused() {
     let error = refused(&["add-qr", deck, "--data", "hello"]);
     assert!(error.contains("pageNotSupported"), "{error}");
 }
+
+/// A QR code after an edit that never reached the project journal: undo
+/// takes the QR code first, then the edit, and never the page.
+#[test]
+fn a_generated_layer_after_an_interrupted_edit_keeps_the_undo_order() {
+    let scratch = tempfile::tempdir().unwrap();
+    let project = scratch.path().join("deck");
+    let deck = project.to_str().unwrap();
+    run(&["new", deck, "--width", "400", "--height", "300"]);
+    run(&["page", "add", deck]);
+    let journal = project.join("pages/journal.jsonl");
+    let before = std::fs::read(&journal).unwrap();
+    run(&[
+        "add-rect", deck, "--fill", "#cc3333", "--x", "1", "--y", "1", "--width", "9", "--height",
+        "9",
+    ]);
+    std::fs::write(&journal, before).unwrap();
+    run(&["add-qr", deck, "--data", "hello"]);
+    for left in [1, 0] {
+        run(&["undo", deck]);
+        assert_eq!(layer_ids(&document(&project)).len(), left);
+        assert_eq!(page_order(&project).len(), 2);
+    }
+}

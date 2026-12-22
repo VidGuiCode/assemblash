@@ -628,6 +628,11 @@ impl History {
         Ok(document)
     }
 
+    /// The transaction that gave the state at `position`, applied or undone.
+    pub(crate) fn transaction_at(&self, position: u64) -> Option<&TransactionId> {
+        self.effective(position).map(|entry| &entry.transaction)
+    }
+
     fn append(&mut self, entry: JournalEntry) -> Result<(), HistoryError> {
         let path = self.dir.join(JOURNAL_FILE);
         if let Some(parent) = path.parent() {
@@ -637,6 +642,7 @@ impl History {
         let mut line = serde_json::to_string(&entry).unwrap_or_default();
         line.push('\n');
 
+        end_last_line(&path).map_err(|source| HistoryError::io("repairing", &path, source))?;
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -978,6 +984,41 @@ impl IdSource for ReplayIds {
         self.bodies
             .next()
             .unwrap_or_else(|| "replay-id-exhausted".to_owned())
+    }
+}
+
+/// Makes the journal end with a line end, so that the next entry gets a line
+/// of its own. A complete last entry gets its line end. A half-written one,
+/// which reading drops, is removed.
+fn end_last_line(path: &Path) -> std::io::Result<()> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if file.metadata()?.len() == 0 {
+        return Ok(());
+    }
+    // The usual case reads one byte, however long the journal is.
+    let mut last = [0; 1];
+    file.seek(SeekFrom::End(-1))?;
+    file.read_exact(&mut last)?;
+    if last == *b"\n" {
+        return Ok(());
+    }
+    drop(file);
+    let bytes = std::fs::read(path)?;
+    let start = bytes
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map_or(0, |at| at + 1);
+    let mut file = std::fs::OpenOptions::new().write(true).open(path)?;
+    if serde_json::from_slice::<JournalEntry>(&bytes[start..]).is_ok() {
+        file.seek(SeekFrom::End(0))?;
+        file.write_all(b"\n")
+    } else {
+        file.set_len(start as u64)
     }
 }
 

@@ -400,6 +400,32 @@ pub struct Session {
     recovered: bool,
 }
 
+/// Whether the file is exactly the state that the newest entry, an undo,
+/// left behind.
+///
+/// Any other file ahead of its history is one whose history was trimmed, or
+/// one that a person changed by hand. That file stays as it is.
+fn interrupted_undo(document: &Document, history: &History) -> bool {
+    let position = history.position();
+    let undone = history
+        .entries()
+        .last()
+        .is_some_and(|entry| matches!(entry.kind, crate::history::EntryKind::Undone { .. }));
+    if !undone || document.version != position + 1 {
+        return false;
+    }
+    let Ok(mut before) = history.rebuild(position + 1) else {
+        return false;
+    };
+    // The page marker and the asset list change without a history entry.
+    let mut file = document.clone();
+    for state in [&mut file, &mut before] {
+        state.extra.remove(crate::pages::PAGE_MARKER_KEY);
+        state.assets.clear();
+    }
+    file == before
+}
+
 impl Session {
     /// Creates a project directory and starts its history.
     pub fn create(
@@ -541,6 +567,18 @@ impl Session {
         // silently revert their work every time they opened the project.
         let position = history.position();
         if document.version < position {
+            document = history.rebuild(position)?;
+            if lock.owned {
+                if page {
+                    storage::save_page(&document, project_dir)?;
+                } else {
+                    storage::save(&document, project_dir)?;
+                }
+            }
+            recovered = true;
+        } else if interrupted_undo(&document, &history) {
+            // The undo is in the journal, and the save after it did not
+            // finish: the file still shows the step that was undone.
             document = history.rebuild(position)?;
             if lock.owned {
                 if page {

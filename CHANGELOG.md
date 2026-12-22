@@ -31,9 +31,12 @@ A project with more than one page needs 1.17.1 to show and edit every page. An o
 
 ### Fixed
 
-- `project export --history` now copies every asset file. A redo in the copy can need an image that the current state does not use.
+- `project export --history` now copies every file in `assets/`, also files that no page lists. A redo in the copy can need an image that the current state does not use.
 - `project export` now stops with an error when it cannot read a history folder. Before, it left the folder out and gave no error.
-- **Duplicate** and `new --from` refuse a folder that already has a `history`, `pages` or `pages.json` entry. A failed copy does not remove files that were there before.
+- `new --from` refuses a folder that already has project files: `assets`, `history`, `pages`, `pages.json` or a temporary file of them. A failed copy does not replace or remove files that were there before.
+- A copy or an export during a change has one state of the project. It also holds an edit whose save was interrupted.
+- An undo whose save was interrupted is completed on the next open. Before, the layer stayed on the canvas.
+- A history journal that lost its last line end stays readable after the next change.
 
 ### Known limits
 

@@ -48,15 +48,23 @@ pub struct Placement {
 /// Generated layers go to the root page only in this release. `page` is the
 /// page the caller named. A root page that was removed from the page list
 /// takes no new layers either.
+///
+/// Call it before the write. It also completes an interrupted earlier step
+/// in the project journal, so that undo takes the steps in their order.
 pub fn check_page(
-    session: &Session,
+    session: &mut Session,
     page: Option<&assemblash_core::DocumentId>,
 ) -> Result<(), ApiError> {
-    let root = session.document();
-    let listed = assemblash_core::pages::read_page_list(session.project_dir(), root)?;
-    let message = if page.is_some_and(|page| *page != root.id) {
+    let directory = session.project_dir().to_path_buf();
+    let pages = assemblash_core::pages::ProjectPages::attach(
+        session,
+        &directory,
+        crate::api::now_millis(),
+    )?;
+    let root = pages.root_id();
+    let message = if page.is_some_and(|page| page != root) {
         "chart, table and QR code layers go to the root page only"
-    } else if !listed.contains(&root.id) {
+    } else if !pages.pages().contains(root) {
         "chart, table and QR code layers go to the root page only, and this project removed it"
     } else {
         return Ok(());
