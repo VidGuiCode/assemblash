@@ -627,11 +627,18 @@ fn a_page_list_that_changes_during_the_render_writes_nothing() {
     let mut pages = ProjectPages::open(&project, None).unwrap();
     pages.undo(&actor, None, &mut UlidIdSource).unwrap();
     drop(pages);
-    assert_eq!(
-        run(&|| std::fs::remove_dir_all(&project).unwrap()),
-        Err("noSuchProject".to_owned())
-    );
-    assert!(!project.join("document.json").exists());
+    let document = project.join("document.json");
+    let gone = || {
+        if cfg!(windows) {
+            // The export has the lock file in `exports/` open, and Windows
+            // does not delete a folder with an open file.
+            std::fs::remove_file(&document).unwrap();
+        } else {
+            std::fs::remove_dir_all(&project).unwrap();
+        }
+    };
+    assert_eq!(run(&gone), Err("noSuchProject".to_owned()));
+    assert!(!document.exists());
 }
 
 #[test]
