@@ -90,6 +90,20 @@ export function pageAfterStep(
   return { page, list };
 }
 
+/**
+ * Whether two page lists name the same pages in the same versions.
+ *
+ * An event that says "something changed" and leaves the list the same is one
+ * of two things: a change elsewhere, or an undo and a new edit that used the
+ * version number again. Then the pixels of each page can be old.
+ */
+export function samePages(before: PageList, after: PageList): boolean {
+  return before.pages.length === after.pages.length && before.pages.every((page, index) => {
+    const other = after.pages[index]!;
+    return page.pageId === other.pageId && page.version === other.version;
+  });
+}
+
 const ACTIVE_PAGE_KEY = "assemblash-active-page-v1";
 
 function rememberedPages(): Record<string, string> {
@@ -204,26 +218,29 @@ export interface PageStack {
  * larger page shows larger. The active page has the size the canvas has
  * (`active`); the canvas rounds its size to whole pixels. The extents are the
  * space above, below and to the side of the active page that the other pages
- * and **+ Add page** need. A project with one page needs none.
+ * and **+ Add page** need. A project with one page needs none. With a
+ * `density`, each page starts on a whole device pixel, like the active page.
  */
 export function stackLayout(
   pages: readonly { pageId: string; width: number; height: number }[],
   activePage: string,
   active: { width: number; height: number },
   scale: number,
+  density = 0,
 ): PageStack {
+  const snap = (value: number): number => density > 0 ? Math.round(value * density) / density : value;
   const at = Math.max(0, pages.findIndex((page) => page.pageId === activePage));
   const size = (index: number): { width: number; height: number } =>
     index === at ? active : { width: pages[index]!.width * scale, height: pages[index]!.height * scale };
   const slots: StackSlot[] = pages.map((page, index) => ({ pageId: page.pageId, index, x: 0, y: 0, ...size(index) }));
   for (let index = at + 1; index < slots.length; index += 1) {
     const before = slots[index - 1]!;
-    slots[index]!.y = before.y + before.height + PAGE_GAP;
+    slots[index]!.y = snap(before.y + before.height + PAGE_GAP);
   }
   for (let index = at - 1; index >= 0; index -= 1) {
-    slots[index]!.y = slots[index + 1]!.y - PAGE_GAP - slots[index]!.height;
+    slots[index]!.y = snap(slots[index + 1]!.y - PAGE_GAP - slots[index]!.height);
   }
-  for (const slot of slots) slot.x = (active.width - slot.width) / 2;
+  for (const slot of slots) slot.x = snap((active.width - slot.width) / 2);
   const last = slots[slots.length - 1];
   const addY = (last ? last.y + last.height : active.height) + 20;
   if (slots.length <= 1) return { slots, extents: { top: 0, bottom: 0, side: 0 }, addY };

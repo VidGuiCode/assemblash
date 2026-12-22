@@ -504,6 +504,9 @@ body.stopped .topbar-actions { opacity: 0.45; pointer-events: none; }
 .page-ghost { display: block; box-sizing: border-box; padding: 0; border: 0; cursor: pointer; overflow: hidden;
   background: var(--color-surface); box-shadow: 0 0 0 1px var(--artboard-edge), var(--artboard-shadow); }
 .page-ghost img { display: block; width: 100%; height: 100%; object-fit: fill; user-select: none; pointer-events: none; }
+/* The sharp render of the visible part of a page, over its image. */
+.page-ghost img.page-region { position: absolute; max-width: none; }
+.page-ghost img[hidden] { display: none; }
 .page-ghost:hover, .page-ghost:focus-visible { box-shadow: 0 0 0 2px var(--color-accent, #3b82f6), var(--artboard-shadow); }
 #page-stack > .page-name { pointer-events: none; height: 28px; line-height: 28px; font-size: var(--text-sm);
   font-weight: 700; color: var(--color-ink-soft); white-space: nowrap; font-variant-numeric: tabular-nums; }

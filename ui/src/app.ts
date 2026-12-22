@@ -91,8 +91,9 @@ import { mountStudioHome } from "./studio-home.js";
 import { setPanelsHidden as setCanvasPanelsHidden } from "./canvas-surface.js";
 import {
   activeIndex, chooseActivePage, pageAfterRemoval, pageAfterStep, pageParameter, rememberPage, rememberedPage,
-  setPageActions, setPageView, stackLayout,
+  samePages, setPageActions, setPageView, stackLayout,
 } from "./pages.js";
+import { PageStackView } from "./page-stack.js";
 import {
   mountAgentIndicator,
   mountStatusChrome,
@@ -1222,6 +1223,7 @@ async function syncPages(project: string, wanted: string | null = null): Promise
   if (sequence > (pageListReads.get(project) ?? 0)) {
     pageListReads.set(project, sequence);
     pageLists.set(project, answer);
+    if (answer && !eventPages.has(project)) eventPages.set(project, answer);
     api.setPageRoot(project, answer?.root ?? null);
   }
   const list = pageLists.get(project) ?? null;
@@ -1239,13 +1241,29 @@ async function syncPages(project: string, wanted: string | null = null): Promise
   return page;
 }
 
+/** The page list of each open project at the last event, to see what an event changed. */
+const eventPages = new Map<string, api.PageList>();
+
 /**
  * Reads the page list after a change that did not come with one. Undo and
  * Redo follow it. When the page on the screen left the list, another page
  * takes its place.
+ *
+ * After an `event` of the server, a version number that changed says which
+ * page has new pixels. When none did, each page on the stack is asked for
+ * again; the engine answers an unchanged page from its cache.
  */
-function followPages(project: string): void {
+function followPages(project: string, event = false): void {
+  const before = eventPages.get(project);
   void syncPages(project).then((page) => {
+    const list = pageLists.get(project);
+    if (event && list) {
+      eventPages.set(project, list);
+      if (before && samePages(before, list)) {
+        pageStack.doubt();
+        lookAtStack();
+      }
+    }
     if (project === state.project && state.document && page !== api.activePage(project)) void guard("follow pages", () => refresh());
   }).catch((error: unknown) => report("pages", error));
 }
@@ -1318,20 +1336,22 @@ function drawPageControls(): void {
   });
 }
 
-/** The pages of the visible project for the stack: the page list, or the open document alone. */
+/**
+ * The pages of the visible project for the stack: the page list, or the open
+ * document alone. A list without the open document is not its list.
+ */
 function stackPages(): readonly { pageId: string; width: number; height: number; version: number }[] {
   const list = state.project ? pageLists.get(state.project) : null;
-  if (list?.pages.length) return list.pages;
   const doc = state.document;
+  if (list?.pages.some((page) => page.pageId === doc?.id)) return list.pages;
   return doc ? [{ pageId: doc.id, width: doc.canvas.width, height: doc.canvas.height, version: api.versionOf(doc) }] : [];
 }
 
 /** The space the page stack needs around the canvas, in whole device pixels. */
 function stackExtents(size: { width: number; height: number; scale: number }): Insets {
-  const page = shownPage();
-  if (!page) return { left: 0, right: 0, top: 0, bottom: 0 };
-  const { extents } = stackLayout(stackPages(), page, size, size.scale);
+  if (!state.document) return { left: 0, right: 0, top: 0, bottom: 0 };
   const density = window.devicePixelRatio || 1;
+  const { extents } = stackLayout(stackPages(), state.document.id, size, size.scale, density);
   const up = (value: number): number => Math.ceil(value * density - 1e-6) / density;
   return { left: up(extents.side), right: up(extents.side), top: up(extents.top), bottom: up(extents.bottom) };
 }
@@ -1354,139 +1374,63 @@ function keepStackInPlace(page: string): void {
     state.pan = null;
     return;
   }
-  const slot = stackLayout(stackPages(), current, canvasSize, canvasSize.scale).slots
+  const slot = stackLayout(stackPages(), current, canvasSize, canvasSize.scale, window.devicePixelRatio || 1).slots
     .find((candidate) => candidate.pageId === page);
   if (slot) state.pan = { x: state.pan.x + slot.x, y: state.pan.y + slot.y };
 }
 
-/** The preview of each other page on the stack, by project and page. */
-const stackGhosts = new Map<string, { button: HTMLButtonElement; image: HTMLImageElement; version: number; revision: number }>();
-let stackGhostRevision = 0;
+/** The other pages of the project, their labels and their actions; see `page-stack.ts`. */
+const pageStack = new PageStackView(dom.pageStack, {
+  fetch: (project, page, scale, region, signal) => api.fetchBlob(
+    api.pngUrl(project, page.version, scale, { pageId: page.pageId, encode: "fast", ...(region ? { region } : {}) }), signal),
+  refused: (error) => error instanceof api.ApiError,
+  text: (label, index) => {
+    switch (label) {
+      case "name": return translate("pages.pageName", { index });
+      case "duplicate": return translate("pages.duplicateNumbered", { index });
+      case "addAfter": return translate("pages.addAfter", { index });
+      case "insert": return translate("pages.insertHere");
+      case "show": return translate("pages.showPage", { index });
+      case "addTitle": return translate("pages.addTitle");
+      case "add": return translate("pages.add");
+    }
+  },
+  show: (page) => void guard("show page", () => showPage(page)),
+  duplicate: (page) => { if (!pagesBusy) void guard("duplicate page", () => duplicatePageOf(page)); },
+  addAt: (at) => { if (!pagesBusy) void guard("add page", () => addPageAt(at)); },
+  regions: () => regionRendering,
+  loading: () => basePreviews.pendingKey !== null || regionPreviews.pendingKey !== null,
+});
 
-function stackButton(className: string, iconName: string, label: string, run: () => void, text?: string): HTMLButtonElement {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = `page-stack-button ${className}`;
-  button.title = label;
-  button.setAttribute("aria-label", label);
-  const glyph = document.createElement("i");
-  glyph.className = `ph ${iconName}`;
-  glyph.setAttribute("aria-hidden", "true");
-  button.append(glyph);
-  if (text) button.append(text);
-  button.addEventListener("click", (event) => {
-    event.stopPropagation();
-    if (!pagesBusy) run();
-  });
-  return button;
-}
-
-/** The width of a page, in CSS pixels, that has space for "Page 100" (about 62) and the two page buttons (58). */
-const PAGE_ACTIONS_MIN_WIDTH = 132;
-
-/**
- * Draws the stack around the canvas: a label above each page when there are
- * several, **Duplicate page** and **Add page** above each page at the right,
- * a small plus between pages, the other pages as previews, and **+ Add page**
- * below the last page. The previews take their size from the page list, so
- * the space is there before the pixels arrive.
- */
+/** Lays the stack out around the canvas. `lookAtStack` then shows the pages in view. */
 function drawPageStack(size: { width: number; height: number; scale: number }): void {
-  const project = state.project;
-  const current = shownPage();
-  if (!project || !current || !state.document) {
-    dom.pageStack.replaceChildren();
+  const doc = state.document;
+  if (!state.project || !doc) {
+    pageStack.layout(null);
     return;
   }
   const pages = stackPages();
-  const stack = stackLayout(pages, current, size, size.scale);
-  const density = window.devicePixelRatio || 1;
-  const multi = stack.slots.length > 1;
-  const nodes: HTMLElement[] = [];
-  const kept = new Set<string>();
-  const place = (node: HTMLElement, left: number, top: number, width?: number, height?: number): void => {
-    node.style.left = `${left}px`;
-    node.style.top = `${top}px`;
-    if (width !== undefined) node.style.width = `${width}px`;
-    if (height !== undefined) node.style.height = `${height}px`;
-  };
-  for (const slot of stack.slots) {
-    const index = slot.index + 1;
-    const active = slot.pageId === current;
-    if (multi) {
-      const name = document.createElement("div");
-      name.className = active ? "page-name active" : "page-name";
-      name.textContent = translate("pages.pageName", { index });
-      place(name, slot.x, slot.y - 34);
-      nodes.push(name);
-    }
-    // A page too narrow for its label and its buttons shows the label only.
-    if (!multi || slot.width >= PAGE_ACTIONS_MIN_WIDTH) {
-      const actions = document.createElement("div");
-      actions.className = "page-actions";
-      actions.append(
-        stackButton("page-duplicate", "ph-copy", translate("pages.duplicateNumbered", { index }),
-          () => void guard("duplicate page", () => duplicatePageOf(slot.pageId))),
-        stackButton("page-add-after", "ph-plus", translate("pages.addAfter", { index }),
-          () => void guard("add page", () => addPageAt(slot.index + 1))),
-      );
-      actions.style.top = `${slot.y - 34}px`;
-      actions.style.right = `${size.width - slot.x - slot.width}px`;
-      nodes.push(actions);
-    }
-    if (slot.index < stack.slots.length - 1) {
-      const insert = stackButton("page-insert", "ph-plus", translate("pages.insertHere"),
-        () => void guard("add page", () => addPageAt(slot.index + 1)));
-      place(insert, size.width / 2 - 12, slot.y + slot.height + 8);
-      nodes.push(insert);
-    }
-    if (active) continue;
-    const key = `${project}\n${slot.pageId}`;
-    kept.add(key);
-    const summary = pages[slot.index]!;
-    let ghost = stackGhosts.get(key);
-    if (!ghost) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "page-ghost";
-      const image = document.createElement("img");
-      image.alt = "";
-      image.loading = "lazy";
-      image.decoding = "async";
-      image.draggable = false;
-      button.append(image);
-      button.addEventListener("click", (event) => {
-        event.stopPropagation();
-        const page = button.dataset["pageId"];
-        if (page) void guard("show page", () => showPage(page));
-      });
-      ghost = { button, image, version: -1, revision: 0 };
-      stackGhosts.set(key, ghost);
-    }
-    if (ghost.version !== summary.version) {
-      ghost.version = summary.version;
-      ghost.revision = ++stackGhostRevision;
-    }
-    ghost.button.dataset["pageId"] = slot.pageId;
-    const label = translate("pages.showPage", { index });
-    ghost.button.title = label;
-    ghost.button.setAttribute("aria-label", label);
-    place(ghost.button, slot.x, slot.y, slot.width, slot.height);
-    // A few fixed preview sizes, so a zoom does not ask again for every step.
-    const wanted = (slot.width * density) / Math.max(1, summary.width);
-    const scale = Math.min(1, Math.max(1 / 16, 2 ** Math.ceil(Math.log2(Math.max(wanted, 1e-6)))));
-    const src = `${api.pngUrl(project, summary.version, scale, { pageId: slot.pageId })}&r=${ghost.revision}`;
-    if (ghost.image.getAttribute("src") !== src) ghost.image.src = src;
-    nodes.push(ghost.button);
-  }
-  const last = stack.slots[stack.slots.length - 1];
-  const add = stackButton("page-add-below", "ph-plus", translate("pages.addTitle"),
-    () => void guard("add page", () => addPageAt(stack.slots.length)), translate("pages.add"));
-  const width = Math.max(140, last?.width ?? size.width);
-  place(add, (size.width - width) / 2, stack.addY, width);
-  nodes.push(add);
-  dom.pageStack.replaceChildren(...nodes);
-  for (const key of stackGhosts.keys()) if (!kept.has(key) && key.startsWith(`${project}\n`)) stackGhosts.delete(key);
+  const stack = stackLayout(pages, doc.id, size, size.scale, window.devicePixelRatio || 1);
+  pageStack.layout({ project: state.project, pages, active: doc.id, stack, width: size.width });
+}
+
+/**
+ * Shows the pages of the stack that are in view now, during a gesture too.
+ * Measures nothing: the layout and the gesture hold every number.
+ */
+function lookAtStack(moving = cameraGesture !== null || viewIdleTimer !== 0): void {
+  if (!state.document || dom.canvas.hidden || !scrollSet) return;
+  const gesture = cameraGesture;
+  const ratio = gesture ? gesture.zoom / gesture.from : 1;
+  const rect = gesture
+    ? {
+        x: (gesture.view.left - gesture.left - gesture.x) / ratio,
+        y: (gesture.view.top - gesture.top - gesture.y) / ratio,
+        width: gesture.view.width / ratio,
+        height: gesture.view.height / ratio,
+      }
+    : { x: scrollSet.left - stageOrigin.x, y: scrollSet.top - stageOrigin.y, width: stageView.width, height: stageView.height };
+  pageStack.look({ rect, zoom: layoutScale * ratio, density: window.devicePixelRatio || 1, moving });
 }
 
 /** Adds a blank page at a position and shows it. */
@@ -1633,8 +1577,12 @@ function applyDocument(doc: Document, followingEdit = false, pagesRead = false):
   const previous = state.document;
   state.document = doc;
   setPaintDocument(doc);
-  if (tabs.active && previous !== doc && (!previous || api.versionOf(previous) !== api.versionOf(doc) ||
-      JSON.stringify(previous) !== JSON.stringify(doc))) {
+  const changed = previous !== doc && (!previous || api.versionOf(previous) !== api.versionOf(doc) ||
+    JSON.stringify(previous) !== JSON.stringify(doc));
+  if (state.project) {
+    pageStack.store.note(PageStackView.key(state.project, doc.id), api.versionOf(doc), changed && previous?.id === doc.id);
+  }
+  if (tabs.active && changed) {
     tabs.active.record.thumbnailRevision++;
     drawTabs();
   }
@@ -1671,6 +1619,7 @@ function applyDocument(doc: Document, followingEdit = false, pagesRead = false):
   const layoutKey = `${state.project ?? ""}\n${doc.canvas.width}\n${doc.canvas.height}`;
   const firstLayout = layoutKey !== laidOutKey;
   laidOutKey = layoutKey;
+  showPagePixels(doc);
   applyZoom();
   requestPreview();
   // An edit refreshes the sharp region with the base image. A canvas that
@@ -1752,6 +1701,8 @@ let layoutScale = 1;
 let stageOrigin = { x: 0, y: 0 };
 /** The stage padding and the pasteboard margins of the settled layout. */
 let stageFrame: { insets: Insets; margins: Insets; pasteboard: Insets } | null = null;
+/** The size of the content area of the stage viewport in the settled layout. */
+let stageView = { width: 0, height: 0 };
 /** The settled size of the canvas in CSS pixels, and its scale. */
 let canvasSize: { width: number; height: number; scale: number } | null = null;
 /** The scroll position this code last set, to tell a person's scroll apart. */
@@ -1768,8 +1719,14 @@ function drawViewState(): void {
       : "settled";
 }
 
-const basePreviews = new LatestRequest({ onIdle: drawViewState });
-const regionPreviews = new LatestRequest({ onIdle: drawViewState });
+/** The page stack can prefetch when the previews of the active page have arrived. */
+function previewsSettled(): void {
+  drawViewState();
+  pageStack.pump();
+}
+
+const basePreviews = new LatestRequest({ onIdle: previewsSettled });
+const regionPreviews = new LatestRequest({ onIdle: previewsSettled });
 let previewSequence = 0;
 let lastRequestedPreviewScale: number | null = null;
 /**
@@ -1806,9 +1763,43 @@ let regionShown: {
   image: HTMLImageElement;
 } | null = null;
 
+/** The page the pixels on the canvas are from, by project and page. */
+let canvasPage: string | null = null;
+
 /** Resolves when no preview of the visible project is on its way. */
 async function previewsIdle(): Promise<void> {
-  await Promise.all([basePreviews.idle(), regionPreviews.idle()]);
+  await Promise.all([basePreviews.idle(), regionPreviews.idle(), pageStack.idle()]);
+}
+
+/**
+ * Another page becomes the canvas: the pixels of the page before it go now.
+ *
+ * The stack holds the pixels it showed for this page, so the canvas shows
+ * them at once, until its own preview arrives. With none, the canvas is
+ * empty for that time. It never shows the other page in the place of this one.
+ */
+function showPagePixels(doc: Document): void {
+  if (!state.project) return;
+  const page = PageStackView.key(state.project, doc.id);
+  if (canvasPage === page) return;
+  const other = canvasPage !== null;
+  canvasPage = page;
+  if (!other) return;
+  dropRegion();
+  setCanvasImage(null);
+  baseShown = null;
+  const held = pageStack.held(state.project, doc.id, interactivePreviewScale());
+  if (!held) return;
+  setCanvasImage(held.url);
+  baseShown = { project: state.project, revision: documentRevision, scale: held.scale };
+}
+
+/** Changes the canvas image. A URL of the page store stays with the store. */
+function setCanvasImage(url: string | null): void {
+  const previous = dom.canvasImage.src;
+  if (url === null) dom.canvasImage.removeAttribute("src");
+  else dom.canvasImage.src = url;
+  if (previous.startsWith("blob:") && previous !== url && !pageStack.store.owns(previous)) URL.revokeObjectURL(previous);
 }
 
 /**
@@ -1825,16 +1816,20 @@ function requestPreview(): void {
   const version = api.versionOf(state.document);
   const revision = documentRevision;
   const scale = interactivePreviewScale();
+  // In a project with several pages the stack keeps the image: it shows this
+  // page when another page becomes the canvas.
+  const page = stackPages().length > 1 ? PageStackView.key(project, state.document.id) : null;
+  const stored = page === null ? null : pageStack.store.revision(page);
   lastRequestedPreviewScale = scale;
   previewSequence += 1;
   basePreviews.request(`${project}\n${version}\n${scale}\n${previewSequence}`, async (signal) => {
-    let url: string;
+    let blob: Blob;
     try {
       // A render the engine produced, shown as an image. Nothing from the
       // document is ever interpreted as markup by this page. Fetched rather
       // than pointed at, because an <img src> cannot carry the access token
       // and the token must never go in a URL.
-      url = await api.imageObjectUrl(api.pngUrl(project, version, scale, { encode: "fast" }), signal);
+      blob = await api.fetchBlob(api.pngUrl(project, version, scale, { encode: "fast" }), signal);
     } catch (error) {
       // A cancelled request is not a failure. Anything else is outside the
       // queue, so nothing else would say it: a render the engine refused (a
@@ -1844,15 +1839,11 @@ function requestPreview(): void {
     }
     const current = state.document;
     if (signal.aborted || state.project !== project || !current || documentRevision !== revision) {
-      // A newer state owns the canvas; its own request is on its way. The
-      // image nobody will show is released, or every skipped preview would
-      // keep a PNG in memory for the life of the page.
-      URL.revokeObjectURL(url);
+      // A newer state owns the canvas; its own request is on its way.
       return;
     }
-    const previous = dom.canvasImage.src;
-    dom.canvasImage.src = url;
-    if (previous.startsWith("blob:")) URL.revokeObjectURL(previous);
+    setCanvasImage((page !== null && stored !== null ? pageStack.store.put(page, stored, scale, blob) : null) ??
+      URL.createObjectURL(blob));
     baseShown = { project, revision, scale };
     // This image is the truth for `version`. A painted preview — the
     // pixels a drag left behind — hands the canvas back here, and the
@@ -1997,6 +1988,8 @@ function refreshRegion(): void {
   const region = visible && previewRegion(canvas, visible, scale, Math.round(REGION_MARGIN * density));
   if (!visible || !region) {
     regionPreviews.cancel();
+    // The page is out of sight: only its base image stays.
+    dropRegion();
     drawViewState();
     return;
   }
@@ -2077,9 +2070,15 @@ function refreshRegion(): void {
   drawViewState();
 }
 
-/** Base image and sharp region, for the view as it is now. */
+/**
+ * Base image and sharp region, for the view as it is now. A canvas that is
+ * out of sight, beside other pages, asks for nothing: the visible pages come
+ * first. It asks when it is in view again.
+ */
 function refreshPreviews(): void {
-  requestPreviewIfScaleChanged();
+  if (state.document && visibleCanvasRect(state.document.canvas, screenRect(dom.canvas), viewportBox())) {
+    requestPreviewIfScaleChanged();
+  }
   refreshRegion();
 }
 
@@ -4755,7 +4754,9 @@ function layoutCanvas(): void {
   // at every pixel ratio, which keeps the sharp region on the pixel grid.
   // The gesture clamp reads the same margins, so a gesture that ends at the
   // edge of the pasteboard settles without a move.
-  const pasteboard = pasteboardMargins(viewportBox(), insets, PASTEBOARD_KEEP, window.devicePixelRatio || 1);
+  const view = viewportBox();
+  stageView = { width: view.width, height: view.height };
+  const pasteboard = pasteboardMargins(view, insets, PASTEBOARD_KEEP, window.devicePixelRatio || 1);
   // The other pages of the project are on the pasteboard too: it grows by them.
   const margin = addInsets(pasteboard, stackExtents(size));
   stageFrame = { insets, margins: margin, pasteboard };
@@ -4818,6 +4819,8 @@ function positionCanvas(pan: { x: number; y: number }): void {
   dom.stageViewport.scrollLeft = snap(stageOrigin.x - pan.x);
   dom.stageViewport.scrollTop = snap(stageOrigin.y - pan.y);
   scrollSet = { left: dom.stageViewport.scrollLeft, top: dom.stageViewport.scrollTop };
+  // The callers decide when the view is still and the pages get their pixels.
+  lookAtStack(true);
 }
 
 /**
@@ -4852,6 +4855,7 @@ function applyZoom(): void {
   dom.zoomValue.title = state.zoom === null
     ? translate("canvas.zoomFitPercent", { percent: formatNumber(Math.round(fitZoomScale() * 100)) })
     : translate("canvas.zoomResetFit");
+  lookAtStack();
 }
 
 /** The stage viewport changed size: the pasteboard follows, and Fit fits again. */
@@ -4877,6 +4881,7 @@ function forgetCanvasLayout(): void {
   scrollSet = null;
   stageFrame = null;
   canvasSize = null;
+  pageStack.layout(null);
   drawViewState();
 }
 
@@ -4891,6 +4896,7 @@ function touchView(): void {
     viewIdleTimer = 0;
     settleCamera();
     refreshPreviews();
+    lookAtStack();
     drawViewState();
   }, VIEW_IDLE_MS);
   drawViewState();
@@ -4982,6 +4988,7 @@ function paintCamera(): void {
     `translate3d(${gesture.x}px, ${gesture.y}px, 0) scale(${gesture.zoom / gesture.from})`;
   gesture.painted = { x: gesture.x, y: gesture.y };
   if (gesture.zoomed) drawZoomLabel(gesture.zoom);
+  lookAtStack(true);
 }
 
 /** Zooms by `factor`, keeping the document point under the anchor in place. */
@@ -5618,10 +5625,9 @@ function stashVisibleTab(): void {
 
 /** Gives back the pixels of the canvas image. */
 function releaseCanvasImage(): void {
-  const previous = dom.canvasImage.src;
-  dom.canvasImage.removeAttribute("src");
+  setCanvasImage(null);
+  canvasPage = null;
   delete dom.canvasImage.dataset["previewName"];
-  if (previous.startsWith("blob:")) URL.revokeObjectURL(previous);
   lastRequestedPreviewScale = null;
   baseShown = null;
   dropRegion();
@@ -5769,6 +5775,8 @@ async function closeTab(id: string): Promise<void> {
   const thumbnails = releaseThumbnails(id);
   if (visible) await previewsIdle();
   await thumbnails;
+  pageStack.forget(id);
+  eventPages.delete(id);
   await api.closeProject(id);
   if (visible) {
     if (next) await showTab(next);
@@ -6642,6 +6650,7 @@ dom.stageViewport.addEventListener("scroll", () => {
   // A gesture that runs measured the layout before this scroll.
   if (cameraGesture) cameraGesture.stale = true;
   touchView();
+  if (!cameraGesture) lookAtStack(true);
 }, { passive: true });
 function syncResponsivePanels(): void {
   dom.structure.classList.remove("mobile-open");
@@ -7450,6 +7459,11 @@ function receiveEvent(event: ServerEvent): void {
       recentActivity = prependActivity(recentActivity, edit);
       const updatingCanvas = state.project === edit.project && followIsQuiet();
       requestFollow(false, { project: edit.project, documentId: edit.documentId, edit });
+      // The event names the root page. When another page is the canvas, the
+      // root page is a preview on the stack, and the page list has its version.
+      if (edit.project === state.project && state.document && edit.documentId !== state.document.id) {
+        followPages(edit.project, true);
+      }
       // The document read also requests its journal. Let that response
       // update the feed once instead of mounting the same rows twice before
       // the browser can display the new pixels.
@@ -7461,7 +7475,7 @@ function receiveEvent(event: ServerEvent): void {
       break;
     case "workspace":
       // Another client may have added, moved or removed a page.
-      if (state.project) followPages(state.project);
+      if (state.project) followPages(state.project, true);
       void readActivity();
       // This also covers a project whose IDs exceed the event size limit.
       requestFollow(true);

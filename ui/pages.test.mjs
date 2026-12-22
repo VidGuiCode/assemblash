@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   ADD_PAGE_SPACE, PAGE_GAP, activeIndex, chooseActivePage, isMultiPage, pageAfterRemoval, pageAfterStep, pageParameter, pageView, rememberPage, rememberedPage,
-  stackLayout,
+  samePages, stackLayout,
   runPageAction, setPageActions, setPageView, subscribePageView,
 } from "./.test-dist/pages.js";
 
@@ -116,4 +116,25 @@ test("one page needs no extra space, and Add page is below it", () => {
   const stack = stackLayout([{ pageId: "doc_A", width: 100, height: 50 }], "doc_A", { width: 100, height: 50 }, 1);
   assert.deepEqual(stack.extents, { top: 0, bottom: 0, side: 0 });
   assert.equal(stack.addY, 70);
+});
+
+test("with a pixel ratio every page starts on a whole device pixel", () => {
+  const pages = ["doc_A", "doc_B", "doc_C"].map((pageId, index) => ({ pageId, width: 101 + index, height: 77 }));
+  for (const density of [1, 1.25, 2]) {
+    const { slots } = stackLayout(pages, "doc_B", { width: 102 * 0.37, height: 77 * 0.37 }, 0.37, density);
+    for (const slot of slots) {
+      for (const value of [slot.x, slot.y]) assert.ok(Math.abs(value * density - Math.round(value * density)) < 1e-9);
+    }
+    assert.ok(slots[0].y + slots[0].height + PAGE_GAP - slots[1].y < 1 / density);
+  }
+});
+
+test("two page lists are the same only with the same pages, order and versions", () => {
+  const before = list("doc_A", "doc_A", "doc_B");
+  assert.equal(samePages(before, list("doc_A", "doc_A", "doc_B")), true);
+  assert.equal(samePages(before, list("doc_A", "doc_B", "doc_A")), false);
+  assert.equal(samePages(before, list("doc_A", "doc_A")), false);
+  const edited = list("doc_A", "doc_A", "doc_B");
+  edited.pages[1].version = 1;
+  assert.equal(samePages(before, edited), false);
 });
