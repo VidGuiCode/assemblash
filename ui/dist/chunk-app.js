@@ -8916,7 +8916,7 @@ function Ck({ commands: e, protectedLayer: t }) {
 function Ek(e, t, n) {
   let o = 0;
   const r = () => {
-    o = 0;
+    o = 0, e.style.pointerEvents = "";
     const c = t.querySelector(".handle-box")?.getBoundingClientRect(), l = e.firstElementChild;
     if (!c || !l) {
       e.hidden = !0;
@@ -8931,7 +8931,7 @@ function Ek(e, t, n) {
     const k = Math.max(p, Math.min(h - y, (c.left + c.right - y) / 2));
     e.style.left = `${Math.round(k - d.left)}px`, e.style.top = `${Math.round(j - d.top)}px`;
   }, s = () => {
-    !o && e.firstElementChild && (o = requestAnimationFrame(r));
+    o || !e.firstElementChild || (e.style.pointerEvents = "none", o = requestAnimationFrame(r));
   };
   t.addEventListener("scroll", s, { passive: !0 }), window.addEventListener("resize", s);
   let a;
@@ -8943,7 +8943,7 @@ function Ek(e, t, n) {
         return;
       }
       const d = c.filter((u) => u.kind === "item" && Vc.includes(u.key));
-      d.sort((u, p) => Vc.indexOf(u.key) - Vc.indexOf(p.key)), a = qe("selection-tools", e, /* @__PURE__ */ i.jsx(Ck, { commands: d, protectedLayer: l })), o || (o = requestAnimationFrame(r));
+      d.sort((u, p) => Vc.indexOf(u.key) - Vc.indexOf(p.key)), a = qe("selection-tools", e, /* @__PURE__ */ i.jsx(Ck, { commands: d, protectedLayer: l })), s();
     }
   };
 }

@@ -273,6 +273,24 @@ try {
       await click("#page-previous"); await page.waitFor(`document.querySelectorAll(".layer-hitbox").length === 3`, "page 1 again"); },
     saved: 2, want: (stored) => stored[id.a].x > 130 });
 
+  // 6. Ten moves without a pause. Each press comes before the next picture, at
+  // a place where a tool of the selection was. None is lost.
+  for (let turn = 1; turn <= 8; turn += 1) {
+    await run(`ten quick moves, ${turn}`, { act: async () => {
+      await select(id.a);
+      await pause(100 + turn * 7);
+      let { x, y } = await centre(".handle-box");
+      const sent = [];
+      for (let count = 0; count < 10; count += 1) {
+        const dx = 7, dy = count % 2 ? -104 : 104;
+        sent.push(mouse("mousePressed", { x, y }), mouse("mouseMoved", { x: x + dx / 2, y: y + dy / 2 }), mouse("mouseMoved", { x: x + dx, y: y + dy }), mouse("mouseReleased", { x: x + dx, y: y + dy }));
+        x += dx; y += dy;
+        if (turn % 2) await Promise.all(sent);
+      }
+      await Promise.all(sent);
+    }, saved: 10, messages: 0 });
+  }
+
   result.pageErrors = page.events.filter((event) => /exception/i.test(event));
   if (result.pageErrors.length) failures.push(`page errors: ${JSON.stringify(result.pageErrors)}`);
   result.ok = failures.length === 0;

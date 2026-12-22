@@ -30,6 +30,7 @@ export function selectionTools(target: HTMLElement, viewport: HTMLElement, inset
   let frame = 0;
   const place = () => {
     frame = 0;
+    target.style.pointerEvents = "";
     const box = viewport.querySelector(".handle-box")?.getBoundingClientRect();
     const strip = target.firstElementChild;
     if (!box || !strip) { target.hidden = true; return; }
@@ -54,7 +55,11 @@ export function selectionTools(target: HTMLElement, viewport: HTMLElement, inset
     target.style.top = `${Math.round(y - view.top)}px`;
   };
   const reposition = () => {
-    if (!frame && target.firstElementChild) frame = requestAnimationFrame(place);
+    if (frame || !target.firstElementChild) return;
+    // Until the next frame the strip is at its old place, and the layer can be
+    // below it already. A quick press there is for the layer.
+    target.style.pointerEvents = "none";
+    frame = requestAnimationFrame(place);
   };
   viewport.addEventListener("scroll", reposition, { passive: true });
   window.addEventListener("resize", reposition);
@@ -71,7 +76,7 @@ export function selectionTools(target: HTMLElement, viewport: HTMLElement, inset
       const actions = items.filter((item): item is Action => item.kind === "item" && order.includes(item.key));
       actions.sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key));
       destroy = mountMantinePortal("selection-tools", target, <SelectionTools commands={actions} protectedLayer={protectedLayer} />);
-      if (!frame) frame = requestAnimationFrame(place);
+      reposition();
     },
   };
 }
