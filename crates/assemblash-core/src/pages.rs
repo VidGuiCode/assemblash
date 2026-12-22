@@ -49,6 +49,7 @@
 //! someone else's work.
 
 use std::borrow::BorrowMut;
+use std::collections::HashSet;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -251,6 +252,16 @@ pub enum PagesError {
     /// The page id cannot name a folder.
     #[error("{0} is not a valid page id")]
     InvalidPageId(String),
+    /// The folder of a page holds the document of another page. A person or a
+    /// program copied or renamed files by hand: each page is made in a folder
+    /// with its own id, and no change gives a page another id.
+    #[error("the folder of page {page} holds the document of page {found}")]
+    WrongDocument {
+        /// The page asked for, which is the name of the folder.
+        page: DocumentId,
+        /// The id in the document there.
+        found: DocumentId,
+    },
     /// The page id is already in the project.
     #[error("page {0} is already in this project")]
     DuplicatePage(DocumentId),
@@ -429,7 +440,7 @@ pub fn read_page_document(
     if !read_page_list(project_dir, root)?.contains(page) {
         return Err(PagesError::UnknownPage(page.clone()));
     }
-    load_page(project_dir, page)
+    load_page(project_dir, page).map(|(document, _)| document)
 }
 
 /// Reads `pages.json`, if the project has one.
@@ -674,10 +685,11 @@ fn page_folder_parts(dir: &Path) -> Option<(PathBuf, DocumentId)> {
 }
 
 /// Reads an additional page as its next writer sees it: at the state and
-/// the version of its history, without writing a repair.
-fn load_page(project_dir: &Path, page: &DocumentId) -> Result<Document, PagesError> {
+/// the version of its history, without writing a repair. The text is its
+/// [`Session::revision`].
+fn load_page(project_dir: &Path, page: &DocumentId) -> Result<(Document, String), PagesError> {
     match Session::read_page(&page_dir(project_dir, page), project_dir) {
-        Ok(document) => Ok(document),
+        Ok(page) => Ok(page),
         Err(SessionError::Storage(error)) => Err(error.into()),
         Err(error) => Err(error.into()),
     }
@@ -761,6 +773,7 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
 
         match pages.index.clone() {
             Some(index) => {
+                pages.root.borrow_mut().expect_document(index.root.clone());
                 if pages.journal.is_empty() {
                     // An index without a journal: a copy without history.
                     // Start the journal from the index as it is.
@@ -890,13 +903,26 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         if page == self.root_id() {
             return Ok(self.root.borrow().document().clone());
         }
+        self.page_at_revision(page).map(|(document, _)| document)
+    }
+
+    /// Reads one page with its [`Session::revision`]: the content and the
+    /// name of that content, from one read.
+    pub fn page_at_revision(&self, page: &DocumentId) -> Result<(Document, String), PagesError> {
+        if page == self.root_id() {
+            let root: &Session = self.root.borrow();
+            return Ok((root.document().clone(), root.revision()));
+        }
         self.require_known(page)?;
         load_page(&self.project_dir, page)
     }
 
     fn require_known(&self, page: &DocumentId) -> Result<(), PagesError> {
-        let known =
-            page == self.root_id() || self.journal.iter().any(|entry| entry.pages.contains(page));
+        // The page list first: the usual page is there, and the journal is long.
+        let listed = |index: &PageIndex| index.pages.contains(page);
+        let known = page == self.root_id()
+            || self.index.as_ref().is_some_and(listed)
+            || self.journal.iter().any(|entry| entry.pages.contains(page));
         if known {
             Ok(())
         } else {
@@ -1520,26 +1546,22 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
     /// alone, and undo stops at that page with
     /// [`PagesError::PageHistoryChanged`].
     fn adopt_trailing_edits(&mut self) -> Result<(), PagesError> {
+        let mut seen: HashSet<&DocumentId> = HashSet::new();
         let mut recorded: Vec<PageState> = Vec::new();
-        for state in self
-            .journal
-            .iter()
-            .rev()
-            .filter_map(|e| e.page_state.as_ref())
-        {
-            if !recorded.iter().any(|known| known.page == state.page) {
+        let states = self.journal.iter().rev();
+        for state in states.filter_map(|entry| entry.page_state.as_ref()) {
+            if seen.insert(&state.page) {
                 recorded.push(state.clone());
             }
         }
         recorded.reverse();
         // A page without a recorded state had an empty history when the
         // journal first named it. Its first edit can be interrupted too.
-        let mut unrecorded: Vec<DocumentId> = vec![self.root_id().clone()];
-        unrecorded.extend(self.journal.iter().flat_map(|e| e.pages.iter().cloned()));
-        for page in unrecorded {
-            if !recorded.iter().any(|known| known.page == page) {
+        let root = std::iter::once(self.root_id());
+        for page in root.chain(self.journal.iter().flat_map(|entry| &entry.pages)) {
+            if seen.insert(page) {
                 recorded.push(PageState {
-                    page,
+                    page: page.clone(),
                     position: 0,
                     journal_len: 0,
                 });
@@ -1564,8 +1586,10 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
                 {
                     continue;
                 }
-                history = crate::history::History::open(&dir)
+                let mut own = crate::history::History::open(&dir)
                     .map_err(|e| PagesError::Session(SessionError::History(e)))?;
+                own.expect_document(page.clone());
+                history = own;
                 &history
             };
             let actual = state_of(&page, history);
@@ -1631,6 +1655,13 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
                         page_position: actual.position,
                     };
                 }
+            }
+            // The step of another page is no step of this one.
+            if matches!(
+                history.rebuild(actual.position),
+                Err(crate::history::HistoryError::WrongDocument { .. })
+            ) {
+                continue;
             }
             self.append(entry)?;
             self.report.adopted.push(page);
@@ -1824,17 +1855,18 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             return Ok(Vec::new());
         };
+        let named: HashSet<&str> = self
+            .journal
+            .iter()
+            .flat_map(|entry| entry.pages.iter().map(DocumentId::as_str))
+            .collect();
         let mut orphans = Vec::new();
         for entry in entries.filter_map(Result::ok) {
             if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                 continue;
             }
             let name = entry.file_name().to_string_lossy().into_owned();
-            let named = self
-                .journal
-                .iter()
-                .any(|e| e.pages.iter().any(|p| p.as_str() == name));
-            if !named {
+            if !named.contains(name.as_str()) {
                 orphans.push(entry.path());
             }
         }
@@ -1868,7 +1900,7 @@ pub fn duplicate_pages(
             order.push(new_root.clone());
             continue;
         }
-        let document = load_page(source_dir, page)?;
+        let (document, _) = load_page(source_dir, page)?;
         let mut copy = crate::copy::duplicate_document(&document, ids)?;
         copy.extra.remove(PAGE_MARKER_KEY);
         crate::copy::copy_assets(&copy, source_dir, target_dir)?;
@@ -1939,7 +1971,7 @@ pub fn export_pages(
     for page in pages.iter().filter(|p| **p != index.root) {
         let from = page_dir(source_dir, page);
         let to = page_dir(target_dir, page);
-        let document = load_page(source_dir, page)?;
+        let (document, _) = load_page(source_dir, page)?;
         std::fs::create_dir_all(&to).map_err(|e| PagesError::io("creating", &to, e))?;
         if history {
             // Its history comes with it and repairs an interrupted save.

@@ -800,6 +800,7 @@ export const fr: Record<keyof typeof en, string> = {
   "refusals.invalidPageSelection": "La sélection de pages n’est pas valide.",
   "refusals.colorSpaceNotSupported": "Le moteur exporte en sRGB uniquement. Le CMJN n’est pas pris en charge.",
   "refusals.exportEncodingFailed": "Le moteur n’a pas pu encoder l’export.",
+  "refusals.pageDocumentMismatch": "Le dossier d’une page contient le document d’une autre page. Réparez le projet, puis réessayez.",
   "refusals.invalidPageSetName": "Le nom du jeu de pages n’est pas valide.",
   "refusals.pageSetUnreadable": "Le moteur n’a pas pu lire le fichier du jeu de pages.",
   "refusals.pageSetNotFound": "Le jeu de pages {set} n’existe pas.",

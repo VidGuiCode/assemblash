@@ -4880,3 +4880,197 @@ fn previews_and_exports_reach_one_page_and_a_pdf_holds_every_page() {
     );
     assert_eq!(refused.status, 400);
 }
+
+/// The folder of page 2 holds the document of page 3. Each way to read or to
+/// change page 2 refuses, and no page changes.
+#[test]
+fn a_page_folder_with_the_document_of_another_page_is_refused() {
+    let harness = Harness::start();
+    let ids = paged_project(&harness, "deck");
+    let page = |id: &str| {
+        harness
+            .root()
+            .join(PROJECTS_DIR)
+            .join("deck/pages")
+            .join(id)
+            .join("document.json")
+    };
+    let get = |path: &str| http::get(&harness.url(&format!("/api/projects/deck/{path}")));
+    let post = |path: &str, body: &Value| {
+        http::post_json(&harness.url(&format!("/api/projects/deck/{path}")), body)
+    };
+    let asked = &ids[1];
+    let width = |page: &str, width: u32| json!({ "pageId": page, "operation": { "op": "updateCanvas", "width": width } });
+    // The project is open, and its page list was read before.
+    assert_eq!(get("pages").status, 200);
+    let kept = std::fs::read(page(asked)).unwrap();
+    let other = std::fs::read(page(&ids[2])).unwrap();
+    std::fs::copy(page(&ids[2]), page(asked)).unwrap();
+    for (what, response) in [
+        ("list", get("pages")),
+        ("document", get(&format!("document?pageId={asked}"))),
+        ("preview", get(&format!("preview.png?pageId={asked}"))),
+        ("svg", get(&format!("preview.svg?pageId={asked}"))),
+        ("export", post("export", &json!({ "pageId": asked }))),
+        ("pdf", post("export", &json!({ "format": "pdf" }))),
+        ("edit", post("operations", &width(asked, 50))),
+        (
+            "batch",
+            post(
+                "operation-batches",
+                &json!({ "label": "width", "pageId": asked, "expectedVersion": 0,
+                    "commands": [{ "op": "updateCanvas", "width": 50 }] }),
+            ),
+        ),
+        (
+            "duplicate page",
+            post("pages", &json!({ "action": "duplicate", "pageId": asked })),
+        ),
+        ("duplicate", post("duplicate", &json!({ "id": "copy" }))),
+    ] {
+        let body = response.json();
+        let error = &body["error"];
+        assert_eq!(response.status, 422, "{what}: {body}");
+        assert_eq!(error["code"], "pageDocumentMismatch", "{what}: {body}");
+        assert_eq!(error["details"]["pageId"], json!(asked), "{what}: {body}");
+        assert_eq!(
+            error["details"]["foundPageId"],
+            json!(ids[2]),
+            "{what}: {body}"
+        );
+        for id in [asked, &ids[2]] {
+            assert_eq!(std::fs::read(page(id)).unwrap(), other, "{what}: {id}");
+        }
+    }
+    // The other pages are as good as before, and so is the page with its document.
+    assert_eq!(post("operations", &width(&ids[2], 420)).status, 200);
+    std::fs::write(page(asked), kept).unwrap();
+    assert_eq!(get("pages").status, 200);
+    assert_eq!(post("operations", &width(asked, 50)).status, 200);
+    assert_eq!(get("pages").json()["pages"][1]["width"], 50.0);
+}
+
+/// The history of page 2 holds the first snapshot of page 3, with the file
+/// that ties it to the journal.
+#[test]
+fn an_undo_never_brings_the_document_of_another_page() {
+    let harness = Harness::start();
+    let ids = paged_project(&harness, "deck");
+    let folder = |id: &str| {
+        harness
+            .root()
+            .join(PROJECTS_DIR)
+            .join("deck/pages")
+            .join(id)
+    };
+    let post = |path: &str, body: &Value| {
+        http::post_json(&harness.url(&format!("/api/projects/deck/{path}")), body)
+    };
+    let edit = json!({ "pageId": ids[1], "operation": { "op": "updateCanvas", "width": 50 } });
+    assert_eq!(post("operations", &edit).status, 200);
+    for name in ["000000000000.json", "000000000000.association.json"] {
+        let file = |id: &str| folder(id).join("history/snapshots").join(name);
+        std::fs::copy(file(&ids[2]), file(&ids[1])).unwrap();
+    }
+    let before = std::fs::read(folder(&ids[1]).join("document.json")).unwrap();
+    let undo = post("undo", &json!({}));
+    let error = &undo.json()["error"];
+    assert_eq!(
+        (undo.status, error["code"].as_str().unwrap()),
+        (422, "pageDocumentMismatch")
+    );
+    assert_eq!(
+        error["details"],
+        json!({ "pageId": ids[1], "foundPageId": ids[2] })
+    );
+    assert_eq!(
+        std::fs::read(folder(&ids[1]).join("document.json")).unwrap(),
+        before
+    );
+    let list = http::get(&harness.url("/api/projects/deck/pages")).json();
+    assert_eq!(list["pages"][1]["width"], 50.0);
+    assert_eq!(list["canUndo"], true, "{list}");
+}
+
+#[test]
+fn both_previews_accept_the_version_that_studio_adds() {
+    let harness = Harness::start();
+    let pages = paged_project(&harness, "deck");
+    let preview = |file: &str, query: &str| {
+        http::get(&harness.url(&format!("/api/projects/deck/{file}?{query}")))
+    };
+    // `v` is only for the cache of the browser: the answer stays the same.
+    for file in ["preview.svg", "preview.png"] {
+        for page in ["", &format!("pageId={}", pages[1])] {
+            let plain = preview(file, page);
+            assert_eq!(plain.status, 200, "{file}?{page}");
+            let versioned = preview(file, format!("v=7&{page}").trim_end_matches('&'));
+            assert_eq!(versioned.status, 200, "{file}?v=7&{page}");
+            assert_eq!(versioned.body, plain.body, "{file}?v=7&{page}");
+        }
+    }
+    assert_eq!(preview("preview.svg", "version=7").status, 400);
+}
+
+#[test]
+fn a_page_revision_names_the_content_in_the_list_and_on_the_preview() {
+    let harness = Harness::start();
+    let pages = paged_project(&harness, "deck");
+    let actor = json!({ "kind": "agent", "name": "test" });
+    let listed = |page: &str| {
+        let list = http::get(&harness.url("/api/projects/deck/pages")).json();
+        let found = list["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|one| one["pageId"] == page)
+            .cloned()
+            .unwrap();
+        (
+            found["version"].as_u64().unwrap(),
+            found["revision"].as_str().unwrap().to_owned(),
+        )
+    };
+    let shown = |page: &str| {
+        let url = format!("/api/projects/deck/preview.png?scale=0.1&pageId={page}");
+        let preview = http::get(&harness.url(&url));
+        assert_eq!(preview.status, 200);
+        preview.header("x-assemblash-revision").unwrap()
+    };
+    let edit = |page: &str, fill: &str| {
+        let answer = http::post_json(
+            &harness.url("/api/projects/deck/operations"),
+            &json!({ "pageId": page, "actor": actor, "operation": {
+                "op": "create", "position": { "at": "root" },
+                "transform": { "x": 0, "y": 0, "width": 60, "height": 50 },
+                "type": "shape", "shape": { "kind": "rect" }, "fill": fill
+            }}),
+        );
+        assert_eq!(answer.status, 200, "{}", answer.json());
+    };
+    // The root page is in the open session, the other one is read from its files.
+    for page in [&pages[0], &pages[1]] {
+        let other = &pages[2];
+        let quiet = listed(other);
+        let start = listed(page);
+        edit(page, "#0000ff");
+        let blue = listed(page);
+        let undo = http::post_json(
+            &harness.url("/api/projects/deck/undo"),
+            &json!({ "actor": actor }),
+        );
+        assert_eq!(undo.status, 200, "{}", undo.json());
+        let undone = listed(page);
+        edit(page, "#ff00ff");
+        let magenta = listed(page);
+        assert_eq!(blue.0, magenta.0, "the version comes back");
+        assert_eq!(start.0, undone.0, "the version comes back");
+        let names = [&start.1, &blue.1, &undone.1, &magenta.1];
+        for (at, name) in names.iter().enumerate() {
+            assert!(!names[..at].contains(name), "{names:?}");
+        }
+        assert_eq!(shown(page), magenta.1, "the preview says what it shows");
+        assert_eq!(listed(page), magenta, "a read changes nothing");
+        assert_eq!(listed(other), quiet, "the other page did not change");
+    }
+}

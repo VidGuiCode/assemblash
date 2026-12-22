@@ -798,6 +798,7 @@ export const en = {
   "refusals.invalidPageSelection": "The page selection is not valid.",
   "refusals.colorSpaceNotSupported": "The engine exports sRGB only. CMYK is not supported.",
   "refusals.exportEncodingFailed": "The engine could not encode the export.",
+  "refusals.pageDocumentMismatch": "The folder of a page contains the document of another page. Repair the project, then try again.",
   "refusals.invalidPageSetName": "The page set name is not valid.",
   "refusals.pageSetUnreadable": "The engine could not read the page set file.",
   "refusals.pageSetNotFound": "Page set {set} does not exist.",

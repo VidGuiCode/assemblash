@@ -1728,3 +1728,397 @@ fn a_new_project_refuses_the_leftovers_of_a_copy() {
         assert!(!dir.path().join(crate::session::LOCK_FILE).exists());
     }
 }
+
+// --- a page folder with the document of another page -------------------------
+
+/// Each file under `dir`, but not the lock, with its content.
+fn files_in(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = std::collections::BTreeMap::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(files_in(&path));
+        } else if path.file_name().unwrap() != crate::session::LOCK_FILE {
+            found.insert(path.clone(), std::fs::read(&path).unwrap());
+        }
+    }
+    found
+}
+
+fn assert_wrong_document(error: PagesError, asked: &DocumentId, other: &DocumentId, what: &str) {
+    let inner = match error {
+        PagesError::Session(SessionError::Storage(StorageError::Pages(inner)))
+        | PagesError::Storage(StorageError::Pages(inner)) => *inner,
+        direct => direct,
+    };
+    assert!(
+        matches!(&inner, PagesError::WrongDocument { page, found } if page == asked && found == other),
+        "{what}: {inner:?}"
+    );
+}
+
+/// `run` changes no file of the project.
+fn writes_nothing(dir: &Path, what: &str, run: impl FnOnce()) {
+    let before = files_in(dir);
+    run();
+    let after = files_in(dir);
+    let changed: Vec<&PathBuf> = (after.keys().chain(before.keys()))
+        .filter(|path| after.get(*path) != before.get(*path))
+        .collect();
+    assert!(changed.is_empty(), "{what} wrote {changed:?}");
+}
+
+/// Each read and each edit of `asked` refuses, and no file changes.
+fn refuses_the_document_of(dir: &Path, root: &DocumentId, asked: &DocumentId, other: &DocumentId) {
+    let is_refused = |error, what| assert_wrong_document(error, asked, other, what);
+    writes_nothing(dir, "a refusal", || {
+        let mut pages = ProjectPages::open(dir, None).unwrap();
+        is_refused(pages.page_document(asked).unwrap_err(), "read");
+        is_refused(pages.page_at_revision(asked).unwrap_err(), "revision");
+        is_refused(
+            pages
+                .apply(asked, &rect(1.0), &human(), None, None, &mut UlidIdSource)
+                .unwrap_err(),
+            "edit",
+        );
+        drop(pages);
+        let root_document = Session::open_read_only(dir).unwrap().document().clone();
+        assert_eq!(&root_document.id, root);
+        is_refused(
+            read_page_document(dir, &root_document, asked).unwrap_err(),
+            "read without the lock",
+        );
+    });
+}
+
+#[test]
+fn a_page_folder_with_the_document_of_another_page_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (root, asked, other) = three_page_project(dir.path());
+    let [to, from] = [&asked, &other].map(|page| page_dir(dir.path(), page));
+    let kept = std::fs::read(to.join(DOCUMENT_FILE)).unwrap();
+    std::fs::copy(from.join(DOCUMENT_FILE), to.join(DOCUMENT_FILE)).unwrap();
+    refuses_the_document_of(dir.path(), &root, &asked, &other);
+
+    // The page is as before when its document is back.
+    std::fs::write(to.join(DOCUMENT_FILE), kept).unwrap();
+    let mut pages = ProjectPages::open(dir.path(), None).unwrap();
+    add_rect(&mut pages, &asked, 1.0);
+    assert_eq!(pages.page_document(&asked).unwrap().id, asked);
+}
+
+#[test]
+fn a_page_with_the_history_of_another_page_is_not_rebuilt_from_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (root, asked, other) = three_page_project(dir.path());
+    let mut pages = ProjectPages::open(dir.path(), None).unwrap();
+    // One step more than the project journal knows for `asked`, as after an
+    // interruption: the open must not take it for a step of that page.
+    for x in [1.0, 2.0] {
+        add_rect(&mut pages, &other, x);
+    }
+    drop(pages);
+    // An open writes the position of the last edits in `pages.json`.
+    drop(ProjectPages::open(dir.path(), None).unwrap());
+    // The history is newer than the document of the page, so a read rebuilds.
+    let [to, from] =
+        [&asked, &other].map(|page| page_dir(dir.path(), page).join(crate::history::HISTORY_DIR));
+    std::fs::remove_dir_all(&to).unwrap();
+    for (path, bytes) in files_in(&from) {
+        let copy = to.join(path.strip_prefix(&from).unwrap());
+        std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        std::fs::write(copy, bytes).unwrap();
+    }
+    refuses_the_document_of(dir.path(), &root, &asked, &other);
+}
+
+/// The files of the snapshot at `position` in the history of a page: the
+/// snapshot, and the file that ties it to the journal.
+fn snapshot_files(page: &Path, position: u64) -> [PathBuf; 2] {
+    let dir = page
+        .join(crate::history::HISTORY_DIR)
+        .join(crate::history::SNAPSHOTS_DIR);
+    [
+        dir.join(format!("{position:012}.json")),
+        dir.join(format!("{position:012}.association.json")),
+    ]
+}
+
+/// Puts the first snapshot of the page in `from`, with its association,
+/// into the history of the page in `to`.
+fn take_first_snapshot(from: &Path, to: &Path) {
+    for (from, to) in snapshot_files(from, 0).iter().zip(&snapshot_files(to, 0)) {
+        std::fs::copy(from, to).unwrap();
+    }
+}
+
+/// A project with a root page and two blank pages.
+fn blank_pages(dir: &Path) -> (DocumentId, DocumentId, DocumentId) {
+    let (root, second) = two_pages(dir);
+    let mut pages = ProjectPages::open(dir, None).unwrap();
+    let third = pages
+        .insert_blank(2, 100.0, 100.0, &human(), None, &mut UlidIdSource)
+        .unwrap();
+    (root, second, third)
+}
+
+fn undo(pages: &mut ProjectPages) -> Result<TransactionId, PagesError> {
+    pages.undo(&human(), None, &mut UlidIdSource)
+}
+
+fn redo(pages: &mut ProjectPages) -> Result<TransactionId, PagesError> {
+    pages.redo(&human(), None, &mut UlidIdSource)
+}
+
+#[test]
+fn undo_and_redo_refuse_a_snapshot_of_another_page() {
+    for on_root in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, second, other) = blank_pages(dir.path());
+        let asked = if on_root { root } else { second };
+        let folder = |page: &DocumentId| match on_root && *page == asked {
+            true => dir.path().to_path_buf(),
+            false => page_dir(dir.path(), page),
+        };
+        let own = snapshot_files(&folder(&asked), 0).map(|file| std::fs::read(file).unwrap());
+        let mut pages = ProjectPages::open(dir.path(), None).unwrap();
+        add_rect(&mut pages, &asked, 1.0);
+        drop(pages);
+        drop(ProjectPages::open(dir.path(), None).unwrap());
+        let edited = files_in(dir.path());
+
+        // The undo goes back to the first state of the page.
+        take_first_snapshot(&folder(&other), &folder(&asked));
+        writes_nothing(dir.path(), "a refused undo", || {
+            let mut pages = ProjectPages::open(dir.path(), None).unwrap();
+            assert_wrong_document(undo(&mut pages).unwrap_err(), &asked, &other, "undo");
+            // The open session is as before too.
+            assert_eq!(layer_count(&pages, &asked), 1);
+            assert_wrong_document(undo(&mut pages).unwrap_err(), &asked, &other, "undo again");
+        });
+
+        // With its own snapshot back, the same undo works.
+        for (file, bytes) in snapshot_files(&folder(&asked), 0).iter().zip(&own) {
+            std::fs::write(file, bytes).unwrap();
+        }
+        assert!(files_in(dir.path()) == edited);
+        let mut pages = ProjectPages::open(dir.path(), None).unwrap();
+        undo(&mut pages).unwrap();
+        assert_eq!(layer_count(&pages, &asked), 0);
+        drop(pages);
+        drop(ProjectPages::open(dir.path(), None).unwrap());
+
+        // The redo reads the snapshot at its target.
+        let [snapshot, association] = snapshot_files(&folder(&asked), 1);
+        let kept = [&snapshot, &association].map(|file| std::fs::read(file).unwrap());
+        std::fs::copy(&snapshot_files(&folder(&other), 0)[0], &snapshot).unwrap();
+        writes_nothing(dir.path(), "a refused redo", || {
+            let mut pages = ProjectPages::open(dir.path(), None).unwrap();
+            assert_wrong_document(redo(&mut pages).unwrap_err(), &asked, &other, "redo");
+            assert_eq!(layer_count(&pages, &asked), 0);
+        });
+        // Without that snapshot it replays the step on the first one.
+        std::fs::remove_file(&snapshot).unwrap();
+        std::fs::remove_file(&association).unwrap();
+        take_first_snapshot(&folder(&other), &folder(&asked));
+        writes_nothing(dir.path(), "a refused replay", || {
+            let mut pages = ProjectPages::open(dir.path(), None).unwrap();
+            assert_wrong_document(redo(&mut pages).unwrap_err(), &asked, &other, "replay");
+        });
+
+        for (file, bytes) in snapshot_files(&folder(&asked), 0).iter().zip(&own) {
+            std::fs::write(file, bytes).unwrap();
+        }
+        for (file, bytes) in [&snapshot, &association].iter().zip(&kept) {
+            std::fs::write(file, bytes).unwrap();
+        }
+        let mut pages = ProjectPages::open(dir.path(), None).unwrap();
+        redo(&mut pages).unwrap();
+        assert_eq!(layer_count(&pages, &asked), 1);
+        assert_eq!(pages.page_document(&asked).unwrap().id, asked);
+    }
+}
+
+#[test]
+fn an_interrupted_undo_is_not_completed_from_another_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let (root, asked, other) = blank_pages(dir.path());
+    let folder = page_dir(dir.path(), &asked);
+    let mut pages = ProjectPages::open(dir.path(), None).unwrap();
+    add_rect(&mut pages, &asked, 1.0);
+    let edited = std::fs::read(folder.join(DOCUMENT_FILE)).unwrap();
+    undo(&mut pages).unwrap();
+    drop(pages);
+    drop(ProjectPages::open(dir.path(), None).unwrap());
+    // The save after the undo did not finish, and the state it goes to is
+    // the one of another page.
+    std::fs::write(folder.join(DOCUMENT_FILE), edited).unwrap();
+    take_first_snapshot(&page_dir(dir.path(), &other), &folder);
+    refuses_the_document_of(dir.path(), &root, &asked, &other);
+}
+
+// --- the revision of a page ----------------------------------------------
+
+/// The revisions that a page had, for a test that none of them comes back.
+struct Revisions {
+    page: DocumentId,
+    seen: Vec<(String, Document)>,
+}
+
+impl Revisions {
+    fn of(page: &DocumentId) -> Self {
+        Self {
+            page: page.clone(),
+            seen: Vec::new(),
+        }
+    }
+
+    /// The page has a revision that it never had before.
+    fn is_new<R: BorrowMut<Session>>(&mut self, pages: &ProjectPages<R>, what: &str) {
+        let (document, revision) = pages.page_at_revision(&self.page).unwrap();
+        assert!(
+            self.seen.iter().all(|(old, _)| *old != revision),
+            "{what}: {revision} came back"
+        );
+        self.seen.push((revision, document));
+    }
+
+    /// The page has its last revision, and the content of that revision.
+    fn is_same<R: BorrowMut<Session>>(&self, pages: &ProjectPages<R>, what: &str) {
+        let now = pages.page_at_revision(&self.page).unwrap();
+        let (last, document) = self.seen.last().unwrap();
+        assert_eq!(now.0.layers, document.layers, "{what}: the content");
+        assert_eq!(now.1, *last, "{what}: the revision");
+    }
+}
+
+#[test]
+fn a_page_revision_never_comes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (root, second) = two_pages(dir.path());
+    for page in [&root, &second] {
+        let mut pages = ProjectPages::open(dir.path(), None).unwrap();
+        let mut revisions = Revisions::of(page);
+        // The second page has no entry in its history yet.
+        revisions.is_new(&pages, "the first state");
+        for x in [1.0, 2.0] {
+            add_rect(&mut pages, page, x);
+            revisions.is_new(&pages, "an edit");
+        }
+        pages.undo(&human(), None, &mut UlidIdSource).unwrap();
+        revisions.is_new(&pages, "an undo");
+        pages.redo(&human(), None, &mut UlidIdSource).unwrap();
+        revisions.is_new(&pages, "a redo");
+        for x in [3.0, 4.0] {
+            pages.undo(&human(), None, &mut UlidIdSource).unwrap();
+            revisions.is_new(&pages, "an undo before other content");
+            add_rect(&mut pages, page, x);
+            revisions.is_new(&pages, "other content at the same version");
+        }
+        let versions: Vec<u64> = revisions.seen.iter().map(|(_, doc)| doc.version).collect();
+        assert_eq!(
+            versions[2..],
+            [2, 1, 2, 1, 2, 1, 2],
+            "the versions do come back"
+        );
+
+        pages
+            .import_asset(page, &photo("hero.png"), &mut UlidIdSource)
+            .unwrap();
+        revisions.is_new(&pages, "a registered asset");
+        drop(pages);
+        let pages = ProjectPages::open(dir.path(), None).unwrap();
+        revisions.is_same(&pages, "a new open");
+    }
+}
+
+#[test]
+fn an_edit_of_another_page_keeps_the_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let (root, second) = two_pages(dir.path());
+    let mut pages = ProjectPages::open(dir.path(), None).unwrap();
+    for (page, other) in [(&root, &second), (&second, &root)] {
+        let mut revisions = Revisions::of(page);
+        revisions.is_new(&pages, "the first state");
+        add_rect(&mut pages, other, 5.0);
+        revisions.is_same(&pages, "an edit of the other page");
+    }
+    // The page list is in the file of the root page, but it is not content.
+    let mut revisions = Revisions::of(&root);
+    revisions.is_new(&pages, "before a new page");
+    pages
+        .insert_blank(2, 100.0, 100.0, &human(), None, &mut UlidIdSource)
+        .unwrap();
+    revisions.is_same(&pages, "a new page");
+}
+
+#[test]
+fn an_interrupted_write_has_the_revision_of_the_completed_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let (root, second) = two_pages(dir.path());
+    let mut pages = ProjectPages::open(dir.path(), None).unwrap();
+    add_rect(&mut pages, &root, 1.0);
+    add_rect(&mut pages, &second, 1.0);
+    for (page, folder) in [
+        (&second, page_dir(dir.path(), &second)),
+        (&root, dir.path().to_path_buf()),
+    ] {
+        for undo in [false, true] {
+            let mut revisions = Revisions::of(page);
+            revisions.is_new(&pages, "before the write");
+            let file = folder.join(DOCUMENT_FILE);
+            let before = std::fs::read(&file).unwrap();
+            if undo {
+                pages.undo(&human(), None, &mut UlidIdSource).unwrap();
+            } else {
+                add_rect(&mut pages, page, 2.0);
+            }
+            revisions.is_new(&pages, "the write");
+            // The journal has the entry, and the save did not finish.
+            std::fs::write(&file, before).unwrap();
+            if *page == second {
+                revisions.is_same(&pages, "a read before the repair");
+            }
+            drop(pages);
+            pages = ProjectPages::open(dir.path(), None).unwrap();
+            revisions.is_same(&pages, "the repaired write");
+        }
+    }
+}
+
+#[test]
+fn a_torn_journal_line_does_not_bring_a_page_revision_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, second) = two_pages(dir.path());
+    let mut pages = ProjectPages::open(dir.path(), None).unwrap();
+    add_rect(&mut pages, &second, 1.0);
+    let mut revisions = Revisions::of(&second);
+    revisions.is_new(&pages, "before the torn line");
+    let journal = page_dir(dir.path(), &second)
+        .join(crate::history::HISTORY_DIR)
+        .join(crate::history::JOURNAL_FILE);
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(journal)
+        .unwrap();
+    file.write_all(b"{\"transaction\":\"txn_").unwrap();
+    revisions.is_same(&pages, "a line that was never committed");
+    pages.undo(&human(), None, &mut UlidIdSource).unwrap();
+    revisions.is_new(&pages, "an undo after the torn line");
+    add_rect(&mut pages, &second, 2.0);
+    revisions.is_new(&pages, "an edit after the torn line");
+}
+
+#[test]
+fn an_edit_of_the_file_by_hand_gives_a_new_page_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, second) = two_pages(dir.path());
+    let mut pages = ProjectPages::open(dir.path(), None).unwrap();
+    add_rect(&mut pages, &second, 1.0);
+    let mut revisions = Revisions::of(&second);
+    revisions.is_new(&pages, "before the edit by hand");
+    let file = page_dir(dir.path(), &second).join(DOCUMENT_FILE);
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replace("#3366cc", "#cc3366")).unwrap();
+    revisions.is_new(&pages, "the edit by hand");
+}

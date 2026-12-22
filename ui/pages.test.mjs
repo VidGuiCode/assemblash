@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   ADD_PAGE_SPACE, PAGE_GAP, activeIndex, chooseActivePage, isMultiPage, pageAfterRemoval, pageAfterStep, pageParameter, pageView, rememberPage, rememberedPage,
-  stackLayout,
+  PageListReads, stackLayout,
   runPageAction, setPageActions, setPageView, subscribePageView,
 } from "./.test-dist/pages.js";
 
@@ -116,4 +116,39 @@ test("one page needs no extra space, and Add page is below it", () => {
   const stack = stackLayout([{ pageId: "doc_A", width: 100, height: 50 }], "doc_A", { width: 100, height: 50 }, 1);
   assert.deepEqual(stack.extents, { top: 0, bottom: 0, side: 0 });
   assert.equal(stack.addY, 70);
+});
+
+test("with a pixel ratio every page starts on a whole device pixel", () => {
+  const pages = ["doc_A", "doc_B", "doc_C"].map((pageId, index) => ({ pageId, width: 101 + index, height: 77 }));
+  for (const density of [1, 1.25, 2]) {
+    const { slots } = stackLayout(pages, "doc_B", { width: 102 * 0.37, height: 77 * 0.37 }, 0.37, density);
+    for (const slot of slots) {
+      for (const value of [slot.x, slot.y]) assert.ok(Math.abs(value * density - Math.round(value * density)) < 1e-9);
+    }
+    assert.ok(slots[0].y + slots[0].height + PAGE_GAP - slots[1].y < 1 / density);
+  }
+});
+
+test("a late page list never replaces a newer one, and none comes back after a release", () => {
+  const reads = new PageListReads();
+  const first = reads.start("a"), second = reads.start("a");
+  assert.equal(second(true), true);
+  assert.equal(first(true), false, "the older read ends last");
+  const late = reads.start("a");
+  reads.release("a");
+  assert.equal(reads.size, 0, "a closed project leaves nothing");
+  assert.equal(late(true), false);
+  assert.equal(reads.size, 0, "a late answer does not bring it back");
+  // Closed and opened again while the old read is on its way.
+  const old = reads.start("a");
+  reads.release("a");
+  const fresh = reads.start("a");
+  assert.equal(old(true), false);
+  assert.equal(fresh(true), true);
+  // A project that never opened.
+  const one = reads.start("b"), two = reads.start("b");
+  one(false);
+  assert.equal(reads.size, 2);
+  two(false);
+  assert.equal(reads.size, 1);
 });

@@ -20,10 +20,11 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 
 use crate::document::Document;
 use crate::history::{Actor, History, HistoryError};
-use crate::ids::{IdSource, TransactionId};
+use crate::ids::{DocumentId, IdSource, TransactionId};
 use crate::liveness::{process_is_alive, this_host, Liveness};
 use crate::ops::{self, OpError, OpOutcome, Operation};
 use crate::storage::{self, StorageError};
@@ -41,7 +42,7 @@ pub enum SessionError {
 
     /// Reading or writing history failed.
     #[error(transparent)]
-    History(#[from] HistoryError),
+    History(HistoryError),
 
     /// The operation itself was refused.
     #[error(transparent)]
@@ -76,6 +77,19 @@ pub enum SessionError {
         /// What the document actually is.
         actual: u64,
     },
+}
+
+impl From<HistoryError> for SessionError {
+    fn from(error: HistoryError) -> Self {
+        match error {
+            // One refusal, whether the document or the history of the page
+            // is the one of another page.
+            HistoryError::WrongDocument { page, found } => {
+                StorageError::from(crate::pages::PagesError::WrongDocument { page, found }).into()
+            }
+            error => Self::History(error),
+        }
+    }
 }
 
 /// What was recorded in the lock file.
@@ -400,22 +414,42 @@ pub struct Session {
     recovered: bool,
 }
 
+/// Refuses a page folder that holds the document of another page.
+///
+/// The folder of a page has the id of the page as its name, from the moment
+/// it is made. No operation, undo or copy gives a document another id in the
+/// same folder. So each difference is a change by hand, and to go on would
+/// show, export or overwrite another page than the one asked for.
+fn require_page_document(page_dir: &Path, document: &Document) -> Result<(), SessionError> {
+    let page = page_dir.file_name().unwrap_or_default();
+    if page == document.id.as_str() {
+        return Ok(());
+    }
+    Err(StorageError::from(crate::pages::PagesError::WrongDocument {
+        page: crate::DocumentId::new(page.to_string_lossy().into_owned()),
+        found: document.id.clone(),
+    })
+    .into())
+}
+
 /// Whether the file is exactly the state that the newest entry, an undo,
 /// left behind.
 ///
 /// Any other file ahead of its history is one whose history was trimmed, or
 /// one that a person changed by hand. That file stays as it is.
-fn interrupted_undo(document: &Document, history: &History) -> bool {
+fn interrupted_undo(document: &Document, history: &History) -> Result<bool, HistoryError> {
     let position = history.position();
     let undone = history
         .entries()
         .last()
         .is_some_and(|entry| matches!(entry.kind, crate::history::EntryKind::Undone { .. }));
     if !undone || document.version != position + 1 {
-        return false;
+        return Ok(false);
     }
-    let Ok(mut before) = history.rebuild(position + 1) else {
-        return false;
+    let mut before = match history.rebuild(position + 1) {
+        Ok(before) => before,
+        Err(error @ HistoryError::WrongDocument { .. }) => return Err(error),
+        Err(_) => return Ok(false),
     };
     // The page marker and the asset list change without a history entry.
     let mut file = document.clone();
@@ -423,7 +457,7 @@ fn interrupted_undo(document: &Document, history: &History) -> bool {
         state.extra.remove(crate::pages::PAGE_MARKER_KEY);
         state.assets.clear();
     }
-    file == before
+    Ok(file == before)
 }
 
 impl Session {
@@ -494,6 +528,7 @@ impl Session {
     ) -> Result<Self, SessionError> {
         storage::save_page(&document, page_dir)?;
         let mut history = History::open(page_dir)?;
+        history.expect_document(document.id.clone());
         history.record_base(&document)?;
         Ok(Self {
             project_dir: page_dir.to_path_buf(),
@@ -561,10 +596,16 @@ impl Session {
         Self::open_with_lock(project_dir, ProjectLock::unlocked())
     }
 
-    /// Reads an additional page at the state of its history. Writes nothing.
-    pub(crate) fn read_page(page_dir: &Path, assets_root: &Path) -> Result<Document, SessionError> {
-        Self::open_with(page_dir, assets_root, true, ProjectLock::unlocked())
-            .map(|session| session.document)
+    /// Reads an additional page at the state of its history, with its
+    /// [`Session::revision`]. Writes nothing.
+    pub(crate) fn read_page(
+        page_dir: &Path,
+        assets_root: &Path,
+    ) -> Result<(Document, String), SessionError> {
+        Self::open_with(page_dir, assets_root, true, ProjectLock::unlocked()).map(|session| {
+            let revision = session.revision();
+            (session.document, revision)
+        })
     }
 
     fn open_with_lock(project_dir: &Path, lock: ProjectLock) -> Result<Self, SessionError> {
@@ -578,7 +619,17 @@ impl Session {
         lock: ProjectLock,
     ) -> Result<Self, SessionError> {
         let mut document = storage::load_with_assets(project_dir, assets_root)?;
+        if page {
+            // Before the history of the folder is used, and before a repair
+            // can write the wrong document back.
+            require_page_document(project_dir, &document)?;
+        }
         let mut history = History::open(project_dir)?;
+        if page {
+            history.expect_document(document.id.clone());
+        } else if let Ok(Some(index)) = crate::pages::read_index(project_dir) {
+            history.expect_document(index.root);
+        }
         let mut recovered = false;
 
         // Reconcile against the *version*, not against the content.
@@ -600,7 +651,7 @@ impl Session {
                 }
             }
             recovered = true;
-        } else if interrupted_undo(&document, &history) {
+        } else if interrupted_undo(&document, &history)? {
             // The undo is in the journal, and the save after it did not
             // finish: the file still shows the step that was undone.
             document = history.rebuild(position)?;
@@ -666,9 +717,46 @@ impl Session {
         &self.project_dir
     }
 
+    /// Names the page of this session for its history. For the root page,
+    /// whose session can be older than the page index.
+    pub(crate) fn expect_document(&mut self, document: DocumentId) {
+        self.history.expect_document(document);
+    }
+
     /// The history of this project.
     pub fn history(&self) -> &History {
         &self.history
+    }
+
+    /// An opaque name for the content that the document has now.
+    ///
+    /// A version comes back: an undo and a new edit give one number to two
+    /// contents. A revision does not. It holds the number of journal
+    /// entries, which only grows, so an undo, a redo and an edit each give a
+    /// new one. It also holds the content, for the changes without an entry:
+    /// a registered asset, and an edit of the file by hand. An interrupted
+    /// write has the revision of the completed write, because the journal
+    /// already holds its entry.
+    pub fn revision(&self) -> String {
+        let document = &self.document;
+        // Without the page marker, which is not content of this page: it
+        // changes when another page comes or goes.
+        let content = serde_json::to_vec(&(
+            document.version,
+            &document.name,
+            &document.canvas,
+            &document.assets,
+            &document.layers,
+            &document.presets,
+            &document.slots,
+        ))
+        .unwrap_or_default();
+        let digest = Sha256::digest(&content);
+        let mut revision = format!("{:x}-", self.history.entries().len());
+        for byte in digest.iter().take(8) {
+            revision.push_str(&format!("{byte:02x}"));
+        }
+        revision
     }
 
     /// The document's current version, for a caller that will mutate later.

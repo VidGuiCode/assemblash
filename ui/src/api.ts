@@ -141,7 +141,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       // A response that is not the envelope is still a failure; keep the
       // status as the code rather than inventing one.
     }
-    throw new ApiError(code, message, details);
+    throw new ApiError(code, message, details, response.status);
   }
   if (response.status === 204) {
     return undefined as T;
@@ -288,6 +288,11 @@ export interface PageSummary {
   width: number;
   height: number;
   version: number;
+  /**
+   * An opaque text that names the content of the page: it is never the same
+   * for two contents. Absent from a server before 1.17.2.
+   */
+  revision?: string;
   layers: number;
   name?: string;
 }
@@ -384,9 +389,17 @@ export function setPageRoot(project: string, root: string | null): void {
   else pageRoots.set(project, root);
 }
 
-/** The document of one page. */
+/**
+ * The document of one page. An answer with the document of another page is
+ * refused: the id of a document says which page an edit goes to.
+ */
 export async function getDocument(project: string, page: string | null): Promise<Document> {
-  return request<Document>(onPage(page, `/api/projects/${encodeURIComponent(project)}/document`));
+  const document = await request<Document>(onPage(page, `/api/projects/${encodeURIComponent(project)}/document`));
+  if (page !== null && document.id !== page) {
+    throw new ApiError("pageDocumentMismatch", `the document of page ${page} is the document of page ${document.id}`,
+      { pageId: page, foundPageId: document.id }, 422);
+  }
+  return document;
 }
 
 /**
@@ -445,7 +458,7 @@ async function optionalRoute<T>(path: string, init: RequestInit | undefined, mis
     } catch {
       // Not the error envelope; the status is the code.
     }
-    throw new ApiError(code, message, details);
+    throw new ApiError(code, message, details, response.status);
   }
   return (await response.json()) as T;
 }
@@ -1408,6 +1421,17 @@ export function isAbort(error: unknown): boolean {
 }
 
 /**
+ * Whether the same request would get the same refusal: a page that is gone, a
+ * render that the engine cannot make. No answer, a full or restarting server
+ * and a server error can pass, so such a request can be sent again.
+ */
+export function isRefusal(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return false;
+  if (error.status === null) return true;
+  return error.status < 500 && ![408, 425, 429].includes(error.status);
+}
+
+/**
  * The bytes behind a rendered file.
  *
  * Separate from `imageObjectUrl` because a download wants to say how big the
@@ -1415,6 +1439,16 @@ export function isAbort(error: unknown): boolean {
  * anchor.
  */
 export async function fetchBlob(url: string, signal?: AbortSignal): Promise<Blob> {
+  return await (await fetchFile(url, signal)).blob();
+}
+
+/** A rendered preview, and the `revision` of the page that it shows, when the server says it. */
+export async function fetchPicture(url: string, signal?: AbortSignal): Promise<{ blob: Blob; revision: string | null }> {
+  const response = await fetchFile(url, signal);
+  return { blob: await response.blob(), revision: response.headers.get("x-assemblash-revision") };
+}
+
+async function fetchFile(url: string, signal?: AbortSignal): Promise<Response> {
   // Never from the HTTP cache: one URL can name two renders. The version in
   // a preview URL comes back after an undo, with other content behind it.
   const response = await fetch(url, signal ? { signal, cache: "no-store" } : { cache: "no-store" });
@@ -1440,7 +1474,7 @@ export async function fetchBlob(url: string, signal?: AbortSignal): Promise<Blob
     }
     throw new ApiError(code, message, details, response.status);
   }
-  return await response.blob();
+  return response;
 }
 
 /** What a preview request may add to the scale and the version. */

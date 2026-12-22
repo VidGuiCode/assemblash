@@ -205,6 +205,7 @@ Do not open the folder of a page as a project. The engine refuses a change there
 | `lastPage` | 422 | The change would remove the last page. |
 | `positionOutOfRange` | 422 | The position is after the end of the page list. `details` has `at` and `pageCount`. |
 | `pageListChanged` | 409 | The page list is not `expectedPages`. `details` has `expected` and `actual`. |
+| `pageDocumentMismatch` | 422 | The folder of the page holds the document of another page (1.17.2). `details` has `pageId` and `foundPageId`. The engine does not show, change, or export such a page. |
 | `pageHasProtectedLayer` | 422 | The page holds a protected, locked or read-only layer. |
 | `assetWithoutSize` | 422 | The asset has no pixel size, for example an SVG. |
 | `noSuchAsset` | 404 | No page of the project lists the asset. |

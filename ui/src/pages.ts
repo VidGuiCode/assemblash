@@ -90,6 +90,43 @@ export function pageAfterStep(
   return { page, list };
 }
 
+/**
+ * The reads of the page lists. A late answer never replaces a newer one, and
+ * the answer to a read from before its project was released is not used.
+ */
+export class PageListReads {
+  private sequence = 0;
+  private readonly projects = new Map<string, { running: number; last: number }>();
+
+  /** A read starts. Call the result one time, when it ended: with an answer, whether to use it. */
+  start(project: string): (answered: boolean) => boolean {
+    const sequence = ++this.sequence;
+    const reads = this.projects.get(project) ?? { running: 0, last: 0 };
+    this.projects.set(project, reads);
+    reads.running += 1;
+    return (answered) => {
+      reads.running -= 1;
+      if (this.projects.get(project) !== reads) return false;
+      if (answered && sequence > reads.last) {
+        reads.last = sequence;
+        return true;
+      }
+      // A project that never gave a list.
+      if (reads.last === 0 && reads.running === 0) this.projects.delete(project);
+      return false;
+    };
+  }
+
+  /** The project is closed or gone. */
+  release(project: string): void {
+    this.projects.delete(project);
+  }
+
+  get size(): number {
+    return this.projects.size;
+  }
+}
+
 const ACTIVE_PAGE_KEY = "assemblash-active-page-v1";
 
 function rememberedPages(): Record<string, string> {
@@ -204,26 +241,29 @@ export interface PageStack {
  * larger page shows larger. The active page has the size the canvas has
  * (`active`); the canvas rounds its size to whole pixels. The extents are the
  * space above, below and to the side of the active page that the other pages
- * and **+ Add page** need. A project with one page needs none.
+ * and **+ Add page** need. A project with one page needs none. With a
+ * `density`, each page starts on a whole device pixel, like the active page.
  */
 export function stackLayout(
   pages: readonly { pageId: string; width: number; height: number }[],
   activePage: string,
   active: { width: number; height: number },
   scale: number,
+  density = 0,
 ): PageStack {
+  const snap = (value: number): number => density > 0 ? Math.round(value * density) / density : value;
   const at = Math.max(0, pages.findIndex((page) => page.pageId === activePage));
   const size = (index: number): { width: number; height: number } =>
     index === at ? active : { width: pages[index]!.width * scale, height: pages[index]!.height * scale };
   const slots: StackSlot[] = pages.map((page, index) => ({ pageId: page.pageId, index, x: 0, y: 0, ...size(index) }));
   for (let index = at + 1; index < slots.length; index += 1) {
     const before = slots[index - 1]!;
-    slots[index]!.y = before.y + before.height + PAGE_GAP;
+    slots[index]!.y = snap(before.y + before.height + PAGE_GAP);
   }
   for (let index = at - 1; index >= 0; index -= 1) {
-    slots[index]!.y = slots[index + 1]!.y - PAGE_GAP - slots[index]!.height;
+    slots[index]!.y = snap(slots[index + 1]!.y - PAGE_GAP - slots[index]!.height);
   }
-  for (const slot of slots) slot.x = (active.width - slot.width) / 2;
+  for (const slot of slots) slot.x = snap((active.width - slot.width) / 2);
   const last = slots[slots.length - 1];
   const addY = (last ? last.y + last.height : active.height) + 20;
   if (slots.length <= 1) return { slots, extents: { top: 0, bottom: 0, side: 0 }, addY };

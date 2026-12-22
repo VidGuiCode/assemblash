@@ -8,6 +8,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 The document schema version is tracked separately from the release version; a
 schema change is always noted explicitly.
 
+## [1.17.2] — 2026-12-22
+
+**Zoom, pan and scroll in projects with many pages**
+
+`schemaVersion` stays 1. The document format and the operation API do not change. The page list gets one optional, additive field.
+
+Smoothness was measured in a headless browser without a graphics card, on Linux. It was not measured on a real screen, on Windows or on macOS.
+
+### Changed
+
+- Studio keeps elements and images only for the pages in view and the next page on each side. Before, each page of the project kept both.
+- Studio asks for the previews of the visible pages first. It asks for at most two at a time. When the view moves on, it cancels the requests that it does not need.
+- Studio keeps the encoded previews of a project with more than one page, up to 64 MiB. A page that comes back into view shows its stored preview at once.
+- Each visible page gets a sharp region above 100 % zoom, not only the page that you edit.
+- The positions of the pages follow the device pixels of the display.
+- The page list of a project with many pages is faster: with 100 pages, 30 ms and not 45 ms on the test computer.
+
+### Fixed
+
+- The SVG export in Studio failed for each project since 1.17.1. `preview.svg` refused the `v` in the URL that Studio sends (400).
+- A page folder that holds the document of another page is refused with `pageDocumentMismatch` (422), for each read and each change. Before, Studio could open the other page, and an edit then changed it. An undo or a redo that would bring the document of another page is refused too, and writes no file. Studio also refuses a document that is not the document of the page that it asked for.
+- After a change of page, the canvas showed the image of the previous page until the new preview arrived.
+- A change to the root page by another client did not show in Studio while you edited another page.
+- A page whose preview request failed one time could stay blank. Studio now asks again after a growing wait, at most five times. It also asks again when the page comes back into view. It does not repeat a request that the server refused, for example with 404.
+- A page could keep an old image when its version number came back with other content, for example after an undo and a new edit by another client. Studio now compares the `revision` of the page.
+- Without the event connection, Studio did not show a change by another client to the page that you edit, when that page is not the root page.
+- A deleted page kept its previews in the memory of the browser while its project was open.
+- A deleted project kept its previews and page data in the memory of the browser.
+
+### Added
+
+- Each page in the page list has a `revision`: `GET /api/projects/{id}/pages`, `assemblash page list --json` and `list_pages` (MCP). It is an opaque text that names the content of the page. It never comes back for other content. `preview.png` sends it in the `X-Assemblash-Revision` header.
+- `scripts/page_view_benchmark.mjs`: a browser benchmark for zoom, pan and scroll with 1 to 100 pages.
+- `scripts/page_view_browser.mjs`: a browser check that each page shows its own content during and after zoom, scroll, page changes and edits.
+- `scripts/export_formats_browser.mjs`: a browser check that exports PNG, JPEG, WebP, SVG, raster PDF and vector PDF from Studio, in a project with one page and in a project with three pages. It checks the format, the size and the page of each file.
+
+### Known limits
+
+- When one page of a project gives `pageDocumentMismatch`, the page list gives it too. Studio then does not open the project until the files are repaired.
+- A server before 1.17.2 sends no `revision`. When Studio polls such a server, a page can keep an old preview. Studio always comes with its own server, so this is not a usual case.
+- The memory use of the browser is not lower than in 1.17.1. The stored previews use part of it.
+- During a fast scroll, a page that you did not see before can be blank for a short time.
+- At 400 % and 800 % zoom, the sharp region of a page with a photo and a shadow can take some seconds.
+
 ## [1.17.1] — 2026-12-22
 
 **Pages of a project**

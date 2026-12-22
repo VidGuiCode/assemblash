@@ -61,7 +61,7 @@ cargo install --locked --path crates/assemblash-cli
 After publication, you can install the tagged version directly.
 
 ```sh
-cargo install --git https://github.com/VidGuiCode/assemblash --tag v1.17.1 assemblash-cli
+cargo install --git https://github.com/VidGuiCode/assemblash --tag v1.17.2 assemblash-cli
 ```
 
 The main commands:
@@ -324,8 +324,8 @@ curl -o deck.pdf http://127.0.0.1:8787/api/projects/cover/exports/deck.pdf
 {
   "root": "doc_01M8HD41MVVXZGC24NRV1NVJS1",
   "pages": [
-    { "pageId": "doc_01M8HD41MVVXZGC24NRV1NVJS1", "width": 1080.0, "height": 1350.0, "version": 4, "layers": 3 },
-    { "pageId": "doc_01M8HD5T0C6J1Q8W3B2N4D7E9F", "width": 1080.0, "height": 1350.0, "version": 0, "layers": 0 }
+    { "pageId": "doc_01M8HD41MVVXZGC24NRV1NVJS1", "width": 1080.0, "height": 1350.0, "version": 4, "revision": "6-1f0c93a27be4d58e", "layers": 3 },
+    { "pageId": "doc_01M8HD5T0C6J1Q8W3B2N4D7E9F", "width": 1080.0, "height": 1350.0, "version": 0, "revision": "0-9a41c7e05b3f62d8", "layers": 0 }
   ],
   "canUndo": true,
   "canRedo": false
@@ -333,6 +333,8 @@ curl -o deck.pdf http://127.0.0.1:8787/api/projects/cover/exports/deck.pdf
 ```
 
 `missing` lists the pages that the project names but does not have. `name` is the document name of a page, when it has one.
+
+`revision` names the content of a page (from 1.17.2). It is an opaque text: compare it for equality only. It changes with each change of the page. It never comes back for other content. A `version` can come back: an undo and a new edit give the same `version` to other content. To find out whether an image of a page is old, compare `revision`. To protect a write, send `expectedVersion`, as before.
 
 `POST /api/projects/{id}/pages` applies one page change. `action` is `insert`, `insertImages`, `duplicate`, `move`, or `remove`. See [Page changes](document-model.md#page-changes).
 
@@ -415,6 +417,8 @@ The single-project summary and `GET /api/projects/recent` retain their previous 
 | `pageId` | The page to render, in a project with more than one page. The default is the root page. From 1.17.1. |
 
 `preview.svg`, `text-layout`, and `overlaps` also take `pageId`. `thumbnail.png` always shows the root page.
+
+From 1.17.2, the response header `X-Assemblash-Revision` holds the `revision` of the page that the image shows. See [Pages](#pages).
 
 The server ignores a parameter that it does not know. The reference editor sends `v` with the document version, so that a browser does not show an old image.
 

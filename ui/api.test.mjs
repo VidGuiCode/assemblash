@@ -35,6 +35,23 @@ test("gallery options stay opt-in and older listings never trigger a locking thu
   }
 });
 
+test("a document of another page than the one asked for is refused", async () => {
+  const { getDocument, openDocument } = await import("./.test-dist/api.js");
+  const original = globalThis.fetch;
+  globalThis.fetch = async () => Response.json({ id: "doc_THREE" });
+  try {
+    const refused = (error) => error.code === "pageDocumentMismatch" &&
+      error.details.pageId === "doc_TWO" && error.details.foundPageId === "doc_THREE";
+    await assert.rejects(getDocument("deck", "doc_TWO"), refused);
+    await assert.rejects(openDocument("deck", "doc_TWO"), refused);
+    assert.equal((await getDocument("deck", "doc_THREE")).id, "doc_THREE");
+    // A project with one page has no page id in its requests.
+    assert.equal((await getDocument("deck", null)).id, "doc_THREE");
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
 test("hue rotation starts neutral and exposes degrees", async () => {
   const { newEffect, effectFields } = await import("./.test-dist/api.js");
   assert.deepEqual(newEffect("hueRotate"), { type: "hueRotate", degrees: 0 });
@@ -268,4 +285,12 @@ test("exportDocument sends pdfMode and pageSize only when supplied and returns w
   } finally {
     globalThis.fetch = original;
   }
+});
+
+test("only an answer that would be the same again is a refusal", async () => {
+  const { ApiError, isRefusal } = await import("./.test-dist/api.js");
+  for (const status of [400, 403, 404, 409, 422]) assert.equal(isRefusal(new ApiError("no", "no", null, status)), true, `${status}`);
+  for (const status of [408, 425, 429, 500, 502, 503, 504]) assert.equal(isRefusal(new ApiError("no", "no", null, status)), false, `${status}`);
+  assert.equal(isRefusal(new ApiError("unauthorized", "log in", null)), true);
+  assert.equal(isRefusal(new TypeError("Failed to fetch")), false);
 });
