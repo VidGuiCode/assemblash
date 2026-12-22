@@ -24,7 +24,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::document::Document;
 use crate::history::{Actor, History, HistoryError};
-use crate::ids::{IdSource, TransactionId};
+use crate::ids::{DocumentId, IdSource, TransactionId};
 use crate::liveness::{process_is_alive, this_host, Liveness};
 use crate::ops::{self, OpError, OpOutcome, Operation};
 use crate::storage::{self, StorageError};
@@ -42,7 +42,7 @@ pub enum SessionError {
 
     /// Reading or writing history failed.
     #[error(transparent)]
-    History(#[from] HistoryError),
+    History(HistoryError),
 
     /// The operation itself was refused.
     #[error(transparent)]
@@ -77,6 +77,19 @@ pub enum SessionError {
         /// What the document actually is.
         actual: u64,
     },
+}
+
+impl From<HistoryError> for SessionError {
+    fn from(error: HistoryError) -> Self {
+        match error {
+            // One refusal, whether the document or the history of the page
+            // is the one of another page.
+            HistoryError::WrongDocument { page, found } => {
+                StorageError::from(crate::pages::PagesError::WrongDocument { page, found }).into()
+            }
+            error => Self::History(error),
+        }
+    }
 }
 
 /// What was recorded in the lock file.
@@ -424,17 +437,19 @@ fn require_page_document(page_dir: &Path, document: &Document) -> Result<(), Ses
 ///
 /// Any other file ahead of its history is one whose history was trimmed, or
 /// one that a person changed by hand. That file stays as it is.
-fn interrupted_undo(document: &Document, history: &History) -> bool {
+fn interrupted_undo(document: &Document, history: &History) -> Result<bool, HistoryError> {
     let position = history.position();
     let undone = history
         .entries()
         .last()
         .is_some_and(|entry| matches!(entry.kind, crate::history::EntryKind::Undone { .. }));
     if !undone || document.version != position + 1 {
-        return false;
+        return Ok(false);
     }
-    let Ok(mut before) = history.rebuild(position + 1) else {
-        return false;
+    let mut before = match history.rebuild(position + 1) {
+        Ok(before) => before,
+        Err(error @ HistoryError::WrongDocument { .. }) => return Err(error),
+        Err(_) => return Ok(false),
     };
     // The page marker and the asset list change without a history entry.
     let mut file = document.clone();
@@ -442,7 +457,7 @@ fn interrupted_undo(document: &Document, history: &History) -> bool {
         state.extra.remove(crate::pages::PAGE_MARKER_KEY);
         state.assets.clear();
     }
-    file == before
+    Ok(file == before)
 }
 
 impl Session {
@@ -513,6 +528,7 @@ impl Session {
     ) -> Result<Self, SessionError> {
         storage::save_page(&document, page_dir)?;
         let mut history = History::open(page_dir)?;
+        history.expect_document(document.id.clone());
         history.record_base(&document)?;
         Ok(Self {
             project_dir: page_dir.to_path_buf(),
@@ -609,6 +625,11 @@ impl Session {
             require_page_document(project_dir, &document)?;
         }
         let mut history = History::open(project_dir)?;
+        if page {
+            history.expect_document(document.id.clone());
+        } else if let Ok(Some(index)) = crate::pages::read_index(project_dir) {
+            history.expect_document(index.root);
+        }
         let mut recovered = false;
 
         // Reconcile against the *version*, not against the content.
@@ -622,9 +643,6 @@ impl Session {
         let position = history.position();
         if document.version < position {
             document = history.rebuild(position)?;
-            if page {
-                require_page_document(project_dir, &document)?;
-            }
             if lock.owned {
                 if page {
                     storage::save_page(&document, project_dir)?;
@@ -633,13 +651,10 @@ impl Session {
                 }
             }
             recovered = true;
-        } else if interrupted_undo(&document, &history) {
+        } else if interrupted_undo(&document, &history)? {
             // The undo is in the journal, and the save after it did not
             // finish: the file still shows the step that was undone.
             document = history.rebuild(position)?;
-            if page {
-                require_page_document(project_dir, &document)?;
-            }
             if lock.owned {
                 if page {
                     storage::save_page(&document, project_dir)?;
@@ -700,6 +715,12 @@ impl Session {
     /// The project directory.
     pub fn project_dir(&self) -> &Path {
         &self.project_dir
+    }
+
+    /// Names the page of this session for its history. For the root page,
+    /// whose session can be older than the page index.
+    pub(crate) fn expect_document(&mut self, document: DocumentId) {
+        self.history.expect_document(document);
     }
 
     /// The history of this project.

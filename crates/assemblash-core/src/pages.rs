@@ -773,6 +773,7 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
 
         match pages.index.clone() {
             Some(index) => {
+                pages.root.borrow_mut().expect_document(index.root.clone());
                 if pages.journal.is_empty() {
                     // An index without a journal: a copy without history.
                     // Start the journal from the index as it is.
@@ -1585,8 +1586,10 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
                 {
                     continue;
                 }
-                history = crate::history::History::open(&dir)
+                let mut own = crate::history::History::open(&dir)
                     .map_err(|e| PagesError::Session(SessionError::History(e)))?;
+                own.expect_document(page.clone());
+                history = own;
                 &history
             };
             let actual = state_of(&page, history);
@@ -1652,6 +1655,13 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
                         page_position: actual.position,
                     };
                 }
+            }
+            // The step of another page is no step of this one.
+            if matches!(
+                history.rebuild(actual.position),
+                Err(crate::history::HistoryError::WrongDocument { .. })
+            ) {
+                continue;
             }
             self.append(entry)?;
             self.report.adopted.push(page);

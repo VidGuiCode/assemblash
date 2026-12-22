@@ -4950,6 +4950,48 @@ fn a_page_folder_with_the_document_of_another_page_is_refused() {
     assert_eq!(get("pages").json()["pages"][1]["width"], 50.0);
 }
 
+/// The history of page 2 holds the first snapshot of page 3, with the file
+/// that ties it to the journal.
+#[test]
+fn an_undo_never_brings_the_document_of_another_page() {
+    let harness = Harness::start();
+    let ids = paged_project(&harness, "deck");
+    let folder = |id: &str| {
+        harness
+            .root()
+            .join(PROJECTS_DIR)
+            .join("deck/pages")
+            .join(id)
+    };
+    let post = |path: &str, body: &Value| {
+        http::post_json(&harness.url(&format!("/api/projects/deck/{path}")), body)
+    };
+    let edit = json!({ "pageId": ids[1], "operation": { "op": "updateCanvas", "width": 50 } });
+    assert_eq!(post("operations", &edit).status, 200);
+    for name in ["000000000000.json", "000000000000.association.json"] {
+        let file = |id: &str| folder(id).join("history/snapshots").join(name);
+        std::fs::copy(file(&ids[2]), file(&ids[1])).unwrap();
+    }
+    let before = std::fs::read(folder(&ids[1]).join("document.json")).unwrap();
+    let undo = post("undo", &json!({}));
+    let error = &undo.json()["error"];
+    assert_eq!(
+        (undo.status, error["code"].as_str().unwrap()),
+        (422, "pageDocumentMismatch")
+    );
+    assert_eq!(
+        error["details"],
+        json!({ "pageId": ids[1], "foundPageId": ids[2] })
+    );
+    assert_eq!(
+        std::fs::read(folder(&ids[1]).join("document.json")).unwrap(),
+        before
+    );
+    let list = http::get(&harness.url("/api/projects/deck/pages")).json();
+    assert_eq!(list["pages"][1]["width"], 50.0);
+    assert_eq!(list["canUndo"], true, "{list}");
+}
+
 #[test]
 fn both_previews_accept_the_version_that_studio_adds() {
     let harness = Harness::start();

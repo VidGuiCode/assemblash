@@ -34,7 +34,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::document::Document;
-use crate::ids::{IdSource, TransactionId};
+use crate::ids::{DocumentId, IdSource, TransactionId};
 use crate::ops::{OpError, OpOutcome, Operation};
 
 /// Directory holding history, inside a project.
@@ -303,6 +303,16 @@ pub enum HistoryError {
         path: PathBuf,
     },
 
+    /// The history of a page leads to the document of another page; see
+    /// [`History::expect_document`].
+    #[error("the history of page {page} holds the document of page {found}")]
+    WrongDocument {
+        /// The page of this history.
+        page: DocumentId,
+        /// The id in the rebuilt document.
+        found: DocumentId,
+    },
+
     /// History refers to a position with no snapshot at or before it.
     #[error("cannot rebuild position {position}: no snapshot at or before it")]
     NoBaseSnapshot {
@@ -361,6 +371,8 @@ pub struct History {
     entries: Vec<JournalEntry>,
     /// Highest applied position in the journal, including abandoned redo tails.
     max_applied_position: u64,
+    /// The document of this history, when it is a page of a project.
+    document: Option<DocumentId>,
 }
 
 impl History {
@@ -381,7 +393,19 @@ impl History {
             dir,
             entries,
             max_applied_position,
+            document: None,
         })
+    }
+
+    /// Names the page that this history belongs to.
+    ///
+    /// No operation gives a document another id. So a rebuild that gives
+    /// another one read a file of another page, which a person or a program
+    /// put here. From now on [`History::rebuild`] refuses it. Every state
+    /// that comes out of a history comes from there, and an undo or a redo
+    /// rebuilds before it writes.
+    pub(crate) fn expect_document(&mut self, document: DocumentId) {
+        self.document = Some(document);
     }
 
     /// Every entry, in the order they were written.
@@ -624,6 +648,12 @@ impl History {
             }
         }
 
+        if let Some(page) = self.document.as_ref().filter(|id| **id != document.id) {
+            return Err(HistoryError::WrongDocument {
+                page: page.clone(),
+                found: document.id,
+            });
+        }
         document.version = position;
         Ok(document)
     }

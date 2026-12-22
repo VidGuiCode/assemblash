@@ -28,7 +28,7 @@ Smoothness was measured in a headless browser without a graphics card, on Linux.
 ### Fixed
 
 - The SVG export in Studio failed for each project since 1.17.1. `preview.svg` refused the `v` in the URL that Studio sends (400).
-- A page folder that holds the document of another page is refused with `pageDocumentMismatch` (422), for each read and each change. Before, Studio could open the other page, and an edit then changed it. Studio also refuses a document that is not the document of the page that it asked for.
+- A page folder that holds the document of another page is refused with `pageDocumentMismatch` (422), for each read and each change. Before, Studio could open the other page, and an edit then changed it. An undo or a redo that would bring the document of another page is refused too, and writes no file. Studio also refuses a document that is not the document of the page that it asked for.
 - After a change of page, the canvas showed the image of the previous page until the new preview arrived.
 - A change to the root page by another client did not show in Studio while you edited another page.
 - A page whose preview request failed one time could stay blank. Studio now asks again after a growing wait, at most five times. It also asks again when the page comes back into view. It does not repeat a request that the server refused, for example with 404.
