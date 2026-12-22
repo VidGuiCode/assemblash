@@ -4589,7 +4589,8 @@ async function sendBatch(
         resize?.version ?? api.versionOf(now),
         stands ? api.revisionOf(now) : null,
       );
-      const result = stands
+      // Without a revision, no answer can say that the content is the same: send it one time.
+      const result = stands && api.revisionOf(doc) !== null
         ? await applyMade(target, doc, attempt, (_, now) => (!resize || resizeContextValid(resize)) && stands(now, true))
         : await attempt(doc);
       applied = true;
