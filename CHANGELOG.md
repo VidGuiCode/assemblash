@@ -54,7 +54,12 @@ The checks ran in a headless browser, on Linux. They did not run on a real scree
 - The tools above a selection do not take a quick press for the layer below them. Before, a quick move could be lost without a message.
 - An undo directly after an edit that was not saved does not take back the step before it.
 - An edit that waits goes to the project and the page where you made it. Before, **Undo** and a change of the pages could go to a different project that you opened in the meantime. This was also in earlier releases.
-- A text that you type on the canvas does not replace the text of a different client. Studio keeps your text in the editor and says so.
+- A text that you type on the canvas does not replace the text of a different client. Studio keeps your text in the editor. A warning stays beside it as long as the layer has another text than the one that you started from. A click outside does not save such a text, only **Ctrl+Enter** does.
+- A menu, the position panel, the command search, a dialog and the field for a name keep the layers that they opened for. Before, a slow paste that ended while a menu was open could change the selection, and **Delete** removed the pasted layer. When a different client changed one of these layers in the meantime, Studio changes nothing and says so. This was also in earlier releases.
+- **Edit text** in a menu opens the text that the layer has now. Before, it could open an old text and save it over the text of a different client. This was also in earlier releases.
+- The page menu keeps the page that it opened for. This was also in earlier releases.
+- A new layer does not take the selection away when you select something else before it arrives. This was also in earlier releases.
+- Two quick steps of **Bring forward** or **Send backward** move the layer two places. Before, they moved it one place. This was also in earlier releases.
 - When the connection is cut during an edit, Studio says so and shows the saved page. It does not send later edits that build on the lost one. Before, the message was a technical text of the browser.
 - A double click on a text layer on the canvas opens the text editor. This did not work in 1.17.5.
 - The context menu of a layer stays in the window and scrolls when it is too high. This was also in earlier releases.
