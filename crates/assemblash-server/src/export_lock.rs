@@ -10,6 +10,8 @@
 //! - Unix locks the folder itself. No file is made.
 //! - Windows cannot lock a folder. There it is a file in the folder that one
 //!   program can open at a time, and that the system deletes when it closes.
+//!   A file of a person with this name is only opened. It never changes and it
+//!   stays.
 //!
 //! Some network file systems have no such lock. An export goes on without it
 //! there, and each file on its own is still complete. The promise not to
@@ -74,6 +76,10 @@ fn lock(folder: &Path) -> std::result::Result<File, Refused> {
     }
 }
 
+/// The file that Windows uses as the lock of a folder.
+#[cfg(windows)]
+const LOCK_FILE: &str = ".export-lock.tmp";
+
 #[cfg(windows)]
 fn lock(folder: &Path) -> std::result::Result<File, Refused> {
     use std::os::windows::fs::OpenOptionsExt as _;
@@ -84,18 +90,31 @@ fn lock(folder: &Path) -> std::result::Result<File, Refused> {
     // system still deletes it.
     const ERROR_ACCESS_DENIED: i32 = 5;
     const ERROR_SHARING_VIOLATION: i32 = 32;
-    std::fs::OpenOptions::new()
+    let path = folder.join(LOCK_FILE);
+    let refused = |error: Error| match error.raw_os_error() {
+        // Never a file that can be opened, so there is nothing to wait for.
+        _ if path.is_dir() || path.is_symlink() => Refused::NoLock,
+        Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION) => Refused::Busy,
+        // The file of another export went away between the two steps.
+        _ if error.kind() == ErrorKind::NotFound => Refused::Busy,
+        _ => Refused::NoLock,
+    };
+    // Only a file that this call makes is deleted when it closes.
+    let made = std::fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(false)
+        .create_new(true)
         .access_mode(GENERIC_WRITE | DELETE)
         .share_mode(0)
         .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
-        .open(folder.join(".export-lock.tmp"))
-        .map_err(|error| match error.raw_os_error() {
-            Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION) => Refused::Busy,
-            _ => Refused::NoLock,
-        })
+        .open(&path);
+    match made {
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .map_err(refused),
+        made => made.map_err(refused),
+    }
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -124,5 +143,29 @@ mod tests {
         }
         FolderLock::take(folder.path()).unwrap();
         assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
+    }
+
+    /// A person can have a file with the name of the lock.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_with_the_name_of_the_lock_stays_as_it_is() {
+        let folder = tempfile::tempdir().unwrap();
+        let short = Duration::from_millis(50);
+        let path = folder.path().join(LOCK_FILE);
+        std::fs::write(&path, b"mine").unwrap();
+        for _ in 0..3 {
+            let lock = FolderLock::take(folder.path()).unwrap();
+            assert!(lock._file.is_some());
+            // It is a lock like the other one.
+            let error = FolderLock::take_within(folder.path(), short).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::TimedOut);
+            drop(lock);
+            assert_eq!(std::fs::read(&path).unwrap(), b"mine");
+        }
+        // A folder with this name is no lock, and no reason to wait.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        FolderLock::take_within(folder.path(), short).unwrap();
+        assert!(path.is_dir());
     }
 }

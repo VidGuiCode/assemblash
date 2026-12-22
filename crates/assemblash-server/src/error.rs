@@ -565,6 +565,18 @@ impl From<OutputError> for ApiError {
                 Self::new(StatusCode::CONFLICT, "exportExists", message)
                     .with_details(json!({ "path": path }))
             }
+            OutputError::Incomplete { new, .. } => {
+                let new: Vec<String> = new
+                    .iter()
+                    .map(|file| format!("{}/{file}", assemblash_core::copy::EXPORTS_DIR))
+                    .collect();
+                Self::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "exportIncomplete",
+                    message,
+                )
+                .with_details(json!({ "newFiles": new }))
+            }
             OutputError::Io {
                 operation,
                 path,

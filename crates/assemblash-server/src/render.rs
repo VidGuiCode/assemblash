@@ -1577,9 +1577,10 @@ pub struct WrittenPages {
 /// `separate` one numbered file for each page.
 ///
 /// The limits are checked before a page renders. `before_write` runs when
-/// everything is rendered, and before an output file changes; its refusal
-/// leaves every output file as it was. A failure at any other point does the
-/// same.
+/// everything is rendered and no other export can write into the folder,
+/// directly before an output file changes; its refusal leaves every output
+/// file as it was. A failure at any other point does the same, or it is
+/// [`OutputError::Incomplete`].
 pub fn export_selected_pages<L, E>(
     output: &ExportOutput,
     pages: &[PageSource],
@@ -1603,8 +1604,7 @@ where
             Err(error) => return Err(error.into()),
         }
         let rendered = render_page_sources(pages, load, scale, settings)?;
-        before_write()?;
-        let replaced = folder.write(&output.file, &rendered.rendered.bytes)?;
+        let replaced = folder.write_when(&output.file, &rendered.rendered.bytes, before_write)?;
         let file = WrittenFile {
             name: output.file.clone(),
             page: None,
@@ -1662,8 +1662,7 @@ where
         let warnings = page_warnings(page, &assets, settings.warning_scale(scale));
         Ok((written, warnings))
     })?;
-    before_write()?;
-    let replaced = files.publish()?;
+    let replaced = files.publish_when(before_write)?;
     let mut written = Vec::with_capacity(done.len());
     let mut warnings = Vec::new();
     for (file, found) in done {

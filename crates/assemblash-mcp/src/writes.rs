@@ -851,6 +851,7 @@ impl Backend {
             assemblash_server::render::ExportSettings::default(),
             None,
             None,
+            || false,
         )
     }
 
@@ -860,6 +861,7 @@ impl Backend {
     /// With the default settings and no pages this is exactly
     /// [`Backend::export`] as it always was. With `pages`, the pages come from
     /// the workspace and the file goes into the exports of `project`.
+    /// `client_cancelled` says whether the client took its request back.
     #[allow(clippy::too_many_arguments)]
     pub fn export_as(
         &self,
@@ -870,6 +872,7 @@ impl Backend {
         settings: assemblash_server::render::ExportSettings,
         pages: Option<&assemblash_server::render::PageRequest>,
         page: Option<&str>,
+        client_cancelled: impl Fn() -> bool + Send + Sync + 'static,
     ) -> Result<ExportResult, ApiError> {
         if pages.is_some() && page.is_some() {
             return Err(ApiError::bad_request(
@@ -980,18 +983,20 @@ impl Backend {
                 )
             }
         };
-        if self.cancel_token().is_cancelled() {
-            return Err(crate::backend::cancelled());
-        }
         let file = assemblash_server::render::export_file_name(&stem, settings.format());
-        let replaced = ExportFolder::in_project(&project_dir)
-            .keep_existing(!overwrite)
-            .write(&file, &bytes)?;
+        let (length, hash) = (bytes.len(), assemblash_core::storage::hash_bytes(&bytes));
+        // The write can wait for another export, and can be cancelled then.
+        let turn = self.export_turn(client_cancelled);
+        let last = turn.clone();
+        let folder = ExportFolder::in_project(&project_dir).keep_existing(!overwrite);
+        let name = file.clone();
+        let replaced =
+            turn.run(move || folder.write_when(&name, &bytes, || last.start_writing()))?;
 
         Ok(ExportResult {
             path: format!("{EXPORTS_DIR}/{file}"),
-            bytes: bytes.len(),
-            hash: assemblash_core::storage::hash_bytes(&bytes),
+            bytes: length,
+            hash,
             width,
             height,
             replaced,
@@ -1008,6 +1013,7 @@ impl Backend {
     ///
     /// The render runs on a thread of its own, so a cancelled call answers at
     /// once. That thread writes nothing after the call was cancelled.
+    #[allow(clippy::too_many_arguments)]
     pub fn export_selection(
         &self,
         project: Option<&str>,
@@ -1016,6 +1022,7 @@ impl Backend {
         overwrite: bool,
         settings: assemblash_server::render::ExportSettings,
         selection: assemblash_server::page_selection::PageSelection,
+        client_cancelled: impl Fn() -> bool + Send + Sync + 'static,
     ) -> Result<ExportResult, ApiError> {
         use assemblash_server::render;
         render::export_stem(name)?;
@@ -1048,34 +1055,32 @@ impl Backend {
             .folder()
             .check(&output.file_names(&sources, separate))?;
         let backend = self.clone();
-        let cancel = self.cancel_token().clone();
-        let (exported, replaced) =
-            crate::backend::run_cancellable(self.cancel_token(), move || {
-                let written = render::export_selected_pages(
-                    &output,
-                    &sources,
-                    |source| -> Result<render::PageAssets, ApiError> {
-                        Ok(render::PageAssets {
-                            fonts: backend.fonts_for(&source.document)?,
-                            hrefs: std::sync::Arc::new(assemblash_renderer::data_uris(
-                                &source.document,
-                                &source.directory,
-                            )?),
-                        })
-                    },
-                    scale,
-                    settings,
-                    separate,
-                    || {
-                        if cancel.is_cancelled() {
-                            return Err(crate::backend::cancelled());
-                        }
-                        selection.check_before_write(&directory, &root)
-                    },
-                )?;
-                let replaced = written.replaced;
-                Ok((render::exported_selection(&sources, written), replaced))
-            })?;
+        let turn = self.export_turn(client_cancelled);
+        let last = turn.clone();
+        let (exported, replaced) = turn.run(crate::backend::held(move || {
+            let written = render::export_selected_pages(
+                &output,
+                &sources,
+                |source| -> Result<render::PageAssets, ApiError> {
+                    Ok(render::PageAssets {
+                        fonts: backend.fonts_for(&source.document)?,
+                        hrefs: std::sync::Arc::new(assemblash_renderer::data_uris(
+                            &source.document,
+                            &source.directory,
+                        )?),
+                    })
+                },
+                scale,
+                settings,
+                separate,
+                || {
+                    selection.check_before_write(&directory, &root)?;
+                    last.start_writing()
+                },
+            )?;
+            let replaced = written.replaced;
+            Ok((render::exported_selection(&sources, written), replaced))
+        }))?;
         Ok(ExportResult {
             path: exported.path,
             bytes: exported.bytes,

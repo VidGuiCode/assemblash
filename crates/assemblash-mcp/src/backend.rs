@@ -420,15 +420,29 @@ where
     T: Send + 'static,
     F: FnOnce() -> Result<T, ApiError> + Send + 'static,
 {
+    run_until(|| cancel.is_cancelled(), held(work))
+}
+
+/// `work` after the test hold; see [`render_hold`].
+pub(crate) fn held<T>(work: impl FnOnce() -> T) -> impl FnOnce() -> T {
     let hold = render_hold();
-    let running = std::thread::spawn(move || {
+    move || {
         if let Some(hold) = hold {
             std::thread::sleep(hold);
         }
         work()
-    });
+    }
+}
+
+/// Runs `work` on its own thread until it is done or `stop` says so.
+fn run_until<T, F>(stop: impl Fn() -> bool, work: F) -> Result<T, ApiError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, ApiError> + Send + 'static,
+{
+    let running = std::thread::spawn(work);
     while !running.is_finished() {
-        if cancel.is_cancelled() {
+        if stop() {
             return Err(cancelled());
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -440,6 +454,66 @@ where
             "the renderer stopped while it was drawing the canvas",
         )
     })?
+}
+
+/// One export that is cancelled, or that puts its files in place. Never both.
+///
+/// The work of a cancelled export goes on in its thread, and can still wait
+/// for the folder when the [`CancelToken`] is clear again. So the decision is
+/// kept here, for this export alone. The first of the two sides decides.
+#[derive(Clone)]
+pub(crate) struct ExportTurn {
+    asked: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
+    state: std::sync::Arc<std::sync::atomic::AtomicU8>,
+}
+
+impl ExportTurn {
+    const OPEN: u8 = 0;
+    const CANCELLED: u8 = 1;
+    const WRITING: u8 = 2;
+
+    /// `asked` says whether someone wants to cancel this export now.
+    pub(crate) fn new(asked: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Self {
+            asked: std::sync::Arc::new(asked),
+            state: std::sync::Arc::default(),
+        }
+    }
+
+    /// Decides if it is still open, and says what the decision is.
+    fn decide(&self, wanted: u8) -> u8 {
+        use std::sync::atomic::Ordering::{AcqRel, Acquire};
+        match self
+            .state
+            .compare_exchange(Self::OPEN, wanted, AcqRel, Acquire)
+        {
+            Ok(_) => wanted,
+            Err(before) => before,
+        }
+    }
+
+    /// Whether the export is cancelled. Never after it started to write.
+    pub(crate) fn is_cancelled(&self) -> bool {
+        (self.asked)() && self.decide(Self::CANCELLED) == Self::CANCELLED
+    }
+
+    /// The last question before the first file changes.
+    pub(crate) fn start_writing(&self) -> Result<(), ApiError> {
+        if self.is_cancelled() || self.decide(Self::WRITING) == Self::CANCELLED {
+            return Err(cancelled());
+        }
+        Ok(())
+    }
+
+    /// Runs `work` until it is done or cancelled. When it started to write,
+    /// its answer is waited for.
+    pub(crate) fn run<T, F>(&self, work: F) -> Result<T, ApiError>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> Result<T, ApiError> + Send + 'static,
+    {
+        run_until(|| self.is_cancelled(), work)
+    }
 }
 
 /// A document, where it lives, and exactly the fonts it names.
@@ -623,6 +697,16 @@ impl Backend {
     /// The flag that asks in-flight work to give up; see [`CancelToken`].
     pub(crate) fn cancel_token(&self) -> &CancelToken {
         &self.cancel
+    }
+
+    /// One export of a client. `client` says whether the client cancelled its
+    /// request.
+    pub(crate) fn export_turn(
+        &self,
+        client: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> ExportTurn {
+        let cancel = self.cancel.clone();
+        ExportTurn::new(move || cancel.is_cancelled() || client())
     }
 
     /// Asks every request in flight to stop where it safely can.
@@ -1459,5 +1543,45 @@ mod tests {
             .unwrap();
         assert_eq!(error.code(), "requestCancelled");
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+}
+
+#[cfg(test)]
+mod export_turn_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    /// The relay clears the flag for its next local server. An export that
+    /// was cancelled before stays cancelled.
+    #[test]
+    fn a_cancelled_export_stays_cancelled() {
+        let token = CancelToken::default();
+        let asked = token.clone();
+        let turn = ExportTurn::new(move || asked.is_cancelled());
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let (done, answer) = std::sync::mpsc::channel();
+        let late = turn.clone();
+        token.cancel();
+        turn.run(move || {
+            wait.recv().unwrap();
+            done.send(late.start_writing().is_err()).unwrap();
+            Ok(())
+        })
+        .unwrap_err();
+        token.reset();
+        go.send(()).unwrap();
+        assert!(answer.recv().unwrap());
+    }
+
+    #[test]
+    fn an_export_that_writes_is_not_cancelled() {
+        let token = CancelToken::default();
+        let asked = token.clone();
+        let turn = ExportTurn::new(move || asked.is_cancelled());
+        turn.start_writing().unwrap();
+        token.cancel();
+        assert!(!turn.is_cancelled());
+        turn.run(|| Ok(())).unwrap();
     }
 }

@@ -41,6 +41,7 @@ An export request without the new fields gives the same files as in 1.17.1. The 
 - An export never replaces a file of a project, or the file behind a link in the project. The CLI refuses such an output (`exportOverProjectFile`).
 - An export over HTTP or MCP, or of selected pages, that fails while it writes keeps the file that was there before.
 - MCP: two exports with the same free name at the same time, without `overwrite`, both reported success, and one file was lost. Now one of them gets `exportExists`. 1.17.1 and older have this fault.
+- MCP: an export that is cancelled before its first file is in place changes no file.
 - Studio: if another program replaces the file of an export before the download, Studio shows an error.
 - A project whose `pages.json` is missing or damaged never gets the document of another page as its first page. The project gives `pageDocumentMismatch`, and no file changes.
 - A duplicate or a new project with a name that is not free gives `409` with the project ID. Before, a folder with other files gave `500` and showed a path of the server. The new code is `projectNameNotFree`.
@@ -53,7 +54,9 @@ An export request without the new fields gives the same files as in 1.17.1. The 
 
 - A project with a damaged `document.json` exports no page. This file holds the project information.
 - A CLI export to `/dev/stdout` also writes its status line there, as in 1.17.1.
-- On a network file system without locks, two exports with separate files to the same directory at the same time can mix their files.
+- On a network file system without locks, and in a directory that you cannot read, two exports with separate files at the same time can mix their files.
+- Two batches of variants with the same names at the same time can mix their files, as in 1.17.1.
+- Temporary files (`.export-*.tmp`) can stay when an export is killed, or when its directory is moved or made read-only during the export.
 - On Windows, the CLI does not find that an output is a hard link to a file of a project. An export without selected pages then writes into that file.
 
 ## [1.17.2] — 2026-12-22

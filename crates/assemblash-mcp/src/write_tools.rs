@@ -1893,6 +1893,7 @@ impl AssemblashMcp {
     async fn export_document(
         &self,
         Parameters(args): Parameters<ExportArgs>,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<Json<ExportResult>, ErrorData> {
         assemblash_core::color_space::ColorSpace::from_request(args.color_space.as_deref())
             .map_err(|error| to_error(error.into()))?;
@@ -1923,6 +1924,7 @@ impl AssemblashMcp {
             settings,
         )
         .map_err(to_error)?;
+        let client_cancelled = move || context.ct.is_cancelled();
         if let Some(selection) = selection {
             return self
                 .backend()
@@ -1933,6 +1935,7 @@ impl AssemblashMcp {
                     args.overwrite.unwrap_or(false),
                     settings,
                     selection,
+                    client_cancelled,
                 )
                 .map(Json)
                 .map_err(to_error);
@@ -1946,6 +1949,7 @@ impl AssemblashMcp {
                 settings,
                 pages.as_ref(),
                 args.page_id.as_deref(),
+                client_cancelled,
             )
             .map(Json)
             .map_err(to_error)

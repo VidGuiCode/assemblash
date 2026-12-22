@@ -29,7 +29,8 @@
 //!    leaves the earlier export complete. If that is not possible, the export
 //!    fails. It never writes into the old file instead.
 //! 3. The files of one export with several files are all new, or none is
-//!    ([`FileSet`]).
+//!    ([`FileSet`]). If the file system refuses the way back too, the error
+//!    names the files that are new.
 //! 4. The last check and the renames of one export are one step for other
 //!    exports to the same folder ([`crate::export_lock`]).
 //! 5. An export that must not replace a file ([`ExportFolder::keep_existing`])
@@ -88,6 +89,18 @@ pub enum OutputError {
     Exists {
         /// The output as the caller named it.
         path: PathBuf,
+    },
+    /// An export of several files stopped in the middle, and the old files
+    /// could not all come back.
+    #[error(
+        "{cause}. The set of files is incomplete. New: {}. The other files did not change",
+        new.join(", ")
+    )]
+    Incomplete {
+        /// The names of the files that are new.
+        new: Vec<String>,
+        /// Why the export stopped.
+        cause: Box<OutputError>,
     },
     /// The file system refused.
     #[error("{operation} {}: {source}", path.display())]
@@ -258,19 +271,36 @@ impl ExportFolder {
 
     /// Writes the one file of an export. Says whether it replaced a file.
     pub fn write(&self, name: impl AsRef<OsStr>, bytes: &[u8]) -> Result<bool> {
+        self.write_when(name, bytes, || Ok(()))
+    }
+
+    /// [`ExportFolder::write`] with a last question; see
+    /// [`FileSet::publish_when`].
+    pub fn write_when<E: From<OutputError>>(
+        &self,
+        name: impl AsRef<OsStr>,
+        bytes: &[u8],
+        before: impl FnOnce() -> std::result::Result<(), E>,
+    ) -> std::result::Result<bool, E> {
         let name = name.as_ref();
         if let Owner::Person { projects } = &self.owner {
-            return self.write_given(name, bytes, projects);
+            return self.write_given(name, bytes, projects, before);
         }
         self.check(&[name])?;
         let set = self.start_set(&[name])?;
         set.stage(name, bytes)?;
-        set.publish()
+        set.publish_when(before)
     }
 
     /// The one output of a person can be a pipe, and it can be a link. The
     /// file behind the link changes and the link stays.
-    fn write_given(&self, name: &OsStr, bytes: &[u8], projects: &[PathBuf]) -> Result<bool> {
+    fn write_given<E: From<OutputError>>(
+        &self,
+        name: &OsStr,
+        bytes: &[u8],
+        projects: &[PathBuf],
+        before: impl FnOnce() -> std::result::Result<(), E>,
+    ) -> std::result::Result<bool, E> {
         let path = self.path_of(name);
         let failed = |error| io("writing", &path, error);
         let resolve = || {
@@ -282,6 +312,7 @@ impl ExportFolder {
         };
         let target = resolve()?;
         if target.there == There::Special {
+            before()?;
             write_to_special(&path, bytes).map_err(failed)?;
             return Ok(false);
         }
@@ -296,8 +327,9 @@ impl ExportFolder {
         let now = resolve()?;
         self.replaceable(name, &now)?;
         if now.end().as_ref() != Some(&end) {
-            return Err(failed(changed()));
+            return Err(failed(changed()).into());
         }
+        before()?;
         let replaced = is_there(&end);
         staged
             .put(self.keep)
@@ -499,6 +531,17 @@ impl FileSet<'_> {
     /// Puts every file in place. When one cannot be put there, the files
     /// before it go back to what they were. Says whether it replaced a file.
     pub fn publish(self) -> Result<bool> {
+        self.publish_when(|| Ok(()))
+    }
+
+    /// [`FileSet::publish`] with a last question. `before` runs when no other
+    /// export can write into the folder, directly before the first file gets
+    /// its name. Its refusal changes no file. After it, the export is not
+    /// stopped any more.
+    pub fn publish_when<E: From<OutputError>>(
+        self,
+        before: impl FnOnce() -> std::result::Result<(), E>,
+    ) -> std::result::Result<bool, E> {
         assemblash_core::meeting_point("export-ready");
         let staged = self
             .staged
@@ -524,10 +567,19 @@ impl FileSet<'_> {
                     .map_err(|error| io("writing", &shown(file), error))?;
             }
         }
+        before()?;
         for (index, file) in staged.iter().enumerate() {
             if let Err(error) = file.put(self.folder.keep) {
-                kept.restore(index);
-                return Err(self.folder.not_put(&shown(file), error));
+                let error = self.folder.not_put(&shown(file), error);
+                let new = kept.restore(index);
+                if new.is_empty() {
+                    return Err(error.into());
+                }
+                return Err(OutputError::Incomplete {
+                    new,
+                    cause: Box::new(error),
+                }
+                .into());
             }
             if index == 0 && staged.len() > 1 {
                 assemblash_core::meeting_point("export-half");
@@ -557,20 +609,21 @@ impl Kept {
         Ok(())
     }
 
-    /// Takes back the first `count` files.
-    fn restore(&mut self, count: usize) {
+    /// Takes back the first `count` files. The answer is the names of the
+    /// files that are still new, because the file system refused this too.
+    fn restore(&mut self, count: usize) -> Vec<String> {
+        let mut new = Vec::new();
         for (target, second) in self.files.iter_mut().take(count) {
-            match second {
-                Some(path) => {
-                    if move_entry(path, target).is_ok() {
-                        *second = None;
-                    }
-                }
-                None => {
-                    let _ = std::fs::remove_file(target);
-                }
+            let back = match second {
+                Some(path) => move_entry(path, target).map(|()| *second = None),
+                None => std::fs::remove_file(&target),
+            };
+            if back.is_err() {
+                let name = target.file_name().unwrap_or_default();
+                new.push(name.to_string_lossy().into_owned());
             }
         }
+        new
     }
 }
 

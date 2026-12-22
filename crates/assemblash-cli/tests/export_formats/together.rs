@@ -130,6 +130,25 @@ impl Mcp {
         );
     }
 
+    /// Takes back the call with this id. When this returns, the server knows
+    /// it: it answers a later call.
+    fn cancel(&mut self, id: usize) {
+        self.send(
+            &json!({ "jsonrpc": "2.0", "method": "notifications/cancelled",
+                     "params": { "requestId": id } }),
+        );
+        self.list_projects();
+    }
+
+    fn list_projects(&mut self) {
+        self.send(
+            &json!({ "jsonrpc": "2.0", "id": 99, "method": "tools/call", "params": {
+                "name": "list_projects", "arguments": {}
+            }}),
+        );
+        while self.read()["id"] != json!(99) {}
+    }
+
     /// The next answer: the result, or the text of the refusal.
     fn answer(&mut self) -> Result<Value, String> {
         loop {
@@ -156,10 +175,14 @@ fn workspace(root: &Path) -> PathBuf {
 fn exports(folder: &Path) -> Vec<(String, Vec<u8>)> {
     let mut found: Vec<_> = std::fs::read_dir(folder)
         .unwrap()
-        .map(|entry| {
+        .filter_map(|entry| {
             let entry = entry.unwrap();
             let name = entry.file_name().into_string().unwrap();
-            (name, std::fs::read(entry.path()).unwrap())
+            match std::fs::read(entry.path()) {
+                // An export that ends now removes its temporary files.
+                Err(_) if name.starts_with('.') => None,
+                bytes => Some((name, bytes.unwrap())),
+            }
         })
         .collect();
     found.sort();
@@ -335,6 +358,13 @@ impl Http {
 
     /// Exports `deck` to the name `a`.
     fn export(&self, body: &Value) -> Value {
+        let answer = self.answer(body);
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        serde_json::from_str(answer.split_once("\r\n\r\n").unwrap().1).unwrap()
+    }
+
+    /// The whole answer, also for a refusal.
+    fn answer(&self, body: &Value) -> String {
         let mut body = body.clone();
         body["name"] = json!("a");
         let body = body.to_string();
@@ -351,8 +381,7 @@ impl Http {
         .unwrap();
         let mut answer = String::new();
         stream.read_to_string(&mut answer).unwrap();
-        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
-        serde_json::from_str(answer.split_once("\r\n\r\n").unwrap().1).unwrap()
+        answer
     }
 }
 
@@ -507,5 +536,174 @@ fn a_temporary_file_is_as_private_as_the_old_file() {
         assert_eq!(mode(&old), 0o600);
         assert_eq!(widths(&folder)[0], 120);
         std::fs::remove_file(old).unwrap();
+    }
+}
+
+/// Waits until no export has a temporary file in the folder: each one is done.
+#[track_caller]
+fn wait_until_done(folder: &Path) {
+    let start = Instant::now();
+    while exports(folder)
+        .iter()
+        .any(|(name, _)| name.starts_with('.'))
+    {
+        assert!(start.elapsed() < Duration::from_secs(25), "still exporting");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// How an MCP export is cancelled.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Cancelled {
+    /// The client takes the call back.
+    ByClient,
+    /// The same, for a call that the editor answers.
+    Forwarded,
+    /// The editor starts and takes the place of the local server.
+    ByEditor,
+}
+
+/// An export that waits for another export is cancelled. It changes no file
+/// when it is its turn.
+#[test]
+fn a_cancelled_export_does_not_write_when_the_folder_is_free() {
+    let set = json!({ "separateFiles": true, "scale": 2, "overwrite": true });
+    let page = json!({ "scale": 2, "overwrite": true });
+    let cases = [
+        Cancelled::ByClient,
+        Cancelled::Forwarded,
+        Cancelled::ByEditor,
+    ];
+    std::thread::scope(|scope| {
+        for (how, kind) in cases.iter().flat_map(|how| [(*how, &set), (*how, &page)]) {
+            scope.spawn(move || cancelled_while_it_waits(how, kind));
+        }
+    });
+}
+
+fn cancelled_while_it_waits(how: Cancelled, kind: &Value) {
+    let scratch = tempfile::tempdir().unwrap();
+    let project = workspace(scratch.path());
+    let folder = project.join("exports");
+    std::fs::create_dir(&folder).unwrap();
+    let meeting = Meeting::new(&[HALF]);
+    let nobody = Meeting::new(&[]);
+    // Only the server that does the work comes to the meeting.
+    let editor = (how == Cancelled::Forwarded).then(|| Http::start(scratch.path(), &meeting));
+    let mut client = Mcp::start(
+        scratch.path(),
+        if editor.is_some() { &nobody } else { &meeting },
+    );
+    client.list_projects();
+    // Another export has the folder.
+    let mut other = Running(
+        cli_set(&project, &folder.join("a.png"), "1", &meeting)
+            .spawn()
+            .unwrap(),
+    );
+    meeting.wait(HALF, 1);
+    meeting.go(HALF, 2);
+    client.export(1, kind);
+    meeting.wait(READY, 2);
+    let mut late = None;
+    if how == Cancelled::ByEditor {
+        late = Some(Http::start(scratch.path(), &nobody));
+        // The relay looks for an editor once in a second.
+        std::thread::sleep(Duration::from_millis(1100));
+        client.send(&json!({ "jsonrpc": "2.0", "id": 98, "method": "ping" }));
+        let refusal = client.answer().unwrap_err();
+        assert!(refusal.contains("requestCancelled"), "{how:?}: {refusal}");
+    } else {
+        client.cancel(1);
+    }
+    meeting.go(HALF, 1);
+    assert!(other.0.wait().unwrap().success());
+    wait_until_done(&folder);
+    let names: Vec<_> = exports(&folder).into_iter().map(|(name, _)| name).collect();
+    assert_eq!(names, ["a-1.png", "a-2.png", "a-3.png"], "{how:?} {kind}");
+    assert_eq!(widths(&folder), [120, 120, 120], "{how:?} {kind}");
+    drop(late);
+}
+
+/// After the first file has its name, the set is completed.
+#[test]
+fn an_export_that_is_cancelled_in_the_middle_is_completed() {
+    let scratch = tempfile::tempdir().unwrap();
+    let project = workspace(scratch.path());
+    let meeting = Meeting::new(&[HALF]);
+    let mut client = Mcp::start(scratch.path(), &meeting);
+    client.export(1, &json!({ "separateFiles": true }));
+    meeting.wait(HALF, 1);
+    client.cancel(1);
+    meeting.go(HALF, 1);
+    wait_until_done(&project.join("exports"));
+    assert_eq!(widths(&project.join("exports")), [120, 120, 120]);
+}
+
+/// The folder becomes read-only in the middle of a set, so the first file
+/// cannot go back. The error says which file is new.
+#[cfg(unix)]
+#[test]
+fn a_set_that_cannot_go_back_says_which_file_is_new() {
+    use std::os::unix::fs::PermissionsExt as _;
+    for (way, old) in ["cli", "http", "mcp"]
+        .into_iter()
+        .flat_map(|way| [(way, true), (way, false)])
+    {
+        let scratch = tempfile::tempdir().unwrap();
+        let project = workspace(scratch.path());
+        let folder = project.join("exports");
+        std::fs::create_dir(&folder).unwrap();
+        if old {
+            for number in 1..=3 {
+                std::fs::write(folder.join(format!("a-{number}.png")), "old").unwrap();
+            }
+        }
+        let meeting = Meeting::new(&[HALF]);
+        let kind = json!({ "separateFiles": true, "overwrite": true });
+        let mode = |mode| {
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let export = || match way {
+            "cli" => {
+                let mut command = cli_set(&project, &folder.join("a.png"), "1", &meeting);
+                String::from_utf8(command.output().unwrap().stderr).unwrap()
+            }
+            "http" => {
+                Http::start(scratch.path(), &meeting).answer(&json!({ "separateFiles": true }))
+            }
+            _ => {
+                let mut client = Mcp::start(scratch.path(), &meeting);
+                client.export(1, &kind);
+                client.answer().unwrap_err()
+            }
+        };
+        let said = std::thread::scope(|scope| {
+            let said = scope.spawn(export);
+            meeting.wait(HALF, 1);
+            mode(0o555);
+            meeting.go(HALF, 1);
+            let said = said.join();
+            mode(0o755);
+            said.unwrap()
+        });
+        let new: Vec<_> = exports(&folder)
+            .into_iter()
+            .filter(|(name, bytes)| !name.starts_with('.') && bytes != b"old")
+            .map(|(name, _)| name)
+            .collect();
+        if new.len() == 3 {
+            // The administrator can write into a read-only folder.
+            continue;
+        }
+        assert_eq!(new.len(), 1, "{way}: {new:?}");
+        let wanted = format!("The set of files is incomplete. New: {}. The other", new[0]);
+        assert!(said.contains(&wanted), "{way}, {old}: {said}");
+        if way != "cli" {
+            assert!(said.contains("exportIncomplete"), "{way}: {said}");
+            let details = format!("\"newFiles\":[\"exports/{}\"]", new[0]);
+            assert!(said.contains(&details), "{way}: {said}");
+            assert!(!said.contains(text(scratch.path())), "{way}: {said}");
+        }
     }
 }
