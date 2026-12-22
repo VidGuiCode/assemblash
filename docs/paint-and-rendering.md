@@ -245,9 +245,59 @@ From 1.17.1, a project can hold more than one page. See [Pages of a project](doc
 - `pageId` and `pages` together are refused. `pages` selects pages of a page set, not pages of a project.
 - An export of a project with one page is the same as in 1.17.0.
 - A PDF of a project has the same limits as a page-set PDF. See the limits in [Page sets](#page-sets).
-- In Studio, a PDF export holds all pages. The other formats hold the page that Studio shows.
+- [Selected pages](#selected-pages) describes an export of some pages.
+- In Studio, a PDF export starts with all pages. The other formats start with the page that Studio shows.
 
 The CLI uses `--page`. HTTP and MCP use `pageId`.
+
+### Selected pages
+
+From 1.17.3, an export can hold some of the pages of a project.
+
+| HTTP and MCP | CLI | Meaning |
+| --- | --- | --- |
+| `pageNumbers` | `--page-numbers` | Page numbers and ranges, for example `1,3-5`. The first page is `1`. |
+| `pageIds` | `--page-ids` | Page IDs from the page list. |
+| `expectedPages` | `--expect-pages` | All page IDs of the project, in order, as you read them. |
+| `separateFiles` | `--separate-files` | Write one image file for each page. |
+
+- Use only one of `pageId`, `pageNumbers`, and `pageIds`. Do not use the fields of this table with `pages`, which is for page sets.
+- The output is in page order. A page that you name two times is exported one time.
+- A page number is a position. It selects the page that has this position when the export starts. A page ID selects the same page after the order changes.
+- Send `expectedPages` when a person or a program chose the pages from a list. If the list changed, the export is refused with `pageListChanged`. The engine checks the list again before it writes a file.
+- A selection that is empty, that goes down, or that names a page that does not exist is refused. The refusal writes no file.
+- A PDF holds all selected pages. An image format holds one page. More pages with an image format are refused with `pagesNeedPdf`, unless you send `separateFiles`.
+- `separateFiles` adds the page number to the name: `poster-1.png`, `poster-3.png`. The number is the page number in the project. All numbers of one export have the same number of digits, for example `poster-02.png` and `poster-10.png`. The name with its number can have at most 60 characters in HTTP and MCP.
+- `separateFiles` without selected pages writes all pages.
+- One export with `separateFiles` writes at most 200 files. PNG, JPEG, and WebP files have at most 400 000 000 output pixels together.
+- If one file of the export cannot be written, no file of the export changes.
+- The export reads the project information and the selected pages only. A missing font or a missing image on another page does not stop it and gives no warning.
+- The `document.json` of the project folder holds the project information. If it is damaged, no page can be exported.
+- An export does not change the project.
+- One selected page gives the same file as `pageId`. All selected pages give the same PDF as no selection.
+
+A request without these fields gives the same files as in 1.17.1. The response has the same fields, and `hash`.
+
+### Output files
+
+These rules apply from 1.17.3.
+
+- The engine follows the links in a path and then asks the file system what is there. The text of the path does not count.
+- HTTP and MCP write to and read from the `exports/` directory of the project. Exports stay inside the project folder: a link that leads to another place is refused with `exportOutsideProject`.
+- An export never replaces a file of a project. These are `document.json`, `pages.json`, the lock, and all files in `pages/`, `history/`, and `assets/`. If one of them is a link, the file behind the link is also a file of the project. The refusal is `exportOverProjectFile`. In the CLI, this rule also applies to `render`. The CLI can write to `exports/`.
+- On Linux, `Assets/` and `assets/` are two different folders, so the CLI can write to `Assets/`. On a file system that ignores the case, they are one folder.
+- On Linux and macOS, a hard link to a file of the project is also refused. On Windows, the engine does not find such a hard link. An export of selected pages then replaces only that name, and the file of the project does not change. An export without selected pages writes into the file.
+- HTTP, MCP, and a CLI export of selected pages write a new file and then put it in the place of the old one. If this is not possible, the export gives an error and the old file does not change.
+- MCP does not replace a file without `overwrite`. If two exports use the same free name at the same time, one gets the name and the other gets `exportExists`. This also applies when another program makes the file. `replaced` in the answer is correct for each export.
+- Exports to the same directory put their files in place one after the other. Thus the files of two exports with separate files do not mix. The last complete export stays. A process that stops does not block a later export. Some network file systems have no lock for this, and a directory that you cannot read has none. There, the files of two such exports can mix, but each file is complete.
+- An MCP cancel message stops an export that waits for another export. The export then changes no file. The message can come too late, for example when the first file is in place. Then the export is completed.
+- If an export of separate files stops in the middle, the old files come back. If this is also not possible, the error is `exportIncomplete`. The message and `details.newFiles` give the files that are new.
+- A new file that replaces an old one gets the permissions of the old file. Before that, only the owner can read it.
+- If the output of a CLI export of selected pages is a link, the link stays and the file behind it is replaced. In a set of separate files, and in `exports/` over HTTP and MCP, the new file replaces the link.
+- A CLI export without selected pages writes into the existing file, as in 1.17.1. Hard links to that file stay. If the write fails, the file can be incomplete.
+- An output can be a pipe or a device, for example `/dev/stdout`, only when it is the one file of a CLI export. In all other cases, it is refused with `exportOverSpecialFile`. If `/dev/stdout` leads to a normal file, the rules for a normal file apply.
+- `--output` must name a file. A path that ends with a separator is refused.
+- `hash` in the response is the SHA-256 of the file. `GET .../exports/{file}` sends the hash of its bytes in the `x-assemblash-hash` header. If the two are different, another export replaced the file. Studio makes this check before it gives you a file.
 
 ### Page sets
 
@@ -312,6 +362,9 @@ A refused export writes no file. The engine checks the format fields before it r
 | `printNeedsPdf` | `print` with a format other than `pdf`. |
 | `invalidPageSelection` | The page selection cannot be used. |
 | `pagesNeedPdf` | More than one page with a format other than `pdf`. |
+| `separateFilesNeedImage` | `separateFiles` with `pdf`. |
+| `exportPageLimitExceeded` | `separateFiles` with more than 200 pages. |
+| `exportPixelLimitExceeded` | `separateFiles` with more than 400 000 000 output pixels. |
 | `pdfPageLimitExceeded` | A page-set or variants PDF with more than 200 pages. |
 | `pdfPixelLimitExceeded` | A raster PDF with more than 400 000 000 output pixels, or a vector PDF whose raster fallbacks use more than 400 000 000 pixels. |
 | `pdfModeNotSupported` | A `pdfMode` other than `raster` or `vector`. |
@@ -322,8 +375,12 @@ A refused export writes no file. The engine checks the format fields before it r
 | `timestampNeedsPng` | CLI only. `--timestamp` with a format other than `png`. |
 | `exportEncodingFailed` | The encoder cannot write the image, for example because it is too large. |
 | `colorSpaceNotSupported` | A colour space other than `srgb`. |
+| `exportOutsideProject` | The `exports/` directory or the file leads out of the project folder. |
+| `exportOverProjectFile` | The output is a file of a project, or a link to one. |
+| `exportOverSpecialFile` | The output is a pipe, a device, or another special file. |
+| `exportIncomplete` | An export of separate files stopped in the middle, and the old files could not all come back. `details.newFiles` has the new files. |
 
-HTTP returns these refusals with status `422`. A set that does not resolve gives a page-set code, for example `pageSetNotFound`. See [Page sets](document-model.md#page-sets).
+HTTP returns `exportOutsideProject`, `exportOverProjectFile`, and `exportOverSpecialFile` with status `409`, `exportIncomplete` with status `500`, and the other refusals with status `422`. A set that does not resolve gives a page-set code, for example `pageSetNotFound`. See [Page sets](document-model.md#page-sets).
 
 ## Export warnings
 

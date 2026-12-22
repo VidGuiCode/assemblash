@@ -295,6 +295,8 @@ export interface PageSummary {
   revision?: string;
   layers: number;
   name?: string;
+  /** Whether the page has bleed. Absent when it has none. */
+  bleed?: boolean;
 }
 
 /** The pages of a project, in order. */
@@ -707,6 +709,12 @@ export interface ExportOptions {
   pdfMode?: PdfMode;
   /** Physical PDF page size: `canvas` (default), `a4`, `a3`, or `letter`. PDF only. */
   pageSize?: PdfPageSize;
+  /** The pages of the project to export, by id. The output is in document order. */
+  pageIds?: readonly string[];
+  /** The page list that the choice was made from. Another list is refused. */
+  expectedPages?: readonly string[];
+  /** One numbered image file for each page. Image formats only. */
+  separateFiles?: boolean;
 }
 
 /** One structured warning reported by an export without refusing it. */
@@ -715,18 +723,39 @@ export interface ExportWarning {
   message: string;
   layerId?: string;
   project?: string;
+  /** The page of the project, for an export that names its pages. */
+  pageId?: string;
+}
+
+/** One file of an export that names its pages. */
+export interface ExportedFile {
+  /** The number of the page in the project, from 1. */
+  page: number;
+  pageId: string;
+  path: string;
+  bytes: number;
+  width: number;
+  height: number;
+  /** `sha256:<hex>` of the file. */
+  hash?: string;
 }
 
 /** What the engine wrote for an export. */
 export interface ExportResult {
   path: string;
   bytes: number;
+  /** `sha256:<hex>` of the file at `path`. */
+  hash?: string;
   width: number;
   height: number;
   /** Structured warnings returned by the engine. */
   warnings?: ExportWarning[];
-  /** The number of pages, for an export of a page set. */
+  /** The number of pages, for an export of several pages or of named pages. */
   pages?: number;
+  /** The ids of the pages, for an export that names its pages. */
+  pageIds?: string[];
+  /** The files, for an export with one file for each page. */
+  files?: ExportedFile[];
 }
 
 /**
@@ -742,13 +771,15 @@ export async function exportDocument(
   options: ExportOptions = {},
 ): Promise<ExportResult> {
   const body: Record<string, unknown> = { name, scale };
-  for (const key of ["format", "quality", "pages", "print", "pdfMode", "pageSize"] as const) {
+  for (const key of [
+    "format", "quality", "pages", "print", "pdfMode", "pageSize", "pageIds", "expectedPages", "separateFiles",
+  ] as const) {
     if (options[key] !== undefined) body[key] = options[key];
   }
   // A PDF holds every page of the project; any other format holds the
-  // active page. A page set names its own pages.
+  // active page. A page set and `pageIds` name their own pages.
   const page = activePages.get(project);
-  if (page && options.format !== "pdf" && options.pages === undefined) body.pageId = page;
+  if (page && options.format !== "pdf" && options.pages === undefined && options.pageIds === undefined) body.pageId = page;
   return request(`/api/projects/${encodeURIComponent(project)}/export`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -1440,6 +1471,24 @@ export function isRefusal(error: unknown): boolean {
  */
 export async function fetchBlob(url: string, signal?: AbortSignal): Promise<Blob> {
   return await (await fetchFile(url, signal)).blob();
+}
+
+/**
+ * The file that an export wrote, checked against the answer of that export.
+ *
+ * The files have fixed names in the project, so a second export can replace
+ * one before this request. The server sends the hash of the bytes that it
+ * serves. The browser does not calculate it, because its hash functions are
+ * not available over plain HTTP on a local network.
+ */
+export async function fetchExport(url: string, written: { hash?: string; bytes: number }): Promise<Blob> {
+  const response = await fetchFile(url);
+  const blob = await response.blob();
+  const other = written.hash !== undefined && response.headers.get("x-assemblash-hash") !== written.hash;
+  if (other || blob.size !== written.bytes) {
+    throw new ApiError("exportReplaced", "another export replaced this file before the download", null);
+  }
+  return blob;
 }
 
 /** A rendered preview, and the `revision` of the page that it shows, when the server says it. */

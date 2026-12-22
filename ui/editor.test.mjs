@@ -567,7 +567,7 @@ async function startFixtureServer() {
       return;
     }
     if (request.method === "GET" && isDemo && segments[3] === "exports") {
-      response.writeHead(200, { "content-type": "image/png" });
+      response.writeHead(200, { "content-type": "image/png", "x-assemblash-hash": "sha256:fixture" });
       return response.end(png);
     }
     // Every call the font manager can make is recorded, because two of the
@@ -2207,7 +2207,9 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     await page.waitFor(`document.querySelector('#export-dialog[data-state="open"]') !== null`, "export dialog");
     await page.waitFor(`document.querySelector('#export-formats [data-format="svg"]') !== null`, "export formats");
     await checkSelectedContrast(page, "#export-formats", "png");
-    await checkSelectedContrast(page, "#export-options", "8k");
+    // The document at its own size: a larger size is a choice of the person.
+    await checkSelectedContrast(page, "#export-options", "original");
+    assert.equal(await page.evaluate(`document.querySelector("#export-summary").textContent`), "1,000 × 700 · PNG image");
     await checkDisabledChoices(page, "#export-options", false);
     await page.click('#export-options [data-resolution="4k"]');
     await page.waitFor(`document.querySelector('#export-options [data-resolution="4k"][aria-checked="true"]')`, "4K selected");

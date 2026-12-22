@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use crate::document::Document;
 use crate::history::HISTORY_DIR;
 use crate::ids::{AssetId, DocumentId, IdSource, LayerId};
-use crate::storage::{self, StorageError, ASSETS_DIR, DOCUMENT_FILE};
+use crate::storage::{self, FolderNotFree, StorageError, ASSETS_DIR, DOCUMENT_FILE};
 
 /// The export folder of a project. Not a document file.
 pub const EXPORTS_DIR: &str = "exports";
@@ -136,18 +136,11 @@ impl Staging {
         let lock =
             crate::session::ProjectLock::acquire(target, now).map_err(|error| match error {
                 crate::SessionError::Storage(error) => error,
-                _ => occupied(
-                    &target.join(crate::session::LOCK_FILE),
-                    "another program uses this folder, or a copy into it was interrupted; \
-                     give another folder",
-                ),
+                _ => claimed(target),
             })?;
         let dir = target.join(STAGING_DIR);
         std::fs::create_dir(&dir).map_err(|error| match error.kind() {
-            std::io::ErrorKind::AlreadyExists => occupied(
-                &dir,
-                "a copy into this folder was interrupted; give another folder",
-            ),
+            std::io::ErrorKind::AlreadyExists => not_free(target, FolderNotFree::UnfinishedCopy),
             _ => StorageError::io("creating", &dir, error),
         })?;
         let staging = Self {
@@ -171,14 +164,15 @@ impl Staging {
     }
 
     fn require_free(&self, name: &std::ffi::OsStr) -> Result<(), StorageError> {
-        let path = self.target.join(name);
-        if path.symlink_metadata().is_ok() {
-            return Err(occupied(
-                &path,
-                "the folder already has project files; give another folder",
-            ));
+        if !is_there(&self.target.join(name)) {
+            return Ok(());
         }
-        Ok(())
+        let reason = if is_there(&self.target.join(DOCUMENT_FILE)) {
+            FolderNotFree::Project
+        } else {
+            FolderNotFree::Leftovers
+        };
+        Err(not_free(&self.target, reason))
     }
 
     /// Makes the staging folder empty, for a new attempt.
@@ -232,17 +226,34 @@ impl Drop for Staging {
     }
 }
 
-fn occupied(path: &Path, why: &'static str) -> StorageError {
-    StorageError::io(
-        "copying into",
-        path,
-        std::io::Error::new(std::io::ErrorKind::AlreadyExists, why),
-    )
+pub(crate) fn not_free(folder: &Path, reason: FolderNotFree) -> StorageError {
+    StorageError::FolderNotFree {
+        folder: folder.to_path_buf(),
+        reason,
+    }
+}
+
+/// Why another owner has the lock of a folder that was to take a project.
+pub(crate) fn claimed(folder: &Path) -> StorageError {
+    let reason = if is_there(&folder.join(DOCUMENT_FILE)) {
+        FolderNotFree::Project
+    } else if is_there(&folder.join(STAGING_DIR)) {
+        FolderNotFree::UnfinishedCopy
+    } else {
+        FolderNotFree::Claimed
+    };
+    not_free(folder, reason)
+}
+
+/// Whether a file, a folder or a link has this path. A link that leads
+/// nowhere counts: a write would go through it.
+pub(crate) fn is_there(path: &Path) -> bool {
+    path.symlink_metadata().is_ok()
 }
 
 /// `rename` that waits for a short Windows file lock to clear: a virus
 /// scanner can hold a file that was just written.
-fn move_entry(from: &Path, to: &Path) -> std::io::Result<()> {
+pub fn move_entry(from: &Path, to: &Path) -> std::io::Result<()> {
     let mut left = if cfg!(windows) { 20 } else { 0 };
     loop {
         match std::fs::rename(from, to) {
@@ -440,14 +451,7 @@ pub fn export_copy(
         let mut entries = std::fs::read_dir(target_dir)
             .map_err(|error| StorageError::io("reading", target_dir, error))?;
         if entries.next().is_some() {
-            return Err(StorageError::io(
-                "copying into",
-                target_dir,
-                std::io::Error::new(
-                    std::io::ErrorKind::AlreadyExists,
-                    "the folder is not empty; give a new folder or an empty one",
-                ),
-            ));
+            return Err(not_free(target_dir, FolderNotFree::NotEmpty));
         }
     }
     let staging = Staging::claim(target_dir, None)?;

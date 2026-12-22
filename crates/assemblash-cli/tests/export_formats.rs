@@ -1153,3 +1153,162 @@ fn vector_pdf_bytes_and_warnings_match_across_cli_http_and_mcp_direct_and_forwar
     assert_eq!(http_set["warnings"][0]["code"], "pdfVectorFallback");
     assert_eq!(http_set["warnings"][0]["project"], "p1");
 }
+
+/// Three coloured pages of one project. Answers the folder and the page ids.
+fn paged_project(root: &Path) -> (PathBuf, Vec<String>) {
+    let project = root.join("deck");
+    let colours = ["#c0392b", "#27ae60", "#2980b9"];
+    run(&[
+        "new",
+        text(&project),
+        "--width",
+        "120",
+        "--height",
+        "80",
+        "--background",
+        colours[0],
+    ]);
+    for colour in &colours[1..] {
+        let actor = assemblash_core::history::Actor::named(
+            assemblash_core::history::ActorKind::Human,
+            "test",
+        );
+        let mut pages = assemblash_core::pages::ProjectPages::open(&project, None).unwrap();
+        let mut document = Document::new(&mut assemblash_core::ids::UlidIdSource, 120.0, 80.0);
+        document.canvas.background = Some(Color::new(*colour));
+        let at = pages.pages().len();
+        pages
+            .insert_documents(
+                at,
+                vec![document],
+                &actor,
+                None,
+                &mut assemblash_core::ids::UlidIdSource,
+            )
+            .unwrap();
+    }
+    let ids = assemblash_core::pages::ProjectPages::open(&project, None)
+        .unwrap()
+        .pages()
+        .iter()
+        .map(|page| page.as_str().to_owned())
+        .collect();
+    (project, ids)
+}
+
+#[test]
+fn an_export_holds_the_selected_pages_of_a_project() {
+    let scratch = tempfile::tempdir().unwrap();
+    let (project, ids) = paged_project(scratch.path());
+    let out = |name: &str| scratch.path().join(name);
+    let export = |name: &str, extra: &[&str]| {
+        let path = out(name);
+        let mut args = vec!["export", text(&project), text(&path)];
+        args.extend(extra);
+        run(&args).0
+    };
+
+    export("two.pdf", &["--format", "pdf", "--page-numbers", "3,1,1"]);
+    let two = std::fs::read(out("two.pdf")).unwrap();
+    assert!(String::from_utf8_lossy(&two).contains("/Count 2"));
+    let both = format!("{},{}", ids[2], ids[0]);
+    let list = ids.join(",");
+    export(
+        "ids.pdf",
+        &[
+            "--format",
+            "pdf",
+            "--page-ids",
+            &both,
+            "--expect-pages",
+            &list,
+        ],
+    );
+    assert_eq!(std::fs::read(out("ids.pdf")).unwrap(), two);
+
+    // One page: the same file as `--page` writes.
+    export("old.png", &["--page", &ids[1]]);
+    export("new.png", &["--page-numbers", "2"]);
+    let green = std::fs::read(out("old.png")).unwrap();
+    assert_eq!(std::fs::read(out("new.png")).unwrap(), green);
+
+    // All pages: the same file as no selection writes.
+    export("all.pdf", &["--format", "pdf"]);
+    export("range.pdf", &["--format", "pdf", "--page-numbers", "1-3"]);
+    assert_eq!(
+        std::fs::read(out("all.pdf")).unwrap(),
+        std::fs::read(out("range.pdf")).unwrap()
+    );
+
+    // One file for each page, with the page numbers of the project.
+    let printed = export(
+        "sep/card.png",
+        &["--page-numbers", "2-3", "--separate-files"],
+    );
+    let paths: Vec<&str> = printed
+        .lines()
+        .map(|line| line.split('\t').next().unwrap())
+        .collect();
+    // The program joins the names with the separator of the system.
+    let folder = out("sep");
+    assert_eq!(
+        paths,
+        [
+            text(&folder.join("card-2.png")),
+            text(&folder.join("card-3.png"))
+        ]
+    );
+    assert_eq!(std::fs::read(out("sep/card-2.png")).unwrap(), green);
+    assert_eq!(std::fs::read_dir(out("sep")).unwrap().count(), 2);
+}
+
+#[test]
+fn a_refused_page_selection_leaves_the_output_file_as_it_was() {
+    let scratch = tempfile::tempdir().unwrap();
+    let (project, ids) = paged_project(scratch.path());
+    let kept = scratch.path().join("kept.pdf");
+    std::fs::write(&kept, b"before").unwrap();
+    let stale = format!("{},{}", ids[1], ids[0]);
+    for (extra, expected) in [
+        (vec!["--page-numbers", ""], "invalidPageSelection"),
+        (vec!["--page-numbers", "4"], "invalidPageSelection"),
+        (vec!["--page-numbers", "3-2"], "invalidPageSelection"),
+        (vec!["--page-ids", "doc_UNKNOWN"], "doc_UNKNOWN"),
+        (vec!["--expect-pages", &stale], "page list"),
+        (vec!["--separate-files"], "separateFilesNeedImage"),
+        (vec!["--page-numbers", "1", "--pages", "deck"], "page set"),
+        (
+            vec!["--page-numbers", "1", "--page", &ids[0]],
+            "only one of",
+        ),
+        (
+            vec!["--page-numbers", "1", "--timestamp", "1"],
+            "--timestamp",
+        ),
+    ] {
+        let mut args = vec!["export", text(&project), text(&kept), "--format", "pdf"];
+        args.extend(&extra);
+        let message = run_failing(&args);
+        assert!(message.contains(expected), "{extra:?}: {message}");
+        assert_eq!(std::fs::read(&kept).unwrap(), b"before", "{extra:?}");
+    }
+    let png = scratch.path().join("two.png");
+    let message = run_failing(&[
+        "export",
+        text(&project),
+        text(&png),
+        "--page-numbers",
+        "1-2",
+    ]);
+    assert!(
+        message.contains("--separate-files") || message.contains("separateFiles"),
+        "{message}"
+    );
+    assert!(!png.exists());
+}
+
+#[path = "export_formats/writes.rs"]
+mod writes;
+
+#[path = "export_formats/together.rs"]
+mod together;

@@ -215,7 +215,7 @@ pub enum PagesError {
     #[error(transparent)]
     Storage(#[from] StorageError),
     /// `pages.json` is not readable.
-    #[error("{path} is not a readable page index: {source}")]
+    #[error("{} is not a readable page index: {source}", crate::storage::shown(.path))]
     CorruptIndex {
         /// File involved.
         path: PathBuf,
@@ -229,7 +229,7 @@ pub enum PagesError {
         found: u32,
     },
     /// A project journal line that is not the last one is unreadable.
-    #[error("{path} line {line} is corrupt: {source}")]
+    #[error("{} line {line} is corrupt: {source}", crate::storage::shown(.path))]
     CorruptJournal {
         /// File involved.
         path: PathBuf,
@@ -419,9 +419,14 @@ pub fn page_dir(project_dir: &Path, page: &DocumentId) -> PathBuf {
 /// index, or the root page alone. `root` is the document in
 /// `document.json`. For read-only commands; a writer uses [`ProjectPages`].
 pub fn read_page_list(project_dir: &Path, root: &Document) -> Result<Vec<DocumentId>, PagesError> {
-    Ok(match committed_index(project_dir, &root.id)? {
+    read_page_ids(project_dir, &root.id)
+}
+
+/// [`read_page_list`] with the id of the root page only.
+pub fn read_page_ids(project_dir: &Path, root: &DocumentId) -> Result<Vec<DocumentId>, PagesError> {
+    Ok(match committed_index(project_dir, root)? {
         Some(index) => index.pages,
-        None => vec![root.id.clone()],
+        None => vec![root.clone()],
     })
 }
 
@@ -439,6 +444,25 @@ pub fn read_page_document(
     }
     if !read_page_list(project_dir, root)?.contains(page) {
         return Err(PagesError::UnknownPage(page.clone()));
+    }
+    load_page(project_dir, page).map(|(document, _)| document)
+}
+
+/// [`read_page_document`] for a page of a list that the caller has just
+/// read. It does not read the list again.
+///
+/// Nothing is written, also not a repair. So an export can use it, with or
+/// without the project lock.
+pub fn read_listed_page(
+    project_dir: &Path,
+    root: &Document,
+    page: &DocumentId,
+) -> Result<Document, PagesError> {
+    if page == &root.id {
+        return Ok(root.clone());
+    }
+    if !is_valid_page_id(page) {
+        return Err(PagesError::InvalidPageId(page.as_str().to_owned()));
     }
     load_page(project_dir, page).map(|(document, _)| document)
 }
@@ -1811,6 +1835,8 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
                 .unwrap_or_default(),
         };
         write_index(&self.project_dir, &index)?;
+        // The open session can be older than the first page list.
+        self.root.borrow_mut().expect_document(index.root.clone());
         self.index = Some(index);
         step("page-index-written")?;
         self.update_marker()

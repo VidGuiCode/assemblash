@@ -427,6 +427,32 @@ async fn a_single_project_server_needs_no_project_name() {
     client.cancel().await.unwrap();
 }
 
+/// The fonts of a single project come from the workspace of this machine. When
+/// that folder is broken, the error does not say where it is.
+#[tokio::test]
+async fn a_single_project_server_does_not_show_the_path_of_the_workspace() {
+    let scratch = tempfile::tempdir().unwrap();
+    let project = scratch.path().join("standalone");
+    std::fs::create_dir_all(&project).unwrap();
+    build_project(&project);
+    let workspace = scratch.path().join("private");
+    std::fs::write(&workspace, "a file, not a folder").unwrap();
+
+    let mut command = tokio::process::Command::new(binary());
+    command
+        .args(["mcp", "--project"])
+        .arg(&project)
+        .env("ASSEMBLASH_WORKSPACE", &workspace);
+    let client = ().serve(TokioChildProcess::new(command).unwrap()).await.unwrap();
+    let answer = client.call_tool(call("list_fonts", None)).await;
+    let text = format!("{answer:?}");
+    assert!(text.contains("the workspace"), "{text}");
+    assert!(!text.contains("private"), "{text}");
+    let folder = scratch.path().to_str().unwrap();
+    assert!(!text.contains(folder), "{text}");
+    client.cancel().await.unwrap();
+}
+
 /// Standard output carries protocol frames and nothing else.
 ///
 /// The classic way a stdio MCP server breaks, and it breaks silently: one

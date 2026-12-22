@@ -110,6 +110,7 @@ fn no_safe_area(document: &Document, margins: &Insets) -> Option<ExportWarning> 
         ),
         layer_id: None,
         project: None,
+        page_id: None,
     })
 }
 
@@ -185,6 +186,7 @@ fn outside_margins(
         ),
         layer_id: Some(layer.id.clone()),
         project: None,
+        page_id: None,
     })
 }
 
@@ -216,6 +218,7 @@ fn inside_bleed(
         ),
         layer_id: Some(layer.id.clone()),
         project: None,
+        page_id: None,
     })
 }
 
@@ -275,5 +278,6 @@ fn below_resolution(document: &Document, layer: &Layer, scale: f32) -> Option<Ex
         ),
         layer_id: Some(layer.id.clone()),
         project: None,
+        page_id: None,
     })
 }

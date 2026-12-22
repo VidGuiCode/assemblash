@@ -449,6 +449,24 @@ enum Command {
         /// format needs exactly one.
         #[arg(long, value_name = "SET[:PAGES]")]
         pages: Option<String>,
+        /// Pages of the project, by number: `1,3-5`, from 1, as `page list`
+        /// orders them. The output has them in document order, each one time.
+        #[arg(long, value_name = "NUMBERS")]
+        page_numbers: Option<String>,
+        /// Pages of the project, by page id from `page list`. Repeat the
+        /// flag, or give a comma-separated list. An id names the same page
+        /// after the order changes.
+        #[arg(long, value_name = "PAGE_ID", value_delimiter = ',')]
+        page_ids: Option<Vec<String>>,
+        /// The page ids of the project, in order, as you read them. If the
+        /// page list is another one now, the export is refused and writes
+        /// nothing.
+        #[arg(long, value_name = "PAGE_ID", value_delimiter = ',')]
+        expect_pages: Option<Vec<String>>,
+        /// Write one numbered file for each page: with OUT `poster.png`, page
+        /// 3 goes to `poster-3.png`. Image formats only.
+        #[arg(long)]
+        separate_files: bool,
         /// Workspace that holds the page set. Used with --pages only.
         /// Defaults to this machine's.
         #[arg(long, env = "ASSEMBLASH_WORKSPACE")]
@@ -2210,13 +2228,18 @@ fn print_warnings(noticed: &[ExportWarning], args: &WarningArgs) -> Result<(), C
                 .as_ref()
                 .map(assemblash_core::LayerId::as_str)
                 .unwrap_or_default();
-            match &warning.project {
-                // A page of a page set: the project is a fourth column.
-                Some(project) => eprintln!(
+            match (&warning.project, &warning.page_id) {
+                // A page of a page set: the project is a fourth column. A
+                // selected page of a project: its id is a fifth one.
+                (Some(project), Some(page)) => eprintln!(
+                    "{}\t{}\t{}\t{}\t{}",
+                    warning.code, layer, warning.message, project, page
+                ),
+                (Some(project), None) => eprintln!(
                     "{}\t{}\t{}\t{}",
                     warning.code, layer, warning.message, project
                 ),
-                None => eprintln!("{}\t{}\t{}", warning.code, layer, warning.message),
+                (None, _) => eprintln!("{}\t{}\t{}", warning.code, layer, warning.message),
             }
         }
     }
@@ -2316,6 +2339,16 @@ fn api_error(error: assemblash_server::ApiError) -> CliError {
     }
 }
 
+impl From<assemblash_server::export_files::OutputError> for CliError {
+    fn from(error: assemblash_server::export_files::OutputError) -> Self {
+        use assemblash_server::export_files::OutputError;
+        match error {
+            OutputError::Io { path, source, .. } => Self::Write { path, source },
+            refused => api_error(refused.into()),
+        }
+    }
+}
+
 impl From<assemblash_server::ApiError> for CliError {
     fn from(error: assemblash_server::ApiError) -> Self {
         api_error(error)
@@ -2354,6 +2387,7 @@ fn export_page_set(
         let directory = workspace.existing_project_dir(&page.project)?;
         let document = Session::open_read_only(&directory)?.document().clone();
         sources.push(render::PageSource {
+            page: None,
             project: page.project.to_string(),
             document,
             directory,
@@ -2363,16 +2397,78 @@ fn export_page_set(
     // it. A raster PDF lets go of them when the page is done. A vector PDF
     // keeps the parsed page, with its fonts and images, until the whole PDF
     // is written.
-    let load = |page: &render::PageSource| -> Result<render::PageAssets, CliError> {
-        let hrefs = assemblash_renderer::data_uris(&page.document, &page.directory)?;
-        Ok(render::PageAssets {
-            fonts: load_fonts(&fonts, &page.document)?,
-            hrefs: std::sync::Arc::new(hrefs),
-        })
-    };
+    let load = |page: &render::PageSource| load_page_assets(&fonts, page);
     let rendered = render::render_page_sources(&sources, load, scale, settings)?;
-    write_file(out, &rendered.rendered.bytes)?;
+    let read: Vec<PathBuf> = sources.into_iter().map(|page| page.directory).collect();
+    write_file(out, &rendered.rendered.bytes, &read)?;
     report_written(out, &rendered.rendered.bytes, &rendered.warnings, warnings)
+}
+
+/// The fonts and assets of one page, for the thread that renders it.
+fn load_page_assets(
+    fonts: &FontArgs,
+    page: &assemblash_server::render::PageSource,
+) -> Result<assemblash_server::render::PageAssets, CliError> {
+    let hrefs = assemblash_renderer::data_uris(&page.document, &page.directory)?;
+    Ok(assemblash_server::render::PageAssets {
+        fonts: load_fonts(fonts, &page.document)?,
+        hrefs: std::sync::Arc::new(hrefs),
+    })
+}
+
+/// `export` with `--page-numbers`, `--page-ids`, `--expect-pages` or
+/// `--separate-files`. The project is read without the lock.
+fn export_selection(
+    project: &Path,
+    selection: &assemblash_server::page_selection::PageSelection,
+    settings: assemblash_server::render::ExportSettings,
+    scale: f32,
+    out: &Path,
+    fonts: &FontArgs,
+    warnings: &WarningArgs,
+) -> Result<(), CliError> {
+    use assemblash_server::render;
+    let output = render::ExportOutput::given(out, project)?;
+    let root = open_root(project)?;
+    let sources = selection
+        .read_from(project, &root, &project.display().to_string())
+        .map_err(api_error)?;
+    let written = render::export_selected_pages(
+        &output,
+        &sources,
+        |page| load_page_assets(fonts, page),
+        scale,
+        settings,
+        selection.separate(),
+        || {
+            selection
+                .check_before_write(project, &root.id)
+                .map_err(api_error)
+        },
+    )?;
+    for file in &written.files {
+        println!(
+            "{}\t{}",
+            output.folder().path_of(&file.name).display(),
+            file.hash
+        );
+    }
+    print_warnings(&written.warnings, warnings)
+}
+
+/// The root page of a project that is exported, read without the lock.
+///
+/// The root page is `document.json`, and the project is known by it: its page
+/// list is good for that page only. So a project with a damaged
+/// `document.json` exports no page, also not another one.
+fn open_root(project: &Path) -> Result<Document, CliError> {
+    match Session::open_read_only(project) {
+        Ok(session) => Ok(session.document().clone()),
+        Err(SessionError::Storage(
+            error @ (StorageError::MalformedDocument { .. } | StorageError::InvalidDocument { .. }),
+        )) => Err(CliError::RootPage(error)),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// The documents of a project that a read-only command uses, read without
@@ -2415,20 +2511,15 @@ fn export_project_pages(
     let sources: Vec<render::PageSource> = documents
         .into_iter()
         .map(|document| render::PageSource {
+            page: None,
             project: name.clone(),
             document,
             directory: project.to_path_buf(),
         })
         .collect();
-    let load = |page: &render::PageSource| -> Result<render::PageAssets, CliError> {
-        let hrefs = assemblash_renderer::data_uris(&page.document, &page.directory)?;
-        Ok(render::PageAssets {
-            fonts: load_fonts(&fonts, &page.document)?,
-            hrefs: std::sync::Arc::new(hrefs),
-        })
-    };
+    let load = |page: &render::PageSource| load_page_assets(&fonts, page);
     let rendered = render::render_page_sources(&sources, load, scale, settings)?;
-    write_file(out, &rendered.rendered.bytes)?;
+    write_file(out, &rendered.rendered.bytes, &[project.to_path_buf()])?;
     report_written(out, &rendered.rendered.bytes, &rendered.warnings, warnings)
 }
 
@@ -2501,6 +2592,8 @@ enum CliError {
     Storage(#[from] StorageError),
     #[error(transparent)]
     Render(#[from] assemblash_renderer::RenderError),
+    #[error("{0}. This file holds the project information, so no page can be exported")]
+    RootPage(#[source] StorageError),
     #[error("{source}; font store at {store}")]
     RenderFontStore {
         store: PathBuf,
@@ -3127,7 +3220,7 @@ fn run(command: Command) -> Result<(), CliError> {
             let hrefs = assemblash_renderer::data_uris(&document, &project)?;
             let loaded = load_fonts(&fonts, &document)?;
             let svg = doc_to_svg(&document, loaded.font_set(), &hrefs)?;
-            write_file(&out, svg.as_bytes())?;
+            write_file(&out, svg.as_bytes(), std::slice::from_ref(&project))?;
             // The CLI has its own export path, so it asks the renderer for
             // the warnings itself rather than inheriting the server's.
             let noticed = assemblash_renderer::export_warnings_at(
@@ -3148,6 +3241,10 @@ fn run(command: Command) -> Result<(), CliError> {
             format,
             quality,
             pages,
+            page_numbers,
+            page_ids,
+            expect_pages,
+            separate_files,
             workspace,
             print,
             pdf_mode,
@@ -3156,6 +3253,7 @@ fn run(command: Command) -> Result<(), CliError> {
             warnings,
             fonts,
         } => {
+            use assemblash_server::page_selection::{PageFields, PageSelection};
             use assemblash_server::render::{ExportFormat, ExportSettings, PageRequest};
             // Refused before anything is read or written.
             assemblash_core::color_space::ColorSpace::from_request(color_space.as_deref())?;
@@ -3177,6 +3275,25 @@ fn run(command: Command) -> Result<(), CliError> {
                 .map(PageRequest::parse)
                 .transpose()
                 .map_err(api_error)?;
+            let selection = PageSelection::from_request(
+                PageFields {
+                    page_id: forward::page().map(|page| page.as_str()),
+                    page_numbers: page_numbers.as_deref(),
+                    page_ids: page_ids.as_deref(),
+                    expected_pages: expect_pages.as_deref(),
+                    separate_files,
+                    page_set: pages.is_some(),
+                },
+                settings,
+            )
+            .map_err(api_error)?;
+            if selection.is_some() && timestamp.is_some() {
+                return Err(CliError::Usage(
+                    "--timestamp is for an export without a page selection; omit it, or name \
+                     the page with --page only"
+                        .to_owned(),
+                ));
+            }
             if let Some(pages) = pages {
                 if forward::page().is_some() {
                     return Err(CliError::Rendering {
@@ -3203,6 +3320,11 @@ fn run(command: Command) -> Result<(), CliError> {
 
             let project = project.ok_or(CliError::NoOutput)?;
             let out = output.or(out).ok_or(CliError::NoOutput)?;
+            if let Some(selection) = selection {
+                return export_selection(
+                    &project, &selection, settings, scale, &out, &fonts, &warnings,
+                );
+            }
             let mut documents = read_documents(&project, settings.format() == ExportFormat::Pdf)?;
             if documents.len() > 1 {
                 return export_project_pages(
@@ -3235,7 +3357,7 @@ fn run(command: Command) -> Result<(), CliError> {
                     .map_err(api_error)?;
                 (rendered.bytes, fallbacks)
             };
-            write_file(&out, &bytes)?;
+            write_file(&out, &bytes, std::slice::from_ref(&project))?;
             let mut noticed = assemblash_renderer::export_warnings_at(
                 &document,
                 loaded.font_set(),
@@ -4658,19 +4780,11 @@ fn run_font(command: FontCommand) -> Result<(), CliError> {
     }
 }
 
-fn write_file(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent).map_err(|source| CliError::Write {
-                path: parent.to_path_buf(),
-                source,
-            })?;
-        }
-    }
-    std::fs::write(path, bytes).map_err(|source| CliError::Write {
-        path: path.to_path_buf(),
-        source,
-    })
+/// Writes the output of a command that has no page selection. `projects` are
+/// the projects that the command reads.
+fn write_file(path: &Path, bytes: &[u8], projects: &[PathBuf]) -> Result<(), CliError> {
+    assemblash_server::export_files::write_in_place(path, bytes, projects)?;
+    Ok(())
 }
 
 #[cfg(test)]

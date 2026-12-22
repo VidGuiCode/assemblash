@@ -17,7 +17,7 @@ The [example fonts](../fonts) include all three families.
 
 ## Export the illustration
 
-Run this command from the repository root with Assemblash 1.17.2.
+Run this command from the repository root with Assemblash 1.17.3.
 
 ```sh
 assemblash export ./examples/readme-capabilities capabilities.png --scale 2 --font-dir ./examples/fonts

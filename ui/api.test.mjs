@@ -294,3 +294,31 @@ test("only an answer that would be the same again is a refusal", async () => {
   assert.equal(isRefusal(new ApiError("unauthorized", "log in", null)), true);
   assert.equal(isRefusal(new TypeError("Failed to fetch")), false);
 });
+
+// The files of an export have fixed names in the project. Another export can
+// replace one of them before the download, so the answer names the content.
+test("a download is the file of the answer, or an error", async () => {
+  const { fetchExport, ApiError } = await import("./.test-dist/api.js");
+  const original = globalThis.fetch;
+  const url = "/api/projects/p/exports/deck-1?format=jpeg";
+  const serve = (body, hash) => {
+    globalThis.fetch = async (path, init) => {
+      assert.equal(path, url);
+      assert.equal(init.cache, "no-store");
+      return new Response(body, { status: 200, headers: hash === null ? {} : { "x-assemblash-hash": hash } });
+    };
+  };
+  const replaced = (error) => error instanceof ApiError && error.code === "exportReplaced";
+  try {
+    serve("page", "sha256:aa");
+    assert.equal(await (await fetchExport(url, { hash: "sha256:aa", bytes: 4 })).text(), "page");
+    await assert.rejects(fetchExport(url, { hash: "sha256:bb", bytes: 4 }), replaced, "another file");
+    await assert.rejects(fetchExport(url, { hash: "sha256:aa", bytes: 5 }), replaced, "a part of the file");
+    serve("page", null);
+    await assert.rejects(fetchExport(url, { hash: "sha256:aa", bytes: 4 }), replaced, "a server that does not say it");
+    assert.equal(await (await fetchExport(url, { bytes: 4 })).text(), "page", "an answer without a hash has only the length");
+    await assert.rejects(fetchExport(url, { bytes: 3 }), replaced);
+  } finally {
+    globalThis.fetch = original;
+  }
+});

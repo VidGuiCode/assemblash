@@ -58,6 +58,12 @@ export function extensionFor(format: ExportFormat): string {
   return format === "jpeg" ? "jpg" : format;
 }
 
+/**
+ * The size the dialog starts with: the document at its own size, as the CLI
+ * and the MCP tool export it. A larger size is a choice of the person.
+ */
+export const DEFAULT_RESOLUTION = "original";
+
 /** The JPEG quality the dialog starts with: the engine's own default. */
 export const DEFAULT_JPEG_QUALITY = 90;
 
@@ -104,6 +110,11 @@ const PORTRAIT_PAPER_MM: Readonly<Record<Exclude<api.PdfPageSize, "canvas">, rea
   letter: [215.9, 279.4],
 };
 
+/** What a size needs from a page. A document and a page of the list both have it. */
+export interface Sized {
+  canvas: { width: number; height: number };
+}
+
 /** Physical page dimensions and centered artwork fit in millimeters. */
 export interface PdfPageLayout {
   pageSize: api.PdfPageSize;
@@ -125,7 +136,7 @@ export interface PdfPageLayout {
  * Computes the physical PDF trim box and centered artwork fit in millimeters,
  * matching `PageSize::trim_size_pt` and `PageSize::artwork_scale` in Rust.
  */
-export function pdfPageLayoutFor(document: Document, pageSize: api.PdfPageSize): PdfPageLayout {
+export function pdfPageLayoutFor(document: Sized, pageSize: api.PdfPageSize): PdfPageLayout {
   const canvasW = document.canvas.width;
   const canvasH = document.canvas.height;
   const landscape = canvasW > canvasH;
@@ -273,8 +284,10 @@ export function downloadTargetFor(
   project: string,
   document: Document,
   name: string,
+  /** Whether an SVG was written into the project, as every other format is. */
+  written = false,
 ): { url: string; filename: string } {
-  if (format === "svg") {
+  if (format === "svg" && !written) {
     return {
       url: api.svgUrl(project, api.versionOf(document)),
       filename: `${name}.svg`,
@@ -299,7 +312,7 @@ export const RESOLUTIONS: readonly Resolution[] = [
 
 /** Exact output dimensions for a document and a selected resolution. */
 export function dimensionsFor(
-  document: Document,
+  document: Sized,
   resolution: (typeof RESOLUTIONS)[number],
 ): ExportDimensions {
   const width = document.canvas.width;

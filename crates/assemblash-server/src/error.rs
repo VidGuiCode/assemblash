@@ -28,8 +28,10 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
+use crate::export_files::OutputError;
+
 /// A failure, with the status and machine-readable code it reports as.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ApiError {
     status: StatusCode,
     code: &'static str,
@@ -93,8 +95,34 @@ impl IntoResponse for ApiError {
                 "details": self.details,
             }
         }));
-        (self.status, body).into_response()
+        let mut response = (self.status, body).into_response();
+        // For `for_clients`, which knows the folders of the server.
+        response.extensions_mut().insert(self);
+        response
     }
+}
+
+/// Takes the paths of this machine out of every refusal of the API; see
+/// [`crate::client_paths`].
+pub(crate) async fn for_clients(
+    axum::extract::State(state): axum::extract::State<crate::AppState>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let mut response = next.run(request).await;
+    let Some(mut error) = response.extensions_mut().remove::<ApiError>() else {
+        return response;
+    };
+    (error.message, error.details) = state.client_paths().refusal(&error.message, &error.details);
+    let mut shown = error.into_response();
+    // A handler can add a header to its refusal.
+    let length = axum::http::header::CONTENT_LENGTH;
+    for (name, value) in response.headers() {
+        if *name != length {
+            shown.headers_mut().insert(name.clone(), value.clone());
+        }
+    }
+    shown
 }
 
 /// A JSON body that reports its own rejection in the API's error shape.
@@ -432,6 +460,49 @@ fn locked_message(pid: u32) -> String {
     )
 }
 
+/// The refusal of a project id whose folder is not free.
+///
+/// In a workspace the folder name is the project id. The answer gives the id
+/// and never the folder: a client of the server has no use for a path on it.
+fn project_not_free(
+    folder: &std::path::Path,
+    reason: assemblash_core::storage::FolderNotFree,
+) -> ApiError {
+    use assemblash_core::storage::FolderNotFree;
+    let id = folder
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let (code, message) = match reason {
+        FolderNotFree::Project => (
+            "projectExists",
+            format!("a project named {id} is already there"),
+        ),
+        FolderNotFree::UnfinishedCopy => (
+            "projectNameNotFree",
+            format!(
+                "a copy to {id:?} was interrupted, or is not finished; choose another project name"
+            ),
+        ),
+        FolderNotFree::Claimed => (
+            "projectNameNotFree",
+            format!(
+                "another program uses the project name {id:?}, or was interrupted there; \
+                 choose another project name"
+            ),
+        ),
+        _ => (
+            "projectNameNotFree",
+            format!(
+                "the project name {id:?} has files of an earlier project; \
+                 choose another project name"
+            ),
+        ),
+    };
+    ApiError::new(StatusCode::CONFLICT, code, message)
+        .with_details(json!({ "id": id, "reason": reason.code() }))
+}
+
 impl From<StorageError> for ApiError {
     fn from(error: StorageError) -> Self {
         let message = error.to_string();
@@ -439,6 +510,7 @@ impl From<StorageError> for ApiError {
             StorageError::NotAProject { .. } => {
                 Self::new(StatusCode::NOT_FOUND, "noSuchProject", message)
             }
+            StorageError::FolderNotFree { folder, reason } => project_not_free(&folder, reason),
             StorageError::InvalidDocument { .. } => {
                 Self::new(StatusCode::UNPROCESSABLE_ENTITY, "invalidDocument", message)
             }
@@ -465,6 +537,55 @@ impl From<StorageError> for ApiError {
                 _ => Self::new(StatusCode::INTERNAL_SERVER_ERROR, "storage", message),
             },
             _ => Self::new(StatusCode::INTERNAL_SERVER_ERROR, "storage", message),
+        }
+    }
+}
+
+impl From<OutputError> for ApiError {
+    fn from(error: OutputError) -> Self {
+        let message = error.to_string();
+        match error {
+            OutputError::OutsideProject { .. } => {
+                Self::new(StatusCode::CONFLICT, "exportOutsideProject", message)
+            }
+            OutputError::ProjectFile { .. } => {
+                Self::new(StatusCode::CONFLICT, "exportOverProjectFile", message)
+            }
+            OutputError::SpecialFile { .. } => {
+                Self::new(StatusCode::CONFLICT, "exportOverSpecialFile", message)
+            }
+            // The name in the project, not the path of the server.
+            OutputError::Exists { path } => {
+                let file = path.file_name().unwrap_or_default().to_string_lossy();
+                let path = format!("{}/{file}", assemblash_core::copy::EXPORTS_DIR);
+                let message = OutputError::Exists {
+                    path: (&path).into(),
+                }
+                .to_string();
+                Self::new(StatusCode::CONFLICT, "exportExists", message)
+                    .with_details(json!({ "path": path }))
+            }
+            OutputError::Incomplete { new, .. } => {
+                let new: Vec<String> = new
+                    .iter()
+                    .map(|file| format!("{}/{file}", assemblash_core::copy::EXPORTS_DIR))
+                    .collect();
+                Self::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "exportIncomplete",
+                    message,
+                )
+                .with_details(json!({ "newFiles": new }))
+            }
+            OutputError::Io {
+                operation,
+                path,
+                source,
+            } => Self::from(StorageError::Io {
+                operation,
+                path,
+                source,
+            }),
         }
     }
 }

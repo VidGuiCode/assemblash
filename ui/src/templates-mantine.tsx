@@ -84,7 +84,7 @@ function TemplatesPanel({ host, projectController }: {
     }
     // An answer without previews: fetch the files themselves, all at once.
     const next = await Promise.all(rendered.variants.map(async (variant) => {
-      const url = await api.imageObjectUrl(api.exportUrl(project, variant.name));
+      const url = URL.createObjectURL(await api.fetchExport(api.exportUrl(project, variant.name), variant));
       held.current.push(url);
       return { variant, url };
     }));
@@ -92,14 +92,14 @@ function TemplatesPanel({ host, projectController }: {
   }
 
   /** Saves the full-size file of one variant, not its preview. */
-  async function download(name: string): Promise<void> {
+  async function download(variant: api.RenderedVariant): Promise<void> {
     await host.guard(t("templates.downloadButton"), async () => {
       const project = host.project();
       if (!project) return;
-      const url = URL.createObjectURL(await api.fetchBlob(api.exportUrl(project, name)));
+      const url = URL.createObjectURL(await api.fetchExport(api.exportUrl(project, variant.name), variant));
       const anchor = document.createElement("a");
       anchor.href = url;
-      anchor.download = `${name}.png`;
+      anchor.download = `${variant.name}.png`;
       anchor.click();
       // Kept a moment: a browser can start the download after the click.
       setTimeout(() => URL.revokeObjectURL(url), 1000);
@@ -283,7 +283,7 @@ function TemplatesPanel({ host, projectController }: {
                 <Text component="strong">{variant.name}</Text>
                 <Text size="xs">{t("templates.bytesSize", { width: formatNumber(variant.width), height: formatNumber(variant.height), bytes: formatNumber(variant.bytes) })}</Text>
                 <Text component="code" size="xs" title={variant.hash}>{variant.hash.replace(/^sha256:/, "").slice(0, 12)}</Text>
-                <Button type="button" variant="default" size="xs" onClick={() => void download(variant.name)}>{t("templates.downloadButton")}</Button>
+                <Button type="button" variant="default" size="xs" onClick={() => void download(variant)}>{t("templates.downloadButton")}</Button>
               </Stack>
             </Paper>)}
           </div>

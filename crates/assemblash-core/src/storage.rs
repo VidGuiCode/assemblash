@@ -34,14 +34,14 @@ pub const ASSETS_DIR: &str = "assets";
 #[non_exhaustive]
 pub enum StorageError {
     /// The directory has no `document.json`.
-    #[error("{path} is not an Assemblash project: no {DOCUMENT_FILE}")]
+    #[error("{} is not an Assemblash project: no {DOCUMENT_FILE}", shown(.path))]
     NotAProject {
         /// Directory that was opened.
         path: PathBuf,
     },
 
     /// A file could not be read or written.
-    #[error("{operation} {path}: {source}")]
+    #[error("{operation} {}: {source}", shown(.path))]
     Io {
         /// What was being attempted, e.g. `reading` or `writing`.
         operation: &'static str,
@@ -52,7 +52,7 @@ pub enum StorageError {
     },
 
     /// `document.json` is not valid JSON, or does not match the schema.
-    #[error("{path} is not a readable document: {source}{hint}")]
+    #[error("{} is not a readable document: {source}{hint}", shown(.path))]
     MalformedDocument {
         /// File involved.
         path: PathBuf,
@@ -65,12 +65,24 @@ pub enum StorageError {
     },
 
     /// The document parsed, but is not valid.
-    #[error("{path}: {source}")]
+    #[error("{}: {source}", shown(.path))]
     InvalidDocument {
         /// File involved.
         path: PathBuf,
         /// What was wrong.
         source: ValidationErrors,
+    },
+
+    /// The folder for a new project is not free.
+    ///
+    /// Nothing in the folder was changed. The HTTP and MCP transports name
+    /// the project in place of the folder.
+    #[error("{} cannot take a new project: {reason}", folder.display())]
+    FolderNotFree {
+        /// The folder that was to hold the project.
+        folder: PathBuf,
+        /// What is in the way.
+        reason: FolderNotFree,
     },
 
     /// The pages of a multi-page project could not be read or copied.
@@ -119,6 +131,107 @@ pub enum StorageError {
         /// The file that was to be imported.
         path: PathBuf,
     },
+}
+
+/// Why a folder cannot take a new project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FolderNotFree {
+    /// It holds a project.
+    Project,
+    /// It holds some files of a project, without a document.
+    Leftovers,
+    /// It holds a part of a copy: one that was interrupted, or one that runs
+    /// now.
+    UnfinishedCopy,
+    /// Another program claimed it and has not made a project yet, or was
+    /// interrupted before it did.
+    Claimed,
+    /// It has files, and this copy needs an empty folder.
+    NotEmpty,
+}
+
+impl FolderNotFree {
+    /// Stable machine-readable name of the reason.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Project => "project",
+            Self::Leftovers => "leftovers",
+            Self::UnfinishedCopy => "unfinishedCopy",
+            Self::Claimed => "claimed",
+            Self::NotEmpty => "notEmpty",
+        }
+    }
+}
+
+impl std::fmt::Display for FolderNotFree {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Project => "a project is already there; give another folder",
+            Self::Leftovers => {
+                "the folder already has project files without a document; give another folder"
+            }
+            Self::UnfinishedCopy => {
+                "a copy into this folder was interrupted, or is not finished; give another folder"
+            }
+            Self::Claimed => {
+                "another program uses this folder, or was interrupted there; give another folder"
+            }
+            Self::NotEmpty => "the folder is not empty; give a new folder or an empty one",
+        })
+    }
+}
+
+/// A path as an error message shows it.
+///
+/// The lock file and the working folder of a copy are internal. A person or
+/// an agent that reads their names in a message can remove them while a
+/// program uses them. The message names the project folder instead.
+pub(crate) fn shown(path: &Path) -> String {
+    let internal = |part: &std::path::Component<'_>| {
+        part.as_os_str() == crate::session::LOCK_FILE
+            || part.as_os_str() == crate::copy::STAGING_DIR
+    };
+    if path.components().any(|part| internal(&part)) {
+        let kept: PathBuf = path.components().filter(|part| !internal(part)).collect();
+        return kept.display().to_string();
+    }
+    path.display().to_string()
+}
+
+/// The names in a project folder that belong to the project.
+///
+/// `exports/` is not one of them: an export goes there, and the project does
+/// not need it.
+pub const PROJECT_NAMES: [&str; 9] = [
+    DOCUMENT_FILE,
+    "document.json.tmp",
+    crate::pages::PAGE_INDEX_FILE,
+    "pages.json.tmp",
+    crate::pages::PAGES_DIR,
+    crate::history::HISTORY_DIR,
+    ASSETS_DIR,
+    crate::session::LOCK_FILE,
+    crate::copy::STAGING_DIR,
+];
+
+/// Whether a folder holds a project, or what is left of one.
+///
+/// Another program can have a file `document.json` too, beside a folder
+/// `assets`. So the file must have a schema version, or a history or a lock
+/// must be there.
+pub fn is_project_folder(folder: &Path) -> bool {
+    let journal = |parent: &str| {
+        folder
+            .join(parent)
+            .join(crate::history::JOURNAL_FILE)
+            .is_file()
+    };
+    journal(crate::history::HISTORY_DIR)
+        || journal(crate::pages::PAGES_DIR)
+        || crate::copy::is_there(&folder.join(crate::session::LOCK_FILE))
+        || std::fs::read(folder.join(DOCUMENT_FILE))
+            .is_ok_and(|bytes| String::from_utf8_lossy(&bytes).contains("\"schemaVersion\""))
 }
 
 impl StorageError {

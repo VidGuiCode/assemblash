@@ -8,7 +8,7 @@
  * caller keeps its own fallback.
  */
 
-import { t, type MessageKey } from "./i18n.js";
+import { formatNumber, t, type MessageKey } from "./i18n.js";
 
 /** What a refusal carries: the fields of `ApiError` that this module reads. */
 export interface Refusal {
@@ -32,6 +32,13 @@ const PLAIN: Readonly<Record<string, MessageKey>> = {
   colorSpaceNotSupported: "refusals.colorSpaceNotSupported",
   exportEncodingFailed: "refusals.exportEncodingFailed",
   pageDocumentMismatch: "refusals.pageDocumentMismatch",
+  separateFilesNeedImage: "refusals.separateFilesNeedImage",
+  pageListChanged: "refusals.pageListChanged",
+  noSuchPage: "refusals.noSuchPage",
+  exportReplaced: "refusals.exportReplaced",
+  exportOutsideProject: "refusals.exportOutsideProject",
+  exportOverProjectFile: "refusals.exportOverProjectFile",
+  exportOverSpecialFile: "refusals.exportOverSpecialFile",
   invalidPageSetName: "refusals.invalidPageSetName",
   pageSetUnreadable: "refusals.pageSetUnreadable",
 };
@@ -44,6 +51,10 @@ function record(value: unknown): Record<string, unknown> {
 
 function text(value: unknown, fallback = "?"): string {
   return typeof value === "string" && value.length > 0 ? value : fallback;
+}
+
+function count(value: unknown): string {
+  return typeof value === "number" ? formatNumber(value) : "?";
 }
 
 /** A translated message for a refusal this module knows, else `null`. */
@@ -74,6 +85,16 @@ export function refusalMessage(refusal: Refusal): string | null {
         second: page(details["second"]),
       });
     }
+    case "projectNameNotFree":
+      return t(details["reason"] === "unfinishedCopy" ? "refusals.projectNameUnfinishedCopy"
+        : details["reason"] === "claimed" ? "refusals.projectNameClaimed" : "refusals.projectNameLeftovers",
+      { project: text(details["id"]) });
+    case "exportPageLimitExceeded":
+    case "pdfPageLimitExceeded":
+      return t("refusals.exportPageLimit", { count: count(details["pages"]), limit: count(details["limit"]) });
+    case "exportPixelLimitExceeded":
+    case "pdfPixelLimitExceeded":
+      return t("refusals.exportPixelLimit");
     default:
       return null;
   }

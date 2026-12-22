@@ -367,8 +367,7 @@ const s = {
   "export.longEdge4k": "3,840 px long edge",
   "export.longEdge8k": "7,680 px long edge",
   "export.noProject": "Open a project to export.",
-  "export.svgSummary": "Rendering SVG with the engine vector renderer…",
-  "export.pngSummary": "Rendering PNG locally with the deterministic engine…",
+  "export.svgSummary": "SVG at the document size",
   "export.confirm": "Export {format}",
   "export.rendering": "Rendering…",
   "export.renderingSize": "Rendering {width} × {height}…",
@@ -777,12 +776,38 @@ const s = {
   "export.print": "Add crop marks and bleed",
   "export.printHint": "The PDF gets a trim box, a bleed box and crop marks.",
   "export.pages": "Pages",
-  "export.pagesThis": "This page",
+  "export.pagesThis": "Current page",
   "export.pagesSet": "All {count} pages of {set}",
-  "export.rasterSummary": "Rendering {format} locally with the deterministic engine…",
   "export.pageSetSummary": "{count} pages of {set} in one PDF",
-  "export.readyPages": "Export is ready: {format}, {pages} pages, {size}.",
-  "export.exportedPages": "Exported {pages} pages as {format}.",
+  "export.imageSummary": "{format} image",
+  "export.pagesCurrent": "Current page ({page})",
+  "export.pagesSelected": "Selected pages",
+  "export.pagesAll.one": "All pages ({count})",
+  "export.pagesAll.other": "All pages ({count})",
+  "export.pagesLoading": "Reading the pages…",
+  "export.pagesRetry": "Try again",
+  "export.noPages": "Choose at least one page.",
+  "export.pagesMixed": "The pages have different sizes. This is page {page}.",
+  "export.range": "Pages, for example 1-3,5",
+  "export.rangeEmpty": "Choose at least one page.",
+  "export.rangeNotANumber": "“{value}” is not a page number or a range.",
+  "export.rangeReversed": "The range {value} goes down. Write the lower number first.",
+  "export.rangeOutOfRange": "Page {value} does not exist. The last page is {count}.",
+  "export.selectedCount.one": "{count} of {total} pages selected",
+  "export.selectedCount.other": "{count} of {total} pages selected",
+  "export.pdfPages.one": "1 PDF, {count} page",
+  "export.pdfPages.other": "1 PDF, {count} pages",
+  "export.pdfPagesNumbered.one": "1 PDF, {count} page ({pages})",
+  "export.pdfPagesNumbered.other": "1 PDF, {count} pages ({pages})",
+  "export.batchSummary.one": "{count} {format} file, page {pages}:",
+  "export.batchSummary.other": "{count} {format} files, pages {pages}, in one ZIP:",
+  "export.renderingPages": "Rendering {count} pages…",
+  "export.readyCount.one": "Export is ready: {format}, {count} page, {size}.",
+  "export.readyCount.other": "Export is ready: {format}, {count} pages, {size}.",
+  "export.readyFiles.one": "Export is ready: {count} {format} file in one ZIP, {size}.",
+  "export.readyFiles.other": "Export is ready: {count} {format} files in one ZIP, {size}.",
+  "export.exportedCount.one": "Exported {count} page as {format}.",
+  "export.exportedCount.other": "Exported {count} pages as {format}.",
   "pageSets.heading": "Page sets",
   "pageSets.option": "Page set",
   "pageSets.openLabel": "Open page set {set}",
@@ -803,6 +828,18 @@ const s = {
   "refusals.colorSpaceNotSupported": "The engine exports sRGB only. CMYK is not supported.",
   "refusals.exportEncodingFailed": "The engine could not encode the export.",
   "refusals.pageDocumentMismatch": "The folder of a page contains the document of another page. Repair the project, then try again.",
+  "refusals.separateFilesNeedImage": "Separate files need an image format.",
+  "refusals.pageListChanged": "The page list changed. Check the pages, then try again.",
+  "refusals.noSuchPage": "A page is no longer in the project. Check the pages, then try again.",
+  "refusals.exportReplaced": "Another export replaced this file before the download. Export again.",
+  "refusals.exportOutsideProject": "The exports folder, or a file in it, leads out of the project folder. Remove the link, then export again.",
+  "refusals.exportOverProjectFile": "This export would replace a file of a project. Use another file name.",
+  "refusals.exportOverSpecialFile": "The output is a special file, not an ordinary file. Use another file name.",
+  "refusals.projectNameUnfinishedCopy": "A copy to {project} is not finished or was interrupted. Choose another name.",
+  "refusals.projectNameClaimed": "Another program uses the name {project}, or was interrupted there. Choose another name.",
+  "refusals.projectNameLeftovers": "The name {project} has files of an earlier project. Choose another name.",
+  "refusals.exportPageLimit": "These are {count} pages. One export holds at most {limit}. Select fewer pages.",
+  "refusals.exportPixelLimit": "These pages are too large for one export. Select fewer pages or a smaller resolution.",
   "refusals.invalidPageSetName": "The page set name is not valid.",
   "refusals.pageSetUnreadable": "The engine could not read the page set file.",
   "refusals.pageSetNotFound": "Page set {set} does not exist.",
@@ -937,7 +974,7 @@ const s = {
   "pages.addAfter": "Add a blank page after page {index}",
   "pages.duplicateNumbered": "Duplicate page {index}",
   "pages.insertHere": "Insert a blank page here"
-}, y = {
+}, S = {
   "updates.title": "Mises à jour",
   "updates.installed": "Version installée",
   "updates.available": "Dernière version stable",
@@ -1306,8 +1343,7 @@ const s = {
   "export.longEdge4k": "Bord long de 3 840 px",
   "export.longEdge8k": "Bord long de 7 680 px",
   "export.noProject": "Ouvrez un projet pour l’exporter.",
-  "export.svgSummary": "Rendu vectoriel SVG par le moteur…",
-  "export.pngSummary": "Rendu PNG local par le moteur déterministe…",
+  "export.svgSummary": "SVG à la taille du document",
   "export.confirm": "Exporter {format}",
   "export.rendering": "Rendu…",
   "export.renderingSize": "Rendu de {width} × {height}…",
@@ -1716,12 +1752,38 @@ const s = {
   "export.print": "Ajouter les traits de coupe et le fond perdu",
   "export.printHint": "Le PDF reçoit une zone de coupe, une zone de fond perdu et des traits de coupe.",
   "export.pages": "Pages",
-  "export.pagesThis": "Cette page",
+  "export.pagesThis": "Page actuelle",
   "export.pagesSet": "Les {count} pages de {set}",
-  "export.rasterSummary": "Rendu {format} en local avec le moteur déterministe…",
   "export.pageSetSummary": "{count} pages de {set} dans un seul PDF",
-  "export.readyPages": "L’export est prêt : {format}, {pages} pages, {size}.",
-  "export.exportedPages": "{pages} pages exportées en {format}.",
+  "export.imageSummary": "Image {format}",
+  "export.pagesCurrent": "Page actuelle ({page})",
+  "export.pagesSelected": "Pages choisies",
+  "export.pagesAll.one": "Toutes les pages ({count})",
+  "export.pagesAll.other": "Toutes les pages ({count})",
+  "export.pagesLoading": "Lecture des pages…",
+  "export.pagesRetry": "Réessayer",
+  "export.noPages": "Choisissez au moins une page.",
+  "export.pagesMixed": "Les pages ont des tailles différentes. Voici la page {page}.",
+  "export.range": "Pages, par exemple 1-3,5",
+  "export.rangeEmpty": "Choisissez au moins une page.",
+  "export.rangeNotANumber": "« {value} » n’est ni un numéro de page ni une plage.",
+  "export.rangeReversed": "La plage {value} est décroissante. Écrivez le plus petit numéro en premier.",
+  "export.rangeOutOfRange": "La page {value} n’existe pas. La dernière page est la page {count}.",
+  "export.selectedCount.one": "{count} page choisie sur {total}",
+  "export.selectedCount.other": "{count} pages choisies sur {total}",
+  "export.pdfPages.one": "1 PDF, {count} page",
+  "export.pdfPages.other": "1 PDF, {count} pages",
+  "export.pdfPagesNumbered.one": "1 PDF, {count} page ({pages})",
+  "export.pdfPagesNumbered.other": "1 PDF, {count} pages ({pages})",
+  "export.batchSummary.one": "{count} fichier {format}, page {pages} :",
+  "export.batchSummary.other": "{count} fichiers {format}, pages {pages}, dans un seul ZIP :",
+  "export.renderingPages": "Rendu de {count} pages…",
+  "export.readyCount.one": "L’export est prêt : {format}, {count} page, {size}.",
+  "export.readyCount.other": "L’export est prêt : {format}, {count} pages, {size}.",
+  "export.readyFiles.one": "L’export est prêt : {count} fichier {format} dans un seul ZIP, {size}.",
+  "export.readyFiles.other": "L’export est prêt : {count} fichiers {format} dans un seul ZIP, {size}.",
+  "export.exportedCount.one": "{count} page exportée en {format}.",
+  "export.exportedCount.other": "{count} pages exportées en {format}.",
   "pageSets.heading": "Jeux de pages",
   "pageSets.option": "Jeu de pages",
   "pageSets.openLabel": "Ouvrir le jeu de pages {set}",
@@ -1742,6 +1804,18 @@ const s = {
   "refusals.colorSpaceNotSupported": "Le moteur exporte en sRGB uniquement. Le CMJN n’est pas pris en charge.",
   "refusals.exportEncodingFailed": "Le moteur n’a pas pu encoder l’export.",
   "refusals.pageDocumentMismatch": "Le dossier d’une page contient le document d’une autre page. Réparez le projet, puis réessayez.",
+  "refusals.separateFilesNeedImage": "Des fichiers séparés demandent un format d’image.",
+  "refusals.pageListChanged": "La liste des pages a changé. Vérifiez les pages, puis réessayez.",
+  "refusals.noSuchPage": "Une page n’est plus dans le projet. Vérifiez les pages, puis réessayez.",
+  "refusals.exportReplaced": "Un autre export a remplacé ce fichier avant le téléchargement. Exportez à nouveau.",
+  "refusals.exportOutsideProject": "Le dossier exports, ou un fichier qu’il contient, mène hors du dossier du projet. Supprimez le lien, puis exportez à nouveau.",
+  "refusals.exportOverProjectFile": "Cet export remplacerait un fichier d’un projet. Utilisez un autre nom de fichier.",
+  "refusals.exportOverSpecialFile": "La sortie est un fichier spécial, pas un fichier ordinaire. Utilisez un autre nom de fichier.",
+  "refusals.projectNameUnfinishedCopy": "Une copie vers {project} n’est pas terminée ou a été interrompue. Choisissez un autre nom.",
+  "refusals.projectNameClaimed": "Un autre programme utilise le nom {project}, ou y a été interrompu. Choisissez un autre nom.",
+  "refusals.projectNameLeftovers": "Le nom {project} contient des fichiers d’un ancien projet. Choisissez un autre nom.",
+  "refusals.exportPageLimit": "Il y a {count} pages. Un export en contient au plus {limit}. Choisissez moins de pages.",
+  "refusals.exportPixelLimit": "Ces pages sont trop grandes pour un seul export. Choisissez moins de pages ou une résolution plus petite.",
   "refusals.invalidPageSetName": "Le nom du jeu de pages n’est pas valide.",
   "refusals.pageSetUnreadable": "Le moteur n’a pas pu lire le fichier du jeu de pages.",
   "refusals.pageSetNotFound": "Le jeu de pages {set} n’existe pas.",
@@ -1876,7 +1950,7 @@ const s = {
   "pages.addAfter": "Ajouter une page vierge après la page {index}",
   "pages.duplicateNumbered": "Dupliquer la page {index}",
   "pages.insertHere": "Insérer une page vierge ici"
-}, S = {
+}, y = {
   "updates.title": "Updates",
   "updates.installed": "Installiert",
   "updates.available": "Neueste stabile Version",
@@ -2245,8 +2319,7 @@ const s = {
   "export.longEdge4k": "Lange Kante: 3.840 px",
   "export.longEdge8k": "Lange Kante: 7.680 px",
   "export.noProject": "Öffnen Sie ein Projekt, um es zu exportieren.",
-  "export.svgSummary": "SVG wird mit dem Vektor-Renderer des Engines gerendert …",
-  "export.pngSummary": "PNG wird lokal mit dem deterministischen Renderer gerendert …",
+  "export.svgSummary": "SVG in Dokumentgröße",
   "export.confirm": "{format} exportieren",
   "export.rendering": "Wird gerendert …",
   "export.renderingSize": "{width} × {height} werden gerendert …",
@@ -2655,12 +2728,38 @@ const s = {
   "export.print": "Schnittmarken und Beschnitt hinzufügen",
   "export.printHint": "Das PDF erhält einen Endformatrahmen, einen Beschnittrahmen und Schnittmarken.",
   "export.pages": "Seiten",
-  "export.pagesThis": "Diese Seite",
+  "export.pagesThis": "Aktuelle Seite",
   "export.pagesSet": "Alle {count} Seiten von {set}",
-  "export.rasterSummary": "{format} wird lokal mit der deterministischen Engine gerendert…",
   "export.pageSetSummary": "{count} Seiten von {set} in einem PDF",
-  "export.readyPages": "Export ist bereit: {format}, {pages} Seiten, {size}.",
-  "export.exportedPages": "{pages} Seiten als {format} exportiert.",
+  "export.imageSummary": "{format}-Bild",
+  "export.pagesCurrent": "Aktuelle Seite ({page})",
+  "export.pagesSelected": "Ausgewählte Seiten",
+  "export.pagesAll.one": "Alle Seiten ({count})",
+  "export.pagesAll.other": "Alle Seiten ({count})",
+  "export.pagesLoading": "Seiten werden gelesen…",
+  "export.pagesRetry": "Erneut versuchen",
+  "export.noPages": "Wählen Sie mindestens eine Seite.",
+  "export.pagesMixed": "Die Seiten haben verschiedene Größen. Dies ist Seite {page}.",
+  "export.range": "Seiten, zum Beispiel 1-3,5",
+  "export.rangeEmpty": "Wählen Sie mindestens eine Seite.",
+  "export.rangeNotANumber": "„{value}“ ist keine Seitenzahl und kein Bereich.",
+  "export.rangeReversed": "Der Bereich {value} ist absteigend. Schreiben Sie die kleinere Zahl zuerst.",
+  "export.rangeOutOfRange": "Seite {value} gibt es nicht. Die letzte Seite ist {count}.",
+  "export.selectedCount.one": "{count} von {total} Seiten ausgewählt",
+  "export.selectedCount.other": "{count} von {total} Seiten ausgewählt",
+  "export.pdfPages.one": "1 PDF, {count} Seite",
+  "export.pdfPages.other": "1 PDF, {count} Seiten",
+  "export.pdfPagesNumbered.one": "1 PDF, {count} Seite ({pages})",
+  "export.pdfPagesNumbered.other": "1 PDF, {count} Seiten ({pages})",
+  "export.batchSummary.one": "{count} {format}-Datei, Seite {pages}:",
+  "export.batchSummary.other": "{count} {format}-Dateien, Seiten {pages}, in einem ZIP:",
+  "export.renderingPages": "{count} Seiten werden gerendert…",
+  "export.readyCount.one": "Export ist bereit: {format}, {count} Seite, {size}.",
+  "export.readyCount.other": "Export ist bereit: {format}, {count} Seiten, {size}.",
+  "export.readyFiles.one": "Export ist bereit: {count} {format}-Datei in einem ZIP, {size}.",
+  "export.readyFiles.other": "Export ist bereit: {count} {format}-Dateien in einem ZIP, {size}.",
+  "export.exportedCount.one": "{count} Seite als {format} exportiert.",
+  "export.exportedCount.other": "{count} Seiten als {format} exportiert.",
   "pageSets.heading": "Seitensätze",
   "pageSets.option": "Seitensatz",
   "pageSets.openLabel": "Seitensatz {set} öffnen",
@@ -2681,6 +2780,18 @@ const s = {
   "refusals.colorSpaceNotSupported": "Die Engine exportiert nur sRGB. CMYK wird nicht unterstützt.",
   "refusals.exportEncodingFailed": "Die Engine konnte den Export nicht kodieren.",
   "refusals.pageDocumentMismatch": "Der Ordner einer Seite enthält das Dokument einer anderen Seite. Reparieren Sie das Projekt und versuchen Sie es erneut.",
+  "refusals.separateFilesNeedImage": "Getrennte Dateien brauchen ein Bildformat.",
+  "refusals.pageListChanged": "Die Seitenliste hat sich geändert. Prüfen Sie die Seiten und versuchen Sie es erneut.",
+  "refusals.noSuchPage": "Eine Seite ist nicht mehr im Projekt. Prüfen Sie die Seiten und versuchen Sie es erneut.",
+  "refusals.exportReplaced": "Ein anderer Export hat diese Datei vor dem Download ersetzt. Exportieren Sie erneut.",
+  "refusals.exportOutsideProject": "Der Ordner exports oder eine Datei darin führt aus dem Projektordner hinaus. Entfernen Sie den Link und exportieren Sie erneut.",
+  "refusals.exportOverProjectFile": "Dieser Export würde eine Datei eines Projekts ersetzen. Verwenden Sie einen anderen Dateinamen.",
+  "refusals.exportOverSpecialFile": "Die Ausgabe ist eine Spezialdatei, keine normale Datei. Verwenden Sie einen anderen Dateinamen.",
+  "refusals.projectNameUnfinishedCopy": "Eine Kopie nach {project} ist nicht fertig oder wurde unterbrochen. Wählen Sie einen anderen Namen.",
+  "refusals.projectNameClaimed": "Ein anderes Programm verwendet den Namen {project} oder wurde dort unterbrochen. Wählen Sie einen anderen Namen.",
+  "refusals.projectNameLeftovers": "Unter dem Namen {project} liegen Dateien eines früheren Projekts. Wählen Sie einen anderen Namen.",
+  "refusals.exportPageLimit": "Das sind {count} Seiten. Ein Export enthält höchstens {limit}. Wählen Sie weniger Seiten.",
+  "refusals.exportPixelLimit": "Diese Seiten sind zu groß für einen Export. Wählen Sie weniger Seiten oder eine kleinere Auflösung.",
   "refusals.invalidPageSetName": "Der Name des Seitensatzes ist ungültig.",
   "refusals.pageSetUnreadable": "Die Engine konnte die Datei des Seitensatzes nicht lesen.",
   "refusals.pageSetNotFound": "Seitensatz {set} existiert nicht.",
@@ -2817,8 +2928,8 @@ const s = {
   "pages.insertHere": "Hier eine leere Seite einfügen"
 }, f = "assemblash.language", k = {
   en: s,
-  fr: y,
-  de: S
+  fr: S,
+  de: y
 };
 function v(e) {
   return e === "fr" || e === "de" || e === "pseudo" ? e : "en";
@@ -2830,17 +2941,17 @@ function x() {
     return "en";
   }
 }
-let a = typeof window > "u" ? "en" : x();
+let r = typeof window > "u" ? "en" : x();
 function A() {
-  return a;
+  return r;
 }
 function z(e) {
-  a = v(e);
+  r = v(e);
   try {
-    window.localStorage.setItem(f, a);
+    window.localStorage.setItem(f, r);
   } catch {
   }
-  document.documentElement.lang = a === "pseudo" ? "en" : a, m(), window.dispatchEvent(new Event("assemblash:localechange"));
+  document.documentElement.lang = r === "pseudo" ? "en" : r, g(), window.dispatchEvent(new Event("assemblash:localechange"));
 }
 function w(e) {
   return `⟦${e.replace(
@@ -2849,57 +2960,57 @@ function w(e) {
   )}⟧`;
 }
 function u(e, t = {}) {
-  const r = (a === "pseudo" ? s[e] : k[a][e]) ?? s[e] ?? `[${e}]`;
-  return (a === "pseudo" ? w(r) : r).replace(
+  const a = (r === "pseudo" ? s[e] : k[r][e]) ?? s[e] ?? `[${e}]`;
+  return (r === "pseudo" ? w(a) : a).replace(
     /\{([a-zA-Z][a-zA-Z0-9]*)\}/g,
     (o, i) => Object.hasOwn(t, i) ? String(t[i]) : o
   );
 }
 let p;
 function b() {
-  const e = a === "pseudo" ? "en" : a;
+  const e = r === "pseudo" ? "en" : r;
   return p?.language !== e && (p = { language: e, numbers: new Intl.NumberFormat(e), plurals: new Intl.PluralRules(e) }), p;
 }
 function P(e) {
   return b().numbers.format(e);
 }
-function j(e, t, n = {}) {
-  const r = b().plurals.select(t), o = `${e}.${r}`, i = `${e}.other`, l = Object.hasOwn(s, o) ? o : i;
+function C(e, t, n = {}) {
+  const a = b().plurals.select(t), o = `${e}.${a}`, i = `${e}.other`, l = Object.hasOwn(s, o) ? o : i;
   return u(l, { ...n, count: P(t) });
 }
-const C = /* @__PURE__ */ new Set(["title", "placeholder", "aria-label", "aria-description", "alt"]);
-function m(e = document) {
+const j = /* @__PURE__ */ new Set(["title", "placeholder", "aria-label", "aria-description", "alt"]);
+function g(e = document) {
   const t = [];
   e instanceof Element && t.push(e), t.push(...e.querySelectorAll("[data-i18n], [data-i18n-attr], [data-i18n-count]"));
   for (const n of t) {
-    const r = n.getAttribute("data-i18n");
-    r && Object.hasOwn(s, r) && (n.textContent = u(r));
+    const a = n.getAttribute("data-i18n");
+    a && Object.hasOwn(s, a) && (n.textContent = u(a));
     const o = n.getAttribute("data-i18n-count"), i = Number(n.getAttribute("data-count"));
-    o && Number.isFinite(i) && Object.hasOwn(s, `${o}.other`) && (n.textContent = j(o, i));
+    o && Number.isFinite(i) && Object.hasOwn(s, `${o}.other`) && (n.textContent = C(o, i));
     const l = n.getAttribute("data-i18n-attr");
     if (l)
       for (const d of l.split(";")) {
         const c = d.indexOf(":");
         if (c < 0) continue;
-        const g = d.slice(0, c).trim(), h = d.slice(c + 1).trim();
-        C.has(g) && Object.hasOwn(s, h) && n.setAttribute(g, u(h));
+        const m = d.slice(0, c).trim(), h = d.slice(c + 1).trim();
+        j.has(m) && Object.hasOwn(s, h) && n.setAttribute(m, u(h));
       }
   }
 }
 if (typeof document < "u") {
-  document.documentElement.lang = a === "pseudo" ? "en" : a;
+  document.documentElement.lang = r === "pseudo" ? "en" : r;
   const e = () => {
-    m(), new MutationObserver((t) => {
+    g(), new MutationObserver((t) => {
       for (const n of t)
-        for (const r of n.addedNodes)
-          r instanceof Element && m(r);
+        for (const a of n.addedNodes)
+          a instanceof Element && g(a);
     }).observe(document.body, { childList: !0, subtree: !0 });
   };
   document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", e, { once: !0 }) : e();
 }
 export {
-  m as bindTranslations,
-  j as formatCount,
+  g as bindTranslations,
+  C as formatCount,
   P as formatNumber,
   A as getLocale,
   z as setLocale,

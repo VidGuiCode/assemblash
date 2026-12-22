@@ -27,7 +27,7 @@ use crate::history::{Actor, History, HistoryError};
 use crate::ids::{DocumentId, IdSource, TransactionId};
 use crate::liveness::{process_is_alive, this_host, Liveness};
 use crate::ops::{self, OpError, OpOutcome, Operation};
-use crate::storage::{self, StorageError};
+use crate::storage::{self, FolderNotFree, StorageError};
 
 /// Name of the lock file inside a project directory.
 pub const LOCK_FILE: &str = ".assemblash-lock";
@@ -474,34 +474,35 @@ impl Session {
                 source,
             })
         })?;
-        let lock = ProjectLock::acquire(project_dir, now)?;
+        let lock = ProjectLock::acquire(project_dir, now).map_err(|error| {
+            // A claimed folder without a document is not a project that is
+            // open: an unlock does not make it one.
+            match error {
+                SessionError::Locked { .. }
+                    if !crate::copy::is_there(&project_dir.join(storage::DOCUMENT_FILE)) =>
+                {
+                    crate::copy::claimed(project_dir).into()
+                }
+                error => error,
+            }
+        })?;
         // Callers check first, but another process can create a project here
         // between their check and the lock. A history without a document, or
         // the staging folder of a copy, is what an interrupted copy leaves:
         // the next open would bring that project back over the new one.
-        for (name, why) in [
-            (storage::DOCUMENT_FILE, "a project is already there"),
-            (
-                crate::history::HISTORY_DIR,
-                "the folder has the history of another project; give another folder",
-            ),
-            (
-                crate::copy::STAGING_DIR,
-                "a copy into this folder was interrupted; give another folder",
-            ),
+        for (name, reason) in [
+            (crate::copy::STAGING_DIR, FolderNotFree::UnfinishedCopy),
+            (storage::DOCUMENT_FILE, FolderNotFree::Project),
+            (crate::history::HISTORY_DIR, FolderNotFree::Leftovers),
         ] {
-            let path = project_dir.join(name);
-            if path.symlink_metadata().is_ok() {
-                return Err(SessionError::Storage(StorageError::Io {
-                    operation: "creating a project over",
-                    path,
-                    source: std::io::Error::new(std::io::ErrorKind::AlreadyExists, why),
-                }));
+            if crate::copy::is_there(&project_dir.join(name)) {
+                return Err(crate::copy::not_free(project_dir, reason).into());
             }
         }
 
         storage::save(&document, project_dir)?;
         let mut history = History::open(project_dir)?;
+        history.expect_document(document.id.clone());
         // The state the project starts from, so a rebuild always has
         // somewhere to start.
         history.record_base(&document)?;
@@ -625,11 +626,15 @@ impl Session {
             require_page_document(project_dir, &document)?;
         }
         let mut history = History::open(project_dir)?;
-        if page {
-            history.expect_document(document.id.clone());
-        } else if let Ok(Some(index)) = crate::pages::read_index(project_dir) {
-            history.expect_document(index.root);
-        }
+        // The page list names the root page. A project with one page has no
+        // list, and a list can be damaged: the document names itself then.
+        let listed = if page {
+            None
+        } else {
+            crate::pages::read_index(project_dir).ok().flatten()
+        };
+        let named = page || listed.is_some();
+        history.expect_document(listed.map_or_else(|| document.id.clone(), |index| index.root));
         let mut recovered = false;
 
         // Reconcile against the *version*, not against the content.
@@ -682,6 +687,9 @@ impl Session {
         if lock.owned && !recovered {
             let diverged = match history.rebuild(position) {
                 Ok(recorded) => recorded != document,
+                // A person put another document in place. No page list says
+                // that it is the wrong one, so its steps start here.
+                Err(HistoryError::WrongDocument { .. }) => !named,
                 // Nothing to compare against — `ensure_base` will lay the
                 // foundation on the first mutation.
                 Err(_) => false,
@@ -718,7 +726,7 @@ impl Session {
     }
 
     /// Names the page of this session for its history. For the root page,
-    /// whose session can be older than the page index.
+    /// whose session can be older than the page list.
     pub(crate) fn expect_document(&mut self, document: DocumentId) {
         self.history.expect_document(document);
     }

@@ -23,7 +23,7 @@
 use std::path::Path;
 
 use assemblash_core::document::LayerKind;
-use assemblash_core::ids::LayerId;
+use assemblash_core::ids::{DocumentId, LayerId};
 use assemblash_core::{storage, svg_import, Document};
 
 use crate::fonts::FontSet;
@@ -39,6 +39,7 @@ pub fn cannot_measure_text(layer: LayerId, reason: impl std::fmt::Display) -> Ex
         message: format!("layer {layer}: cannot measure text: {reason}"),
         layer_id: Some(layer),
         project: None,
+        page_id: None,
     }
 }
 
@@ -114,6 +115,7 @@ pub fn pdf_vector_fallback(
         message,
         layer_id,
         project,
+        page_id: None,
     }
 }
 
@@ -148,6 +150,10 @@ pub struct ExportWarning {
     /// projects. A single-project export leaves it out.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+    /// The page the warning is about, for an export that selected pages of a
+    /// project. Absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_id: Option<DocumentId>,
 }
 
 /// Everything an export of this document would want to say.
@@ -207,6 +213,7 @@ pub fn export_warnings(
                     ),
                     layer_id: Some(layer.id.clone()),
                     project: None,
+                    page_id: None,
                 });
             }
             if rounded(height) > rounded(layer.transform.height) {
@@ -221,6 +228,7 @@ pub fn export_warnings(
                     ),
                     layer_id: Some(layer.id.clone()),
                     project: None,
+                    page_id: None,
                 });
             }
         }
@@ -271,6 +279,7 @@ fn missing_glyph_warning(
         ),
         layer_id: Some(layer.id.clone()),
         project: None,
+        page_id: None,
     })
 }
 
@@ -337,6 +346,7 @@ fn covered_text_warnings(layers: &[assemblash_core::Layer]) -> Vec<ExportWarning
                 ),
                 layer_id: Some(layer.id.clone()),
                 project: None,
+                page_id: None,
             });
             break;
         }
@@ -427,6 +437,7 @@ fn svg_asset_warning(
         ),
         layer_id: Some(layer.id.clone()),
         project: None,
+        page_id: None,
     })
 }
 
@@ -573,6 +584,7 @@ mod tests {
             message: "too tall".to_owned(),
             layer_id: Some(LayerId::new("layer_one")),
             project: None,
+            page_id: None,
         };
         let value = serde_json::to_value(&warning).unwrap();
         assert_eq!(value["code"], "textOverflowsBox");
@@ -581,6 +593,7 @@ mod tests {
         let general = ExportWarning {
             layer_id: None,
             project: None,
+            page_id: None,
             ..warning
         };
         let value = serde_json::to_value(&general).unwrap();
