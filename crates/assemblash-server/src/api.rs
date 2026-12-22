@@ -1536,6 +1536,19 @@ struct PageQuery {
     page_id: Option<String>,
 }
 
+/// `GET …/preview.svg`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PreviewSvgQuery {
+    #[serde(default)]
+    page_id: Option<String>,
+    /// The document version that the interface shows. It only makes the URL
+    /// a new one after a change, as in `preview.png`. The answer is always
+    /// the document as it is now.
+    #[serde(default, rename = "v")]
+    _version: Option<String>,
+}
+
 async fn get_document(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -2956,7 +2969,7 @@ fn exclude_preview_layer(layer: &mut Layer, ids: &std::collections::BTreeSet<Str
 async fn preview_svg(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Query(query): Query<PageQuery>,
+    Query(query): Query<PreviewSvgQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
     let (document, directory) = read_page_for_render(&state, id, query.page_id.as_deref())?;
     let fonts = state.fonts_for(&document)?;
