@@ -90,7 +90,7 @@ import { HomeThumbnails } from "./home-thumbnails.js";
 import { mountStudioHome } from "./studio-home.js";
 import { setPanelsHidden as setCanvasPanelsHidden } from "./canvas-surface.js";
 import {
-  activeIndex, chooseActivePage, isMultiPage, pageAfterRemoval, rememberPage, rememberedPage,
+  activeIndex, chooseActivePage, pageAfterRemoval, pageAfterStep, pageParameter, rememberPage, rememberedPage,
   setPageActions, setPageView, stackLayout,
 } from "./pages.js";
 import {
@@ -138,6 +138,8 @@ interface State {
     pointerId: number;
     capture: Element;
     project: string;
+    /** The page the drag started on. */
+    document: string;
     version: number;
     generation: number;
     shift: boolean;
@@ -220,7 +222,8 @@ interface TabRecord {
   addSection?: string | null;
   templateOpen?: boolean;
   templateDraft: TemplateDraft | null;
-  canvasDraft?: CanvasDraft;
+  /** Canvas settings that are not applied yet, by page. */
+  canvasDrafts: Map<string, CanvasDraft>;
   /** Versions can repeat after undo. Count actual changes instead. */
   thumbnailRevision: number;
 }
@@ -232,6 +235,7 @@ function newTabRecord(project: string): TabRecord {
     historySnapshot: null,
     activeDock: "layers",
     templateDraft: null,
+    canvasDrafts: new Map(),
     thumbnailRevision: 0,
   };
 }
@@ -710,7 +714,55 @@ async function guard(what: string, run: () => Promise<void>): Promise<void> {
   await queue.enqueue({ label: what, coalesceKey: null, run, onError: (error) => report(what, error) });
 }
 
+// --- the page an edit belongs to ----------------------------------------------
+//
+// The id of a page is the id of its document. So the document on the screen
+// says which page the person edits, and nothing else does. An edit takes its
+// target when the person makes it, and the request names that page. When the
+// edit leaves the queue and another page or project is on the screen, it is
+// refused with a message. It never goes to the page that is there instead.
+
+/** The project and the page that an edit belongs to. */
+interface EditTarget {
+  readonly project: string;
+  /** The document id, which is the page id. */
+  readonly document: string;
+}
+
+/** The page on the screen, as the target of an edit that starts now. */
+function shownTarget(): EditTarget | null {
+  return state.project && state.document ? { project: state.project, document: state.document.id } : null;
+}
+
+function targetIsShown(target: EditTarget): boolean {
+  return state.project === target.project && state.document?.id === target.document;
+}
+
+/** How a request names a page: see `pageParameter` in `pages.ts`. */
+function pageOf(target: EditTarget): string | null {
+  const list = pageLists.get(target.project);
+  if (list) return pageParameter(list, target.document);
+  return api.activePage(target.project) === target.document ? target.document : null;
+}
+
+/** The document an edit applies to, or the refusal when it is not on the screen. */
+function requireShown(target: EditTarget): Document {
+  if (state.document && targetIsShown(target)) return state.document;
+  throw new api.ApiError(state.project === target.project ? "editNotSentPage" : "editNotSent", "edit not sent", null);
+}
+
+/**
+ * Queues an action that writes to the page on the screen. `run` gets that
+ * page and its document when the action leaves the queue.
+ */
+function guardEdit(what: string, run: (target: EditTarget, doc: Document) => Promise<void>): void {
+  const target = shownTarget();
+  if (target) void guard(what, async () => run(target, requireShown(target)));
+}
+
 const knownApiErrors = {
+  editNotSent: "status.editNotSent",
+  editNotSentPage: "status.editNotSentPage",
   agentStepChanged: "activity.agentStepChanged",
   unauthorized: "errors.unauthorized",
   noSuchProject: "errors.noSuchProject",
@@ -1122,46 +1174,124 @@ function showCanvasHint(): void {
 /** Refreshes issued later own the page state; a stale response steps aside. */
 let refreshSequence = 0;
 
-async function refresh(): Promise<void> {
+/** Reads the visible project again. Shows the page `wanted` when it is in the project. */
+async function refresh(wanted: string | null = null): Promise<void> {
   cancelResizeGesture();
-  if (!state.project) return;
+  const project = state.project;
+  if (!project) return;
   const sequence = ++refreshSequence;
-  await syncPages(state.project);
-  if (sequence !== refreshSequence || !state.project) return;
-  const doc = await api.getDocument(state.project);
-  if (sequence !== refreshSequence || !state.project) return;
-  applyDocument(doc);
-  drawPageControls();
+  const page = await syncPages(project, wanted);
+  if (sequence !== refreshSequence || state.project !== project) return;
+  const doc = await api.openDocument(project, page);
+  if (sequence !== refreshSequence || state.project !== project) return;
+  showDocument(project, doc);
 }
 
 // --- pages (1.17.1) ---------------------------------------------------------
 //
-// The studio shows one page of a project at a time: the active page. `api.ts`
-// sends every read and write of the project to it. A project with one page
-// has no active page, so it sends the same requests as 1.17.0.
+// The studio shows one page of a project at a time: the active page. A project
+// with one page has no active page, so it sends the same requests as 1.17.0.
+//
+// The active page changes in `showDocument` only, together with the document
+// on the screen. While another page loads, and when it does not load, the
+// screen, the page controls and the target of an edit stay on the old page.
 
 /** The page list of each open project, as last read. */
 const pageLists = new Map<string, api.PageList | null>();
+/** Which read each page list came from: a late answer never replaces a newer one. */
+const pageListReads = new Map<string, number>();
+let pageListSequence = 0;
 let pagesBusy = false;
 
+/** What the stack around the canvas shows of a page list. */
+function stackKey(list: api.PageList | null | undefined, shown: string | null): string {
+  return JSON.stringify(list?.pages.map((page) =>
+    page.pageId === shown ? [page.pageId] : [page.pageId, page.width, page.height, page.version]) ?? null);
+}
+
 /**
- * Reads the page list of a project and chooses its active page. Answers
- * whether the active page changed.
+ * Reads the page list of a project. Answers the page to show: `wanted` when
+ * it is in the list, else the page shown now or last. This never changes the
+ * page on the screen.
  */
-async function syncPages(project: string): Promise<boolean> {
-  const list = await api.listPages(project);
-  pageLists.set(project, list);
-  api.setPageRoot(project, list?.root ?? null);
-  const before = api.activePage(project);
-  const active = chooseActivePage(list, before ?? rememberedPage(project));
-  api.setActivePage(project, active);
+async function syncPages(project: string, wanted: string | null = null): Promise<string | null> {
+  const sequence = ++pageListSequence;
+  const answer = await api.listPages(project);
+  const shown = project === state.project ? state.document?.id ?? null : null;
+  const before = stackKey(pageLists.get(project), shown);
+  if (sequence > (pageListReads.get(project) ?? 0)) {
+    pageListReads.set(project, sequence);
+    pageLists.set(project, answer);
+    api.setPageRoot(project, answer?.root ?? null);
+  }
+  const list = pageLists.get(project) ?? null;
+  const known = wanted !== null && list?.pages.some((page) => page.pageId === wanted);
+  const page = chooseActivePage(list, known ? wanted : api.activePage(project) ?? rememberedPage(project));
   if (project === state.project) {
+    // The same page can need its id now, because the project got another page.
+    if (shown) api.setActivePage(project, pageOf({ project, document: shown }));
     drawPageControls();
+    drawUndoState();
     // Another page can have changed size or content. The canvas shows the
     // active page, so the stack around it can be laid out again now.
-    if (state.document && !dom.canvas.hidden && !cameraGesture && state.document.id === shownPage()) applyZoom();
+    if (shown && !dom.canvas.hidden && !cameraGesture && stackKey(list, shown) !== before) applyZoom();
   }
-  return active !== before;
+  return page;
+}
+
+/**
+ * Reads the page list after a change that did not come with one. Undo and
+ * Redo follow it. When the page on the screen left the list, another page
+ * takes its place.
+ */
+function followPages(project: string): void {
+  void syncPages(project).then((page) => {
+    if (project === state.project && state.document && page !== api.activePage(project)) void guard("follow pages", () => refresh());
+  }).catch((error: unknown) => report("pages", error));
+}
+
+/** Puts the document of a page on the screen and makes it the active page, in one step. */
+function showDocument(project: string, doc: Document): void {
+  if (state.document && state.document.id !== doc.id) {
+    keepStackInPlace(doc.id);
+    if (tabs.active) keepCanvasDraft(tabs.active.record);
+    // A drag, a painted preview and a selection belong to the page that goes.
+    if (state.drag) releaseDragCapture(state.drag);
+    state.drag = null;
+    state.selection = [];
+    unmountDragPreview();
+  }
+  const page = pageOf({ project, document: doc.id });
+  api.setActivePage(project, page);
+  if (rememberedPage(project) !== page) rememberPage(project, page);
+  applyDocument(doc, false, true);
+  drawPageControls();
+}
+
+/**
+ * Undo and Redo work on the full project, so the page list says whether they
+ * have a step. The history of the root page answers only for a server
+ * without pages.
+ */
+function drawUndoState(): void {
+  if (!state.project) return;
+  const list = pageLists.get(state.project);
+  if (list) {
+    dom.undo.disabled = !list.canUndo;
+    dom.redo.disabled = !list.canRedo;
+  } else if (historySnapshot) {
+    dom.undo.disabled = historySnapshot.position === 0;
+    dom.redo.disabled = historySnapshot.position >= historySnapshot.head;
+  }
+}
+
+/** Keeps the pages of a project that got a new id. The page ids stay the same. */
+function carryPages(from: string, to: string): void {
+  const list = pageLists.get(from) ?? null;
+  pageLists.set(to, list);
+  api.setPageRoot(to, list?.root ?? null);
+  api.setActivePage(to, api.activePage(from));
+  rememberPage(to, rememberedPage(from));
 }
 
 /** The page ids of the visible project, in order. One id for one page. */
@@ -1251,6 +1381,9 @@ function stackButton(className: string, iconName: string, label: string, run: ()
   return button;
 }
 
+/** The width of a page, in CSS pixels, that has space for "Page 100" (about 62) and the two page buttons (58). */
+const PAGE_ACTIONS_MIN_WIDTH = 132;
+
 /**
  * Draws the stack around the canvas: a label above each page when there are
  * several, **Duplicate page** and **Add page** above each page at the right,
@@ -1287,17 +1420,20 @@ function drawPageStack(size: { width: number; height: number; scale: number }): 
       place(name, slot.x, slot.y - 34);
       nodes.push(name);
     }
-    const actions = document.createElement("div");
-    actions.className = "page-actions";
-    actions.append(
-      stackButton("page-duplicate", "ph-copy", translate("pages.duplicateNumbered", { index }),
-        () => void guard("duplicate page", () => duplicatePageOf(slot.pageId))),
-      stackButton("page-add-after", "ph-plus", translate("pages.addAfter", { index }),
-        () => void guard("add page", () => addPageAt(slot.index + 1))),
-    );
-    actions.style.top = `${slot.y - 34}px`;
-    actions.style.right = `${size.width - slot.x - slot.width}px`;
-    nodes.push(actions);
+    // A page too narrow for its label and its buttons shows the label only.
+    if (!multi || slot.width >= PAGE_ACTIONS_MIN_WIDTH) {
+      const actions = document.createElement("div");
+      actions.className = "page-actions";
+      actions.append(
+        stackButton("page-duplicate", "ph-copy", translate("pages.duplicateNumbered", { index }),
+          () => void guard("duplicate page", () => duplicatePageOf(slot.pageId))),
+        stackButton("page-add-after", "ph-plus", translate("pages.addAfter", { index }),
+          () => void guard("add page", () => addPageAt(slot.index + 1))),
+      );
+      actions.style.top = `${slot.y - 34}px`;
+      actions.style.right = `${size.width - slot.x - slot.width}px`;
+      nodes.push(actions);
+    }
     if (slot.index < stack.slots.length - 1) {
       const insert = stackButton("page-insert", "ph-plus", translate("pages.insertHere"),
         () => void guard("add page", () => addPageAt(slot.index + 1)));
@@ -1367,21 +1503,11 @@ async function duplicatePageOf(page: string): Promise<void> {
     (result) => translate("pages.duplicated", { index: pageNumber(result, result.pageIds[0]) }));
 }
 
-/** Shows another page of the visible project. */
+/** Shows another page of the visible project. The page on the screen stays when it does not load. */
 async function showPage(page: string): Promise<void> {
   const project = state.project;
   if (!project) return;
-  const list = pageLists.get(project) ?? null;
-  keepStackInPlace(page);
-  // A project that has only its root page again goes back to plain requests.
-  const multi = isMultiPage(list);
-  api.setActivePage(project, multi ? page : null);
-  rememberPage(project, multi ? page : null);
-  if (state.document?.id !== page) {
-    state.selection = [];
-    unmountDragPreview();
-  }
-  await refresh();
+  await refresh(page);
   const ids = visiblePageIds();
   say(translate("pages.shown", { index: ids.indexOf(shownPage() ?? "") + 1, count: ids.length }));
 }
@@ -1398,10 +1524,7 @@ async function changePages(
   drawPageControls();
   try {
     const result = await api.changePages(project, change, visiblePageIds());
-    await syncPages(project);
-    const next = show(result);
-    if (next) await showPage(next);
-    else await refresh();
+    await refresh(show(result));
     say(message(result));
   } finally {
     pagesBusy = false;
@@ -1424,12 +1547,10 @@ pageImagesInput.addEventListener("change", () => {
   const files = [...(pageImagesInput.files ?? [])];
   pageImagesInput.value = "";
   if (!files.length) return;
-  void guard("add images as pages", async () => {
-    const project = state.project;
-    if (!project) return;
+  guardEdit("add images as pages", async (target) => {
     const assets: string[] = [];
-    for (const file of files) assets.push((await api.uploadAsset(project, file)).asset.id);
-    const at = visiblePageIds().indexOf(shownPage() ?? "") + 1;
+    for (const file of files) assets.push((await api.uploadAsset(target.project, pageOf(target), file)).asset.id);
+    const at = visiblePageIds().indexOf(target.document) + 1;
     await changePages({ action: "insertImages", assets, at },
       (result) => result.pageIds[0] ?? null,
       (result) => formatCount("pages.imagesAdded", result.pageIds.length));
@@ -1437,43 +1558,50 @@ pageImagesInput.addEventListener("change", () => {
 });
 
 setPageActions({
-  previous: () => {
-    const ids = visiblePageIds();
-    const previous = ids[ids.indexOf(shownPage() ?? "") - 1];
-    if (previous) void guard("show page", () => showPage(previous));
-  },
-  next: () => {
-    const ids = visiblePageIds();
-    const next = ids[ids.indexOf(shownPage() ?? "") + 1];
-    if (next) void guard("show page", () => showPage(next));
-  },
+  previous: () => void guard("show page", () => stepPage(-1)),
+  next: () => void guard("show page", () => stepPage(1)),
   add: () => void guard("add page", () => addPageAt(visiblePageIds().indexOf(shownPage() ?? "") + 1)),
-  duplicate: () => void guard("duplicate page", async () => {
+  // These three name the page that the person saw, also when the action waits.
+  duplicate: () => {
     const page = shownPage();
-    if (page) await duplicatePageOf(page);
-  }),
+    if (page) void guard("duplicate page", () => duplicatePageOf(page));
+  },
   addImages: () => pageImagesInput.click(),
-  moveUp: () => void guard("move page", () => movePage(-1)),
-  moveDown: () => void guard("move page", () => movePage(1)),
-  remove: () => void guard("remove page", async () => {
+  moveUp: () => movePage(-1),
+  moveDown: () => movePage(1),
+  remove: () => {
+    const project = state.project;
     const page = shownPage();
-    const list = state.project ? pageLists.get(state.project) : null;
-    if (!page || !list) return;
-    const index = visiblePageIds().indexOf(page);
-    if (!window.confirm(translate("pages.removeConfirm", { index: index + 1 }))) return;
-    const after = pageAfterRemoval(list, page);
-    await changePages({ action: "remove", pageId: page }, () => after,
-      () => translate("pages.removed"));
-  }),
+    if (page) void guard("remove page", () => removePage(project, page));
+  },
 });
 
-async function movePage(step: number): Promise<void> {
+async function removePage(project: string | null, page: string): Promise<void> {
+  const list = project !== null && project === state.project ? pageLists.get(project) : null;
+  const index = visiblePageIds().indexOf(page);
+  if (!list || index < 0) return;
+  if (!window.confirm(translate("pages.removeConfirm", { index: index + 1 }))) return;
+  const after = page === shownPage() ? pageAfterRemoval(list, page) : null;
+  await changePages({ action: "remove", pageId: page }, () => after,
+    () => translate("pages.removed"));
+}
+
+function movePage(step: number): void {
   const page = shownPage();
   if (!page) return;
-  const to = visiblePageIds().indexOf(page) + step;
-  if (to < 0 || to >= visiblePageIds().length) return;
-  await changePages({ action: "move", pageId: page, to }, () => page,
-    () => translate("pages.moved", { index: to + 1 }));
+  void guard("move page", async () => {
+    const from = visiblePageIds().indexOf(page);
+    const to = from + step;
+    if (from < 0 || to < 0 || to >= visiblePageIds().length) return;
+    await changePages({ action: "move", pageId: page, to }, () => page,
+      () => translate("pages.moved", { index: to + 1 }));
+  });
+}
+
+/** Shows the page before or after the shown one. Two quick steps go two pages. */
+async function stepPage(step: number): Promise<void> {
+  const page = visiblePageIds()[visiblePageIds().indexOf(shownPage() ?? "") + step];
+  if (page) await showPage(page);
 }
 
 /**
@@ -1486,7 +1614,7 @@ async function movePage(step: number): Promise<void> {
  * with a write's own response, it is also what removes the second round trip
  * a read-after-write used to need.
  */
-function applyDocument(doc: Document, followingEdit = false): void {
+function applyDocument(doc: Document, followingEdit = false, pagesRead = false): void {
   // With no selection the inspector only uses canvas settings and assets.
   // Keep the existing controls (and their draft) when an agent moves a layer.
   const keepCanvasControls = followingEdit && !state.selection.length && state.document?.id === doc.id &&
@@ -1552,10 +1680,12 @@ function applyDocument(doc: Document, followingEdit = false): void {
   drawLayers();
   drawOverlay();
   if (!keepCanvasControls) drawInspector();
-  refreshDocumentPanels();
+  refreshDocumentPanels(pagesRead);
 }
 
-function refreshDocumentPanels(): void {
+/** `pagesRead` says that the page list was read together with the document. */
+function refreshDocumentPanels(pagesRead = false): void {
+  if (!pagesRead && state.project && pageLists.get(state.project)) followPages(state.project);
   void loadPresets().catch((error: unknown) => report("presets", error));
   void drawHistory().catch((error: unknown) => report("history", error));
 }
@@ -2176,11 +2306,22 @@ function drawOverlay(): void {
 
 let readCanvasDraft: (() => CanvasDraft | undefined) | null = null;
 
+/** Keeps the canvas settings that are not applied yet, for the page on the screen only. */
+function keepCanvasDraft(record: TabRecord): void {
+  if (!state.document) return;
+  const draft = readCanvasDraft?.();
+  if (draft) record.canvasDrafts.set(state.document.id, draft);
+  else record.canvasDrafts.delete(state.document.id);
+}
+
 /** Canvas edits stay in one operation, so dimensions and placement undo together. */
 function drawCanvasInspector(target: HTMLElement): void {
-  if (!state.document) return;
+  // The form shows one page. Its edits go to that page, also when a file
+  // dialog answers after the page changed.
+  const pageTarget = shownTarget();
+  if (!state.document || !pageTarget) return;
   const canvas = state.document.canvas;
-  const saved = tabs.active?.record.canvasDraft;
+  const saved = tabs.active?.record.canvasDrafts.get(pageTarget.document);
   const form = document.createElement("form");
   form.id = "canvas-settings";
   form.className = "canvas-settings";
@@ -2253,18 +2394,17 @@ function drawCanvasInspector(target: HTMLElement): void {
       const operation: Operation = value
         ? { op: "updateCanvas", backgroundImage: value } as Operation
         : { op: "updateCanvas", clearBackgroundImage: true } as Operation;
-      void send(value ? "set canvas background image" : "clear canvas background image", operation);
+      void send(value ? "set canvas background image" : "clear canvas background image", operation, undefined, pageTarget);
     },
     onUpload(file) {
-      const project = state.project;
-      if (!project) return;
       void guard("upload canvas background image", async () => {
-        const uploaded = await api.uploadAsset(project, file);
+        requireShown(pageTarget);
+        const uploaded = await api.uploadAsset(pageTarget.project, pageOf(pageTarget), file);
         const operation = {
           op: "updateCanvas",
           backgroundImage: { asset: uploaded.asset.id, fit: backgroundImage?.fit ?? "fill" },
         } as Operation;
-        const result = await api.applyOperation(project, operation, uploaded.version);
+        const result = await api.applyOperation(pageTarget.project, pageOf(pageTarget), operation, uploaded.version);
         say(translate("status.editDone", { version: result.version }));
         if (result.document) applyDocument(result.document);
         else await refresh();
@@ -2298,9 +2438,14 @@ function drawCanvasInspector(target: HTMLElement): void {
       ...(resizing() ? { width: Number(width.value), height: Number(height.value), anchor: anchorDraft } : {}),
       ...(!samePaint(nextBackground, canvas.background ?? null) ? { background: nextBackground } : {}),
     };
+    const drafts = tabs.active?.record.canvasDrafts;
+    const draft = readCanvasDraft?.();
     apply.disabled = true;
-    if (tabs.active) tabs.active.record.canvasDraft = undefined;
-    void send("update canvas", operation);
+    drafts?.delete(pageTarget.document);
+    void send("update canvas", operation, () => {
+      // The page went away before the edit was sent. It keeps what was typed.
+      if (draft && !targetIsShown(pageTarget)) drafts?.set(pageTarget.document, draft);
+    }, pageTarget);
   });
   update();
   target.append(form);
@@ -2746,7 +2891,7 @@ function drawInspectorContent(): void {
         reload: async () => {
           const outcome = await queue.outcome("reload runs", async () => {
             if (state.project !== capture.project || state.document?.id !== capture.document) throw new Error(translate("runs.notSent"));
-            const doc = await api.getDocument(capture.project);
+            const doc = await api.getDocument(capture.project, pageOf(capture));
             if (state.project !== capture.project || state.document?.id !== capture.document) throw new Error(translate("runs.notSent"));
             const current = api.flatten(api.layersOf(doc)).find((entry) => entry.layer.id === capture.layer)?.layer;
             if (!current || current.type !== "text") throw new Error(translate("runs.notSent"));
@@ -2880,10 +3025,9 @@ function drawInspectorContent(): void {
         api.CHART_TYPES.map((value) => ({ value, label: translate(CHART_TYPE_LABELS[value]) })),
         (next) => {
           if (next === current) return;
-          void guard("change chart type", async () => {
-            if (!state.project || !state.document) return;
-            const result = await api.regenerateLayer(state.project, layer.id,
-              { chartType: next as api.ChartType }, api.versionOf(state.document));
+          guardEdit("change chart type", async (target, doc) => {
+            const result = await api.regenerateLayer(target.project, pageOf(target), layer.id,
+              { chartType: next as api.ChartType }, api.versionOf(doc));
             say(translate("generated.regeneratedVersion", { version: result.version }));
             await refresh();
           });
@@ -2899,14 +3043,19 @@ function drawInspectorContent(): void {
       title: () => translate("generated.replaceSpecTitle"),
       className: "small",
       disabled: why !== null,
-      onClick: () => generatedDialog.replace(generated.kind, generated.spec, (source) =>
-        runForDialog("replace generated spec", async () => {
-          if (!state.project || !state.document || !("spec" in source)) return;
-          const result = await api.regenerateLayer(state.project, layer.id,
-            { spec: source.spec }, api.versionOf(state.document));
-          say(translate("generated.regeneratedVersion", { version: result.version }));
-          await refresh();
-        })),
+      onClick: () => {
+        const target = shownTarget();
+        if (!target) return;
+        generatedDialog.replace(generated.kind, generated.spec, (source) =>
+          runForDialog("replace generated spec", async () => {
+            const doc = requireShown(target);
+            if (!("spec" in source)) return;
+            const result = await api.regenerateLayer(target.project, pageOf(target), layer.id,
+              { spec: source.spec }, api.versionOf(doc));
+            say(translate("generated.regeneratedVersion", { version: result.version }));
+            await refresh();
+          }));
+      },
     }));
     replaceRow.append(replaceMount);
     pane.append(replaceRow);
@@ -3448,11 +3597,12 @@ function drawPresets(target: HTMLElement, layer: Layer, guarded: boolean): void 
     id: `preset-save-${++nextInspectorControlId}`,
     label: () => translate("presets.saveStyle"),
     onClick: () => {
+    const target = shownTarget();
     requestName("presets.saveTitle", "presets.name", "presets.saveButton", (name) => {
       void send(`define ${name}`, {
         op: "definePreset",
         preset: { name, properties: api.styleOf(layer) },
-      } as Operation);
+      } as Operation, undefined, target);
     });
   },
   }));
@@ -3533,11 +3683,12 @@ function drawSlots(target: HTMLElement, layer: Layer): void {
     id: `slot-offer-${++nextInspectorControlId}`,
     label: () => translate("slots.offer"),
     onClick: () => {
+    const target = shownTarget();
     requestName("slots.createTitle", "slots.name", "slots.createButton", (name) => {
       void send(`offer ${name}`, {
         op: "defineSlot",
         slot: { name, layer: layer.id, kind: selectedKind },
-      } as Operation);
+      } as Operation, undefined, target);
     });
   },
   }));
@@ -3640,8 +3791,7 @@ async function drawHistory(): Promise<void> {
   historySnapshot = history;
   drawActivity();
   drawLayers();
-  dom.undo.disabled = history.position === 0;
-  dom.redo.disabled = history.position >= history.head;
+  drawUndoState();
 }
 
 // --- editing -----------------------------------------------------------------
@@ -3728,10 +3878,12 @@ function echoOperations(operations: api.OperationBatchCommand[]): boolean {
  * reads the document again instead.
  */
 function snapshotForEcho(): () => void {
-  const project = state.project;
+  const target = shownTarget();
   const before = state.document ? structuredClone(state.document) : null;
   return () => {
-    if (!before || state.project !== project) return;
+    // Another page can have the same version number: only the page the
+    // snapshot shows can take it back.
+    if (!before || !target || !targetIsShown(target)) return;
     const current = state.document;
     if (current && api.versionOf(current) === api.versionOf(before)) {
       // The prediction was refused: the painted pixels say a state the
@@ -3745,6 +3897,17 @@ function snapshotForEcho(): () => void {
     }
     void guard("reload", refresh);
   };
+}
+
+/**
+ * Echoes operations when their page is on the screen. Returns how to take the
+ * echo back.
+ */
+function echoOnPage(target: EditTarget, operations: api.OperationBatchCommand[]): () => void {
+  if (!targetIsShown(target)) return () => {};
+  const restore = snapshotForEcho();
+  echoOperations(operations);
+  return restore;
 }
 
 /**
@@ -3767,9 +3930,9 @@ async function submitRuns(draft: RunsDraft): Promise<RunsSubmit> {
     if (state.project !== capture.project || state.document?.id !== capture.document || state.selection.length !== 1 || state.selection[0] !== capture.layer) throw new Error(translate("runs.notSent"));
     const layer = api.flatten(api.layersOf(state.document)).find((entry) => entry.layer.id === capture.layer)?.layer;
     if (!layer || layerGuardReason(layer)) throw new Error(translate("runs.notSent"));
-    const result = await api.applyOperation(capture.project, operation, capture.version);
+    const result = await api.applyOperation(capture.project, pageOf(capture), operation, capture.version);
     acknowledged = true;
-    const doc = result.document ?? await api.getDocument(capture.project);
+    const doc = result.document ?? await api.getDocument(capture.project, pageOf(capture));
     if (state.project !== capture.project || state.document?.id !== capture.document) throw new Error(translate("runs.notSent"));
     // Clear before rendering the authoritative response, which remounts the inspector.
     runsDrafts.delete(runsKey(capture));
@@ -3785,28 +3948,26 @@ async function send(
   what: string,
   operation: Operation,
   onRefusal?: (error: unknown) => void,
+  // The project and the page the edit belongs to are read here, at intent
+  // time: dispatch may wait behind earlier actions, and by then the screen may
+  // show another page or project. An edit is never re-targeted at the one that
+  // happens to be there when it leaves. A dialog or a form that opened earlier
+  // passes the page it opened on.
+  target: EditTarget | null = shownTarget(),
 ): Promise<void> {
-  if (!state.project || !state.document) return;
-  // The project the edit belongs to is read here, at intent time: dispatch
-  // may wait behind earlier actions, and by then the page may have opened a
-  // different project. An edit is never re-targeted at the project that
-  // happens to be open when it leaves.
-  const project = state.project;
-  const restore = snapshotForEcho();
+  if (!target) return;
+  const restore = echoOnPage(target, [operation]);
   let applied = false;
-  echoOperations([operation]);
   await queue.enqueue({
     label: what,
     coalesceKey: coalesceKeyOf(operation),
     run: async () => {
-      if (state.project !== project || !state.document) {
-        say(translate("status.editNotSent"), "error");
-        return;
-      }
+      const doc = requireShown(target);
       const result = await api.applyOperation(
-        project,
+        target.project,
+        pageOf(target),
         operation,
-        api.versionOf(state.document),
+        api.versionOf(doc),
       );
       applied = true;
       say(translate("status.editDone", { version: result.version }));
@@ -3838,31 +3999,36 @@ async function sendSequence(what: string, operations: Operation[]): Promise<void
   await sendBatch(what, operations);
 }
 
-async function sendBatch(what: string, operations: api.OperationBatchCommand[], resize?: NonNullable<State["drag"]>): Promise<void> {
-  if (!state.project || !state.document || operations.length === 0) return;
+async function sendBatch(
+  what: string,
+  operations: api.OperationBatchCommand[],
+  resize?: NonNullable<State["drag"]>,
+  target: EditTarget | null = resize ?? shownTarget(),
+): Promise<void> {
+  if (!target || operations.length === 0) return;
   // A batch is a delta intent — one drag, one paste — so it never coalesces:
   // every pointerup is one journalled transaction, and the journal must match
-  // the edits a fast human actually made. As with `send`, the project is read
+  // the edits a fast human actually made. As with `send`, the target is read
   // at intent time so a queued edit is never re-targeted by a later open.
-  const project = state.project;
-  const restore = snapshotForEcho();
+  const restore = echoOnPage(target, operations);
   let applied = false;
-  echoOperations(operations);
   await queue.enqueue({
     label: what,
     coalesceKey: null,
     run: async () => {
-      if (state.project !== project || !state.document || (resize && !resizeContextValid(resize))) {
+      const doc = requireShown(target);
+      if (resize && !resizeContextValid(resize)) {
         restore();
         unmountDragPreview();
         say(translate("status.editNotSent"), "error");
         return;
       }
       const result = await api.applyOperationBatch(
-        project,
+        target.project,
+        pageOf(target),
         what,
         operations,
-        resize?.version ?? api.versionOf(state.document),
+        resize?.version ?? api.versionOf(doc),
       );
       applied = true;
       if (result.created?.length) state.selection = result.created;
@@ -3899,6 +4065,7 @@ function beginDrag(
     pointerId: event.pointerId,
     capture,
     project: state.project!,
+    document: state.document.id,
     version: api.versionOf(state.document),
     generation: ++dragGeneration,
     shift: event.shiftKey,
@@ -4065,7 +4232,7 @@ function resizeRatio(drag: NonNullable<State["drag"]>): boolean {
 }
 
 function resizeContextValid(drag: NonNullable<State["drag"]>): boolean {
-  if (drag.cancelled || drag.generation !== dragGeneration || state.project !== drag.project ||
+  if (drag.cancelled || drag.generation !== dragGeneration || !targetIsShown(drag) ||
       !state.document || api.versionOf(state.document) !== drag.version) return false;
   const flat = api.flatten(api.layersOf(state.document));
   return drag.ids.every((id) => {
@@ -4321,13 +4488,13 @@ window.addEventListener("pointerup", async (event) => {
   paintedPreviewVersion = api.versionOf(state.document!) + 1;
   paintedPreviewOrigin = drag.mode === "move" ? { x: (drag.adoptedDelta?.x ?? 0) + dx, y: (drag.adoptedDelta?.y ?? 0) + dy } : null;
   if (drag.mode === "move") {
-    void sendBatch("move selection", drag.ids.map((id) => ({ op: "move", id, dx, dy } as Operation)));
+    void sendBatch("move selection", drag.ids.map((id) => ({ op: "move", id, dx, dy } as Operation)), undefined, drag);
   } else {
     const rect = dom.canvas.getBoundingClientRect();
     const x = rect.left + (drag.bounds.x + drag.bounds.width / 2) / state.document!.canvas.width * rect.width;
     const y = rect.top + (drag.bounds.y + drag.bounds.height / 2) / state.document!.canvas.height * rect.height;
     const delta = (Math.atan2(event.clientY - y, event.clientX - x) - Math.atan2(drag.startY - y, drag.startX - x)) * 180 / Math.PI;
-    void sendBatch("rotate selection", drag.origins.map((origin) => ({ op: "rotate", id: origin.id, degrees: Math.round((origin.rotation + delta) * 10) / 10 } as Operation)));
+    void sendBatch("rotate selection", drag.origins.map((origin) => ({ op: "rotate", id: origin.id, degrees: Math.round((origin.rotation + delta) * 10) / 10 } as Operation)), undefined, drag);
   }
 });
 
@@ -4920,7 +5087,8 @@ function setZoom(next: number | null, anchor = viewportCentre()): void {
 }
 
 function beginInlineTextEdit(layer: Extract<Layer, { type: "text" }>): void {
-  if (!state.document || !editableLayer(layer)) return;
+  const target = shownTarget();
+  if (!state.document || !target || !editableLayer(layer)) return;
   dom.overlay.querySelector(".inline-text-editor")?.remove();
   const flat = api.flatten(api.layersOf(state.document));
   const found = flat.find(({ layer: one }) => one.id === layer.id);
@@ -4956,7 +5124,7 @@ function beginInlineTextEdit(layer: Extract<Layer, { type: "text" }>): void {
     textarea.remove();
     state.editingText = null;
     if (commit && next !== layer.text) {
-      void send("edit text", { op: "update", id: layer.id, text: next } as Operation);
+      void send("edit text", { op: "update", id: layer.id, text: next } as Operation, undefined, target);
     } else {
       drawOverlay();
     }
@@ -5016,13 +5184,14 @@ function renderPositionFieldsContent(layers: Layer[]): void {
           state.project
         ) {
           try {
+            const target = shownTarget();
             const layout = await api.textLayout(state.project, layers[0].id, next);
             void sendBatch("resize text box", [{
               op: "resize",
               id: layers[0].id,
               width: Math.max(1, next),
               height: Math.max(1, Math.ceil(layout.height)),
-            } as Operation]);
+            } as Operation], undefined, target);
             return;
           } catch {
             // Fall through to the ordinary resize if measurement is refused.
@@ -5328,7 +5497,7 @@ async function openPageSet(name: string): Promise<void> {
   }
   const read: Array<[string, api.Document]> = [];
   try {
-    for (const id of plan.toOpen) read.push([id, await api.getDocument(id)]);
+    for (const id of plan.toOpen) read.push([id, await api.openDocument(id, api.activePage(id))]);
   } catch (error) {
     for (const [id] of read) await api.closeProject(id).catch(() => false);
     throw error;
@@ -5356,7 +5525,7 @@ function captureTab(record: TabRecord): void {
   record.addSection = dom.addPanel.classList.contains("collapsed") ? null : openAddSection;
   record.templateDraft = templates.draft();
   record.templateOpen = record.addSection === "add-template-section" && dom.openTemplates.hidden;
-  record.canvasDraft = readCanvasDraft?.();
+  keepCanvasDraft(record);
 }
 
 updates.configure({
@@ -5388,10 +5557,12 @@ updates.configure({
           if (!record.state.document) throw new Error("tab still loading");
           const { selection, zoom, pan } = record.state;
           const draft = record.templateDraft;
+          const shown = record.state.document.id;
           return {
-            id, document: record.state.document.id, changed, group, selection, zoom, pan,
+            id, document: shown, changed, group, selection, zoom, pan,
             layerQuery: record.layerQuery, activeDock: record.activeDock, addSection: record.addSection,
-            templateOpen: record.templateOpen, canvas: record.canvasDraft,
+            templateOpen: record.templateOpen, canvas: record.canvasDrafts.get(shown),
+            pageCanvases: [...record.canvasDrafts].filter(([page]) => page !== shown),
             template: draft ? { ...draft, values: [...draft.values] } : undefined,
           };
         }),
@@ -5644,8 +5815,8 @@ async function restoreOpenTabs(available: ReadonlySet<string> | null, record: un
     // A truncated workspace list cannot prove that a saved id is gone.
     if (tabs.has(project) || (available && available.size <= HOME_PAGE_SIZE && !available.has(project))) continue;
     try {
-      await syncPages(project);
-      const document = await api.getDocument(project);
+      const document = await api.openDocument(project, await syncPages(project));
+      api.setActivePage(project, pageOf({ project, document: document.id }));
       const { entry } = tabs.open(project, () => newTabRecord(project));
       entry.record.state.document = document;
       const tab = view?.tabs.find((item) => item.id === project && item.document === document.id);
@@ -5659,7 +5830,8 @@ async function restoreOpenTabs(available: ReadonlySet<string> | null, record: un
         entry.record.activeDock = tab.activeDock;
         entry.record.addSection = tab.addSection;
         entry.record.templateOpen = tab.templateOpen;
-        entry.record.canvasDraft = tab.canvas;
+        entry.record.canvasDrafts = new Map(tab.pageCanvases ?? []);
+        if (tab.canvas) entry.record.canvasDrafts.set(document.id, tab.canvas);
         if (tab.template) entry.record.templateDraft = { ...tab.template, values: new Map(tab.template.values) };
         for (const draft of view.runs) {
           if (draft.capture?.project !== project || draft.capture.document !== document.id || !Array.isArray(draft.rows)) continue;
@@ -5952,7 +6124,7 @@ async function monoFamily(families: readonly string[]): Promise<string | undefin
   }
 }
 
-async function createTextPreset(preset: TextPreset): Promise<void> {
+async function createTextPreset(preset: TextPreset, target: EditTarget | null): Promise<void> {
   const families = await api.fonts();
   const family = (preset === "caption" ? await monoFamily(families) : undefined) ?? families[0];
   if (!family) {
@@ -5964,7 +6136,8 @@ async function createTextPreset(preset: TextPreset): Promise<void> {
     await openFontManager(true);
     return;
   }
-  if (!state.project || !state.document) return;
+  if (!target) return;
+  const doc = requireShown(target);
   const settings = {
     plain: { text: "Add text", fontSize: 24, width: 460, height: 80 },
     heading: { text: "Add a heading", fontSize: 64, width: 600, height: 100 },
@@ -5973,13 +6146,14 @@ async function createTextPreset(preset: TextPreset): Promise<void> {
     caption: { text: "Add a caption", fontSize: 16, width: 360, height: 40 },
   }[preset];
   const transform = {
-    x: Math.round((state.document.canvas.width - settings.width) / 2),
-    y: Math.round((state.document.canvas.height - settings.height) / 2),
+    x: Math.round((doc.canvas.width - settings.width) / 2),
+    y: Math.round((doc.canvas.height - settings.height) / 2),
     width: settings.width,
     height: settings.height,
   };
   const result = await api.applyOperation(
-    state.project,
+    target.project,
+    pageOf(target),
     {
       op: "create",
       position: { at: "root" },
@@ -5991,7 +6165,7 @@ async function createTextPreset(preset: TextPreset): Promise<void> {
       lineHeight: 1.15,
       color: "#101820",
     } as Operation,
-    api.versionOf(state.document),
+    api.versionOf(doc),
   );
   const created = result.created?.[0];
   if (created) state.selection = [created];
@@ -6012,16 +6186,15 @@ async function createTextPreset(preset: TextPreset): Promise<void> {
  * (design §1), so a taller box costs the picture nothing and leaves the
  * selection handles far enough apart to grab.
  */
-async function createShape(kind: "rect" | "ellipse" | "line"): Promise<void> {
-  if (!state.project || !state.document) return;
+async function createShape(kind: "rect" | "ellipse" | "line", target: EditTarget, doc: Document): Promise<void> {
   const settings = {
     rect: { width: 320, height: 240 },
     ellipse: { width: 320, height: 240 },
     line: { width: 400, height: 24 },
   }[kind];
   const transform = {
-    x: Math.round((state.document.canvas.width - settings.width) / 2),
-    y: Math.round((state.document.canvas.height - settings.height) / 2),
+    x: Math.round((doc.canvas.width - settings.width) / 2),
+    y: Math.round((doc.canvas.height - settings.height) / 2),
     width: settings.width,
     height: settings.height,
   };
@@ -6033,7 +6206,8 @@ async function createShape(kind: "rect" | "ellipse" | "line"): Promise<void> {
     : { fill: SHAPE_FILL_COLOUR };
   const shape = kind === "rect" ? { kind: "rect", cornerRadius: 0 } : { kind };
   const result = await api.applyOperation(
-    state.project,
+    target.project,
+    pageOf(target),
     {
       op: "create",
       position: { at: "root" },
@@ -6042,7 +6216,7 @@ async function createShape(kind: "rect" | "ellipse" | "line"): Promise<void> {
       shape,
       ...paint,
     } as Operation,
-    api.versionOf(state.document),
+    api.versionOf(doc),
   );
   const created = result.created?.[0];
   if (created) state.selection = [created];
@@ -6059,18 +6233,19 @@ async function createShape(kind: "rect" | "ellipse" | "line"): Promise<void> {
  * the queue, and nothing is created when it fires. The box is the same fixed,
  * centred box the primitives use: the path sits in its box, scaled by it.
  */
-async function createPath(d: string): Promise<void> {
-  if (!state.project || !state.document) return;
+async function createPath(d: string, target: EditTarget): Promise<void> {
+  const doc = requireShown(target);
   const width = 320;
   const height = 240;
   const transform = {
-    x: Math.round((state.document.canvas.width - width) / 2),
-    y: Math.round((state.document.canvas.height - height) / 2),
+    x: Math.round((doc.canvas.width - width) / 2),
+    y: Math.round((doc.canvas.height - height) / 2),
     width,
     height,
   };
   const result = await api.applyOperation(
-    state.project,
+    target.project,
+    pageOf(target),
     {
       op: "create",
       position: { at: "root" },
@@ -6079,7 +6254,7 @@ async function createPath(d: string): Promise<void> {
       shape: { kind: "path", d },
       fill: SHAPE_FILL_COLOUR,
     } as Operation,
-    api.versionOf(state.document),
+    api.versionOf(doc),
   );
   const created = result.created?.[0];
   if (created) state.selection = [created];
@@ -6091,52 +6266,55 @@ dom.addPanel.addEventListener("click", (event) => {
   const target = event.target as HTMLElement;
   const button = target.closest<HTMLButtonElement>("[data-text-preset]");
   const preset = button?.dataset["textPreset"] as TextPreset | undefined;
-  if (preset) void guard(`add ${preset}`, () => createTextPreset(preset));
+  const pageTarget = shownTarget();
+  if (preset) void guard(`add ${preset}`, () => createTextPreset(preset, pageTarget));
   const shape = target.closest<HTMLButtonElement>("[data-shape]")?.dataset["shape"];
   if (shape === "rect" || shape === "ellipse" || shape === "line") {
-    void guard(`add ${shape}`, () => createShape(shape));
+    guardEdit(`add ${shape}`, (on, doc) => createShape(shape, on, doc));
   }
   // A path needs its `d` from the person, so a small form asks for it; the
   // engine validates it when the create is applied.
-  if (shape === "path") {
+  if (shape === "path" && pageTarget) {
     requestName("editor.addPathTitle", "editor.pathDataLabel", "editor.addPathButton", (d) => {
-      void guard("add path", () => createPath(d));
+      void guard("add path", () => createPath(d, pageTarget));
     });
   }
 });
 
 dom.undo.addEventListener("click", () => {
-  void guard("undo", async () => {
-    if (!state.project) return;
-    const result = await api.undo(state.project);
-    say(translate("status.undoDone", { version: result.version }));
-    await showStepPage(result);
-  });
+  void guard("undo", () => takeStep("undo", api.undo));
 });
 
 dom.redo.addEventListener("click", () => {
-  void guard("redo", async () => {
-    if (!state.project) return;
-    const result = await api.redo(state.project);
-    say(translate("status.redoDone", { version: result.version }));
-    await showStepPage(result);
-  });
+  void guard("redo", () => takeStep("redo", api.redo));
 });
 
 /**
- * After an undo or a redo: the page the step changed, so the person sees
- * what changed. A page list change names the root page and keeps the page.
+ * Undoes or redoes one step of the project and shows the page it changed, so
+ * the person sees what changed. A step of the page list has no version of its
+ * own: the server answers with the version of the root page.
  */
-async function showStepPage(result: api.OperationResult): Promise<void> {
+async function takeStep(
+  direction: "undo" | "redo",
+  request: (project: string) => Promise<api.OperationResult>,
+): Promise<void> {
   const project = state.project;
   if (!project) return;
-  const before = visiblePageIds().join("\n");
+  // Read before the request: the event of the step can bring the new list first.
+  const before = visiblePageIds();
+  const shown = shownPage();
+  const result = await request(project);
   await syncPages(project);
-  const listChanged = visiblePageIds().join("\n") !== before;
-  const list = pageLists.get(project) ?? null;
-  const page = result.pageId;
-  const known = page && list?.pages.some((entry) => entry.pageId === page);
-  if (!listChanged && known && page !== shownPage()) await showPage(page);
+  if (state.project !== project) return;
+  const root = pageLists.get(project)?.root;
+  const step = root && shown ? pageAfterStep(root, before, visiblePageIds(), shown, result.pageId ?? null) : null;
+  if (step?.list) {
+    await refresh(step.page);
+    say(translate(direction === "undo" ? "status.undoPagesDone" : "status.redoPagesDone"));
+    return;
+  }
+  say(translate(direction === "undo" ? "status.undoDone" : "status.redoDone", { version: result.version }));
+  if (step && step.page !== shown) await showPage(step.page);
   else await refresh();
 }
 
@@ -6153,19 +6331,18 @@ setAssetInsertHandler(insertProjectAsset);
  * picture, in the middle of the canvas. No file is copied.
  */
 function insertProjectAsset(asset: api.Asset): void {
-  void guard("add asset", async () => {
-    if (!state.project || !state.document) return;
-    const { width, height } = placedAssetSize(asset, state.document.canvas);
+  guardEdit("add asset", async (target, doc) => {
+    const { width, height } = placedAssetSize(asset, doc.canvas);
     const transform = {
-      x: Math.round((state.document.canvas.width - width) / 2),
-      y: Math.round((state.document.canvas.height - height) / 2),
+      x: Math.round((doc.canvas.width - width) / 2),
+      y: Math.round((doc.canvas.height - height) / 2),
       width,
       height,
     };
     const create = asset.mediaType === "image/svg+xml"
       ? { op: "create", position: { at: "root" }, transform, type: "svg", asset: asset.id }
       : { op: "create", position: { at: "root" }, transform, type: "image", asset: asset.id, fit: "contain" };
-    const result = await api.applyOperation(state.project, create as Operation, api.versionOf(state.document));
+    const result = await api.applyOperation(target.project, pageOf(target), create as Operation, api.versionOf(doc));
     if (result.created?.length) state.selection = result.created;
     say(translate("uploads.addedVersion", { name: assetLabel(asset), version: result.version }));
     await refresh();
@@ -6203,14 +6380,15 @@ function runForDialog(what: string, run: () => Promise<void>): Promise<void> {
 }
 
 el<HTMLButtonElement>("open-generated").addEventListener("click", () => {
-  if (!state.project) {
+  const target = shownTarget();
+  if (!target) {
     say(translate("generated.needsProject"), "error");
     return;
   }
   generatedDialog.insert((source) => runForDialog("insert generated layer", async () => {
-    if (!state.project || !state.document) return;
+    const doc = requireShown(target);
     // At the generated size, in the middle of the canvas, in one transaction.
-    const result = await api.addGeneratedLayer(state.project, source, api.versionOf(state.document));
+    const result = await api.addGeneratedLayer(target.project, pageOf(target), source, api.versionOf(doc));
     state.selection = [result.layer];
     say(translate("generated.addedVersion", { version: result.version }));
     await refresh();
@@ -6224,23 +6402,22 @@ function addAssetFile(
 ): void {
   if (!file) return;
 
-  void guard(preferredType === "svg" ? "add vector" : "add image", async () => {
-    if (!state.project || !state.document) return;
+  guardEdit(preferredType === "svg" ? "add vector" : "add image", async (target, doc) => {
     // Two steps, because importing a file and adding a layer are different
     // things: the import copies bytes into the project and is not undoable,
     // and the layer that draws them is an ordinary operation that is.
     dom.uploadFeedback.textContent = translate("uploads.uploading", { name: file.name });
     try {
-    const uploaded = await api.uploadAsset(state.project, file);
+    const uploaded = await api.uploadAsset(target.project, pageOf(target), file);
     const isSvg = uploaded.asset.mediaType === "image/svg+xml" || preferredType === "svg";
     // The importer recorded the file's own dimensions, so the layer arrives at
     // the picture's shape rather than at a fixed box that squashed it.
     const { width: layerWidth, height: layerHeight } = placedAssetSize(
       uploaded.asset,
-      state.document.canvas,
+      doc.canvas,
     );
-    const x = Math.round(point?.x ?? (state.document.canvas.width - layerWidth) / 2);
-    const y = Math.round(point?.y ?? (state.document.canvas.height - layerHeight) / 2);
+    const x = Math.round(point?.x ?? (doc.canvas.width - layerWidth) / 2);
+    const y = Math.round(point?.y ?? (doc.canvas.height - layerHeight) / 2);
     const create = isSvg
       ? {
           op: "create",
@@ -6258,7 +6435,8 @@ function addAssetFile(
           fit: "contain",
         };
     const result = await api.applyOperation(
-      state.project,
+      target.project,
+      pageOf(target),
       create as Operation,
       uploaded.version,
     );
@@ -6996,6 +7174,7 @@ function renameProjectFlow(id: string, currentName: string | null): void {
       const entry = tabs.find(id);
       if (entry && tabs.rename(id, result.project)) {
         entry.record.state.project = result.project;
+        carryPages(id, result.project);
         if (homeReturn === id) homeReturn = result.project;
         allowThumbnails(result.project);
         saveOpenTabs();
@@ -7282,12 +7461,7 @@ function receiveEvent(event: ServerEvent): void {
       break;
     case "workspace":
       // Another client may have added, moved or removed a page.
-      if (state.project) {
-        const project = state.project;
-        void syncPages(project).then((changed) => {
-          if (changed && project === state.project) void guard("follow pages", refresh);
-        }).catch((error: unknown) => report("pages", error));
-      }
+      if (state.project) followPages(state.project);
       void readActivity();
       // This also covers a project whose IDs exceed the event size limit.
       requestFollow(true);
@@ -7428,7 +7602,7 @@ async function followDocument(change: Change): Promise<void> {
   if (edit && edit.transaction === history?.entries.at(-1)?.transaction &&
       edit.version === api.versionOf(held)) return;
   const result = await queue.outcome(active ? "follow" : "follow tab", async () => {
-    const doc = await api.getDocument(project);
+    const doc = await api.getDocument(project, pageOf({ project, document: documentId }));
     if (tabs.find(project) !== entry || doc.id !== documentId) return;
     if (!canFollow() || queue.size) {
       if (pendingChanges.get(project) === change) pendingChanges.set(project, { ...change });
@@ -7462,6 +7636,12 @@ async function followDocument(change: Change): Promise<void> {
     const error = result.error;
     if (error instanceof api.ApiError && error.code === "noSuchProject") {
       needsList = true;
+      return;
+    }
+    if (error instanceof api.ApiError && error.code === "noSuchPage") {
+      // Another client removed the page. The visible project shows another
+      // one; a hidden tab does the same when it shows again.
+      if (entry === tabs.active) followPages(project);
       return;
     }
     throw error;

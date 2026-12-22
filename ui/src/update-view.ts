@@ -33,7 +33,10 @@ export interface SavedView {
     addSection?: string | null;
     templateOpen?: boolean;
     template?: { values: [string, string][]; batch: readonly api.Variant[]; variantName: string };
+    /** The unapplied canvas settings of the page `document`. */
     canvas?: CanvasDraft;
+    /** The ones of the other pages. A view that 1.17.0 saved has none. */
+    pageCanvases?: [string, CanvasDraft][];
   }[];
 }
 
@@ -72,6 +75,7 @@ export async function returnedView(): Promise<{ view: SavedView; rolledBack: boo
     for (const tab of view.tabs) {
       if (!Array.isArray(tab.selection) || !tab.selection.every((s) => typeof s === "string")
         || typeof tab.layerQuery !== "string" || !["history", "properties", "activity", "layers"].includes(tab.activeDock)
+        || (tab.pageCanvases !== undefined && !(Array.isArray(tab.pageCanvases) && tab.pageCanvases.every(Array.isArray)))
         || (tab.pan && (!Number.isFinite(tab.pan.x) || !Number.isFinite(tab.pan.y)))
         || (tab.zoom !== null && !Number.isFinite(tab.zoom))) return null;
       if (tab.template && (!Array.isArray(tab.template.batch) || !Array.isArray(tab.template.values) ||

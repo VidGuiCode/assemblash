@@ -273,10 +273,14 @@ export async function deleteProject(project: string): Promise<{ project: string 
 
 // --- pages (1.17.1) ---------------------------------------------------------
 //
-// A project can hold several pages. The studio edits one page at a time: the
-// active page. Every read and write below goes to the active page of its
-// project. A project with one page has no active page, so the requests are
-// exactly the ones a 1.17.0 server answers.
+// A project can hold several pages. The studio shows one page at a time: the
+// active page. The previews, the measurements and the exports of a project go
+// to its active page.
+//
+// A write never uses the active page. A write names its page itself, because
+// it waits in a queue and another page can be active when it leaves. `null`
+// is the page of a project with one page: the request then has no `pageId`,
+// exactly as a 1.17.0 server expects it.
 
 /** One page of a project, as `GET /api/projects/{id}/pages` lists it. */
 export interface PageSummary {
@@ -317,29 +321,28 @@ export interface PageChangeResult {
 const activePages = new Map<string, string>();
 
 /**
- * Sends the reads and writes of `project` to one page. `null` sends them to
- * the root page with no `pageId`, as for a project with one page.
+ * Records the page of `project` that is on the screen. `null` is the only
+ * page of a project with one page. Only the code that puts a document on the
+ * screen calls this.
  */
 export function setActivePage(project: string, page: string | null): void {
   if (page === null) activePages.delete(project);
   else activePages.set(project, page);
 }
 
-/** The page the reads and writes of `project` go to, or `null`. */
+/** The page of `project` that is on the screen, or `null` for its only page. */
 export function activePage(project: string): string | null {
   return activePages.get(project) ?? null;
 }
 
-/** `path` with the active page of `project`, as a query parameter. */
-function onPage(project: string, path: string): string {
-  const page = activePages.get(project);
+/** `path` with a page, as a query parameter. */
+function onPage(page: string | null | undefined, path: string): string {
   if (!page) return path;
   return `${path}${path.includes("?") ? "&" : "?"}pageId=${encodeURIComponent(page)}`;
 }
 
-/** `body` with the active page of `project`, as `pageId`. */
-function withPage<T extends Record<string, unknown>>(project: string, body: T): T {
-  const page = activePages.get(project);
+/** `body` with a page, as `pageId`. */
+function withPage<T extends Record<string, unknown>>(page: string | null, body: T): T {
   return page ? { ...body, pageId: page } : body;
 }
 
@@ -366,8 +369,8 @@ export async function changePages(
 }
 
 /** A page that is not the root page cannot hold generated layers in 1.17.1. */
-function refuseGeneratedOffRoot(project: string, root: string | null): void {
-  const page = activePages.get(project);
+function refuseGeneratedOffRoot(project: string, page: string | null): void {
+  const root = pageRoots.get(project);
   if (page && root && page !== root) {
     throw new ApiError("pageNotSupported", "chart, table and QR code layers go to the first page only", null);
   }
@@ -381,16 +384,21 @@ export function setPageRoot(project: string, root: string | null): void {
   else pageRoots.set(project, root);
 }
 
-export async function getDocument(project: string): Promise<Document> {
+/** The document of one page. */
+export async function getDocument(project: string, page: string | null): Promise<Document> {
+  return request<Document>(onPage(page, `/api/projects/${encodeURIComponent(project)}/document`));
+}
+
+/**
+ * The document to open a project with. A remembered page that is gone
+ * (removed, or undone) falls back to the root page rather than leaving the
+ * project unopenable. The id of the document says which page it is.
+ */
+export async function openDocument(project: string, page: string | null): Promise<Document> {
   try {
-    return await request<Document>(onPage(project, `/api/projects/${encodeURIComponent(project)}/document`));
+    return await getDocument(project, page);
   } catch (error) {
-    // A remembered page that is gone (removed, or undone) falls back to the
-    // root page rather than leaving the project unopenable.
-    if (error instanceof ApiError && error.code === "noSuchPage" && activePages.has(project)) {
-      activePages.delete(project);
-      return request<Document>(`/api/projects/${encodeURIComponent(project)}/document`);
-    }
+    if (page !== null && error instanceof ApiError && error.code === "noSuchPage") return getDocument(project, null);
     throw error;
   }
 }
@@ -496,7 +504,7 @@ export async function validate(
 }
 
 /**
- * Applies one operation.
+ * Applies one operation to `page`.
  *
  * `expectedVersion` is the version the UI last read. Passing it is how two
  * people — or a person and an agent — editing the same project get a
@@ -504,6 +512,7 @@ export async function validate(
  */
 export async function applyOperation(
   project: string,
+  page: string | null,
   operation: Operation,
   expectedVersion: number | null,
   dryRun = false,
@@ -513,7 +522,7 @@ export async function applyOperation(
     {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(withPage(project, {
+      body: JSON.stringify(withPage(page, {
         operation,
         expectedVersion,
         dryRun,
@@ -523,9 +532,10 @@ export async function applyOperation(
   );
 }
 
-/** Applies existing operations as one atomic, one-undo UI command. */
+/** Applies existing operations to `page` as one atomic, one-undo UI command. */
 export async function applyOperationBatch(
   project: string,
+  page: string | null,
   label: string,
   commands: OperationBatchCommand[],
   expectedVersion: number,
@@ -535,7 +545,7 @@ export async function applyOperationBatch(
     {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(withPage(project, {
+      body: JSON.stringify(withPage(page, {
         expectedVersion,
         label,
         commands,
@@ -579,10 +589,11 @@ export type GeneratedSource =
 /** Adds a chart, table or QR code layer. The server generates the SVG and records the spec. */
 export async function addGeneratedLayer(
   project: string,
+  page: string | null,
   source: GeneratedSource,
   expectedVersion: number | null,
 ): Promise<GeneratedResult> {
-  refuseGeneratedOffRoot(project, pageRoots.get(project) ?? null);
+  refuseGeneratedOffRoot(project, page);
   return request<GeneratedResult>(
     `/api/projects/${encodeURIComponent(project)}/generated-layers`,
     {
@@ -601,11 +612,12 @@ export async function addGeneratedLayer(
 /** Makes a generated layer again, from a new spec or with another chart type. */
 export async function regenerateLayer(
   project: string,
+  page: string | null,
   layer: string,
   change: { spec?: Record<string, unknown>; chartType?: ChartType },
   expectedVersion: number | null,
 ): Promise<GeneratedResult> {
-  refuseGeneratedOffRoot(project, pageRoots.get(project) ?? null);
+  refuseGeneratedOffRoot(project, page);
   return request<GeneratedResult>(
     `/api/projects/${encodeURIComponent(project)}/generated-layers/${encodeURIComponent(layer)}`,
     {
@@ -875,17 +887,18 @@ export async function setUpdateConsent(consent: UpdateConsent): Promise<UpdateSt
 }
 
 /**
- * Uploads a file into a project's assets.
+ * Uploads a file into a project's assets, and lists the asset on `page`.
  *
  * The client's filename contributes only its extension; the stored name is
  * the content hash, so nothing a person types becomes a path.
  */
 export async function uploadAsset(
   project: string,
+  page: string | null,
   file: File,
 ): Promise<{ asset: Asset; version: number }> {
   const response = await fetch(
-    onPage(project, `/api/projects/${encodeURIComponent(project)}/assets?filename=${encodeURIComponent(file.name)}`),
+    onPage(page, `/api/projects/${encodeURIComponent(project)}/assets?filename=${encodeURIComponent(file.name)}`),
     {
       method: "POST",
       headers: { "content-type": file.type || "application/octet-stream" },
@@ -1372,7 +1385,7 @@ export async function installFontPack(
  * to be able to take away.
  */
 export function svgUrl(project: string, version: number): string {
-  return onPage(project, `/api/projects/${encodeURIComponent(project)}/preview.svg?v=${version}`);
+  return onPage(activePages.get(project), `/api/projects/${encodeURIComponent(project)}/preview.svg?v=${version}`);
 }
 
 /**
@@ -1485,7 +1498,7 @@ export async function textLayout(
 ): Promise<{ lineCount: number; height: number }> {
   const query = new URLSearchParams({ id, width: String(width) });
   return request<{ lineCount: number; height: number }>(
-    onPage(project, `/api/projects/${encodeURIComponent(project)}/text-layout?${query.toString()}`),
+    onPage(activePages.get(project), `/api/projects/${encodeURIComponent(project)}/text-layout?${query.toString()}`),
   );
 }
 

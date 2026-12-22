@@ -3,8 +3,7 @@
  *
  * The studio edits one page at a time: the active page. This module holds
  * the rules that choose it and the small store the page controls read. The
- * requests themselves go through `api.ts`, which sends each one to the
- * active page of its project.
+ * requests themselves go through `api.ts`. Each write names its page.
  */
 
 import type { PageList } from "./api.js";
@@ -31,6 +30,16 @@ export function chooseActivePage(list: PageList | null, remembered: string | nul
   return ids[0] ?? null;
 }
 
+/**
+ * How a request names the page `document`: its id, or `null` when it is the
+ * only page of the project, so that the request is the one before 1.17.1. A
+ * page that left the list is still named, so the server refuses the request
+ * instead of using the root page.
+ */
+export function pageParameter(list: PageList, document: string): string | null {
+  return isMultiPage(list) || list.root !== document ? document : null;
+}
+
 /** The 0-based position of the shown page. The root page for `null`. */
 export function activeIndex(list: PageList | null, active: string | null): number {
   if (!list) return 0;
@@ -44,6 +53,41 @@ export function pageAfterRemoval(list: PageList, removed: string): string | null
   const index = ids.indexOf(removed);
   if (index < 0) return null;
   return ids[index + 1] ?? ids[index - 1] ?? null;
+}
+
+/**
+ * What an undo or a redo changed. The server names the changed page. For a
+ * step of the page list it names the root page, so the lists before and after
+ * the step tell the two apart.
+ */
+export interface PageStep {
+  /** The page to show. */
+  page: string;
+  /** The step changed the page list, not the content of a page. */
+  list: boolean;
+}
+
+/**
+ * The page to show after an undo or a redo: the page the step edited, or the
+ * page it added back. When the step removed the shown page, its neighbour: the
+ * next page that is still there, else the previous one.
+ */
+export function pageAfterStep(
+  root: string,
+  before: readonly string[],
+  after: readonly string[],
+  shown: string,
+  changed: string | null,
+): PageStep {
+  const list = (changed === null || changed === root) && before.join("\n") !== after.join("\n");
+  if (!list && changed !== null && after.includes(changed)) return { page: changed, list };
+  const added = list ? after.find((page) => !before.includes(page)) : undefined;
+  if (added !== undefined) return { page: added, list };
+  if (after.includes(shown)) return { page: shown, list };
+  const at = before.indexOf(shown);
+  const page = before.slice(at + 1).find((one) => after.includes(one)) ??
+    before.slice(0, Math.max(0, at)).reverse().find((one) => after.includes(one)) ?? root;
+  return { page, list };
 }
 
 const ACTIVE_PAGE_KEY = "assemblash-active-page-v1";
