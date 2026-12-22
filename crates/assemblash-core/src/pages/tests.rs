@@ -2122,3 +2122,57 @@ fn an_edit_of_the_file_by_hand_gives_a_new_page_revision() {
     std::fs::write(&file, text.replace("#3366cc", "#cc3366")).unwrap();
     revisions.is_new(&pages, "the edit by hand");
 }
+
+/// A folder that is not free gives a typed reason. The message names the
+/// folder. It does not send the person to `unlock`, and it does not name the
+/// internal files, which a person could then remove.
+#[test]
+fn a_folder_that_is_not_free_says_why_without_an_internal_file_name() {
+    use crate::storage::FolderNotFree;
+    let source = tempfile::tempdir().unwrap();
+    single_page(source.path());
+    let other = r#"{"pid":1,"host":"elsewhere"}"#;
+    for (found, reason) in [
+        (vec![DOCUMENT_FILE], FolderNotFree::Project),
+        (vec!["history/journal.jsonl"], FolderNotFree::Leftovers),
+        (vec![".assemblash-copy/a"], FolderNotFree::UnfinishedCopy),
+        (
+            vec![".assemblash-copy/a", crate::session::LOCK_FILE],
+            FolderNotFree::UnfinishedCopy,
+        ),
+        (vec![crate::session::LOCK_FILE], FolderNotFree::Claimed),
+    ] {
+        let scratch = tempfile::tempdir().unwrap();
+        let target = scratch.path().join("poster");
+        for name in &found {
+            let path = target.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, other).unwrap();
+        }
+        let document = Document::new(&mut UlidIdSource, 10.0, 10.0);
+        let created = match Session::create(&target, document, None) {
+            Err(crate::SessionError::Storage(error)) => error,
+            other => panic!("{found:?}: {other:?}"),
+        };
+        let copied =
+            match crate::copy::duplicate(source.path(), &target, None, None, &mut UlidIdSource) {
+                Err(crate::SessionError::Storage(error)) => error,
+                other => panic!("{found:?}: {other:?}"),
+            };
+        for error in [created, copied] {
+            let text = error.to_string();
+            assert!(
+                matches!(&error, StorageError::FolderNotFree { folder, reason: found }
+                    if *folder == target && *found == reason),
+                "{found:?}: {error:?}"
+            );
+            assert!(text.contains("poster"), "{text}");
+            for hidden in [".assemblash", "unlock", "another process"] {
+                assert!(!text.contains(hidden), "{text}");
+            }
+        }
+        for name in &found {
+            assert_eq!(std::fs::read_to_string(target.join(name)).unwrap(), other);
+        }
+    }
+}

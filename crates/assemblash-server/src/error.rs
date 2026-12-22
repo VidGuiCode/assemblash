@@ -432,6 +432,49 @@ fn locked_message(pid: u32) -> String {
     )
 }
 
+/// The refusal of a project id whose folder is not free.
+///
+/// In a workspace the folder name is the project id. The answer gives the id
+/// and never the folder: a client of the server has no use for a path on it.
+fn project_not_free(
+    folder: &std::path::Path,
+    reason: assemblash_core::storage::FolderNotFree,
+) -> ApiError {
+    use assemblash_core::storage::FolderNotFree;
+    let id = folder
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let (code, message) = match reason {
+        FolderNotFree::Project => (
+            "projectExists",
+            format!("a project named {id} is already there"),
+        ),
+        FolderNotFree::UnfinishedCopy => (
+            "projectNameNotFree",
+            format!(
+                "a copy to {id:?} was interrupted, or is not finished; choose another project name"
+            ),
+        ),
+        FolderNotFree::Claimed => (
+            "projectNameNotFree",
+            format!(
+                "another program uses the project name {id:?}, or was interrupted there; \
+                 choose another project name"
+            ),
+        ),
+        _ => (
+            "projectNameNotFree",
+            format!(
+                "the project name {id:?} has files of an earlier project; \
+                 choose another project name"
+            ),
+        ),
+    };
+    ApiError::new(StatusCode::CONFLICT, code, message)
+        .with_details(json!({ "id": id, "reason": reason.code() }))
+}
+
 impl From<StorageError> for ApiError {
     fn from(error: StorageError) -> Self {
         let message = error.to_string();
@@ -439,6 +482,7 @@ impl From<StorageError> for ApiError {
             StorageError::NotAProject { .. } => {
                 Self::new(StatusCode::NOT_FOUND, "noSuchProject", message)
             }
+            StorageError::FolderNotFree { folder, reason } => project_not_free(&folder, reason),
             StorageError::InvalidDocument { .. } => {
                 Self::new(StatusCode::UNPROCESSABLE_ENTITY, "invalidDocument", message)
             }

@@ -250,7 +250,7 @@ pub enum HistoryError {
         marker: serde_json::Value,
     },
     /// A history file could not be read or written.
-    #[error("{operation} {path}: {source}")]
+    #[error("{operation} {}: {source}", crate::storage::shown(.path))]
     Io {
         /// What was being attempted.
         operation: &'static str,
@@ -266,7 +266,7 @@ pub enum HistoryError {
     /// during an append looks like, and it is recovered from. A broken line
     /// in the middle means the file was damaged some other way, and guessing
     /// would be worse than stopping.
-    #[error("{path} line {line} is corrupt: {source}")]
+    #[error("{} line {line} is corrupt: {source}", crate::storage::shown(.path))]
     CorruptJournal {
         /// File involved.
         path: PathBuf,
@@ -277,7 +277,7 @@ pub enum HistoryError {
     },
 
     /// A snapshot file could not be read.
-    #[error("snapshot {path} is unreadable: {source}")]
+    #[error("snapshot {} is unreadable: {source}", crate::storage::shown(.path))]
     CorruptSnapshot {
         /// File involved.
         path: PathBuf,
@@ -286,7 +286,7 @@ pub enum HistoryError {
     },
 
     /// The cache index could not be read.
-    #[error("snapshot index {path} is corrupt: {source}")]
+    #[error("snapshot index {} is corrupt: {source}", crate::storage::shown(.path))]
     CorruptSnapshotIndex {
         /// File involved.
         path: PathBuf,
