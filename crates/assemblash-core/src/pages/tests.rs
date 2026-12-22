@@ -935,3 +935,320 @@ fn undo_after_the_first_new_page_reaches_earlier_root_edits() {
     assert_eq!(layer_count(&pages, &root), 2);
     assert_eq!(pages.pages().len(), 2);
 }
+
+// --- defects found in the review before the 1.17.1 release ------------------
+
+/// A project with its root page and one added page.
+fn two_pages(dir: &Path) -> (DocumentId, DocumentId) {
+    let root = single_page(dir);
+    let mut pages = ProjectPages::open(dir, Some(2)).unwrap();
+    let second = pages
+        .insert_blank(1, 400.0, 300.0, &human(), None, &mut UlidIdSource)
+        .unwrap();
+    (root, second)
+}
+
+fn add_rect(pages: &mut ProjectPages, page: &DocumentId, x: f64) {
+    pages
+        .apply(page, &rect(x), &human(), None, None, &mut UlidIdSource)
+        .unwrap();
+}
+
+fn journal_file(dir: &Path) -> PathBuf {
+    dir.join(PAGES_DIR).join(PAGE_JOURNAL_FILE)
+}
+
+#[test]
+fn a_new_change_after_undo_ends_the_old_redo_steps() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = single_page(dir.path());
+    let ids = &mut UlidIdSource;
+    let mut pages = ProjectPages::open(dir.path(), Some(2)).unwrap();
+    for at in 1..=2 {
+        pages
+            .insert_blank(at, 400.0, 300.0, &human(), None, ids)
+            .unwrap();
+    }
+    pages.undo(&human(), None, ids).unwrap();
+    pages.undo(&human(), None, ids).unwrap();
+    assert!(pages.can_redo());
+    let fourth = pages
+        .insert_blank(1, 400.0, 300.0, &human(), None, ids)
+        .unwrap();
+    assert!(!pages.can_redo());
+    assert!(matches!(
+        pages.redo(&human(), None, ids),
+        Err(PagesError::NothingToRedo)
+    ));
+    assert_eq!(pages.pages(), vec![root, fourth]);
+}
+
+#[test]
+fn a_failed_duplicate_leaves_the_files_of_the_target_alone() {
+    let source = tempfile::tempdir().unwrap();
+    two_pages(source.path());
+    let target = tempfile::tempdir().unwrap();
+    let keep = target.path().join(PAGES_DIR).join("keep");
+    std::fs::create_dir_all(keep.parent().unwrap()).unwrap();
+    std::fs::write(&keep, "mine").unwrap();
+    std::fs::write(target.path().join(PAGE_INDEX_FILE), "{bad").unwrap();
+    crate::copy::duplicate(source.path(), target.path(), None, None, &mut UlidIdSource)
+        .unwrap_err();
+    assert_eq!(std::fs::read_to_string(&keep).unwrap(), "mine");
+    assert_eq!(
+        std::fs::read_to_string(target.path().join(PAGE_INDEX_FILE)).unwrap(),
+        "{bad"
+    );
+    assert!(!target.path().join(DOCUMENT_FILE).exists());
+}
+
+#[test]
+fn an_export_with_history_can_redo_an_image() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, second) = two_pages(dir.path());
+    let ids = &mut UlidIdSource;
+    let mut pages = ProjectPages::open(dir.path(), Some(3)).unwrap();
+    add_rect(&mut pages, &second, 1.0);
+    let asset = pages
+        .import_asset(&second, &photo("hero.png"), ids)
+        .unwrap();
+    pages
+        .apply(&second, &image(asset.id), &human(), None, None, ids)
+        .unwrap();
+    pages.undo(&human(), None, ids).unwrap();
+    pages.undo(&human(), None, ids).unwrap();
+    drop(pages);
+
+    let out = tempfile::tempdir().unwrap();
+    let written = crate::copy::export_copy(
+        dir.path(),
+        out.path(),
+        crate::copy::ExportCopyOptions {
+            history: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(written.iter().any(|file| file.starts_with("assets/")));
+    let mut copy = ProjectPages::open(out.path(), Some(4)).unwrap();
+    copy.redo(&human(), None, ids).unwrap();
+    copy.redo(&human(), None, ids).unwrap();
+    assert_eq!(layer_count(&copy, &second), 2);
+}
+
+#[test]
+fn the_first_edit_of_a_page_is_adopted_after_an_interruption() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, second) = two_pages(dir.path());
+    let ids = &mut UlidIdSource;
+    let mut pages = ProjectPages::open(dir.path(), Some(3)).unwrap();
+    stop_at(Some("page-edit-applied"));
+    let stopped = pages.apply(&second, &rect(1.0), &human(), None, None, ids);
+    stop_at(None);
+    assert!(stopped.is_err());
+    drop(pages);
+
+    let mut pages = ProjectPages::open(dir.path(), Some(4)).unwrap();
+    assert_eq!(pages.report().adopted, vec![second.clone()]);
+    pages.undo(&human(), None, ids).unwrap();
+    assert_eq!(pages.pages().len(), 2, "undo takes the edit, not the page");
+    assert_eq!(layer_count(&pages, &second), 0);
+}
+
+#[test]
+fn the_first_root_edit_outside_the_page_journal_is_adopted() {
+    let dir = tempfile::tempdir().unwrap();
+    let (root, _) = two_pages(dir.path());
+    let ids = &mut UlidIdSource;
+    let mut session = Session::open(dir.path(), Some(3)).unwrap();
+    session
+        .apply(&rect(1.0), &human(), None, None, ids)
+        .unwrap();
+    drop(session);
+
+    let mut pages = ProjectPages::open(dir.path(), Some(4)).unwrap();
+    pages.undo(&human(), None, ids).unwrap();
+    assert_eq!(pages.pages().len(), 2);
+    assert_eq!(layer_count(&pages, &root), 0);
+}
+
+#[test]
+fn an_interrupted_undo_or_redo_is_completed_on_the_next_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, second) = two_pages(dir.path());
+    let ids = &mut UlidIdSource;
+    let mut pages = ProjectPages::open(dir.path(), Some(3)).unwrap();
+    add_rect(&mut pages, &second, 1.0);
+
+    stop_at(Some("page-history-moved"));
+    assert!(pages.undo(&human(), None, ids).is_err());
+    stop_at(None);
+    drop(pages);
+    let mut pages = ProjectPages::open(dir.path(), Some(4)).unwrap();
+    assert_eq!(layer_count(&pages, &second), 0);
+    assert_eq!(pages.pages().len(), 2);
+    assert!(pages.can_redo());
+
+    stop_at(Some("page-history-moved"));
+    assert!(pages.redo(&human(), None, ids).is_err());
+    stop_at(None);
+    drop(pages);
+    let mut pages = ProjectPages::open(dir.path(), Some(5)).unwrap();
+    assert_eq!(layer_count(&pages, &second), 1);
+    assert!(!pages.can_redo());
+    pages.undo(&human(), None, ids).unwrap();
+    assert_eq!(layer_count(&pages, &second), 0);
+    assert_eq!(pages.pages().len(), 2);
+}
+
+#[test]
+fn a_journal_without_its_last_line_end_stays_readable() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, second) = two_pages(dir.path());
+    let path = journal_file(dir.path());
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.trim_end()).unwrap();
+
+    let mut pages = ProjectPages::open(dir.path(), Some(3)).unwrap();
+    assert!(!pages.report().torn_journal_line);
+    add_rect(&mut pages, &second, 1.0);
+    drop(pages);
+    let pages = ProjectPages::open(dir.path(), Some(4)).unwrap();
+    assert_eq!(layer_count(&pages, &second), 1);
+}
+
+#[test]
+fn copies_and_reads_use_the_committed_page_list() {
+    let (dir, second) = interrupted_insert("page-journal-appended");
+    let root = storage::load(dir.path()).unwrap();
+    assert!(read_page_list(dir.path(), &root).unwrap().contains(&second));
+
+    let copy = tempfile::tempdir().unwrap();
+    crate::copy::duplicate(dir.path(), copy.path(), None, None, &mut UlidIdSource).unwrap();
+    assert_eq!(
+        ProjectPages::open(copy.path(), None).unwrap().pages().len(),
+        3
+    );
+    for history in [false, true] {
+        let out = tempfile::tempdir().unwrap();
+        crate::copy::export_copy(
+            dir.path(),
+            out.path(),
+            crate::copy::ExportCopyOptions {
+                history,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            ProjectPages::open(out.path(), None).unwrap().pages().len(),
+            3
+        );
+    }
+}
+
+#[test]
+fn a_page_folder_does_not_open_as_a_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, second) = two_pages(dir.path());
+    let error = Session::open(&page_dir(dir.path(), &second), Some(3)).unwrap_err();
+    assert!(error.to_string().contains("is a page of the project"));
+}
+
+#[test]
+fn a_page_read_and_its_next_write_agree_on_the_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, second) = two_pages(dir.path());
+    let ids = &mut UlidIdSource;
+    let mut pages = ProjectPages::open(dir.path(), Some(3)).unwrap();
+    add_rect(&mut pages, &second, 1.0);
+    add_rect(&mut pages, &second, 2.0);
+    drop(pages);
+    let out = tempfile::tempdir().unwrap();
+    crate::copy::export_copy(dir.path(), out.path(), Default::default()).unwrap();
+    let mut copy = ProjectPages::open(out.path(), Some(4)).unwrap();
+    let version = copy.page_document(&second).unwrap().version;
+    copy.apply(&second, &rect(3.0), &human(), None, Some(version), ids)
+        .unwrap();
+}
+
+#[test]
+fn a_page_behind_its_history_is_read_at_the_newest_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let (root, second) = two_pages(dir.path());
+    let mut pages = ProjectPages::open(dir.path(), Some(3)).unwrap();
+    add_rect(&mut pages, &second, 1.0);
+    let file = page_dir(dir.path(), &second).join(DOCUMENT_FILE);
+    let old = std::fs::read(&file).unwrap();
+    add_rect(&mut pages, &second, 2.0);
+    drop(pages);
+    std::fs::write(&file, old).unwrap();
+
+    let root = {
+        let document = storage::load(dir.path()).unwrap();
+        assert_eq!(document.id, root);
+        document
+    };
+    let read = read_page_document(dir.path(), &root, &second).unwrap();
+    assert_eq!((read.layers.len(), read.version), (2, 2));
+    let pages = ProjectPages::open(dir.path(), Some(4)).unwrap();
+    assert_eq!(layer_count(&pages, &second), 2);
+}
+
+#[test]
+fn a_page_with_a_read_only_layer_is_not_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, second) = two_pages(dir.path());
+    let ids = &mut UlidIdSource;
+    let mut pages = ProjectPages::open(dir.path(), Some(3)).unwrap();
+    add_rect(&mut pages, &second, 1.0);
+    drop(pages);
+    let file = page_dir(dir.path(), &second).join(DOCUMENT_FILE);
+    let mut document: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    document["layers"][0]["readOnly"] = serde_json::Value::Bool(true);
+    std::fs::write(&file, serde_json::to_vec(&document).unwrap()).unwrap();
+    let mut pages = ProjectPages::open(dir.path(), Some(4)).unwrap();
+    assert!(matches!(
+        pages.remove_page(&second, &human(), None, ids),
+        Err(PagesError::PageHasProtectedLayer { .. })
+    ));
+}
+
+#[test]
+fn a_journal_with_an_invalid_page_id_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, second) = two_pages(dir.path());
+    let path = journal_file(dir.path());
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replace(second.as_str(), "doc_../../x")).unwrap();
+    assert!(matches!(
+        ProjectPages::open(dir.path(), Some(3)),
+        Err(PagesError::InvalidPageId(_))
+    ));
+}
+
+#[test]
+fn an_interrupted_journal_start_keeps_the_earlier_undo_steps() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = single_page(dir.path());
+    let ids = &mut UlidIdSource;
+    let mut session = Session::open(dir.path(), Some(2)).unwrap();
+    for x in [1.0, 2.0] {
+        session.apply(&rect(x), &human(), None, None, ids).unwrap();
+    }
+    drop(session);
+    let mut pages = ProjectPages::open(dir.path(), Some(3)).unwrap();
+    stop_at(Some("page-journal-tmp-written"));
+    assert!(pages
+        .insert_blank(1, 400.0, 300.0, &human(), None, ids)
+        .is_err());
+    stop_at(None);
+    drop(pages);
+    assert!(!journal_file(dir.path()).exists());
+    let mut pages = ProjectPages::open(dir.path(), Some(4)).unwrap();
+    for left in [1, 0] {
+        pages.undo(&human(), None, ids).unwrap();
+        assert_eq!(layer_count(&pages, &root), left);
+    }
+}

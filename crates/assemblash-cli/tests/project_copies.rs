@@ -600,3 +600,55 @@ fn page_option_reads_and_exports_one_page_and_a_pdf_holds_every_page() {
     ]);
     assert!(String::from_utf8_lossy(&std::fs::read(&one).unwrap()).contains("/Count 1"));
 }
+
+/// Runs a command that must be refused, and answers its error text.
+#[track_caller]
+fn refused(args: &[&str]) -> String {
+    let output = Command::new(binary())
+        .args(args)
+        .output()
+        .expect("the binary runs");
+    assert!(!output.status.success(), "assemblash {args:?} succeeded");
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// A write that cannot go to the page the caller named is refused. It never
+/// goes to another page.
+#[test]
+fn writes_that_miss_their_page_are_refused() {
+    let scratch = tempfile::tempdir().unwrap();
+    let project = scratch.path().join("deck");
+    let deck = project.to_str().unwrap();
+    run(&["new", deck, "--width", "400", "--height", "300"]);
+    let root = page_order(&project).remove(0);
+    let second = run(&["page", "add", deck]).trim().to_owned();
+
+    // A QR code goes to the root page only, and undo takes it alone.
+    let error = refused(&["add-qr", deck, "--page", &second, "--data", "hello"]);
+    assert!(error.contains("pageNotSupported"), "{error}");
+    assert!(layer_ids(&document(&project)).is_empty());
+    run(&["add-qr", deck, "--data", "hello"]);
+    assert_eq!(layer_ids(&document(&project)).len(), 1);
+    run(&["undo", deck]);
+    assert!(layer_ids(&document(&project)).is_empty());
+    assert_eq!(page_order(&project), vec![root.clone(), second.clone()]);
+
+    // The folder of a page is not a project of its own.
+    let folder = project.join("pages").join(&second);
+    let error = refused(&["undo", folder.to_str().unwrap()]);
+    assert!(error.contains("is a page of the project"), "{error}");
+
+    // The version of a document does not guard a page change.
+    let error = refused(&["page", "add", deck, "--expect-version", "99"]);
+    assert!(error.contains("--expect-version"), "{error}");
+    assert_eq!(page_order(&project).len(), 2);
+
+    // Without the root page, images still become pages, and a QR code has
+    // no page to go to.
+    run(&["page", "remove", deck, &root]);
+    let photo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/hero.png");
+    run(&["page", "add-images", deck, photo.to_str().unwrap()]);
+    assert_eq!(page_order(&project).len(), 2);
+    let error = refused(&["add-qr", deck, "--data", "hello"]);
+    assert!(error.contains("pageNotSupported"), "{error}");
+}

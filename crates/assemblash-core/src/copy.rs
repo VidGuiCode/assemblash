@@ -82,6 +82,26 @@ pub fn duplicate(
         copy.name = Some(name);
     }
     let existed = target_dir.exists();
+    // A failed copy removes these again, and must not remove the ones of
+    // someone else. A folder with one of them is not a place for a copy.
+    for name in [
+        HISTORY_DIR,
+        crate::pages::PAGE_INDEX_FILE,
+        crate::pages::PAGES_DIR,
+    ] {
+        let path = target_dir.join(name);
+        if path.symlink_metadata().is_ok() {
+            return Err(StorageError::io(
+                "copying into",
+                &path,
+                std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "the folder already has project files; give another folder",
+                ),
+            )
+            .into());
+        }
+    }
     std::fs::create_dir_all(target_dir)
         .map_err(|error| StorageError::io("creating", target_dir, error))?;
     let claim = target_dir.join(DOCUMENT_FILE);
@@ -98,8 +118,13 @@ pub fn duplicate(
         file.write_all(text.as_bytes())
             .map_err(|error| StorageError::io("writing", &claim, error))?;
     }
-    let assets = copy.assets.clone();
-    let paged = source_dir.join(crate::pages::PAGE_INDEX_FILE).is_file();
+    let assets: Vec<_> = copy
+        .assets
+        .iter()
+        .filter(|asset| !storage::asset_path(target_dir, asset).exists())
+        .cloned()
+        .collect();
+    let paged = crate::pages::has_pages(source_dir);
     let result = copy_assets(&copy, source_dir, target_dir)
         .map_err(crate::SessionError::from)
         .and_then(|()| crate::Session::create(target_dir, copy, now))
@@ -304,6 +329,8 @@ fn export_into(
     }
     if options.history {
         copy_tree(source_dir, target_dir, Path::new(HISTORY_DIR), &mut written)?;
+        // A redo can need an asset that the current state does not list.
+        copy_tree(source_dir, target_dir, Path::new(ASSETS_DIR), &mut written)?;
     }
     written.extend(crate::pages::export_pages(
         source_dir,
@@ -324,15 +351,17 @@ fn copy_file(from: &Path, to: &Path) -> Result<(), StorageError> {
 /// Copies the folder `relative` of `source_root` into `target_root`, if it
 /// exists. Symbolic links are not followed: a link in a project is not part
 /// of it.
-fn copy_tree(
+pub(crate) fn copy_tree(
     source_root: &Path,
     target_root: &Path,
     relative: &Path,
     written: &mut Vec<String>,
 ) -> Result<(), StorageError> {
     let from = source_root.join(relative);
-    let Ok(metadata) = std::fs::symlink_metadata(&from) else {
-        return Ok(());
+    let metadata = match std::fs::symlink_metadata(&from) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(StorageError::io("reading", &from, error)),
     };
     if !metadata.is_dir() {
         return Ok(());
@@ -341,8 +370,8 @@ fn copy_tree(
     std::fs::create_dir_all(&to).map_err(|error| StorageError::io("creating", &to, error))?;
     let mut entries: Vec<_> = std::fs::read_dir(&from)
         .map_err(|error| StorageError::io("reading", &from, error))?
-        .filter_map(Result::ok)
-        .collect();
+        .collect::<Result<_, _>>()
+        .map_err(|error| StorageError::io("reading", &from, error))?;
     entries.sort_by_key(std::fs::DirEntry::file_name);
     for entry in entries {
         let name = entry.file_name();

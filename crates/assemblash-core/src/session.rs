@@ -470,7 +470,15 @@ impl Session {
     }
 
     /// Opens a project, recovering from an interrupted write if there was one.
+    ///
+    /// The folder of an additional page is refused: a write there would take
+    /// no project lock and would not reach the project's undo.
     pub fn open(project_dir: &Path, now: Option<u64>) -> Result<Self, SessionError> {
+        if let Some((project, page)) = crate::pages::project_of_page_folder(project_dir) {
+            return Err(
+                StorageError::from(crate::pages::PagesError::PageFolder { project, page }).into(),
+            );
+        }
         let lock = ProjectLock::acquire(project_dir, now)?;
         Self::open_with_lock(project_dir, lock)
     }
@@ -501,6 +509,12 @@ impl Session {
     /// mutates through this is racing another process by choice.
     pub fn open_read_only(project_dir: &Path) -> Result<Self, SessionError> {
         Self::open_with_lock(project_dir, ProjectLock::unlocked())
+    }
+
+    /// Reads an additional page at the state of its history. Writes nothing.
+    pub(crate) fn read_page(page_dir: &Path, assets_root: &Path) -> Result<Document, SessionError> {
+        Self::open_with(page_dir, assets_root, true, ProjectLock::unlocked())
+            .map(|session| session.document)
     }
 
     fn open_with_lock(project_dir: &Path, lock: ProjectLock) -> Result<Self, SessionError> {

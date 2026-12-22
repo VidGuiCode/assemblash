@@ -1212,14 +1212,7 @@ fn actor_of(envelope: &WriteEnvelope) -> Actor {
 
 /// Generated layers go to the root page only in this release.
 fn refuse_other_page(envelope: &WriteEnvelope, session: &Session) -> Result<(), ApiError> {
-    match envelope.page()? {
-        Some(page) if page != session.document().id => Err(ApiError::new(
-            assemblash_server::StatusCode::UNPROCESSABLE_ENTITY,
-            "pageNotSupported",
-            "chart, table and QR code layers go to the root page only",
-        )),
-        _ => Ok(()),
-    }
+    assemblash_server::generated::check_page(session, envelope.page()?.as_ref())
 }
 
 /// The report of a dry run on one page.

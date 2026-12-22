@@ -29,6 +29,12 @@ A project with more than one page needs 1.17.1 to show and edit every page. An o
 - Studio shows the pages stacked in one scroll. Click a page to edit it. The page number and the count show beside the zoom. **Add page** adds a page in one click. **+ Add page** is below the last page, and a small plus between pages inserts a page there. Each page has **Duplicate page** and **Add page** above it. A menu duplicates, moves and removes a page, and adds images as pages. Studio remembers the page that you edit.
 - `scripts/project_pages_browser.mjs`: a browser journey for the page controls and the page stack.
 
+### Fixed
+
+- `project export --history` now copies every asset file. A redo in the copy can need an image that the current state does not use.
+- `project export` now stops with an error when it cannot read a history folder. Before, it left the folder out and gave no error.
+- **Duplicate** and `new --from` refuse a folder that already has a `history`, `pages` or `pages.json` entry. A failed copy does not remove files that were there before.
+
 ### Known limits
 
 - A build before 1.17.1 opens the root page only. It keeps the other page files unchanged. Its **Duplicate** and its project export copy the root page only and give no warning. 1.17.1 lists the pages that such a copy does not have in `missing`.
