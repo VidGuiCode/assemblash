@@ -98,7 +98,7 @@ try {
 
   // The colour near the right edge of an image names its page.
   await page.evaluate(`(() => {
-    const w = window.__pages = { colours: ${JSON.stringify(ids.map((_, index) => colour(index)))}, ids: ${JSON.stringify(ids)}, wrong: [], frames: 0, on: false };
+    const w = window.__pages = { colours: ${JSON.stringify(ids.map((_, index) => colour(index)))}, ids: ${JSON.stringify(ids)}, wrong: [], empty: 0, frames: 0, on: false };
     const canvas = new OffscreenCanvas(1, 1), context = canvas.getContext("2d", { willReadFrequently: true });
     w.colour = (image) => {
       context.clearRect(0, 0, 1, 1);
@@ -127,6 +127,7 @@ try {
       if (w.on) {
         w.frames += 1;
         for (const one of w.read()) {
+          if (one.colour === null && !one.own) w.empty += 1;
           if (one.colour !== null && one.colour !== w.colours[one.index]) w.wrong.push({ index: one.index, own: one.own, shows: w.colours.indexOf(one.colour), frame: w.frames });
         }
       }
@@ -137,9 +138,9 @@ try {
   })()`);
   const read = () => page.evaluate(`window.__pages.read()`);
   const watch = async (run) => {
-    await page.evaluate(`(() => { Object.assign(window.__pages, { wrong: [], frames: 0, on: true }); return true; })()`);
+    await page.evaluate(`(() => { Object.assign(window.__pages, { wrong: [], empty: 0, frames: 0, on: true }); return true; })()`);
     await run();
-    return page.evaluate(`(() => { const w = window.__pages; w.on = false; return { frames: w.frames, wrong: w.wrong.length, first: w.wrong.slice(0, 3) }; })()`);
+    return page.evaluate(`(() => { const w = window.__pages; w.on = false; return { frames: w.frames, wrong: w.wrong.length, empty: w.empty, first: w.wrong.slice(0, 3) }; })()`);
   };
   const right = (shown) => shown.length > 0 && shown.every((one) => one.colour === colour(one.index));
   /** Waits until every visible page shows its own pixels and the studio is still. */
@@ -191,6 +192,20 @@ try {
   check("noPositionJump", jump < 0.6, jump);
   const held = await page.evaluate(`({ ghosts: document.querySelectorAll("#page-stack .page-ghost").length, images: document.querySelectorAll("#stage img").length })`);
   check("fewPagesHaveElements", held.ghosts <= 6 && held.images <= 8, held);
+
+  // A page that was in view before has its pixels in each frame of a rapid scroll.
+  await wheel(20, -900);
+  for (let step = 0; step < 28; step += 1) {
+    await wheel(1, 400);
+    await pause(130);
+    await still("a slow scroll");
+  }
+  const again = await watch(async () => {
+    await wheel(20, -900);
+    await wheel(20, 900);
+  });
+  check("storedPagesShowAtOnce", again.empty === 0 && again.wrong === 0 && again.frames > 10, again);
+  await still("after the second scroll");
 
   // 2. Zoom out and in across several pages.
   const zooms = await watch(async () => {

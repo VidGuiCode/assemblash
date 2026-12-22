@@ -14,6 +14,7 @@
 //
 //   --pages 1,10,50,100   the page counts; add `heavy` for the heavy project
 //   --long                more zoom steps, and three scrolls end to end
+//   --scrolls 8           the number of scrolls end to end
 //   --density 1.25        the display scale
 //   --throttle 6          slow the main thread of the page down by this factor
 //   --ui <folder>         use this interface build, not the embedded one
@@ -43,6 +44,7 @@ const binary = resolve(options.binary);
 const fixture = resolve(options.fixture);
 const output = resolve(options.output);
 const long = options.long === true;
+const scrolls = Number(options.scrolls ?? (long ? 3 : 1));
 const density = Number(options.density ?? 1);
 const throttle = Number(options.throttle ?? 1);
 const names = String(options.pages ?? "1,10,50,100").split(",");
@@ -455,7 +457,7 @@ async function measure(name, engine, base) {
     // At the speed of a person who looks for a page: 3000 pixels in a second.
     if (name !== "1") await step("scrollSteady", () => wheel(50, 150, 50));
     await step("backToStart", () => scrollTo("start"));
-    for (let turn = 1; turn <= (long ? 3 : 1); turn += 1) {
+    for (let turn = 1; turn <= scrolls; turn += 1) {
       await step(`scrollDown${turn}`, () => scrollTo("end"));
       await step(`scrollUp${turn}`, () => scrollTo("start"));
       await page.send("HeapProfiler.collectGarbage");
