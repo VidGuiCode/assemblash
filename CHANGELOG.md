@@ -8,6 +8,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 The document schema version is tracked separately from the release version; a
 schema change is always noted explicitly.
 
+## [1.17.6] — 2026-12-22
+
+**Snapping**
+
+`schemaVersion` stays 1. The document format, the operation API, the CLI, HTTP, MCP and the exports do not change. Earlier 1.17 releases open and edit a project of 1.17.6.
+
+The checks ran in a headless browser, on Linux. They did not run on a real screen, on Windows or on macOS.
+
+### Added
+
+- Studio: a layer that you move snaps to the guides and the margins, and as before to the page and to other layers. A line shows where it snapped.
+- Studio: a layer also snaps when you change its size. The edge that you drag stops on the line, also with **Shift** (ratio) and **Alt** (from the centre).
+- Studio: **Snap to guides and layers** in **View options** and in the command search turns snapping off and on. The browser keeps the switch.
+- Studio: hold **Ctrl** (**Command** on macOS) during a drag to turn snapping off for that moment. The list of shortcuts has this key.
+- `scripts/snapping_browser.mjs`: a browser check for snapping.
+
+### Changed
+
+- The nearest line wins. At the same distance the order is: guide, margin, page, other layer. The distance is 6 screen pixels at each zoom.
+- Hidden layers do not attract. Hidden guides and margins do not attract.
+- A drag of a layer starts after 3 screen pixels. A click with a small movement changes nothing.
+- A move without a snap goes in whole pixels during the drag too. Before, only the saved position was rounded.
+- A drag of layers stays below the pointer when you scroll or when a panel changes the size of the page.
+- During a drag of a layer, no key except the keys of the drag changes the page.
+- When a different client changed something else on the page during a drag, Studio reads the page and makes the move again on top of it. Before, it refused the move.
+
+### Fixed
+
+- A layer is saved exactly at the line that showed. Before, the saved position of a move was rounded, so a layer could be half a pixel beside the centre of a page with an odd size.
+- **Escape**, a lost pointer and a window that loses the focus stop a move and a rotation, and nothing changes. Before, the release still saved the edit, and **Escape** removed the selection.
+- A group does not snap to its own children.
+- When a group and a layer in it are both selected, a move and the arrow keys move the layer one time. Before, it moved two times.
+- The equal-gap line does not move a layer off a line that shows.
+
+### Known limits
+
+- `snapTo`, `assemblash snap` and `snap_layer` have the canvas and other layers as targets, not a guide. Releases before 1.17.6 cannot read a history with a new target.
+- A rotated layer snaps when you move it. When you change its size, it does not.
+- The grid and the bleed line do not attract. The lines of other pages do not attract.
+- Studio shows the change of a different client after the drag, not during it. If that change moved the dragged layer or removed the line, Studio does not save the move and says so.
+- The fields for the width, the height, the margins and the bleed are still number fields of the browser, as in 1.17.5.
+
 ## [1.17.5] — 2026-12-22
 
 **Guides**
