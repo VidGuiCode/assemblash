@@ -8960,65 +8960,73 @@ function nC(e, t, n, o) {
 function oC(e, t, n) {
   const o = /* @__PURE__ */ new Map();
   let r = null;
-  const s = () => [...o.values()].some((h) => h.held), a = (h) => {
-    const m = s();
-    h(), m && !s() && n();
-  }, i = (h) => a(() => o.delete(h)), c = () => a(() => {
-    for (const [h, m] of o) m.up && o.delete(h);
-  }), d = (h, m, g) => {
-    m.up = !0, g || requestAnimationFrame(() => {
-      o.get(h) === m && i(h);
+  const s = (m) => {
+    r = m, requestAnimationFrame(() => {
+      r = null;
     });
-  }, u = (h) => h.key === " " || h.code === "Space" ? "Space" : h.key === "Enter" ? "Enter" : null, f = (h, m) => {
-    o.set(h, { button: m, command: t(m), held: !0, up: !1 });
+  }, a = () => [...o.values()].some((m) => m.held), i = (m) => {
+    const g = a();
+    m(), g && !a() && n();
+  }, c = (m) => i(() => o.delete(m)), d = () => i(() => {
+    for (const [m, g] of o) g.up && o.delete(m);
+  }), u = (m, g, y) => {
+    g.up = !0, y || requestAnimationFrame(() => {
+      o.get(m) === g && c(m);
+    });
+  }, f = (m) => m.key === " " || m.code === "Space" ? "Space" : m.key === "Enter" ? "Enter" : null, h = (m, g) => {
+    o.set(m, { button: g, command: t(g), held: !0, up: !1 });
   };
-  return window.addEventListener("pointerdown", (h) => {
-    r = null, c(), i(h.pointerId);
-  }, !0), window.addEventListener("pointerup", (h) => {
-    const m = o.get(h.pointerId);
-    m && (m.button.contains(document.elementFromPoint(h.clientX, h.clientY)) ? d(h.pointerId, m, h.pointerType !== "mouse") : i(h.pointerId));
-  }, !0), window.addEventListener("pointercancel", (h) => i(h.pointerId), !0), window.addEventListener("pointermove", (h) => {
-    h.pointerType === "mouse" && h.buttons === 0 && i(h.pointerId);
-  }, !0), window.addEventListener("keydown", (h) => {
-    const m = u(h);
-    r = null, !h.repeat && (c(), m && i(m));
-  }, !0), window.addEventListener("keyup", (h) => {
-    const m = u(h);
-    if (m === "Enter" && i(m), m !== "Space") return;
-    const g = e(h.target), y = o.get(m);
-    r = g ? m : null, y && y.button === g ? d(m, y, !1) : i(m);
-  }, !0), window.addEventListener("blur", () => a(() => {
-    for (const h of o.values()) h.held = !1;
+  return window.addEventListener("pointerdown", (m) => {
+    r = null, d(), c(m.pointerId);
+  }, !0), window.addEventListener("pointerup", (m) => {
+    const g = o.get(m.pointerId);
+    g && (g.button.contains(document.elementFromPoint(m.clientX, m.clientY)) ? u(m.pointerId, g, m.pointerType !== "mouse") : c(m.pointerId));
+  }, !0), window.addEventListener("pointercancel", (m) => c(m.pointerId), !0), window.addEventListener("pointermove", (m) => {
+    m.pointerType === "mouse" && m.buttons === 0 && c(m.pointerId);
+  }, !0), window.addEventListener("keydown", (m) => {
+    const g = f(m);
+    r = null, !m.repeat && (d(), g && c(g));
+  }, !0), window.addEventListener("keyup", (m) => {
+    const g = f(m);
+    if (g === "Enter" && c(g), g !== "Space") return;
+    const y = e(m.target), x = o.get(g);
+    y ? s(g) : r = null, x && x.button === y ? u(g, x, !1) : c(g);
+  }, !0), window.addEventListener("blur", () => i(() => {
+    for (const m of o.values()) m.held = !1;
   })), {
     /** For `pointerdown` and `keydown` on the buttons. */
-    down(h) {
-      const m = e(h.target);
-      if (!m) return;
-      if (h instanceof PointerEvent) {
-        h.button === 0 && f(h.pointerId, m);
+    down(m) {
+      const g = e(m.target);
+      if (!g) return;
+      if (m instanceof PointerEvent) {
+        m.button === 0 && h(m.pointerId, g);
         return;
       }
-      const g = u(h);
-      g === "Enter" && (r = g), g && !h.repeat && f(g, m);
+      const y = f(m);
+      y === "Enter" && s(y), y && !m.repeat && h(y, g);
     },
-    click(h) {
-      const m = e(h.target);
-      if (!m) return;
-      const g = h instanceof PointerEvent && h.pointerId >= 0 ? h.pointerId : null, y = g === null && h.detail > 0 ? [...o].filter(([C, j]) => typeof C == "number" && j.button === m).at(-1)?.[0] : void 0, x = g ?? y ?? r;
-      if (r = null, x === null) {
-        t(m)?.run();
+    click(m) {
+      const g = e(m.target);
+      if (!g) return;
+      if (!m.isTrusted) {
+        t(g)?.run();
         return;
       }
-      const w = o.get(x);
-      if (w)
+      const y = m instanceof PointerEvent && m.pointerId >= 0 ? m.pointerId : null, x = y === null && m.detail > 0 ? [...o].filter(([j, k]) => typeof j == "number" && k.button === g).at(-1)?.[0] : void 0, w = y ?? x ?? r;
+      if (r = null, w === null) {
+        t(g)?.run();
+        return;
+      }
+      const C = o.get(w);
+      if (C)
         try {
-          w.button === m && w.command?.run();
+          C.button === g && C.command?.run();
         } finally {
-          i(x);
+          c(w);
         }
     },
-    held: s,
-    commands: () => [...o.values()].flatMap(({ command: h }) => h ? [h] : [])
+    held: a,
+    commands: () => [...o.values()].flatMap(({ command: m }) => m ? [m] : [])
   };
 }
 const rC = 0.1, sC = 8, aC = [0.125, 0.1768, 0.25, 0.3536, 0.5, 0.7071, 1], iC = 2048, lC = 4096, cC = 32;

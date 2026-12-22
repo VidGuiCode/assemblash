@@ -7,8 +7,8 @@
  * for "a press goes on" that a command can see: `held` is only for the drawing.
  *
  * A click has the pointer id of its press. A click from the keyboard and one
- * from a script or an assistive tool both have the id -1, so the key event that
- * makes the click names the key.
+ * from an assistive tool both have the id -1, so the key event that makes the
+ * click names the key. A click from a script has no press.
  */
 type Initiator = number | "Space" | "Enter";
 interface Entry<T> {
@@ -28,8 +28,13 @@ export function buttonPresses<T extends { run(): void }>(
   onFree: () => void,
 ) {
   const entries = new Map<Initiator, Entry<T>>();
-  /** The key that makes the next click without a pointer. */
+  /** The key that makes the next click without a pointer, until the next frame. */
   let clickOf: "Space" | "Enter" | null = null;
+  const clickComesFrom = (key: "Space" | "Enter") => {
+    clickOf = key;
+    // The click comes before the next frame, or the activation was cancelled.
+    requestAnimationFrame(() => { clickOf = null; });
+  };
   const held = () => [...entries.values()].some((entry) => entry.held);
   const change = (run: () => void) => {
     const before = held();
@@ -74,7 +79,8 @@ export function buttonPresses<T extends { run(): void }>(
     if (key === "Enter") end(key);
     if (key !== "Space") return;
     const button = buttonOf(event.target), entry = entries.get(key);
-    clickOf = button ? key : null;
+    if (button) clickComesFrom(key);
+    else clickOf = null;
     if (entry && entry.button === button) released(key, entry, false);
     else end(key);
   }, true);
@@ -92,19 +98,21 @@ export function buttonPresses<T extends { run(): void }>(
         return;
       }
       const key = keyOf(event);
-      if (key === "Enter") clickOf = key;
+      if (key === "Enter") clickComesFrom(key);
       if (key && !event.repeat) start(key, button);
     },
     click(event: MouseEvent): void {
       const button = buttonOf(event.target);
       if (!button) return;
+      // From a script: there was no press, and the entries stay for their own clicks.
+      if (!event.isTrusted) { commandOf(button)?.run(); return; }
       const pointer = event instanceof PointerEvent && event.pointerId >= 0 ? event.pointerId : null;
       // A browser without the id in its click: the newest pointer on this button.
       const guess = pointer === null && event.detail > 0
         ? [...entries].filter(([one, entry]) => typeof one === "number" && entry.button === button).at(-1)?.[0] : undefined;
       const initiator = pointer ?? guess ?? clickOf;
       clickOf = null;
-      // A script or an assistive tool: there was no press.
+      // An assistive tool: there was no press.
       if (initiator === null) { commandOf(button)?.run(); return; }
       const entry = entries.get(initiator);
       if (!entry) return;

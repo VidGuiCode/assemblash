@@ -1054,6 +1054,36 @@ try {
       check(content(after) === before || !group && at(after, "b") === -1 && at(after, "c") !== -1 || group && [id.b, id.c].every((one) => after.layers.find((layer) => layer.type === "group" && layer.children.some((child) => child.id === one))), "Space acted on layers that it was not pressed for");
     });
   }
+  // A click from a script has no press, also when a key was down or cancelled.
+  for (const [name, [names, button]] of Object.entries(PRESSED)) {
+    const group = names.length > 1, later = group ? ["a", "t"] : ["a"];
+    const focus = () => run(`document.querySelector(${JSON.stringify(button)}).focus();`);
+    const CLICKS = {
+      "in the keyup that it cancels": `event.preventDefault(); queueMicrotask(() => one.click());`,
+      "150 ms after a cancelled keyup": `event.preventDefault(); setTimeout(() => one.click(), 150);`,
+      "after a Space that started beside the button": null,
+    };
+    for (const [when, script] of Object.entries(CLICKS)) await testCase(`presses on ${name}: a script clicks ${when}`, async (check) => {
+      await page.click("#layers-tab");
+      if (group) await select(...names); else await clickOn("b");
+      await wait(`document.querySelector(${JSON.stringify(button)})?.getClientRects().length`, "the button");
+      await mouse("mouseMoved", { x: 700, y: 10 });
+      if (script) await focus(); else await run(`document.querySelector("#layers-tab").focus();`);
+      await rawKey("keyDown", " ", "Space");
+      if (group) await select(...later); else await clickOn("a");
+      await quietFrames();
+      await focus();
+      if (script) await run(`const one = document.querySelector(${JSON.stringify(button)}); one.addEventListener("keyup", (event) => { ${script} }, { once: true });`);
+      await rawKey("keyUp", " ", "Space");
+      await pause(script ? 250 : 50);
+      if (!script) await run(`document.querySelector(${JSON.stringify(button)}).click();`);
+      await quiet();
+      const after = await read();
+      if (group) check(after.layers.some((one) => one.type === "group" && one.children.map((child) => child.id).sort().join() === [id.a, id.t].sort().join()) && at(after, "b") !== -1, "the group is not the selection of the click");
+      else check(at(after, "a") === -1 && at(after, "b") !== -1, "the command was not for the selection of the click");
+      check((await spoken()).length === 0, "a refusal without a reason");
+    });
+  }
   await testCase("the dialog of a chart, another project shows", async (check) => {
     const spec = { kind: "chart", type: "bar", categories: ["A"], series: [{ name: "One", values: [1] }] };
     const made = await call("/generated-layers", { pageId: root, actor, spec, expectedVersion: (await read()).version });
