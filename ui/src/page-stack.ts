@@ -169,6 +169,11 @@ export class PageStackView {
     if (!layout) return;
     this.viewNow = view;
     const { slots } = layout.stack;
+    // One page is the canvas alone: its label and actions stay in every view.
+    if (slots.length === 1 && this.mounted.has(slots[0]!.pageId) && this.add.parentElement === this.root) {
+      this.drawState();
+      return;
+    }
     const range = pageWindow(slots, view.rect);
     if (!range) return;
     const focused = document.activeElement;
@@ -394,11 +399,14 @@ export class PageStackView {
     if (shown && shown.revision === entry.revision && view.moving && shown.scale > entry.scale) return;
     if (page.loading === entry.url) return;
     page.loading = entry.url;
-    const image = document.createElement("img");
-    image.alt = "";
-    image.draggable = false;
-    image.decoding = "async";
-    image.src = entry.url;
+    const image = entry.image ?? document.createElement("img");
+    if (!entry.image) {
+      image.alt = "";
+      image.draggable = false;
+      image.decoding = "async";
+      image.src = entry.url;
+      entry.image = image;
+    }
     const next: ShownImage = { image, revision: entry.revision, checked: entry.checked, scale: entry.scale };
     const show = (): void => {
       page.loading = null;

@@ -13410,7 +13410,7 @@ class ek {
     const i = `${t}
 ${o}`, c = this.entries.get(i);
     c && this.remove(i, c);
-    const l = { page: t, revision: n, scale: o, url: this.createUrl(r), bytes: r.size, checked: s };
+    const l = { page: t, revision: n, scale: o, url: this.createUrl(r), bytes: r.size, checked: s, image: null };
     this.entries.set(i, l), this.total += l.bytes;
     for (const [d, f] of this.entries) {
       if (this.total <= this.limit || f === l) break;
@@ -13516,7 +13516,12 @@ ${n}`;
     const n = this.layoutNow;
     if (!n) return;
     this.viewNow = t;
-    const { slots: o } = n.stack, r = YS(o, t.rect);
+    const { slots: o } = n.stack;
+    if (o.length === 1 && this.mounted.has(o[0].pageId) && this.add.parentElement === this.root) {
+      this.drawState();
+      return;
+    }
+    const r = YS(o, t.rect);
     if (!r) return;
     const s = document.activeElement, i = /* @__PURE__ */ new Set();
     for (const l of o) {
@@ -13663,8 +13668,8 @@ ${n}`;
     const c = t.base;
     if (c && c.revision === i.revision && c.scale === i.scale && c.checked >= i.checked || c && c.revision === i.revision && i.checked < c.checked || c && c.revision === i.revision && o.moving && c.scale > i.scale || t.loading === i.url) return;
     t.loading = i.url;
-    const l = document.createElement("img");
-    l.alt = "", l.draggable = !1, l.decoding = "async", l.src = i.url;
+    const l = i.image ?? document.createElement("img");
+    i.image || (l.alt = "", l.draggable = !1, l.decoding = "async", l.src = i.url, i.image = l);
     const d = { image: l, revision: i.revision, checked: i.checked, scale: i.scale }, f = () => {
       t.loading = null, t.base?.image.remove(), t.base = d, t.ghost.prepend(l), this.matchRegion(t);
     };

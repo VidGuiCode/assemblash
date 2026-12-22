@@ -107,6 +107,12 @@ export interface StoredPreview {
   bytes: number;
   /** The check the image comes from; see `PreviewStore.doubt`. */
   checked: number;
+  /**
+   * The element that loaded this image, for a page that shows again. A new
+   * element has no pixels until the browser has loaded the URL again, so a
+   * fast scroll over stored pages would show them empty.
+   */
+  image: HTMLImageElement | null;
 }
 
 export interface PreviewStoreOptions {
@@ -190,7 +196,7 @@ export class PreviewStore {
     const key = `${page}\n${scale}`;
     const before = this.entries.get(key);
     if (before) this.remove(key, before);
-    const entry: StoredPreview = { page, revision, scale, url: this.createUrl(blob), bytes: blob.size, checked };
+    const entry: StoredPreview = { page, revision, scale, url: this.createUrl(blob), bytes: blob.size, checked, image: null };
     this.entries.set(key, entry);
     this.total += entry.bytes;
     for (const [oldest, old] of this.entries) {
