@@ -322,6 +322,25 @@ pub(crate) fn to_error(error: assemblash_server::ApiError) -> ErrorData {
     )
 }
 
+impl AssemblashMcp {
+    /// The refusal as a client may see it; see
+    /// [`assemblash_server::client_paths`].
+    fn without_paths(&self, mut error: ErrorData) -> ErrorData {
+        let mut data = error.data.take().unwrap_or_default();
+        let details = data.get("details").cloned().unwrap_or_default();
+        let (message, details) = self
+            .backend
+            .client_paths()
+            .refusal(&error.message, &details);
+        error.message = message.into();
+        if let Some(fields) = data.as_object_mut().filter(|_| details.is_object()) {
+            fields.insert("details".to_owned(), details);
+        }
+        error.data = Some(data).filter(|data| !data.is_null());
+        error
+    }
+}
+
 #[tool_router]
 impl AssemblashMcp {
     /// Wraps a backend.
@@ -590,9 +609,12 @@ impl ServerHandler for AssemblashMcp {
                 .get(&request.name)
                 .map(|tool| agent.start_tool(&tool.name))
         });
+        // Every refusal of a tool passes here, so no tool has to think of the
+        // paths of this machine.
         router
             .call(ToolCallContext::new(self, request, context))
             .await
+            .map_err(|error| self.without_paths(error))
     }
 
     fn get_info(&self) -> ServerConfig {

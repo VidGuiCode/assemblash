@@ -1301,3 +1301,6 @@ fn a_refused_page_selection_leaves_the_output_file_as_it_was() {
     );
     assert!(!png.exists());
 }
+
+#[path = "export_formats/writes.rs"]
+mod writes;

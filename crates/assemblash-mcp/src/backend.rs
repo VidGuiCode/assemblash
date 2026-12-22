@@ -553,6 +553,16 @@ impl Loaded {
 }
 
 impl Backend {
+    /// What a client sees in place of the paths of this machine.
+    pub(crate) fn client_paths(&self) -> assemblash_server::client_paths::ClientPaths {
+        match &self.root {
+            Root::Workspace(state) => state.client_paths(),
+            Root::SingleProject { directory, name } => {
+                assemblash_server::client_paths::ClientPaths::of_project(directory, name)
+            }
+        }
+    }
+
     /// Serves a workspace.
     pub fn workspace(workspace: Workspace) -> Self {
         Self::workspace_with(workspace, false)
@@ -763,7 +773,9 @@ impl Backend {
                         Err(error) => {
                             state.report_unlisted(&id, &error);
                             unreadable.push(assemblash_server::state::UnreadableProject::new(
-                                &id, &error,
+                                &id,
+                                &error,
+                                &state.client_paths(),
                             ));
                         }
                     }

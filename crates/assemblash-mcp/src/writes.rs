@@ -14,6 +14,7 @@ use assemblash_core::history::{Actor, ActorKind};
 use assemblash_core::ids::{DocumentId, UlidIdSource};
 use assemblash_core::pages::ProjectPages;
 use assemblash_core::{Document, LayerId, Operation, Session};
+use assemblash_server::export_files::ExportFolder;
 use assemblash_server::state::lock_project;
 use assemblash_server::ApiError;
 use schemars::JsonSchema;
@@ -162,6 +163,8 @@ pub struct ExportResult {
     pub path: String,
     /// Bytes written.
     pub bytes: usize,
+    /// `sha256:` and the hash of the file at `path`.
+    pub hash: String,
     /// Pixel width.
     pub width: u32,
     /// Pixel height.
@@ -980,32 +983,19 @@ impl Backend {
         if self.cancel_token().is_cancelled() {
             return Err(crate::backend::cancelled());
         }
-        let directory = project_dir.join(EXPORTS_DIR);
-
+        let folder = ExportFolder::in_project(&project_dir);
         let file = assemblash_server::render::export_file_name(&stem, settings.format());
-        std::fs::create_dir_all(&directory).map_err(|source| {
-            ApiError::from(assemblash_core::storage::StorageError::Io {
-                operation: "creating",
-                path: directory.clone(),
-                source,
-            })
-        })?;
-        let path = directory.join(&file);
-        let existed = path.exists();
+        folder.check(&[&file])?;
+        let existed = folder.has(&file);
         if existed && !overwrite {
             return Err(export_exists(&file));
         }
-        assemblash_server::export_files::replace_file(&path, &bytes).map_err(|source| {
-            ApiError::from(assemblash_core::storage::StorageError::Io {
-                operation: "writing",
-                path: path.clone(),
-                source,
-            })
-        })?;
+        folder.write(&file, &bytes)?;
 
         Ok(ExportResult {
             path: format!("{EXPORTS_DIR}/{file}"),
             bytes: bytes.len(),
+            hash: assemblash_core::storage::hash_bytes(&bytes),
             width,
             height,
             replaced: existed,
@@ -1055,19 +1045,18 @@ impl Backend {
             &sources,
             separate,
         )?;
-        let taken =
-            move |names: &[String], directory: &std::path::Path| -> Result<bool, ApiError> {
-                let found = names
-                    .iter()
-                    .find(|name| directory.join(name).symlink_metadata().is_ok());
-                match found {
-                    Some(file) if !overwrite => Err(export_exists(file)),
-                    found => Ok(found.is_some()),
-                }
-            };
+        let taken = move |names: &[String], folder: &ExportFolder| -> Result<bool, ApiError> {
+            let found = names.iter().find(|name| folder.has(name));
+            match found {
+                Some(file) if !overwrite => Err(export_exists(file)),
+                found => Ok(found.is_some()),
+            }
+        };
         // Asked before the render too: a long render for a refusal helps no
         // one.
-        let replaced = taken(&output.file_names(&sources, separate), &output.directory)?;
+        let names = output.file_names(&sources, separate);
+        output.folder().check(&names)?;
+        let replaced = taken(&names, output.folder())?;
         let backend = self.clone();
         let cancel = self.cancel_token().clone();
         let exported = crate::backend::run_cancellable(self.cancel_token(), move || {
@@ -1091,7 +1080,7 @@ impl Backend {
                         return Err(crate::backend::cancelled());
                     }
                     selection.check_before_write(&directory, &root)?;
-                    taken(names, &output.directory).map(|_| ())
+                    taken(names, output.folder()).map(|_| ())
                 },
             )?;
             Ok(render::exported_selection(&sources, written, warnings))
@@ -1099,6 +1088,7 @@ impl Backend {
         Ok(ExportResult {
             path: exported.path,
             bytes: exported.bytes,
+            hash: exported.hash,
             width: exported.width,
             height: exported.height,
             replaced,

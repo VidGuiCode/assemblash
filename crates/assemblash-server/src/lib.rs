@@ -16,6 +16,7 @@
 pub mod api;
 pub mod auth;
 pub mod batch;
+pub mod client_paths;
 pub mod error;
 pub mod events;
 pub mod export_files;

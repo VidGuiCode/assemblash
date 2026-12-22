@@ -18,6 +18,7 @@ use assemblash_renderer::raster::PngMetadata;
 use assemblash_renderer::{doc_to_svg, document_to_png, ExportWarning, FontStore, LoadedFonts};
 
 use crate::error::ApiError;
+use crate::export_files::{ExportFolder, OutputError};
 use crate::page_selection;
 
 /// Directory a project's exports go into.
@@ -46,6 +47,10 @@ pub struct Exported {
     pub path: String,
     /// Bytes written.
     pub bytes: usize,
+    /// `sha256:` and the hash of the file at `path`. A read of the export
+    /// gives the same text in its `X-Assemblash-Hash` header, so a client
+    /// sees when another export has replaced the file.
+    pub hash: String,
     /// Pixel width.
     pub width: u32,
     /// Pixel height.
@@ -84,6 +89,8 @@ pub struct ExportedFile {
     pub path: String,
     /// Bytes written.
     pub bytes: usize,
+    /// `sha256:` and the hash of the bytes.
+    pub hash: String,
     /// Pixel width.
     pub width: u32,
     /// Pixel height.
@@ -367,6 +374,7 @@ pub fn export_into_project_as(
     settings: ExportSettings,
 ) -> Result<Exported, ApiError> {
     let stem = export_stem(name)?;
+    check_export(project_dir, &stem, settings.format())?;
     let (rendered, fallback_warnings) = encode_document_with_warnings(
         document,
         fonts,
@@ -386,6 +394,7 @@ pub fn export_into_project_as(
     warnings.extend(fallback_warnings);
     Ok(Exported {
         path,
+        hash: assemblash_core::storage::hash_bytes(&rendered.bytes),
         bytes: rendered.bytes.len(),
         width: rendered.width,
         height: rendered.height,
@@ -417,6 +426,7 @@ where
     L: Fn(&PageSource) -> Result<PageAssets, ApiError> + Sync,
 {
     let stem = export_stem(name)?;
+    check_export(target_dir, &stem, settings.format())?;
     let rendered = render_page_sources(pages, load, scale, settings)?;
     let path = write_export(
         target_dir,
@@ -426,6 +436,7 @@ where
     )?;
     Ok(Exported {
         path,
+        hash: assemblash_core::storage::hash_bytes(&rendered.rendered.bytes),
         bytes: rendered.rendered.bytes.len(),
         width: rendered.rendered.width,
         height: rendered.rendered.height,
@@ -452,14 +463,19 @@ pub fn write_export(
     format: ExportFormat,
     bytes: &[u8],
 ) -> Result<String, ApiError> {
-    let directory = project_dir.join(EXPORTS_DIR);
-    std::fs::create_dir_all(&directory).map_err(|source| io(&directory, "creating", source))?;
     let file = export_file_name(stem, format);
-    let path = directory.join(&file);
-    // Through a rename: a write that fails leaves the earlier export whole.
-    crate::export_files::replace_file(&path, bytes)
-        .map_err(|source| io(&path, "writing", source))?;
+    ExportFolder::in_project(project_dir).write(&file, bytes)?;
     Ok(format!("{EXPORTS_DIR}/{file}"))
+}
+
+/// Refuses an export of one file that [`write_export`] could not write by its
+/// rules, before a long render.
+pub fn check_export(
+    project_dir: &Path,
+    stem: &str,
+    format: ExportFormat,
+) -> Result<(), OutputError> {
+    ExportFolder::in_project(project_dir).check(&[export_file_name(stem, format)])
 }
 
 /// The file name of an export: `<stem>.<extension>`, `jpg` for JPEG.
@@ -1431,17 +1447,13 @@ where
 /// Where an export of selected pages writes.
 #[derive(Debug, Clone)]
 pub struct ExportOutput {
-    /// The folder of the files.
-    pub directory: PathBuf,
+    folder: ExportFolder,
     /// The file name of an export that is one file.
-    pub file: String,
+    file: String,
     /// The first part of the name of a numbered file.
-    pub stem: String,
+    stem: String,
     /// The extension of a numbered file, without the dot.
-    pub extension: String,
-    /// Whether a person gave the path of the one file. It is then written
-    /// with [`crate::export_files::write_output`], which follows a link.
-    pub given: bool,
+    extension: String,
 }
 
 impl ExportOutput {
@@ -1456,17 +1468,45 @@ impl ExportOutput {
     ) -> Result<Self, ApiError> {
         let stem = export_stem(name)?;
         let output = Self {
-            directory: project_dir.join(EXPORTS_DIR),
+            folder: ExportFolder::in_project(project_dir),
             file: export_file_name(&stem, format),
             stem,
             extension: format.extension().to_owned(),
-            given: false,
         };
         let suffix = format!(".{}", format.extension());
         for name in output.file_names(pages, separate) {
             safe_stem(name.strip_suffix(&suffix).unwrap_or(&name))?;
         }
         Ok(output)
+    }
+
+    /// The output that a person gave on the command line. `project` is the
+    /// project that the export reads.
+    pub fn given(output: &Path, project: &Path) -> Result<Self, OutputError> {
+        let (folder, file) = ExportFolder::of_output(output, &[project.to_path_buf()])?;
+        let text = |part: &std::ffi::OsStr| {
+            part.to_str()
+                .map(str::to_owned)
+                .ok_or_else(|| OutputError::Io {
+                    operation: "writing",
+                    path: output.to_path_buf(),
+                    source: std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "the file name is not valid Unicode",
+                    ),
+                })
+        };
+        Ok(Self {
+            folder,
+            file: text(file)?,
+            stem: text(output.file_stem().unwrap_or_default())?,
+            extension: text(output.extension().unwrap_or_default())?,
+        })
+    }
+
+    /// The folder of the files.
+    pub fn folder(&self) -> &ExportFolder {
+        &self.folder
     }
 
     /// The name of a numbered file, for example `poster-03.png`. The number is
@@ -1533,25 +1573,20 @@ pub fn export_selected_pages<L, E>(
 ) -> Result<(Vec<WrittenFile>, Vec<ExportWarning>), E>
 where
     L: Fn(&PageSource) -> Result<PageAssets, E> + Sync,
-    E: From<ApiError> + Send,
+    E: From<ApiError> + From<OutputError> + Send,
 {
+    let folder = &output.folder;
     let names = output.file_names(pages, separate);
-    let failed = |path: &Path, error| E::from(io(path, "writing", error));
-    let create = || {
-        std::fs::create_dir_all(&output.directory)
-            .map_err(|error| E::from(io(&output.directory, "creating", error)))
-    };
     if !separate {
+        // The one file may be a pipe, so the write itself has the full check.
+        // This one saves a long render for a link that leads out.
+        match folder.check(&names) {
+            Ok(()) | Err(OutputError::SpecialFile { .. }) => {}
+            Err(error) => return Err(error.into()),
+        }
         let rendered = render_page_sources(pages, load, scale, settings)?;
         before_write(&names)?;
-        create()?;
-        let path = output.directory.join(&output.file);
-        let write = if output.given {
-            crate::export_files::write_output
-        } else {
-            crate::export_files::replace_file
-        };
-        write(&path, &rendered.rendered.bytes).map_err(|error| failed(&path, error))?;
+        folder.write(&output.file, &rendered.rendered.bytes)?;
         let file = WrittenFile {
             name: output.file.clone(),
             page: None,
@@ -1578,10 +1613,10 @@ where
             .into());
         }
     }
-    create()?;
+    folder.check(&names)?;
     // Each page goes to disk when it is ready, so a large selection does not
     // hold every image in memory.
-    let files = crate::export_files::FileSet::default();
+    let files = folder.start_set()?;
     let jobs: Vec<(&PageSource, &String)> = pages.iter().zip(&names).collect();
     let done = parallel_in_order(&jobs, |(page, name)| -> Result<_, E> {
         let assets = load(page)?;
@@ -1593,10 +1628,7 @@ where
             settings,
             &PngMetadata::for_document(&page.document),
         )?;
-        let path = output.directory.join(name);
-        files
-            .stage(&path, &rendered.bytes)
-            .map_err(|error| failed(&path, error))?;
+        files.stage(name, &rendered.bytes)?;
         let written = WrittenFile {
             name: (*name).clone(),
             page: page.page.clone(),
@@ -1609,9 +1641,7 @@ where
         Ok((written, warnings))
     })?;
     before_write(&names)?;
-    files
-        .publish()
-        .map_err(|error| failed(&output.directory, error))?;
+    files.publish()?;
     let mut written = Vec::with_capacity(done.len());
     let mut warnings = Vec::new();
     for (file, found) in done {
@@ -1632,6 +1662,7 @@ pub fn exported_selection(
     Exported {
         path: first.map(path).unwrap_or_default(),
         bytes: written.iter().map(|file| file.bytes).sum(),
+        hash: first.map(|file| file.hash.clone()).unwrap_or_default(),
         width: first.map_or(0, |file| file.width),
         height: first.map_or(0, |file| file.height),
         warnings,
@@ -1650,6 +1681,7 @@ pub fn exported_selection(
                     page_id: page.id.as_str().to_owned(),
                     path: path(file),
                     bytes: file.bytes,
+                    hash: file.hash.clone(),
                     width: file.width,
                     height: file.height,
                 })
@@ -1838,14 +1870,6 @@ impl PageRequest {
             .filter_map(|number| resolved.pages.get(number - 1))
             .collect())
     }
-}
-
-fn io(path: &Path, operation: &'static str, source: std::io::Error) -> ApiError {
-    ApiError::from(assemblash_core::storage::StorageError::Io {
-        operation,
-        path: PathBuf::from(path),
-        source,
-    })
 }
 
 /// A file stem a caller may choose, with anything path-shaped refused.
@@ -2460,8 +2484,18 @@ pub fn render_variants_previewed(
         None => VARIANTS_PDF_STEM.to_owned(),
     };
 
-    let directory = project_dir.join(EXPORTS_DIR);
-    std::fs::create_dir_all(&directory).map_err(|source| io(&directory, "creating", source))?;
+    // Each file that this batch can write, before the first one is written.
+    let stems: Vec<String> = if settings.format() == ExportFormat::Pdf {
+        vec![pdf_stem.clone()]
+    } else {
+        variants
+            .iter()
+            .filter_map(|variant| safe_stem(&variant.name).ok())
+            .collect()
+    };
+    for stem in &stems {
+        check_export(project_dir, stem, settings.format())?;
+    }
 
     // Filling edits layers, never assets, so every variant renders from the
     // template's own hrefs: read and encoded once for the whole batch.

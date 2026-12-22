@@ -154,7 +154,7 @@ async fn export_document_without_the_new_fields_is_the_png_export_it_always_was(
     keys.sort();
     assert_eq!(
         keys,
-        ["bytes", "height", "path", "replaced", "warnings", "width"]
+        ["bytes", "hash", "height", "path", "replaced", "warnings", "width"]
     );
     assert_eq!(exported["path"], "exports/export.png");
     client.cancel().await.unwrap();
@@ -768,5 +768,86 @@ async fn export_document_takes_a_page_selection_and_keeps_the_files_of_a_refused
     )
     .await;
     assert_eq!(replaced["replaced"], true);
+    client.cancel().await.unwrap();
+}
+
+/// The folder of the exports leads out of the project, a file does, and a
+/// page is damaged. No answer names a path of the machine.
+#[cfg(unix)]
+#[tokio::test]
+async fn export_document_stays_in_the_project_and_names_no_path_of_the_machine() {
+    use assemblash_core::history::{Actor, ActorKind};
+    use assemblash_core::ids::UlidIdSource;
+    use assemblash_core::pages::ProjectPages;
+
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("workspace");
+    let workspace = workspace(&root);
+    three_page_deck(&workspace);
+    let directory = coloured(&workspace, "deck", "#c0392b");
+    let actor = Actor::named(ActorKind::Human, "test");
+    let mut pages = ProjectPages::open(&directory, None).unwrap();
+    let second = pages
+        .insert_blank(1, 120.0, 80.0, &actor, None, &mut UlidIdSource)
+        .unwrap();
+    drop(pages);
+    let outside = scratch.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("secret"), b"secret").unwrap();
+    let exports = directory.join("exports");
+    let client = connect(&root).await;
+    let refusal = async |arguments: Value, code: &str| {
+        let mut arguments = arguments;
+        arguments["project"] = json!("deck");
+        arguments["overwrite"] = json!(true);
+        let refused = client
+            .call_tool(call("export_document", arguments.clone()))
+            .await;
+        let text = format!("{refused:?}");
+        assert!(text.contains(code), "{arguments}: {text}");
+        assert!(
+            !text.contains(scratch.path().to_str().unwrap()),
+            "{arguments}: {text}"
+        );
+        assert_eq!(std::fs::read(outside.join("secret")).unwrap(), b"secret");
+        assert_eq!(
+            std::fs::read_dir(&outside).unwrap().count(),
+            1,
+            "{arguments}"
+        );
+        text
+    };
+    let requests = [
+        json!({ "name": "a" }),
+        json!({ "name": "a", "format": "pdf" }),
+        json!({ "name": "a", "format": "pdf", "pages": "deck" }),
+        json!({ "name": "a", "pageNumbers": "1" }),
+        json!({ "name": "a", "separateFiles": true }),
+    ];
+    std::os::unix::fs::symlink(&outside, &exports).unwrap();
+    for request in &requests {
+        refusal(request.clone(), "exportOutsideProject").await;
+    }
+    std::fs::remove_file(&exports).unwrap();
+    std::fs::create_dir(&exports).unwrap();
+    for name in ["a.png", "a.pdf", "a-2.png"] {
+        std::os::unix::fs::symlink(outside.join("secret"), exports.join(name)).unwrap();
+    }
+    for request in &requests {
+        refusal(request.clone(), "exportOutsideProject").await;
+    }
+
+    let page = format!("pages/{}/document.json", second.as_str());
+    std::fs::write(directory.join(&page), "{ not json").unwrap();
+    let text = refusal(json!({ "name": "b", "pageNumbers": "2" }), &page).await;
+    assert!(text.contains("deck"), "{text}");
+    std::fs::write(root.join("projects/cover/document.json"), "{ not json").unwrap();
+    let list = client
+        .call_tool(call("list_projects", json!({})))
+        .await
+        .unwrap();
+    let list = structured(&list).to_string();
+    assert!(list.contains("cover"), "{list}");
+    assert!(!list.contains(scratch.path().to_str().unwrap()), "{list}");
     client.cancel().await.unwrap();
 }

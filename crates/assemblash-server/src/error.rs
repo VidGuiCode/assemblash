@@ -28,8 +28,10 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
+use crate::export_files::OutputError;
+
 /// A failure, with the status and machine-readable code it reports as.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ApiError {
     status: StatusCode,
     code: &'static str,
@@ -93,8 +95,34 @@ impl IntoResponse for ApiError {
                 "details": self.details,
             }
         }));
-        (self.status, body).into_response()
+        let mut response = (self.status, body).into_response();
+        // For `for_clients`, which knows the folders of the server.
+        response.extensions_mut().insert(self);
+        response
     }
+}
+
+/// Takes the paths of this machine out of every refusal of the API; see
+/// [`crate::client_paths`].
+pub(crate) async fn for_clients(
+    axum::extract::State(state): axum::extract::State<crate::AppState>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let mut response = next.run(request).await;
+    let Some(mut error) = response.extensions_mut().remove::<ApiError>() else {
+        return response;
+    };
+    (error.message, error.details) = state.client_paths().refusal(&error.message, &error.details);
+    let mut shown = error.into_response();
+    // A handler can add a header to its refusal.
+    let length = axum::http::header::CONTENT_LENGTH;
+    for (name, value) in response.headers() {
+        if *name != length {
+            shown.headers_mut().insert(name.clone(), value.clone());
+        }
+    }
+    shown
 }
 
 /// A JSON body that reports its own rejection in the API's error shape.
@@ -509,6 +537,32 @@ impl From<StorageError> for ApiError {
                 _ => Self::new(StatusCode::INTERNAL_SERVER_ERROR, "storage", message),
             },
             _ => Self::new(StatusCode::INTERNAL_SERVER_ERROR, "storage", message),
+        }
+    }
+}
+
+impl From<OutputError> for ApiError {
+    fn from(error: OutputError) -> Self {
+        let message = error.to_string();
+        match error {
+            OutputError::OutsideProject { .. } => {
+                Self::new(StatusCode::CONFLICT, "exportOutsideProject", message)
+            }
+            OutputError::ProjectFile { .. } => {
+                Self::new(StatusCode::CONFLICT, "exportOverProjectFile", message)
+            }
+            OutputError::SpecialFile { .. } => {
+                Self::new(StatusCode::CONFLICT, "exportOverSpecialFile", message)
+            }
+            OutputError::Io {
+                operation,
+                path,
+                source,
+            } => Self::from(StorageError::Io {
+                operation,
+                path,
+                source,
+            }),
         }
     }
 }

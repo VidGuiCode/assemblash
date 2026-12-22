@@ -3088,7 +3088,10 @@ fn an_export_without_the_new_fields_is_the_png_export_it_always_was() {
     let body = exported.json();
     let mut keys: Vec<&String> = body.as_object().unwrap().keys().collect();
     keys.sort();
-    assert_eq!(keys, ["bytes", "height", "path", "warnings", "width"]);
+    assert_eq!(
+        keys,
+        ["bytes", "hash", "height", "path", "warnings", "width"]
+    );
     assert_eq!(body["path"], "exports/export.png");
 
     // The same bytes as the direct PNG path of the renderer.
@@ -5077,3 +5080,6 @@ fn a_page_revision_names_the_content_in_the_list_and_on_the_preview() {
 
 #[path = "api/page_selection.rs"]
 mod page_selection;
+
+#[path = "api/export_safety.rs"]
+mod export_safety;

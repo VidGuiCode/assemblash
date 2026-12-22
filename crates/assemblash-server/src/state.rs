@@ -178,11 +178,16 @@ pub struct UnreadableProject {
 }
 
 impl UnreadableProject {
-    /// From a project id and its load error.
-    pub fn new(id: &ProjectId, error: &dyn std::fmt::Display) -> Self {
+    /// From a project id and its load error. The reason goes to clients, so
+    /// it has no path of this machine.
+    pub fn new(
+        id: &ProjectId,
+        error: &dyn std::fmt::Display,
+        paths: &crate::client_paths::ClientPaths,
+    ) -> Self {
         Self {
             id: id.as_str().to_owned(),
-            reason: error.to_string(),
+            reason: paths.text(&error.to_string()),
         }
     }
 }
@@ -399,9 +404,10 @@ impl AppState {
     ) -> Option<(T, Vec<UnreadableProject>)> {
         self.with_index(|index| {
             let mut unreadable = Vec::new();
+            let paths = self.client_paths();
             index.try_refresh_reporting(&self.inner.workspace, &mut |id, error| {
                 self.report_unlisted(id, error);
-                unreadable.push(UnreadableProject::new(id, error));
+                unreadable.push(UnreadableProject::new(id, error, &paths));
             })?;
             unreadable.sort_by(|a, b| a.id.cmp(&b.id));
             Some((query(index)?, unreadable))
@@ -438,6 +444,11 @@ impl AppState {
     /// The workspace.
     pub fn workspace(&self) -> &Workspace {
         &self.inner.workspace
+    }
+
+    /// What a client sees in place of the paths of this server.
+    pub fn client_paths(&self) -> crate::client_paths::ClientPaths {
+        crate::client_paths::ClientPaths::of_workspace(&self.inner.workspace)
     }
 
     pub(crate) fn events(&self) -> &Arc<crate::events::EventHub> {

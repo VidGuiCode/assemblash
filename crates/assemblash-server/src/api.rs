@@ -184,6 +184,11 @@ pub fn router_with_limits(
         .route("/api/projects/{id}/slots", get(get_slots))
         .route("/api/projects/{id}/variants", post(render_variants))
         .route("/api/projects/{id}/variants/csv", post(read_variants_csv))
+        // Every refusal passes here, so no handler has to think of the paths.
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::error::for_clients,
+        ))
         // Layers last: `layer` applies to the routes added before it, so
         // anything added afterwards would silently not see these.
         // Authentication wraps everything, including the interface's own
@@ -1229,7 +1234,11 @@ fn project_cards(
             Err(error) => {
                 state.report_unlisted(&id, &error);
                 if id_matches {
-                    unreadable.push(crate::state::UnreadableProject::new(&id, &error));
+                    unreadable.push(crate::state::UnreadableProject::new(
+                        &id,
+                        &error,
+                        &state.client_paths(),
+                    ));
                 }
                 continue;
             }
@@ -3386,6 +3395,10 @@ async fn export_page_set(
     Ok(Json(exported))
 }
 
+/// `sha256:` and the hash of the export that the answer holds; see
+/// [`render::Exported::hash`].
+const EXPORT_HASH_HEADER: &str = "x-assemblash-hash";
+
 /// Reads back an export the engine wrote into a project's `exports/`.
 ///
 /// Needed because a batch of variants leaves its results on disk and the page
@@ -3423,16 +3436,18 @@ async fn get_export(
     let stem = render::safe_stem(stem)?;
 
     let directory = project_directory(&state, id)?;
-    let path = directory
-        .join(render::EXPORTS_DIR)
-        .join(format!("{stem}.{extension}"));
-    let bytes = std::fs::read(&path).map_err(|_| {
-        ApiError::new(
-            StatusCode::NOT_FOUND,
-            "noSuchExport",
-            format!("this project has no export named {stem:?}"),
-        )
-    })?;
+    let bytes = crate::export_files::ExportFolder::in_project(&directory)
+        .read(&format!("{stem}.{extension}"))?
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::NOT_FOUND,
+                "noSuchExport",
+                format!("this project has no export named {stem:?}"),
+            )
+        })?;
+    // The answer of the export has the same hash. A client that compares them
+    // sees when another export took the name in between.
+    let hash = assemblash_core::storage::hash_bytes(&bytes);
     Ok((
         [
             (header::CONTENT_TYPE, media_type),
@@ -3440,6 +3455,7 @@ async fn get_export(
             // copy would show the previous batch's picture.
             (header::CACHE_CONTROL, "no-store"),
         ],
+        [(EXPORT_HASH_HEADER, hash)],
         bytes,
     ))
 }

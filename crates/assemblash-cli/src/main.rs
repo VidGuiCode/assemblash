@@ -2339,6 +2339,16 @@ fn api_error(error: assemblash_server::ApiError) -> CliError {
     }
 }
 
+impl From<assemblash_server::export_files::OutputError> for CliError {
+    fn from(error: assemblash_server::export_files::OutputError) -> Self {
+        use assemblash_server::export_files::OutputError;
+        match error {
+            OutputError::Io { path, source, .. } => Self::Write { path, source },
+            refused => api_error(refused.into()),
+        }
+    }
+}
+
 impl From<assemblash_server::ApiError> for CliError {
     fn from(error: assemblash_server::ApiError) -> Self {
         api_error(error)
@@ -2389,7 +2399,8 @@ fn export_page_set(
     // is written.
     let load = |page: &render::PageSource| load_page_assets(&fonts, page);
     let rendered = render::render_page_sources(&sources, load, scale, settings)?;
-    write_file(out, &rendered.rendered.bytes)?;
+    let read: Vec<PathBuf> = sources.into_iter().map(|page| page.directory).collect();
+    write_file(out, &rendered.rendered.bytes, &read)?;
     report_written(out, &rendered.rendered.bytes, &rendered.warnings, warnings)
 }
 
@@ -2417,24 +2428,8 @@ fn export_selection(
     warnings: &WarningArgs,
 ) -> Result<(), CliError> {
     use assemblash_server::render;
-    let text = |part: Option<&std::ffi::OsStr>| -> Result<String, CliError> {
-        Ok(part
-            .unwrap_or_default()
-            .to_str()
-            .ok_or_else(|| CliError::Usage("the output file name is not valid Unicode".to_owned()))?
-            .to_owned())
-    };
-    let output = render::ExportOutput {
-        directory: out.parent().map(Path::to_path_buf).unwrap_or_default(),
-        file: text(out.file_name())?,
-        stem: text(out.file_stem())?,
-        extension: text(out.extension())?,
-        given: true,
-    };
-    if output.file.is_empty() {
-        return Err(CliError::NoOutput);
-    }
-    let root = Session::open_read_only(project)?.document().clone();
+    let output = render::ExportOutput::given(out, project)?;
+    let root = open_root(project)?;
     let sources = selection
         .read_from(project, &root, &project.display().to_string())
         .map_err(api_error)?;
@@ -2454,11 +2449,26 @@ fn export_selection(
     for file in &written {
         println!(
             "{}\t{}",
-            output.directory.join(&file.name).display(),
+            output.folder().path_of(&file.name).display(),
             file.hash
         );
     }
     print_warnings(&noticed, warnings)
+}
+
+/// The root page of a project that is exported, read without the lock.
+///
+/// The root page is `document.json`, and the project is known by it: its page
+/// list is good for that page only. So a project with a damaged
+/// `document.json` exports no page, also not another one.
+fn open_root(project: &Path) -> Result<Document, CliError> {
+    match Session::open_read_only(project) {
+        Ok(session) => Ok(session.document().clone()),
+        Err(SessionError::Storage(
+            error @ (StorageError::MalformedDocument { .. } | StorageError::InvalidDocument { .. }),
+        )) => Err(CliError::RootPage(error)),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// The documents of a project that a read-only command uses, read without
@@ -2509,7 +2519,7 @@ fn export_project_pages(
         .collect();
     let load = |page: &render::PageSource| load_page_assets(&fonts, page);
     let rendered = render::render_page_sources(&sources, load, scale, settings)?;
-    write_file(out, &rendered.rendered.bytes)?;
+    write_file(out, &rendered.rendered.bytes, &[project.to_path_buf()])?;
     report_written(out, &rendered.rendered.bytes, &rendered.warnings, warnings)
 }
 
@@ -2582,6 +2592,8 @@ enum CliError {
     Storage(#[from] StorageError),
     #[error(transparent)]
     Render(#[from] assemblash_renderer::RenderError),
+    #[error("{0}. This file holds the project information, so no page can be exported")]
+    RootPage(#[source] StorageError),
     #[error("{source}; font store at {store}")]
     RenderFontStore {
         store: PathBuf,
@@ -3208,7 +3220,7 @@ fn run(command: Command) -> Result<(), CliError> {
             let hrefs = assemblash_renderer::data_uris(&document, &project)?;
             let loaded = load_fonts(&fonts, &document)?;
             let svg = doc_to_svg(&document, loaded.font_set(), &hrefs)?;
-            write_file(&out, svg.as_bytes())?;
+            write_file(&out, svg.as_bytes(), std::slice::from_ref(&project))?;
             // The CLI has its own export path, so it asks the renderer for
             // the warnings itself rather than inheriting the server's.
             let noticed = assemblash_renderer::export_warnings_at(
@@ -3345,7 +3357,7 @@ fn run(command: Command) -> Result<(), CliError> {
                     .map_err(api_error)?;
                 (rendered.bytes, fallbacks)
             };
-            write_file(&out, &bytes)?;
+            write_file(&out, &bytes, std::slice::from_ref(&project))?;
             let mut noticed = assemblash_renderer::export_warnings_at(
                 &document,
                 loaded.font_set(),
@@ -4768,20 +4780,11 @@ fn run_font(command: FontCommand) -> Result<(), CliError> {
     }
 }
 
-fn write_file(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent).map_err(|source| CliError::Write {
-                path: parent.to_path_buf(),
-                source,
-            })?;
-        }
-    }
-    // A write that fails leaves the earlier file whole.
-    assemblash_server::export_files::write_output(path, bytes).map_err(|source| CliError::Write {
-        path: path.to_path_buf(),
-        source,
-    })
+/// Writes the output of a command that has no page selection. `projects` are
+/// the projects that the command reads.
+fn write_file(path: &Path, bytes: &[u8], projects: &[PathBuf]) -> Result<(), CliError> {
+    assemblash_server::export_files::write_in_place(path, bytes, projects)?;
+    Ok(())
 }
 
 #[cfg(test)]
