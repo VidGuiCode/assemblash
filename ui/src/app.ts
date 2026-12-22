@@ -1802,6 +1802,7 @@ function applyDocument(doc: Document, pagesRead = false): void {
   }
   const previous = state.document;
   state.document = doc;
+  echoWaiting(doc);
   guideGesture.pageChanged();
   setPaintDocument(doc);
   const changed = previous !== doc && (!previous || api.versionOf(previous) !== api.versionOf(doc) ||
@@ -4305,9 +4306,48 @@ function coalesceKeyOf(operation: api.OperationBatchCommand): string | null {
  * reflects the edit at once. This is arithmetic on the same numbers the drag
  * preview already carries — not a second renderer; the authoritative pixels
  * still come from the engine, and the response reconciles whatever this
- * predicted. Returns `null` when the operation has no geometry to echo.
+ * predicted. An operation without geometry has nothing to echo.
  */
-function echoOperations(operations: api.OperationBatchCommand[]): boolean {
+function echoOperations(doc: Document): void {
+  if (!echoWaiting(doc)) return;
+  // Geometry changes the canvas handles immediately. Rebuild the inspector
+  // once, from the authoritative response, so controls do not delay dispatch.
+  drawOverlay();
+  if (positionPopoverIsOpen()) renderPositionFields(selectedLayers());
+}
+
+/**
+ * The edits that wait in the queue. The answer to an earlier edit does not
+ * have them yet. The page keeps showing them, so a layer does not jump back
+ * below the pointer and the next drag starts where the person sees it. `on`
+ * has the documents that show the edit already: a move counts one time.
+ */
+interface WaitingEdit { target: EditTarget; operations: api.OperationBatchCommand[]; on: WeakSet<Document> }
+const waitingEdits = new Set<WaitingEdit>();
+/** What the server gave, for a document that shows edits it did not accept yet. */
+const answers = new WeakMap<Document, Document>();
+const answerOf = (doc: Document): Document => answers.get(doc) ?? doc;
+
+function copyDocument(doc: Document): Document {
+  const copy = structuredClone(doc);
+  api.noteRevision(copy, api.revisionOf(doc));
+  return copy;
+}
+
+/** Shows on `doc`, the document on the page, each waiting edit that it does not show yet. */
+function echoWaiting(doc: Document): boolean {
+  let echoed = false;
+  for (const edit of waitingEdits) {
+    if (!targetIsShown(edit.target) || edit.on.has(doc)) continue;
+    edit.on.add(doc);
+    if (!edit.operations.some(({ op }) => op === "move" || op === "resize" || op === "rotate")) continue;
+    if (!answers.has(doc)) answers.set(doc, copyDocument(doc));
+    echoed = echoGeometry(edit.operations) || echoed;
+  }
+  return echoed;
+}
+
+function echoGeometry(operations: api.OperationBatchCommand[]): boolean {
   if (!state.document) return false;
   let echoed = false;
   for (const entry of operations) {
@@ -4328,12 +4368,6 @@ function echoOperations(operations: api.OperationBatchCommand[]): boolean {
       echoed = true;
     }
   }
-  if (echoed) {
-    // Geometry changes the canvas handles immediately. Rebuild the inspector
-    // once, from the authoritative response, so controls do not delay dispatch.
-    drawOverlay();
-    if (positionPopoverIsOpen()) renderPositionFields(selectedLayers());
-  }
   return echoed;
 }
 
@@ -4350,8 +4384,12 @@ function echoOperations(operations: api.OperationBatchCommand[]): boolean {
  */
 function snapshotForEcho(): () => void {
   const target = shownTarget();
-  const before = state.document ? structuredClone(state.document) : null;
-  if (before && state.document) api.noteRevision(before, api.revisionOf(state.document));
+  const before = state.document ? copyDocument(state.document) : null;
+  if (before && state.document) {
+    const answer = answers.get(state.document);
+    if (answer) answers.set(before, answer);
+    for (const edit of waitingEdits) if (edit.on.has(state.document)) edit.on.add(before);
+  }
   return () => {
     // Another page can have the same version number: only the page the
     // snapshot shows can take it back.
@@ -4363,6 +4401,7 @@ function snapshotForEcho(): () => void {
       // server never accepted, so they go before anything redraws.
       unmountDragPreview();
       state.document = before;
+      echoWaiting(before);
       drawLayers();
       drawOverlay();
       drawInspector();
@@ -4375,14 +4414,18 @@ function snapshotForEcho(): () => void {
 }
 
 /**
- * Echoes operations when their page is on the screen. Returns how to take the
- * echo back.
+ * Echoes operations when their page is on the screen, and again on each
+ * document that comes before they are sent. `leave` ends that; `restore` also
+ * takes the echo back.
  */
-function echoOnPage(target: EditTarget, operations: api.OperationBatchCommand[]): () => void {
-  if (!targetIsShown(target)) return () => {};
-  const restore = snapshotForEcho();
-  echoOperations(operations);
-  return restore;
+function echoOnPage(target: EditTarget, operations: api.OperationBatchCommand[]): { leave: () => void; restore: () => void } {
+  const shown = targetIsShown(target);
+  const back = shown ? snapshotForEcho() : () => {};
+  const edit: WaitingEdit = { target, operations, on: new WeakSet() };
+  const leave = (): void => { waitingEdits.delete(edit); };
+  waitingEdits.add(edit);
+  if (shown && state.document) echoOperations(state.document);
+  return { leave, restore: () => { leave(); back(); } };
 }
 
 /**
@@ -4436,12 +4479,13 @@ async function send(
   again: (before: Document, now: Document) => boolean = () => false,
 ): Promise<void> {
   if (!target) return;
-  const restore = echoOnPage(target, typeof operation === "function" ? [] : [operation]);
+  const { leave, restore } = echoOnPage(target, typeof operation === "function" ? [] : [operation]);
   let applied = false;
   await queue.enqueue({
     label: what,
     coalesceKey: typeof operation === "function" ? null : coalesceKeyOf(operation),
     run: async () => {
+      leave();
       const doc = requireShown(target);
       const result = typeof operation === "function" ? await applyMade(target, doc, (now) => api.applyOperation(target.project, pageOf(target), operation(now), api.versionOf(now), false, api.revisionOf(now)), again)
         : await api.applyOperation(target.project, pageOf(target), operation, api.versionOf(doc));
@@ -4482,9 +4526,9 @@ async function applyMade<Result>(
   const read = async (): Promise<Document> => {
     const fresh = await api.getDocument(target.project, pageOf(target));
     if (targetIsShown(target)) applyDocument(fresh);
-    return fresh;
+    return answerOf(fresh);
   };
-  let doc = api.revisionOf(shown) === null ? await read() : shown;
+  let doc = api.revisionOf(shown) === null ? await read() : answerOf(shown);
   for (let left = 2; ; left--) {
     try {
       return await attempt(doc);
@@ -4515,7 +4559,7 @@ async function sendBatch(
   // Whether the operations still give what the person saw. The batch goes out
   // only for the exact content that the check read, and one more time when
   // another client changed something else. `sent` is false before the first
-  // attempt, when the page can show the edit already.
+  // attempt. The document is the one of the server, without this edit.
   stands?: (doc: Document, sent: boolean) => boolean,
 ): Promise<void> {
   if (!target || operations.length === 0) return;
@@ -4523,14 +4567,15 @@ async function sendBatch(
   // every pointerup is one journalled transaction, and the journal must match
   // the edits a fast human actually made. As with `send`, the target is read
   // at intent time so a queued edit is never re-targeted by a later open.
-  const restore = echoOnPage(target, operations);
+  const { leave, restore } = echoOnPage(target, operations);
   let applied = false;
   await queue.enqueue({
     label: what,
     coalesceKey: null,
     run: async () => {
+      leave();
       const doc = requireShown(target);
-      if ((resize && !resizeContextValid(resize)) || (stands && !stands(doc, false))) {
+      if ((resize && !resizeContextValid(resize)) || (stands && !stands(answerOf(doc), false))) {
         restore();
         unmountDragPreview();
         say(translate(targetIsShown(target) ? "status.layersChanged" : "status.editNotSent"), "error");
@@ -4996,7 +5041,7 @@ function dragLines(drag: NonNullable<State["drag"]>): SnapLines | null {
  * be where they were. On a snap line, that is so before the first attempt too,
  * and the line must be there. The page can then show the new place already.
  */
-function dragHolds(drag: NonNullable<State["drag"]>, moved: { x: number; y: number }): (doc: Document, sent: boolean) => boolean {
+function dragHolds(drag: NonNullable<State["drag"]>): (doc: Document, sent: boolean) => boolean {
   const { marks, origins, ids } = drag;
   return (doc, sent) => {
     if (!sent && !marks.length) return true;
@@ -5004,17 +5049,13 @@ function dragHolds(drag: NonNullable<State["drag"]>, moved: { x: number; y: numb
     const flat = api.flatten(api.layersOf(doc));
     const near = (value: number, wanted: number): boolean => Math.abs(value - wanted) < 1e-6;
     if (!marks.every((mark) => hasLine(lines, mark))) return false;
-    // A resize goes out for one version only, and the page shows its new size already.
-    if (drag.mode === "resize" && !sent) return true;
     return origins.every((origin) => {
       const entry = flat.find(({ layer }) => layer.id === origin.id);
       const offset = entry ? ancestorOffset(flat, entry.parent) : null;
       if (!entry || !offset) return false;
       const { transform } = entry.layer;
       if (transform.width !== origin.width || transform.height !== origin.height || (transform.rotation ?? 0) !== origin.rotation) return false;
-      const at = { x: transform.x + offset.x, y: transform.y + offset.y };
-      return (near(at.x, origin.absoluteX) && near(at.y, origin.absoluteY)) ||
-        (!sent && near(at.x, origin.absoluteX + moved.x) && near(at.y, origin.absoluteY + moved.y));
+      return near(transform.x + offset.x, origin.absoluteX) && near(transform.y + offset.y, origin.absoluteY);
     });
   };
 }
@@ -5160,7 +5201,7 @@ window.addEventListener("pointerup", async (event) => {
     if (!operations.length) { unmountDragPreview(); drawOverlay(); return; }
     paintedPreviewVersion = drag.previewActive ? drag.version + 1 : null;
     paintedPreviewOrigin = null;
-    await sendBatch("resize selection", operations, drag, drag, dragHolds(drag, { x: 0, y: 0 }));
+    await sendBatch("resize selection", operations, drag, drag, dragHolds(drag));
     delete dom.canvas.dataset["resizePreview"];
     return;
   }
@@ -5176,8 +5217,7 @@ window.addEventListener("pointerup", async (event) => {
   }
   paintedPreviewVersion = api.versionOf(state.document!) + 1;
   paintedPreviewOrigin = drag.mode === "move" ? { x: (drag.adoptedDelta?.x ?? 0) + dx, y: (drag.adoptedDelta?.y ?? 0) + dy } : null;
-  void sendBatch(drag.mode === "move" ? "move selection" : "rotate selection", operations, undefined, drag,
-    dragHolds(drag, { x: dx, y: dy }));
+  void sendBatch(drag.mode === "move" ? "move selection" : "rotate selection", operations, undefined, drag, dragHolds(drag));
 });
 
 window.addEventListener("pointercancel", (event) => { if (state.drag?.pointerId === event.pointerId) cancelDrag(); });

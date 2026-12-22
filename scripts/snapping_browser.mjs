@@ -130,6 +130,12 @@ try {
     await page.waitFor(`document.querySelector("#version")?.textContent.replace(/\\D/g, "") === "${version}"`, `${name}: version ${version}`, 10000);
     await still(name);
   };
+  /** Waits for `count` more saved steps, then a little longer for one too many. The check itself compares the number. */
+  const arrive = async (start, count, name) => {
+    for (let left = 60; left > 0 && (await steps()) < start + count; left -= 1) await pause(50);
+    await pause(200);
+    await follow(name);
+  };
   /** What is on the screen, in canvas pixels. */
   const look = () => page.evaluate(`(() => {
     const own = document.querySelector("#canvas").getBoundingClientRect(), scale = own.width / ${SIZE.width};
@@ -536,9 +542,69 @@ try {
   await mouse("mouseReleased", to);
   to = await pull({ x: from.x + 150, y: from.y }, 3, 200);
   await mouse("mouseReleased", to);
-  await still("two drags");
+  await arrive(before, 2, "two drags");
   one = (await places())[id.a];
   check("twoQuickDragsAreTwoSteps", (await steps()) === before + 2 && near(one.x, 250.25) && one.y === 297.5, { one, steps: (await steps()) - before });
+
+  // Edits that wait for a slow server, then a drag. Each answer comes without
+  // the later edits. The layer stays where the person sees it.
+  await reset();
+  await only(id.a);
+  await select(id.a);
+  before = await steps();
+  from = middle(await look());
+  await page.evaluate(`(() => { const real = window.fetch; window.slow = () => { window.fetch = real; };
+    window.fetch = async (path, init) => { if (String(path).includes("/operation-batches")) await new Promise((done) => setTimeout(done, 250)); return real(path, init); };
+    document.querySelector("#canvas").focus(); })()`);
+  for (let count = 0; count < 4; count += 1) {
+    await page.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39 });
+    await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39 });
+  }
+  to = await pull(from, 143, 60);
+  const lefts = [];
+  for (let count = 0; count < 12; count += 1) { lefts.push((await look()).box.left); await pause(60); }
+  await mouse("mouseReleased", to);
+  await arrive(before, 5, "the waiting edits");
+  one = (await places())[id.a];
+  check("aDragStaysInPlaceWhileEditsWait", (await steps()) === before + 5 && near(one.x, 250.25) && one.y === 160 && lefts.every((left) => near(left, 250.25, 0.05)), { one, steps: (await steps()) - before, lefts });
+
+  // Three drags to a line, one after the other. The last two wait together.
+  await reset();
+  await only(id.a);
+  await select(id.a);
+  before = await steps();
+  from = middle(await look());
+  for (const [dx, dy] of [[147, 0], [3, 200], [-2, -90]]) {
+    to = await pull(from, dx, dy);
+    await mouse("mouseReleased", to);
+    from = middle(await look());
+  }
+  const queued = (await look()).box;
+  await arrive(before, 3, "three drags");
+  await page.evaluate("window.slow()");
+  one = (await places())[id.a];
+  let seenThen = await look();
+  check("threeWaitingDragsAreThreeSteps", (await steps()) === before + 3 && near(one.x, queued.left, 0.05) && near(one.y, queued.top, 0.05) && near(seenThen.box.left, one.x, 0.05), { one, queued, steps: (await steps()) - before, message: seenThen.message });
+
+  // The server refuses the first of two waiting edits. The second one stays.
+  await reset();
+  await only(id.a);
+  await select(id.a);
+  before = await steps();
+  await page.evaluate(`(() => { const real = window.fetch; let first = true;
+    window.slow = () => { window.fetch = real; };
+    window.fetch = async (path, init) => { if (first && String(path).includes("/operation-batches")) { first = false; await new Promise((done) => setTimeout(done, 250)); return new Response(JSON.stringify({ error: { code: "invalidOperation", message: "refused by the check" } }), { status: 422, headers: { "content-type": "application/json" } }); } return real(path, init); };
+    document.querySelector("#canvas").focus(); })()`);
+  for (const [name, code] of [["ArrowRight", 39], ["ArrowDown", 40]]) {
+    await page.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: name, code: name, windowsVirtualKeyCode: code });
+    await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: name, code: name, windowsVirtualKeyCode: code });
+  }
+  const both = (await look()).box;
+  await pause(400);
+  await arrive(before, 1, "a refused edit");
+  one = (await places())[id.a];
+  seenThen = await look();
+  check("aRefusedEditTakesOnlyItselfBack", (await steps()) === before + 1 && both.left === 101 && both.top === 101 && one.x === 100 && one.y === 101 && near(seenThen.box.left, 100, 0.05) && near(seenThen.box.top, 101, 0.05), { one, both, shown: seenThen.box, steps: (await steps()) - before });
 
   if (options.shots) {
     await reset();
