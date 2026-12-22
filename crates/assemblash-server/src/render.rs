@@ -18,6 +18,7 @@ use assemblash_renderer::raster::PngMetadata;
 use assemblash_renderer::{doc_to_svg, document_to_png, ExportWarning, FontStore, LoadedFonts};
 
 use crate::error::ApiError;
+use crate::page_selection;
 
 /// Directory a project's exports go into.
 ///
@@ -56,9 +57,37 @@ pub struct Exported {
     /// changes a pixel and never changes the outcome: the file above was
     /// written either way.
     pub warnings: Vec<ExportWarning>,
-    /// The number of pages, for an export of a page set. Absent otherwise.
+    /// The number of pages, for an export of a page set, of several pages, or
+    /// of a page selection. Absent otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pages: Option<usize>,
+    /// The ids of the exported pages, in order, for a request with a page
+    /// selection. Absent otherwise.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub page_ids: Vec<String>,
+    /// Every file, for a request with `separateFiles`. `path`, `width` and
+    /// `height` are then those of the first file, and `bytes` is the sum.
+    /// Absent otherwise.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<ExportedFile>,
+}
+
+/// One file of an export with `separateFiles`.
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportedFile {
+    /// The number of the page in the project, from 1.
+    pub page: usize,
+    /// The id of the page.
+    pub page_id: String,
+    /// Path inside the project, `/`-separated.
+    pub path: String,
+    /// Bytes written.
+    pub bytes: usize,
+    /// Pixel width.
+    pub width: u32,
+    /// Pixel height.
+    pub height: u32,
 }
 
 /// Every font family the document asks for, sorted and deduplicated.
@@ -364,6 +393,8 @@ pub fn export_into_project_as(
         // something to say is still an export that happened.
         warnings,
         pages: None,
+        page_ids: Vec::new(),
+        files: Vec::new(),
     })
 }
 
@@ -400,6 +431,8 @@ where
         height: rendered.rendered.height,
         warnings: rendered.warnings,
         pages: Some(pages.len()),
+        page_ids: Vec::new(),
+        files: Vec::new(),
     })
 }
 
@@ -423,7 +456,9 @@ pub fn write_export(
     std::fs::create_dir_all(&directory).map_err(|source| io(&directory, "creating", source))?;
     let file = export_file_name(stem, format);
     let path = directory.join(&file);
-    std::fs::write(&path, bytes).map_err(|source| io(&path, "writing", source))?;
+    // Through a rename: a write that fails leaves the earlier export whole.
+    crate::export_files::replace_file(&path, bytes)
+        .map_err(|source| io(&path, "writing", source))?;
     Ok(format!("{EXPORTS_DIR}/{file}"))
 }
 
@@ -448,6 +483,10 @@ pub const PAGES_NEED_PDF: &str = "pagesNeedPdf";
 pub const PDF_PAGE_LIMIT_EXCEEDED: &str = "pdfPageLimitExceeded";
 /// The code for a PDF export with more than [`MAX_PDF_PIXELS`] output pixels.
 pub const PDF_PIXEL_LIMIT_EXCEEDED: &str = "pdfPixelLimitExceeded";
+
+/// The code for separate image files with more than [`MAX_PDF_PIXELS`] output
+/// pixels together.
+pub const EXPORT_PIXEL_LIMIT_EXCEEDED: &str = "exportPixelLimitExceeded";
 
 /// The most pages one page-set or variants PDF holds.
 ///
@@ -873,9 +912,11 @@ fn prepare_vector_page(
     })
 }
 
+/// `sources` names each page in the warnings: its project, and its number and
+/// id in the project when the request selected pages.
 fn assemble_vector_pdf(
     prepared: &[PreparedVectorPage],
-    projects: Option<&[String]>,
+    sources: Option<&[PageSource]>,
 ) -> Result<(Rendered, Vec<Vec<ExportWarning>>), ApiError> {
     use assemblash_export::vector_pdf::{write_vector_pdf, VectorPdfOptions, VectorPdfPage};
     let vector_pages: Vec<VectorPdfPage<'_>> = prepared
@@ -896,13 +937,17 @@ fn assemble_vector_pdf(
         .map_or((0, 0), |page| (page.width, page.height));
     let mut per_page_fallbacks: Vec<Vec<ExportWarning>> = vec![Vec::new(); prepared.len()];
     for fb in output.fallbacks {
-        let project = projects.and_then(|names| names.get(fb.page_index).cloned());
-        let warning = assemblash_renderer::warnings::pdf_vector_fallback(
-            fb.page_number(),
+        let source = sources.and_then(|pages| pages.get(fb.page_index));
+        let selected = source.and_then(|source| source.page.as_ref());
+        let mut warning = assemblash_renderer::warnings::pdf_vector_fallback(
+            // The number a person sees in the project. Page 3 stays page 3
+            // when it is the first page of the file.
+            selected.map_or(fb.page_number(), |page| page.number),
             fb.layer_id.as_ref().map(assemblash_core::LayerId::new),
             &fb.reason.label(),
-            project,
+            source.map(|source| source.project.clone()),
         );
+        warning.page_id = selected.map(|page| page.id.clone());
         if let Some(slot) = per_page_fallbacks.get_mut(fb.page_index) {
             slot.push(warning);
         }
@@ -1251,6 +1296,17 @@ pub struct PageSource {
     pub document: Document,
     /// The project's directory, where its assets are.
     pub directory: PathBuf,
+    /// Which page of the project this is, when the request selected pages.
+    pub page: Option<PageRef>,
+}
+
+/// One page of a project: its number now, and its stable id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageRef {
+    /// The position in the page list, from 1.
+    pub number: usize,
+    /// The page id.
+    pub id: assemblash_core::DocumentId,
 }
 
 /// The fonts and assets one page renders with.
@@ -1315,8 +1371,7 @@ where
                 vector_pages.push(vector);
                 per_page_warnings.push(found);
             }
-            let projects: Vec<String> = pages.iter().map(|page| page.project.clone()).collect();
-            let (rendered, fallbacks) = assemble_vector_pdf(&vector_pages, Some(&projects))?;
+            let (rendered, fallbacks) = assemble_vector_pdf(&vector_pages, Some(pages))?;
             let mut warnings = Vec::new();
             for (page_warn, page_fb) in per_page_warnings.into_iter().zip(fallbacks) {
                 warnings.extend(page_warn);
@@ -1373,6 +1428,236 @@ where
     })
 }
 
+/// Where an export of selected pages writes.
+#[derive(Debug, Clone)]
+pub struct ExportOutput {
+    /// The folder of the files.
+    pub directory: PathBuf,
+    /// The file name of an export that is one file.
+    pub file: String,
+    /// The first part of the name of a numbered file.
+    pub stem: String,
+    /// The extension of a numbered file, without the dot.
+    pub extension: String,
+    /// Whether a person gave the path of the one file. It is then written
+    /// with [`crate::export_files::write_output`], which follows a link.
+    pub given: bool,
+}
+
+impl ExportOutput {
+    /// The `exports/` folder of a project. The name is checked: a numbered
+    /// name must also be one that this engine reads back.
+    pub fn in_project(
+        project_dir: &Path,
+        name: Option<&str>,
+        format: ExportFormat,
+        pages: &[PageSource],
+        separate: bool,
+    ) -> Result<Self, ApiError> {
+        let stem = export_stem(name)?;
+        let output = Self {
+            directory: project_dir.join(EXPORTS_DIR),
+            file: export_file_name(&stem, format),
+            stem,
+            extension: format.extension().to_owned(),
+            given: false,
+        };
+        let suffix = format!(".{}", format.extension());
+        for name in output.file_names(pages, separate) {
+            safe_stem(name.strip_suffix(&suffix).unwrap_or(&name))?;
+        }
+        Ok(output)
+    }
+
+    /// The name of a numbered file, for example `poster-03.png`. The number is
+    /// the page number in the project. Every number has the width of the last
+    /// selected one, so the files sort in page order.
+    fn numbered(&self, number: usize, width: usize) -> String {
+        if self.extension.is_empty() {
+            format!("{}-{number:0width$}", self.stem)
+        } else {
+            format!("{}-{number:0width$}.{}", self.stem, self.extension)
+        }
+    }
+
+    /// The names of the files that an export of `pages` writes.
+    pub fn file_names(&self, pages: &[PageSource], separate: bool) -> Vec<String> {
+        if !separate {
+            return vec![self.file.clone()];
+        }
+        let numbers = || pages.iter().filter_map(|page| page.page.as_ref());
+        let width = numbers()
+            .map(|page| page.number)
+            .max()
+            .unwrap_or(1)
+            .to_string()
+            .len();
+        numbers()
+            .map(|page| self.numbered(page.number, width))
+            .collect()
+    }
+}
+
+/// One file that [`export_selected_pages`] wrote.
+#[derive(Debug, Clone)]
+pub struct WrittenFile {
+    /// The file name in the folder of the [`ExportOutput`].
+    pub name: String,
+    /// Which page, for one file for each page.
+    pub page: Option<PageRef>,
+    /// Bytes written.
+    pub bytes: usize,
+    /// `sha256:` and the hash of the bytes.
+    pub hash: String,
+    /// Pixel width.
+    pub width: u32,
+    /// Pixel height.
+    pub height: u32,
+}
+
+/// Renders selected pages of one project and writes them: one file, or with
+/// `separate` one numbered file for each page.
+///
+/// The limits are checked before a page renders. `before_write` runs when
+/// everything is rendered, and before an output file changes; its refusal
+/// leaves every output file as it was. A failure at any other point does the
+/// same.
+pub fn export_selected_pages<L, E>(
+    output: &ExportOutput,
+    pages: &[PageSource],
+    load: L,
+    scale: f32,
+    settings: ExportSettings,
+    separate: bool,
+    before_write: impl FnOnce(&[String]) -> Result<(), E>,
+) -> Result<(Vec<WrittenFile>, Vec<ExportWarning>), E>
+where
+    L: Fn(&PageSource) -> Result<PageAssets, E> + Sync,
+    E: From<ApiError> + Send,
+{
+    let names = output.file_names(pages, separate);
+    let failed = |path: &Path, error| E::from(io(path, "writing", error));
+    let create = || {
+        std::fs::create_dir_all(&output.directory)
+            .map_err(|error| E::from(io(&output.directory, "creating", error)))
+    };
+    if !separate {
+        let rendered = render_page_sources(pages, load, scale, settings)?;
+        before_write(&names)?;
+        create()?;
+        let path = output.directory.join(&output.file);
+        let write = if output.given {
+            crate::export_files::write_output
+        } else {
+            crate::export_files::replace_file
+        };
+        write(&path, &rendered.rendered.bytes).map_err(|error| failed(&path, error))?;
+        let file = WrittenFile {
+            name: output.file.clone(),
+            page: None,
+            bytes: rendered.rendered.bytes.len(),
+            hash: assemblash_core::storage::hash_bytes(&rendered.rendered.bytes),
+            width: rendered.rendered.width,
+            height: rendered.rendered.height,
+        };
+        return Ok((vec![file], rendered.warnings));
+    }
+
+    if settings.format() != ExportFormat::Svg {
+        let total = output_pixels(pages.iter().map(|page| &page.document), scale);
+        if total > MAX_PDF_PIXELS {
+            return Err(ApiError::new(
+                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                EXPORT_PIXEL_LIMIT_EXCEEDED,
+                format!(
+                    "these pages render {total} pixels at scale {scale}, and one export renders \
+                     at most {MAX_PDF_PIXELS}; select fewer pages or use a smaller scale"
+                ),
+            )
+            .with_details(serde_json::json!({ "pixels": total, "limit": MAX_PDF_PIXELS }))
+            .into());
+        }
+    }
+    create()?;
+    // Each page goes to disk when it is ready, so a large selection does not
+    // hold every image in memory.
+    let files = crate::export_files::FileSet::default();
+    let jobs: Vec<(&PageSource, &String)> = pages.iter().zip(&names).collect();
+    let done = parallel_in_order(&jobs, |(page, name)| -> Result<_, E> {
+        let assets = load(page)?;
+        let rendered = encode_document(
+            &page.document,
+            &assets.fonts,
+            &assets.hrefs,
+            scale,
+            settings,
+            &PngMetadata::for_document(&page.document),
+        )?;
+        let path = output.directory.join(name);
+        files
+            .stage(&path, &rendered.bytes)
+            .map_err(|error| failed(&path, error))?;
+        let written = WrittenFile {
+            name: (*name).clone(),
+            page: page.page.clone(),
+            bytes: rendered.bytes.len(),
+            hash: assemblash_core::storage::hash_bytes(&rendered.bytes),
+            width: rendered.width,
+            height: rendered.height,
+        };
+        let warnings = page_warnings(page, &assets, settings.warning_scale(scale));
+        Ok((written, warnings))
+    })?;
+    before_write(&names)?;
+    files
+        .publish()
+        .map_err(|error| failed(&output.directory, error))?;
+    let mut written = Vec::with_capacity(done.len());
+    let mut warnings = Vec::new();
+    for (file, found) in done {
+        written.push(file);
+        warnings.extend(found);
+    }
+    Ok((written, warnings))
+}
+
+/// The answer of a project export for what [`export_selected_pages`] wrote.
+pub fn exported_selection(
+    pages: &[PageSource],
+    written: Vec<WrittenFile>,
+    warnings: Vec<ExportWarning>,
+) -> Exported {
+    let path = |file: &WrittenFile| format!("{EXPORTS_DIR}/{}", file.name);
+    let first = written.first();
+    Exported {
+        path: first.map(path).unwrap_or_default(),
+        bytes: written.iter().map(|file| file.bytes).sum(),
+        width: first.map_or(0, |file| file.width),
+        height: first.map_or(0, |file| file.height),
+        warnings,
+        pages: Some(pages.len()),
+        page_ids: pages
+            .iter()
+            .filter_map(|page| page.page.as_ref())
+            .map(|page| page.id.as_str().to_owned())
+            .collect(),
+        files: written
+            .iter()
+            .filter_map(|file| {
+                let page = file.page.as_ref()?;
+                Some(ExportedFile {
+                    page: page.number,
+                    page_id: page.id.as_str().to_owned(),
+                    path: path(file),
+                    bytes: file.bytes,
+                    width: file.width,
+                    height: file.height,
+                })
+            })
+            .collect(),
+    }
+}
+
 /// The export warnings of one page, each with its project.
 fn page_warnings(page: &PageSource, assets: &PageAssets, scale: f32) -> Vec<ExportWarning> {
     assemblash_renderer::export_warnings_at(
@@ -1384,6 +1669,7 @@ fn page_warnings(page: &PageSource, assets: &PageAssets, scale: f32) -> Vec<Expo
     .into_iter()
     .map(|mut warning| {
         warning.project = Some(page.project.clone());
+        warning.page_id = page.page.as_ref().map(|page| page.id.clone());
         warning
     })
     .collect()
@@ -1399,14 +1685,7 @@ pub fn check_pdf_limits<'a>(
     scale: f32,
 ) -> Result<(), ApiError> {
     check_pdf_page_count(documents.len())?;
-    let mut total: u64 = 0;
-    for document in documents {
-        let width = (f64::from(scale) * document.canvas.width).round().max(0.0);
-        let height = (f64::from(scale) * document.canvas.height).round().max(0.0);
-        // Saturating: a canvas this large is far above the budget anyway.
-        let pixels = (width * height).min(u64::MAX as f64) as u64;
-        total = total.saturating_add(pixels);
-    }
+    let total = output_pixels(documents, scale);
     if total > MAX_PDF_PIXELS {
         return Err(ApiError::new(
             axum::http::StatusCode::UNPROCESSABLE_ENTITY,
@@ -1419,6 +1698,16 @@ pub fn check_pdf_limits<'a>(
         .with_details(serde_json::json!({ "pixels": total, "limit": MAX_PDF_PIXELS })));
     }
     Ok(())
+}
+
+/// The pixels of all documents together at `scale`.
+fn output_pixels<'a>(documents: impl Iterator<Item = &'a Document>, scale: f32) -> u64 {
+    documents.fold(0, |total: u64, document| {
+        let width = (f64::from(scale) * document.canvas.width).round().max(0.0);
+        let height = (f64::from(scale) * document.canvas.height).round().max(0.0);
+        // Saturating: a canvas this large is far above the budget anyway.
+        total.saturating_add((width * height).min(u64::MAX as f64) as u64)
+    })
 }
 
 /// Checks the limits of a PDF export for the mode in `settings`.
@@ -1447,7 +1736,7 @@ fn check_pdf_page_count(count: usize) -> Result<(), ApiError> {
             PDF_PAGE_LIMIT_EXCEEDED,
             format!(
                 "these pages are {count}, and one PDF holds at most {MAX_PDF_PAGES}; \
-                 select fewer pages, for example deck:1-{MAX_PDF_PAGES}"
+                 select fewer pages, for example 1-{MAX_PDF_PAGES}"
             ),
         )
         .with_details(serde_json::json!({ "pages": count, "limit": MAX_PDF_PAGES })));
@@ -1480,11 +1769,11 @@ pub fn check_page_count(settings: ExportSettings, count: usize) -> Result<(), Ap
     Ok(())
 }
 
-fn no_pages() -> ApiError {
+pub(crate) fn no_pages() -> ApiError {
     invalid_selection("", "the pages select no page")
 }
 
-fn invalid_selection(pages: &str, reason: impl Into<String>) -> ApiError {
+pub(crate) fn invalid_selection(pages: &str, reason: impl Into<String>) -> ApiError {
     let reason = reason.into();
     ApiError::new(
         axum::http::StatusCode::UNPROCESSABLE_ENTITY,
@@ -1520,7 +1809,11 @@ impl PageRequest {
         };
         let set = assemblash_core::page_sets::PageSetName::new(name)?;
         let selection = match selection {
-            Some(selection) => Some(parse_selection(text, selection)?),
+            Some(selection) => Some(page_selection::parse_ranges(
+                text,
+                selection,
+                "the selection after ':' is empty; name pages, for example deck:1-3,5",
+            )?),
             None => None,
         };
         Ok(Self {
@@ -1540,68 +1833,11 @@ impl PageRequest {
         let Some(ranges) = &self.selection else {
             return Ok(resolved.pages.iter().collect());
         };
-        let mut chosen = std::collections::BTreeSet::new();
-        for &(first, last) in ranges {
-            if last > count {
-                return Err(invalid_selection(
-                    &self.text,
-                    format!("page {last} is above the page count, {count}"),
-                ));
-            }
-            chosen.extend(first..=last);
-        }
-        Ok(chosen
+        Ok(page_selection::numbers(&self.text, ranges, count)?
             .into_iter()
             .filter_map(|number| resolved.pages.get(number - 1))
             .collect())
     }
-}
-
-fn parse_selection(text: &str, selection: &str) -> Result<Vec<(usize, usize)>, ApiError> {
-    if selection.trim().is_empty() {
-        return Err(invalid_selection(
-            text,
-            "the selection after ':' is empty; name pages, for example deck:1-3,5",
-        ));
-    }
-    let number = |value: &str| -> Result<usize, ApiError> {
-        let value = value.trim();
-        if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
-            return Err(invalid_selection(
-                text,
-                format!("{value:?} is not a page number"),
-            ));
-        }
-        match value.parse::<usize>() {
-            Ok(0) => Err(invalid_selection(text, "pages are numbered from 1")),
-            Ok(number) => Ok(number),
-            Err(_) => Err(invalid_selection(
-                text,
-                format!("{value:?} is not a page number"),
-            )),
-        }
-    };
-    let mut ranges = Vec::new();
-    for item in selection.split(',') {
-        let range = match item.split_once('-') {
-            Some((first, last)) => {
-                let (first, last) = (number(first)?, number(last)?);
-                if first > last {
-                    return Err(invalid_selection(
-                        text,
-                        format!("the range {first}-{last} goes down"),
-                    ));
-                }
-                (first, last)
-            }
-            None => {
-                let page = number(item)?;
-                (page, page)
-            }
-        };
-        ranges.push(range);
-    }
-    Ok(ranges)
 }
 
 fn io(path: &Path, operation: &'static str, source: std::io::Error) -> ApiError {
@@ -1744,6 +1980,7 @@ mod tests {
         // 5 pages of 10 000 x 10 000 pixels: 500 000 000 pixels.
         let pages: Vec<_> = (0..5)
             .map(|index| PageSource {
+                page: None,
                 project: format!("p{index}"),
                 document: blank(10_000.0, 10_000.0),
                 directory: directory.path().to_path_buf(),
@@ -2080,6 +2317,8 @@ pub struct ExportWarningShape {
     pub layer_id: Option<String>,
     /// The page's project, in a page-set export only.
     pub project: Option<String>,
+    // No description: this shape is in the output of 36 tools.
+    pub page_id: Option<String>,
 }
 
 /// Renders a template once per set of slot values.
@@ -2404,5 +2643,6 @@ pub fn note_lock_reclaimed(exported: &mut Exported, pid: u32, host: &str) {
         ),
         layer_id: None,
         project: None,
+        page_id: None,
     });
 }

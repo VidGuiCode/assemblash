@@ -32,6 +32,7 @@ use serde::{Deserialize, Serialize};
 use crate::batch::{apply_compiled, insert_layer_tree, RecordingIds, ReplayThenUlid};
 use crate::error::{ApiError, ApiJson};
 use crate::events::Source;
+use crate::page_selection::{PageFields, PageSelection};
 use crate::render;
 use crate::state::{lock_project, AppState};
 
@@ -3138,6 +3139,21 @@ struct ExportRequest {
     /// PDF holds every page and any other format holds the root page.
     #[serde(default)]
     page_id: Option<String>,
+    /// The pages to export, by number: `1,3-5`, from 1. The output has them
+    /// in document order, each one time.
+    #[serde(default)]
+    page_numbers: Option<String>,
+    /// The pages to export, by page id. The output has them in document
+    /// order, each one time.
+    #[serde(default)]
+    page_ids: Option<Vec<String>>,
+    /// The page ids, in order, as the caller read them. If the page list is
+    /// another one now, the export is refused with `pageListChanged`.
+    #[serde(default)]
+    expected_pages: Option<Vec<String>>,
+    /// Write one numbered file for each page. Image formats only.
+    #[serde(default)]
+    separate_files: bool,
 }
 
 /// Writes an export into the project's own `exports/` directory.
@@ -3160,6 +3176,21 @@ async fn export_document(
         .as_deref()
         .map(render::PageRequest::parse)
         .transpose()?;
+    let selection = PageSelection::from_request(
+        PageFields {
+            page_id: request.page_id.as_deref(),
+            page_numbers: request.page_numbers.as_deref(),
+            page_ids: request.page_ids.as_deref(),
+            expected_pages: request.expected_pages.as_deref(),
+            separate_files: request.separate_files,
+            page_set: pages.is_some(),
+        },
+        settings,
+    )?;
+    if let Some(selection) = selection {
+        return export_selection(&state, id, selection, settings, request.scale, request.name)
+            .await;
+    }
     if let Some(pages) = pages {
         if request.page_id.is_some() {
             return Err(ApiError::bad_request(
@@ -3172,9 +3203,9 @@ async fn export_document(
     let (mut documents, directory) = {
         let project_id = ProjectId::new(id.clone())?;
         let opened = state.project(&project_id, now_millis())?;
-        let mut session = lock_project(&opened)?;
+        let session = lock_project(&opened)?;
         let documents = crate::pages::export_documents(
-            &mut session,
+            &session,
             request.page_id.as_deref(),
             settings.format() == assemblash_export::ExportFormat::Pdf,
         )?;
@@ -3220,6 +3251,57 @@ async fn export_document(
     Ok(Json(exported))
 }
 
+/// Writes an export of selected pages of a project into its `exports/`.
+async fn export_selection(
+    state: &AppState,
+    id: String,
+    selection: PageSelection,
+    settings: render::ExportSettings,
+    scale: f32,
+    name: Option<String>,
+) -> Result<Json<render::Exported>, ApiError> {
+    // The name is checked before any page is read.
+    render::export_stem(name.as_deref())?;
+    let project_id = ProjectId::new(id.clone())?;
+    let loader = state.clone();
+    let mut exported =
+        tokio::task::spawn_blocking(move || -> Result<render::Exported, ApiError> {
+            let (sources, directory, root) = {
+                let opened = loader.project(&project_id, now_millis())?;
+                let session = lock_project(&opened)?;
+                let sources = selection.read(&session, project_id.as_str())?;
+                (
+                    sources,
+                    session.project_dir().to_path_buf(),
+                    session.document().id.clone(),
+                )
+            };
+            let output = render::ExportOutput::in_project(
+                &directory,
+                name.as_deref(),
+                settings.format(),
+                &sources,
+                selection.separate(),
+            )?;
+            let (written, warnings) = render::export_selected_pages(
+                &output,
+                &sources,
+                |page| loader.page_assets(page),
+                scale,
+                settings,
+                selection.separate(),
+                |_| selection.check_before_write(&directory, &root),
+            )?;
+            Ok(render::exported_selection(&sources, written, warnings))
+        })
+        .await
+        .map_err(join_error)??;
+    if let Some(event) = state.reclaim_event(&id) {
+        render::note_lock_reclaimed(&mut exported, event.pid, &event.host);
+    }
+    Ok(Json(exported))
+}
+
 /// Writes a PDF of every page of a project (D63) into its `exports/`.
 async fn export_project_pages(
     state: &AppState,
@@ -3238,6 +3320,7 @@ async fn export_project_pages(
             let sources: Vec<render::PageSource> = documents
                 .into_iter()
                 .map(|document| render::PageSource {
+                    page: None,
                     project: id.clone(),
                     document,
                     directory: directory.clone(),

@@ -177,9 +177,15 @@ pub struct ExportResult {
     /// written either way.
     #[schemars(with = "Vec<ExportWarningShape>")]
     pub warnings: Vec<assemblash_renderer::ExportWarning>,
-    /// The number of pages, for an export of a page set. Absent otherwise.
+    /// The number of pages, for an export of several or of selected pages.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pages: Option<usize>,
+    /// The selected pages, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub page_ids: Vec<String>,
+    /// Every file, with `separateFiles`. `path` is then the first file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<assemblash_server::render::ExportedFile>,
 }
 
 /// The shape of an [`ExportWarning`](assemblash_renderer::ExportWarning), for
@@ -883,9 +889,9 @@ impl Backend {
             Some(_) => None,
             None => {
                 let opened = self.open(project)?;
-                let mut session = lock_project(&opened)?;
+                let session = lock_project(&opened)?;
                 let documents = assemblash_server::pages::export_documents(
-                    &mut session,
+                    &session,
                     page,
                     settings.format() == assemblash_server::render::ExportFormat::Pdf,
                 )?;
@@ -898,6 +904,7 @@ impl Backend {
                 let sources: Vec<assemblash_server::render::PageSource> = documents
                     .into_iter()
                     .map(|document| assemblash_server::render::PageSource {
+                        page: None,
                         project: name.clone(),
                         document,
                         directory: directory.clone(),
@@ -986,17 +993,9 @@ impl Backend {
         let path = directory.join(&file);
         let existed = path.exists();
         if existed && !overwrite {
-            return Err(ApiError::new(
-                assemblash_server::StatusCode::CONFLICT,
-                "exportExists",
-                format!(
-                    "{EXPORTS_DIR}/{file} is already there. Choose another name, or pass \
-                     overwrite to replace it"
-                ),
-            )
-            .with_details(serde_json::json!({ "path": format!("{EXPORTS_DIR}/{file}") })));
+            return Err(export_exists(&file));
         }
-        std::fs::write(&path, &bytes).map_err(|source| {
+        assemblash_server::export_files::replace_file(&path, &bytes).map_err(|source| {
             ApiError::from(assemblash_core::storage::StorageError::Io {
                 operation: "writing",
                 path: path.clone(),
@@ -1014,6 +1013,99 @@ impl Backend {
             // written: a warning never changes the outcome.
             warnings,
             pages: page_count,
+            page_ids: Vec::new(),
+            files: Vec::new(),
+        })
+    }
+
+    /// Renders selected pages of a project to files inside the project.
+    ///
+    /// The render runs on a thread of its own, so a cancelled call answers at
+    /// once. That thread writes nothing after the call was cancelled.
+    pub fn export_selection(
+        &self,
+        project: Option<&str>,
+        scale: f32,
+        name: Option<&str>,
+        overwrite: bool,
+        settings: assemblash_server::render::ExportSettings,
+        selection: assemblash_server::page_selection::PageSelection,
+    ) -> Result<ExportResult, ApiError> {
+        use assemblash_server::render;
+        render::export_stem(name)?;
+        if self.cancel_token().is_cancelled() {
+            return Err(crate::backend::cancelled());
+        }
+        let label = self.project_name(project);
+        let (sources, directory, root) = {
+            let opened = self.open(project)?;
+            let session = lock_project(&opened)?;
+            let sources = selection.read(&session, &label)?;
+            (
+                sources,
+                session.project_dir().to_path_buf(),
+                session.document().id.clone(),
+            )
+        };
+        let separate = selection.separate();
+        let output = render::ExportOutput::in_project(
+            &directory,
+            name,
+            settings.format(),
+            &sources,
+            separate,
+        )?;
+        let taken =
+            move |names: &[String], directory: &std::path::Path| -> Result<bool, ApiError> {
+                let found = names
+                    .iter()
+                    .find(|name| directory.join(name).symlink_metadata().is_ok());
+                match found {
+                    Some(file) if !overwrite => Err(export_exists(file)),
+                    found => Ok(found.is_some()),
+                }
+            };
+        // Asked before the render too: a long render for a refusal helps no
+        // one.
+        let replaced = taken(&output.file_names(&sources, separate), &output.directory)?;
+        let backend = self.clone();
+        let cancel = self.cancel_token().clone();
+        let exported = crate::backend::run_cancellable(self.cancel_token(), move || {
+            let (written, warnings) = render::export_selected_pages(
+                &output,
+                &sources,
+                |source| -> Result<render::PageAssets, ApiError> {
+                    Ok(render::PageAssets {
+                        fonts: backend.fonts_for(&source.document)?,
+                        hrefs: std::sync::Arc::new(assemblash_renderer::data_uris(
+                            &source.document,
+                            &source.directory,
+                        )?),
+                    })
+                },
+                scale,
+                settings,
+                separate,
+                |names| {
+                    if cancel.is_cancelled() {
+                        return Err(crate::backend::cancelled());
+                    }
+                    selection.check_before_write(&directory, &root)?;
+                    taken(names, &output.directory).map(|_| ())
+                },
+            )?;
+            Ok(render::exported_selection(&sources, written, warnings))
+        })?;
+        Ok(ExportResult {
+            path: exported.path,
+            bytes: exported.bytes,
+            width: exported.width,
+            height: exported.height,
+            replaced,
+            warnings: exported.warnings,
+            pages: exported.pages,
+            page_ids: exported.page_ids,
+            files: exported.files,
         })
     }
 
@@ -1031,6 +1123,18 @@ impl Backend {
             note,
         })
     }
+}
+
+fn export_exists(file: &str) -> ApiError {
+    ApiError::new(
+        assemblash_server::StatusCode::CONFLICT,
+        "exportExists",
+        format!(
+            "{EXPORTS_DIR}/{file} is already there. Choose another name, or pass \
+             overwrite to replace it"
+        ),
+    )
+    .with_details(serde_json::json!({ "path": format!("{EXPORTS_DIR}/{file}") }))
 }
 
 /// A document's version, as the engine numbers it.
@@ -1290,6 +1394,7 @@ mod tests {
             message: "the text spills past the bottom".to_owned(),
             layer_id: Some(assemblash_core::LayerId::new("layer_1")),
             project: Some("poster".to_owned()),
+            page_id: Some(assemblash_core::DocumentId::new("doc_1")),
         };
         let sent = serde_json::to_value(&warning).unwrap();
         let described = serde_json::to_value(schemars::schema_for!(ExportWarningShape)).unwrap();

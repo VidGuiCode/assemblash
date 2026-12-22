@@ -838,6 +838,20 @@ pub struct ExportArgs {
     /// page of the project and any other format holds the root page.
     #[serde(default)]
     pub page_id: Option<String>,
+    /// Pages of the project by number, from 1: `1,3-5`. The output is in page
+    /// order. Use only one of `pageId`, `pageNumbers` and `pageIds`.
+    #[serde(default)]
+    pub page_numbers: Option<String>,
+    /// Pages of the project by id, from `list_pages`.
+    #[serde(default)]
+    pub page_ids: Option<Vec<String>>,
+    /// All page ids, in order, as `list_pages` reported them. A list that
+    /// changed since is refused (`pageListChanged`).
+    #[serde(default)]
+    pub expected_pages: Option<Vec<String>>,
+    /// One image file for each page: page 3 is `poster-3.png`.
+    #[serde(default)]
+    pub separate_files: Option<bool>,
     /// Multiplier on the canvas size.
     #[serde(default)]
     pub scale: Option<f32>,
@@ -1871,7 +1885,8 @@ impl AssemblashMcp {
     #[tool(
         description = "Render the project to a file inside the project's exports directory \
                        and report the path. PNG by default; format also takes svg, pdf, jpeg \
-                       and webp, and pages exports pages of a page set as one PDF. For PDF, \
+                       and webp, and pages exports pages of a page set as one PDF. \
+                       pageNumbers or pageIds selects pages of the project. For PDF, \
                        pdfMode selects raster (default) or vector, and pageSize selects \
                        canvas (default), a4, a3 or letter. The directory is not yours to choose."
     )]
@@ -1896,6 +1911,32 @@ impl AssemblashMcp {
             .transpose()
             .map_err(to_error)?;
         let project = self.resolve_project(args.project.clone());
+        let selection = assemblash_server::page_selection::PageSelection::from_request(
+            assemblash_server::page_selection::PageFields {
+                page_id: args.page_id.as_deref(),
+                page_numbers: args.page_numbers.as_deref(),
+                page_ids: args.page_ids.as_deref(),
+                expected_pages: args.expected_pages.as_deref(),
+                separate_files: args.separate_files.unwrap_or(false),
+                page_set: pages.is_some(),
+            },
+            settings,
+        )
+        .map_err(to_error)?;
+        if let Some(selection) = selection {
+            return self
+                .backend()
+                .export_selection(
+                    project.as_deref(),
+                    args.scale.unwrap_or(1.0),
+                    args.name.as_deref(),
+                    args.overwrite.unwrap_or(false),
+                    settings,
+                    selection,
+                )
+                .map(Json)
+                .map_err(to_error);
+        }
         self.backend()
             .export_as(
                 project.as_deref(),

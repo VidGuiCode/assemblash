@@ -198,6 +198,7 @@ fn sources_for_request(
                 .document()
                 .clone();
             PageSource {
+                page: None,
                 project: page.project.to_string(),
                 document,
                 directory,
@@ -481,6 +482,7 @@ fn separate_projects_never_share_private_fonts_and_limits_apply_to_vector_mode()
     let tiny = Document::new(&mut SequentialIdSource::new(), 100.0, 100.0);
     let too_many: Vec<PageSource> = (0..=MAX_PDF_PAGES)
         .map(|i| PageSource {
+            page: None,
             project: format!("p{i}"),
             document: tiny.clone(),
             directory: tmp.path().to_path_buf(),
@@ -503,6 +505,7 @@ fn separate_projects_never_share_private_fonts_and_limits_apply_to_vector_mode()
     let huge = Document::new(&mut SequentialIdSource::new(), 10_000.0, 10_000.0);
     let too_many_pixels: Vec<PageSource> = (0..5)
         .map(|i| PageSource {
+            page: None,
             project: format!("big{i}"),
             document: huge.clone(),
             directory: tmp.path().to_path_buf(),
@@ -578,6 +581,7 @@ fn three_ten_and_print_example_sets_are_deterministic_and_share_font_subsets() {
             });
         }
         PageSource {
+            page: None,
             project: project_label.to_owned(),
             document: doc,
             directory: dir,

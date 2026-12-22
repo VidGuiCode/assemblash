@@ -700,6 +700,7 @@ impl AppState {
             .map(|page| {
                 let (document, directory) = self.current_document(&page.project)?;
                 Ok(crate::render::PageSource {
+                    page: None,
                     project: page.project.to_string(),
                     document,
                     directory,

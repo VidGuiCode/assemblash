@@ -40,6 +40,9 @@ pub struct PageSummary {
     /// The document name, when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// `true` when the page has a bleed. Absent otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bleed: bool,
 }
 
 /// The pages of a project, in order.
@@ -166,6 +169,7 @@ pub fn list(session: &mut Session) -> Result<PageList, ApiError> {
             revision: Some(revision),
             layers: document.layers.len(),
             name: document.name.clone(),
+            bleed: crate::render::print_geometry(&document).is_some(),
         });
     }
     Ok(PageList {
@@ -375,17 +379,25 @@ pub fn read_page_at_revision(
 /// * Any other format without `page`: the root page, as every build before
 ///   1.17.1 exports. If the root page was removed from the page list, the
 ///   first page.
+///
+/// An export writes nothing into the project, so this reads the page list and
+/// the pages without the repairs of [`ProjectPages::attach`]. The caller holds
+/// the project lock.
 pub fn export_documents(
-    session: &mut Session,
+    session: &Session,
     page: Option<&str>,
     every_page: bool,
 ) -> Result<Vec<Document>, ApiError> {
-    let pages = attach(session)?;
-    let root = pages.root_session().document().clone();
+    let (root, directory) = (session.document(), session.project_dir());
+    let list = assemblash_core::pages::read_page_list(directory, root)?;
     select_documents(
-        &root,
-        &pages.pages(),
-        |page| Ok(pages.page_document(page)?),
+        root,
+        &list,
+        |page| {
+            Ok(assemblash_core::pages::read_listed_page(
+                directory, root, page,
+            )?)
+        },
         page,
         every_page,
     )

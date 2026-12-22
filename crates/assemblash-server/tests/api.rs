@@ -5074,3 +5074,6 @@ fn a_page_revision_names_the_content_in_the_list_and_on_the_preview() {
         assert_eq!(listed(other), quiet, "the other page did not change");
     }
 }
+
+#[path = "api/page_selection.rs"]
+mod page_selection;

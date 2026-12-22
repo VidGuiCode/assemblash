@@ -676,3 +676,97 @@ async fn render_variants_vector_pdf_reports_the_fallback_warnings_of_each_page()
     assert!(png.get("warnings").is_none(), "{png}");
     client.cancel().await.unwrap();
 }
+
+#[tokio::test]
+async fn export_document_takes_a_page_selection_and_keeps_the_files_of_a_refused_one() {
+    use assemblash_core::history::{Actor, ActorKind};
+    use assemblash_core::ids::UlidIdSource;
+    use assemblash_core::pages::ProjectPages;
+
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("workspace");
+    let workspace = workspace(&root);
+    let directory = coloured(&workspace, "deck", "#c0392b");
+    let actor = Actor::named(ActorKind::Human, "test");
+    let mut pages = ProjectPages::open(&directory, None).unwrap();
+    for at in 1..3 {
+        pages
+            .insert_blank(at, 120.0, 80.0, &actor, None, &mut UlidIdSource)
+            .unwrap();
+    }
+    let ids: Vec<String> = pages
+        .pages()
+        .iter()
+        .map(|page| page.as_str().to_owned())
+        .collect();
+    drop(pages);
+    let client = connect(&root).await;
+    let read = |file: &str| std::fs::read(directory.join("exports").join(file)).unwrap();
+
+    let two = export(
+        &client,
+        json!({ "project": "deck", "name": "two", "format": "pdf", "pageNumbers": "3,1" }),
+    )
+    .await;
+    assert_eq!(two["pages"], 2);
+    assert_eq!(two["pageIds"], json!([ids[0], ids[2]]));
+    assert!(String::from_utf8_lossy(&read("two.pdf")).contains("/Count 2"));
+
+    let files = export(
+        &client,
+        json!({ "project": "deck", "name": "card", "pageIds": [ids[2], ids[0]],
+            "expectedPages": ids, "separateFiles": true }),
+    )
+    .await;
+    assert_eq!(files["files"][0]["path"], "exports/card-1.png");
+    assert_eq!(files["files"][1]["path"], "exports/card-3.png");
+    assert_eq!(files["replaced"], false);
+    export(&client, json!({ "project": "deck", "name": "plain" })).await;
+    assert_eq!(read("card-1.png"), read("plain.png"));
+
+    // A name that exists stops the whole export, also when only one file of
+    // the selection has it.
+    let before = export_files(&root, "deck");
+    let old = read("card-3.png");
+    for (arguments, code) in [
+        (
+            json!({ "name": "card", "pageNumbers": "2-3", "separateFiles": true }),
+            "exportExists",
+        ),
+        (
+            json!({ "name": "new", "pageNumbers": "4" }),
+            "invalidPageSelection",
+        ),
+        (
+            json!({ "name": "new", "pageNumbers": "1-2" }),
+            "pagesNeedPdf",
+        ),
+        (
+            json!({ "name": "new", "expectedPages": [ids[0]] }),
+            "pageListChanged",
+        ),
+        (
+            json!({ "name": "new", "pageIds": ["doc_UNKNOWN"] }),
+            "noSuchPage",
+        ),
+    ] {
+        let mut arguments = arguments;
+        arguments["project"] = json!("deck");
+        let refused = client
+            .call_tool(call("export_document", arguments.clone()))
+            .await;
+        assert!(
+            format!("{refused:?}").contains(code),
+            "{arguments}: {refused:?}"
+        );
+        assert_eq!(export_files(&root, "deck"), before, "{arguments}");
+    }
+    assert_eq!(read("card-3.png"), old);
+    let replaced = export(
+        &client,
+        json!({ "project": "deck", "name": "card", "pageNumbers": "2-3", "separateFiles": true, "overwrite": true }),
+    )
+    .await;
+    assert_eq!(replaced["replaced"], true);
+    client.cancel().await.unwrap();
+}
