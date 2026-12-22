@@ -66,6 +66,24 @@ export interface OperationResult {
    * otherwise, so a client that never asks sees no change in shape.
    */
   document?: Document;
+  /** The revision of `document`. */
+  revision?: string;
+}
+
+/** The revision that each document had when the server gave it. */
+const revisions = new WeakMap<Document, string>();
+
+/**
+ * The revision of a document from the server. A version number comes back
+ * after an undo and a new edit, with other content. A revision does not.
+ */
+export function revisionOf(document: Document): string | null {
+  return revisions.get(document) ?? null;
+}
+
+/** Says which revision a document has: one from the server, or a copy of one. */
+export function noteRevision(document: Document | undefined, revision: string | null | undefined): void {
+  if (document && revision) revisions.set(document, revision);
 }
 
 export type OperationBatchCommand = Operation | {
@@ -116,7 +134,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function request<T>(path: string, init?: RequestInit, answered?: (response: Response) => void): Promise<T> {
   const response = await fetch(path, init);
   if (response.status === 401) {
     // The session cookie is missing or the server token changed. Asking again is the only thing that helps, and continuing would
@@ -143,6 +161,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     }
     throw new ApiError(code, message, details, response.status);
   }
+  answered?.(response);
   if (response.status === 204) {
     return undefined as T;
   }
@@ -396,7 +415,10 @@ export function setPageRoot(project: string, root: string | null): void {
  * refused: the id of a document says which page an edit goes to.
  */
 export async function getDocument(project: string, page: string | null): Promise<Document> {
-  const document = await request<Document>(onPage(page, `/api/projects/${encodeURIComponent(project)}/document`));
+  let revision: string | null = null;
+  const document = await request<Document>(onPage(page, `/api/projects/${encodeURIComponent(project)}/document`), undefined,
+    (response) => { revision = response.headers.get("x-assemblash-revision"); });
+  noteRevision(document, revision);
   if (page !== null && document.id !== page) {
     throw new ApiError("pageDocumentMismatch", `the document of page ${page} is the document of page ${document.id}`,
       { pageId: page, foundPageId: document.id }, 422);
@@ -523,7 +545,8 @@ export async function validate(
  *
  * `expectedVersion` is the version the UI last read. Passing it is how two
  * people — or a person and an agent — editing the same project get a
- * structured refusal instead of one silently overwriting the other.
+ * structured refusal instead of one silently overwriting the other. An edit
+ * that replaces a whole list passes `expectedRevision` too.
  */
 export async function applyOperation(
   project: string,
@@ -531,8 +554,9 @@ export async function applyOperation(
   operation: Operation,
   expectedVersion: number | null,
   dryRun = false,
+  expectedRevision: string | null = null,
 ): Promise<OperationResult> {
-  return request<OperationResult>(
+  const result = await request<OperationResult>(
     `/api/projects/${encodeURIComponent(project)}/operations?includeDocument=true`,
     {
       method: "POST",
@@ -540,11 +564,14 @@ export async function applyOperation(
       body: JSON.stringify(withPage(page, {
         operation,
         expectedVersion,
+        ...(expectedRevision === null ? {} : { expectedRevision }),
         dryRun,
         actor: { kind: "human", name: "reference UI" },
       })),
     },
   );
+  noteRevision(result.document, result.revision);
+  return result;
 }
 
 /** Applies existing operations to `page` as one atomic, one-undo UI command. */
@@ -555,7 +582,7 @@ export async function applyOperationBatch(
   commands: OperationBatchCommand[],
   expectedVersion: number,
 ): Promise<OperationBatchResult> {
-  return request<OperationBatchResult>(
+  const result = await request<OperationBatchResult>(
     `/api/projects/${encodeURIComponent(project)}/operation-batches?includeDocument=true`,
     {
       method: "POST",
@@ -568,6 +595,8 @@ export async function applyOperationBatch(
       })),
     },
   );
+  noteRevision(result.document, result.revision);
+  return result;
 }
 
 /** The chart types the chart generator draws. */

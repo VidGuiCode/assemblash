@@ -8,6 +8,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 The document schema version is tracked separately from the release version; a
 schema change is always noted explicitly.
 
+## [1.17.5] — 2026-12-22
+
+**Guides**
+
+`schemaVersion` stays 1. The document has one new optional field, `canvas.guides`. The `updateCanvas` operation has one new optional field, `guides`. A project without guides keeps its bytes.
+
+Releases 1.0 to 1.17.4 open a project with guides and keep them. They do not show them and cannot change them. Studio, the CLI, HTTP and MCP need 1.17.5 to change guides.
+
+The checks ran in a headless browser, on Linux. They did not run on a real screen, on Windows or on macOS.
+
+### Added
+
+- A page can have guides: horizontal and vertical lines that help you to position layers. The project keeps them. No export, preview or thumbnail shows them.
+- Studio: drag a guide from a ruler, drag it to a different place, or drag it onto its ruler or off the page to remove it. **Escape** stops the drag, and nothing changes. One drag is one undo step.
+- Studio: **Guides** in the canvas properties lists the guides of the page. Enter a position with the keyboard, also with a fraction, remove one guide, or select **Remove all guides**.
+- Studio: each guide has a grip beside the page, because a selected layer can cover the full page. The page buttons and the page name are above the grips. When the rulers are hidden, **Guides** has a button that shows them. The command search has **Add guide**, and finds the guides with "guide" in each language.
+- Studio: **Ctrl+Z** and **Ctrl+Shift+Z** also work from a guide field that has no text of its own.
+- Studio: a guide position follows the interface language. `1,500` is 1500 in English, and `1.500` is 1500 in German. A text that is no clear number in that language is refused.
+- Studio: **Show guides** in **View options** shows or hides the guides. It changes only the view.
+- CLI: `canvas set --guides v:120,h:337.5` sets the guides, and `--no-guides` removes them.
+- HTTP and MCP: `updateCanvas` and `update_canvas` have `guides`. Omit it to keep the guides. An empty list removes them. A list with a new guide outside the canvas, or with the same guide two times, is refused. A canvas can have 200 guides. See [Guides](docs/document-model.md#guides).
+- HTTP: an operation and an operation batch take `expectedRevision`. The engine refuses the change when the page is not the content that you read. A version number can come back after an undo and a new edit. A revision cannot. `GET .../document` answers with the `x-assemblash-revision` header, and a write with `?includeDocument=true` answers with `revision`. See [Automation](docs/automation.md).
+- MCP: `get_document_state` answers with `revision`. `update_canvas` and `apply_operations` take it as `expectedRevision`. The CLI has no such check.
+- `scripts/guides_browser.mjs`: a browser check for guides. It also compares each export format with zero and with twelve guides.
+
+### Changed
+
+- Each change of the guides writes a history snapshot. With it, releases 1.4.0 to 1.17.4 keep the guides when they undo or redo. A snapshot is a full copy of the document of the page. With 500 simple layers, 300 changes of the guides used 46 MB. An edit that leaves the guides as they are writes no snapshot.
+- Undo, redo and the open of a project read only the snapshots that they use. Before, they read every snapshot. With 500 layers and 300 changes, an undo took 8 to 10 ms, and 29 ms in 1.17.4.
+
+### Fixed
+
+- A refused change can no longer come back. When the disk did not accept the snapshot or the document of a change, the engine refused it, but its entry stayed in the history. A later undo or redo, or the next open, showed the refused change. Now the entry goes out of the history again. This was also in earlier releases, for each change that writes a snapshot, for each failed save, and for a page that was added, moved or removed.
+- The answer to an edit agrees with the history on the disk, also when the disk fails during the correction. "Refused" means that the entry is gone, and "saved" means that it stays. If the engine cannot know this, it answers `saveUncertain`. The document history and the page changes now use the same code for this. If a sync program replaced the history after such a failure, the engine writes nothing and asks you to open the project again (`projectFilesChanged`).
+- Two first exports of a project at the same time both work. Before, one of them could be refused with "No such file or directory", because the other one made the `exports` folder in the same moment. This was also in 1.17.3 and 1.17.4.
+- Studio: a change of the canvas form or of the guides does not replace the work of another client that did an undo and a new edit. Studio reads the page again. It then makes the change of the guides again on top of it. It refuses the change of the form when the canvas is different.
+- Studio: a refused edit does not bring back an old state of the page that has the same version number.
+- Studio: the reason of a refused canvas form goes away when you apply the form again.
+- Studio: the bleed line has the colours of the theme. In the dark theme it was almost white.
+
+### Known limits
+
+- Do not let a sync program change a project while it is open for editing. If it replaces the history of the pages in the moment when Assemblash opens the project and repairs a half-written line, that new version is lost. This was also in earlier releases.
+- If the disk fails two times in sequence, an edit can be in the history although the open project does not show it. The disk did not confirm the edit, and then it did not let the engine take the edit back. The engine says that the edit may have been saved. It makes no other change of the project before the correction works. If you open the project in a new process before the correction, the edit is there. Earlier releases called this edit refused.
+- A snapshot file that was changed by hand, or by a damaged disk, can be used when its checksum does not match. This occurs only if no undo was followed by a new edit before it. The engine cannot refuse such a file: releases 1.17.0 to 1.17.4 write the checksum after the snapshot, and a stop between the two leaves the same files in a healthy project.
+- If Assemblash stops during a change of the guides, after the journal entry and before the snapshot, open the project with 1.17.5 or newer first. It writes the missing snapshot. An older release that opens the project first loses this one change of the guides.
+- MCP and the CLI refuse a change of the guides when the running editor is older than 1.17.5. The message says so. An MCP server of 1.17.4 or earlier ignores `guides` in `update_canvas` and reports success.
+- A change of the canvas size does not move the guides. A guide that is then outside the page does not show on it. It stays in the list of guides.
+- Studio shows only the guides of the page that you edit.
+- A drag stops at whole pixels. Enter a fraction in the list of guides.
+- Layers do not snap to guides.
+- The fields for the width, the height, the margins and the bleed are number fields of the browser. They follow the language of the browser, not the language of Studio. They drop a character that they do not know: `12,5` becomes `125` in an English browser. Release 1.17.4 did the same.
+- Studio sends the full list of guides. It rounds an integer above 9007199254740991 that a different program added to a guide.
+- Studio sends the other edits, such as a layer that you move, with the version only, as before. An import of a file by a different client changes the revision, and it must not stop these edits.
+- When a different client changes the page at the same time, the text "The project changed" stays until the next action, also after Studio shows the new state. Release 1.17.4 did the same.
+
 ## [1.17.4] — 2026-12-22
 
 **Rulers, margins and bleed in Studio**

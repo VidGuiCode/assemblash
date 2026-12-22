@@ -742,6 +742,55 @@ mod tests {
         assert_eq!(names(&folder), ["a.png"]);
     }
 
+    /// Each of the two finds no `exports/` folder, and one makes it while the
+    /// other looks for it.
+    #[test]
+    fn two_first_exports_at_the_same_time_both_work() {
+        for round in 0..500 {
+            let directory = tempfile::tempdir().unwrap();
+            let start = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                for name in ["a.png", "b.png"] {
+                    let (start, project) = (&start, directory.path());
+                    scope.spawn(move || {
+                        let folder = ExportFolder::in_project(project);
+                        start.wait();
+                        let done = folder.check(&[name]);
+                        let done = done.and_then(|()| folder.write(name, b"new"));
+                        assert!(!done.unwrap(), "round {round}: {name}");
+                    });
+                }
+            });
+            let folder = ExportFolder::in_project(directory.path());
+            assert_eq!(names(&folder), ["a.png", "b.png"], "round {round}");
+        }
+    }
+
+    /// What comes in the place of `exports/` after the first check gets no
+    /// file: a link to the outside, a link to nowhere, or a pipe.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_or_a_pipe_in_the_place_of_the_folder_is_refused() {
+        use std::os::unix::fs::symlink;
+        let outside = tempfile::tempdir().unwrap();
+        let ways: [&dyn Fn(&Path); 3] = [
+            &|at| symlink(outside.path(), at).unwrap(),
+            &|at| symlink(outside.path().join("later"), at).unwrap(),
+            &|at| {
+                let made = std::process::Command::new("mkfifo").arg(at).status();
+                assert!(made.unwrap().success());
+            },
+        ];
+        for (way, put) in ways.iter().enumerate() {
+            let directory = tempfile::tempdir().unwrap();
+            let folder = ExportFolder::in_project(directory.path());
+            folder.check(&["a.png"]).unwrap();
+            put(&directory.path().join(EXPORTS_DIR));
+            folder.write("a.png", b"new").unwrap_err();
+            assert_eq!(outside.path().read_dir().unwrap().count(), 0, "{way}");
+        }
+    }
+
     #[test]
     fn a_set_that_is_not_published_changes_nothing() {
         let (_directory, folder) = project();

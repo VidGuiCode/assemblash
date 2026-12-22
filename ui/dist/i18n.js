@@ -586,6 +586,8 @@ const s = {
   "errors.noSuchProject": "Project not found.",
   "errors.projectExists": "A project with this name exists.",
   "errors.versionConflict": "The project changed. Refresh it and try again.",
+  "errors.saveUncertain": "The disk did not confirm the save. The change may have been saved. Open the project again to see its state.",
+  "errors.projectFilesChanged": "The project files changed outside Assemblash. Nothing was saved. Close the project and open it again.",
   "errors.projectLocked": "Another process has this project open.",
   "errors.invalidProjectId": "Invalid project name.",
   "errors.malformedRequest": "The request is invalid.",
@@ -998,7 +1000,31 @@ const s = {
   "canvas.reset": "Reset",
   "canvas.resetHint": "Show the saved values again",
   "canvas.invalidColor": "Enter a colour such as #1a2b3c.",
-  "updates.canvasDropped": "Canvas values that you did not apply before the update were not kept."
+  "updates.canvasDropped": "Canvas values that you did not apply before the update were not kept.",
+  "view.guides": "Show guides",
+  "guides.section": "Guides",
+  "guides.hint": "Drag a line from a ruler to the page, or enter a position. An export does not show guides.",
+  "guides.vertical": "Vertical",
+  "guides.horizontal": "Horizontal",
+  "guides.direction": "Direction of the new guide",
+  "guides.newPosition": "Position of the new guide in pixels",
+  "guides.fromLeft": "Pixels from the left",
+  "guides.fromTop": "Pixels from the top",
+  "guides.position": "Position of the guide in pixels: {axis}",
+  "guides.add": "Add guide",
+  "guides.remove": "Remove guide",
+  "guides.removeOne": "Remove guide: {axis}, {position} px",
+  "guides.clear": "Remove all guides",
+  "guides.outsidePage": "Outside the page",
+  "guides.readout": "{position} px",
+  "guides.releaseRemoves": "Release to remove the guide",
+  "guides.releaseCancels": "Release to add no guide",
+  "guides.notANumber": "Enter a number.",
+  "guides.duplicate": "There is a guide at this position already.",
+  "guides.outside": "This position is outside the page. Enter a number from 0 to {size}.",
+  "guides.tooMany": "A page can have {limit} guides. Remove one first.",
+  "guides.gone": "This guide was moved or removed by another change. Your change was not made.",
+  "guides.unreadable": "Another program stored guides on this page that Studio cannot read. To add a guide, remove all guides first."
 }, S = {
   "updates.title": "Mises à jour",
   "updates.installed": "Version installée",
@@ -1586,6 +1612,8 @@ const s = {
   "errors.noSuchProject": "Projet introuvable.",
   "errors.projectExists": "Un projet portant ce nom existe déjà.",
   "errors.versionConflict": "Le projet a changé. Actualisez-le et réessayez.",
+  "errors.saveUncertain": "Le disque n’a pas confirmé l’enregistrement. La modification a peut-être été enregistrée. Rouvrez le projet pour voir son état.",
+  "errors.projectFilesChanged": "Les fichiers du projet ont changé en dehors d’Assemblash. Rien n’a été enregistré. Fermez le projet, puis rouvrez-le.",
   "errors.projectLocked": "Un autre processus a ouvert ce projet.",
   "errors.invalidProjectId": "Nom de projet non valide.",
   "errors.malformedRequest": "La requête n’est pas valide.",
@@ -1999,7 +2027,31 @@ const s = {
   "canvas.reset": "Réinitialiser",
   "canvas.resetHint": "Afficher de nouveau les valeurs enregistrées",
   "canvas.invalidColor": "Saisissez une couleur, par exemple #1a2b3c.",
-  "updates.canvasDropped": "Les valeurs du canevas non appliquées avant la mise à jour n’ont pas été conservées."
+  "updates.canvasDropped": "Les valeurs du canevas non appliquées avant la mise à jour n’ont pas été conservées.",
+  "view.guides": "Afficher les repères",
+  "guides.section": "Repères",
+  "guides.hint": "Faites glisser une ligne d’une règle vers la page, ou saisissez une position. Un export n’affiche pas les repères.",
+  "guides.vertical": "Vertical",
+  "guides.horizontal": "Horizontal",
+  "guides.direction": "Sens du nouveau repère",
+  "guides.newPosition": "Position du nouveau repère en pixels",
+  "guides.fromLeft": "Pixels depuis la gauche",
+  "guides.fromTop": "Pixels depuis le haut",
+  "guides.position": "Position du repère en pixels : {axis}",
+  "guides.add": "Ajouter un repère",
+  "guides.remove": "Supprimer le repère",
+  "guides.removeOne": "Supprimer le repère : {axis}, {position} px",
+  "guides.clear": "Supprimer tous les repères",
+  "guides.outsidePage": "Hors de la page",
+  "guides.readout": "{position} px",
+  "guides.releaseRemoves": "Relâchez pour supprimer le repère",
+  "guides.releaseCancels": "Relâchez pour ne pas ajouter de repère",
+  "guides.notANumber": "Saisissez un nombre.",
+  "guides.duplicate": "Il y a déjà un repère à cette position.",
+  "guides.outside": "Cette position est hors de la page. Saisissez un nombre de 0 à {size}.",
+  "guides.tooMany": "Une page peut avoir {limit} repères. Supprimez-en un d’abord.",
+  "guides.gone": "Une autre modification a déplacé ou supprimé ce repère. Votre modification n’a pas été faite.",
+  "guides.unreadable": "Un autre programme a enregistré sur cette page des repères que Studio ne peut pas lire. Pour ajouter un repère, supprimez d’abord tous les repères."
 }, y = {
   "updates.title": "Updates",
   "updates.installed": "Installiert",
@@ -2588,6 +2640,8 @@ const s = {
   "errors.noSuchProject": "Projekt nicht gefunden.",
   "errors.projectExists": "Ein Projekt mit diesem Namen ist bereits vorhanden.",
   "errors.versionConflict": "Das Projekt wurde geändert. Laden Sie es neu und versuchen Sie es erneut.",
+  "errors.saveUncertain": "Die Festplatte hat das Speichern nicht bestätigt. Die Änderung wurde möglicherweise gespeichert. Öffnen Sie das Projekt erneut, um den Stand zu sehen.",
+  "errors.projectFilesChanged": "Die Projektdateien wurden außerhalb von Assemblash geändert. Es wurde nichts gespeichert. Schließen Sie das Projekt und öffnen Sie es erneut.",
   "errors.projectLocked": "Ein anderer Prozess hat dieses Projekt geöffnet.",
   "errors.invalidProjectId": "Ungültiger Projektname.",
   "errors.malformedRequest": "Die Anfrage ist ungültig.",
@@ -3000,33 +3054,57 @@ const s = {
   "canvas.reset": "Zurücksetzen",
   "canvas.resetHint": "Die gespeicherten Werte wieder anzeigen",
   "canvas.invalidColor": "Geben Sie eine Farbe wie #1a2b3c ein.",
-  "updates.canvasDropped": "Leinwandwerte, die Sie vor der Aktualisierung nicht angewendet haben, wurden nicht behalten."
-}, f = "assemblash.language", k = {
+  "updates.canvasDropped": "Leinwandwerte, die Sie vor der Aktualisierung nicht angewendet haben, wurden nicht behalten.",
+  "view.guides": "Hilfslinien anzeigen",
+  "guides.section": "Hilfslinien",
+  "guides.hint": "Ziehen Sie eine Linie aus einem Lineal auf die Seite, oder geben Sie eine Position ein. Ein Export zeigt keine Hilfslinien.",
+  "guides.vertical": "Vertikal",
+  "guides.horizontal": "Horizontal",
+  "guides.direction": "Richtung der neuen Hilfslinie",
+  "guides.newPosition": "Position der neuen Hilfslinie in Pixeln",
+  "guides.fromLeft": "Pixel von links",
+  "guides.fromTop": "Pixel von oben",
+  "guides.position": "Position der Hilfslinie in Pixeln: {axis}",
+  "guides.add": "Hilfslinie hinzufügen",
+  "guides.remove": "Hilfslinie entfernen",
+  "guides.removeOne": "Hilfslinie entfernen: {axis}, {position} px",
+  "guides.clear": "Alle Hilfslinien entfernen",
+  "guides.outsidePage": "Außerhalb der Seite",
+  "guides.readout": "{position} px",
+  "guides.releaseRemoves": "Loslassen, um die Hilfslinie zu entfernen",
+  "guides.releaseCancels": "Loslassen, um keine Hilfslinie hinzuzufügen",
+  "guides.notANumber": "Geben Sie eine Zahl ein.",
+  "guides.duplicate": "An dieser Position gibt es schon eine Hilfslinie.",
+  "guides.outside": "Diese Position liegt außerhalb der Seite. Geben Sie eine Zahl von 0 bis {size} ein.",
+  "guides.tooMany": "Eine Seite kann {limit} Hilfslinien haben. Entfernen Sie zuerst eine.",
+  "guides.gone": "Eine andere Änderung hat diese Hilfslinie verschoben oder entfernt. Ihre Änderung wurde nicht ausgeführt.",
+  "guides.unreadable": "Ein anderes Programm hat auf dieser Seite Hilfslinien gespeichert, die Studio nicht lesen kann. Entfernen Sie zuerst alle Hilfslinien, um eine hinzuzufügen."
+}, v = "assemblash.language", k = {
   en: s,
   fr: S,
   de: y
 };
-function v(e) {
+function b(e) {
   return e === "fr" || e === "de" || e === "pseudo" ? e : "en";
 }
 function x() {
   try {
-    return v(window.localStorage.getItem(f));
+    return b(window.localStorage.getItem(v));
   } catch {
     return "en";
   }
 }
-let a = typeof window > "u" ? "en" : x();
+let o = typeof window > "u" ? "en" : x();
 function A() {
-  return a;
+  return o;
 }
 function z(e) {
-  a = v(e);
+  o = b(e);
   try {
-    window.localStorage.setItem(f, a);
+    window.localStorage.setItem(v, o);
   } catch {
   }
-  document.documentElement.lang = a === "pseudo" ? "en" : a, g(), window.dispatchEvent(new Event("assemblash:localechange"));
+  document.documentElement.lang = o === "pseudo" ? "en" : o, m(), window.dispatchEvent(new Event("assemblash:localechange"));
 }
 function w(e) {
   return `⟦${e.replace(
@@ -3034,60 +3112,74 @@ function w(e) {
     (t) => t.startsWith("{") ? t : `${t}${"aeiouAEIOU".includes(t) ? t : ""}`
   )}⟧`;
 }
-function u(e, t = {}) {
-  const r = (a === "pseudo" ? s[e] : k[a][e]) ?? s[e] ?? `[${e}]`;
-  return (a === "pseudo" ? w(r) : r).replace(
+function g(e, t = {}) {
+  const a = (o === "pseudo" ? s[e] : k[o][e]) ?? s[e] ?? `[${e}]`;
+  return (o === "pseudo" ? w(a) : a).replace(
     /\{([a-zA-Z][a-zA-Z0-9]*)\}/g,
-    (o, i) => Object.hasOwn(t, i) ? String(t[i]) : o
+    (r, i) => Object.hasOwn(t, i) ? String(t[i]) : r
   );
 }
-let p;
-function b() {
-  const e = a === "pseudo" ? "en" : a;
-  return p?.language !== e && (p = { language: e, numbers: new Intl.NumberFormat(e), plurals: new Intl.PluralRules(e) }), p;
+let u;
+function p() {
+  const e = o === "pseudo" ? "en" : o;
+  if (u?.language !== e) {
+    const t = new Intl.NumberFormat(e), n = t.formatToParts(12345675e-1), a = (r) => n.find((i) => i.type === r).value;
+    u = { language: e, numbers: t, plurals: new Intl.PluralRules(e), group: a("group"), decimal: a("decimal") };
+  }
+  return u;
 }
 function P(e) {
-  return b().numbers.format(e);
+  return p().numbers.format(e);
+}
+function D(e) {
+  const t = String(e);
+  return (t.includes("e") ? e.toLocaleString("en-US", { useGrouping: !1, maximumFractionDigits: 20 }) : t).replace(".", p().decimal);
+}
+function L(e) {
+  const { group: t, decimal: n } = p(), r = (/\s/.test(t) ? e.trim().replace(/[ \u00a0\u2009\u202f]/g, t) : e.trim()).replace("−", "-"), i = (d) => d.replace(/[.\s]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`), l = `(?:\\d+|[1-9]\\d{0,2}(?:${i(t)}\\d{3})+)`;
+  return new RegExp(`^[+-]?(?:${l}(?:${i(n)}\\d*)?|${i(n)}\\d+)$`).test(r) ? Number(r.replaceAll(t, "").replace(n, ".")) + 0 : null;
 }
 function C(e, t, n = {}) {
-  const r = b().plurals.select(t), o = `${e}.${r}`, i = `${e}.other`, l = Object.hasOwn(s, o) ? o : i;
-  return u(l, { ...n, count: P(t) });
+  const a = p().plurals.select(t), r = `${e}.${a}`, i = `${e}.other`, l = Object.hasOwn(s, r) ? r : i;
+  return g(l, { ...n, count: P(t) });
 }
 const j = /* @__PURE__ */ new Set(["title", "placeholder", "aria-label", "aria-description", "alt"]);
-function g(e = document) {
+function m(e = document) {
   const t = [];
   e instanceof Element && t.push(e), t.push(...e.querySelectorAll("[data-i18n], [data-i18n-attr], [data-i18n-count]"));
   for (const n of t) {
-    const r = n.getAttribute("data-i18n");
-    r && Object.hasOwn(s, r) && (n.textContent = u(r));
-    const o = n.getAttribute("data-i18n-count"), i = Number(n.getAttribute("data-count"));
-    o && Number.isFinite(i) && Object.hasOwn(s, `${o}.other`) && (n.textContent = C(o, i));
+    const a = n.getAttribute("data-i18n");
+    a && Object.hasOwn(s, a) && (n.textContent = g(a));
+    const r = n.getAttribute("data-i18n-count"), i = Number(n.getAttribute("data-count"));
+    r && Number.isFinite(i) && Object.hasOwn(s, `${r}.other`) && (n.textContent = C(r, i));
     const l = n.getAttribute("data-i18n-attr");
     if (l)
       for (const d of l.split(";")) {
         const c = d.indexOf(":");
         if (c < 0) continue;
-        const m = d.slice(0, c).trim(), h = d.slice(c + 1).trim();
-        j.has(m) && Object.hasOwn(s, h) && n.setAttribute(m, u(h));
+        const h = d.slice(0, c).trim(), f = d.slice(c + 1).trim();
+        j.has(h) && Object.hasOwn(s, f) && n.setAttribute(h, g(f));
       }
   }
 }
 if (typeof document < "u") {
-  document.documentElement.lang = a === "pseudo" ? "en" : a;
+  document.documentElement.lang = o === "pseudo" ? "en" : o;
   const e = () => {
-    g(), new MutationObserver((t) => {
+    m(), new MutationObserver((t) => {
       for (const n of t)
-        for (const r of n.addedNodes)
-          r instanceof Element && g(r);
+        for (const a of n.addedNodes)
+          a instanceof Element && m(a);
     }).observe(document.body, { childList: !0, subtree: !0 });
   };
   document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", e, { once: !0 }) : e();
 }
 export {
-  g as bindTranslations,
+  m as bindTranslations,
   C as formatCount,
   P as formatNumber,
   A as getLocale,
+  D as numberText,
+  L as readNumber,
   z as setLocale,
-  u as t
+  g as t
 };

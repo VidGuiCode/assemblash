@@ -15,6 +15,7 @@
 //! The `code` is the part a client should branch on: it is a closed set,
 //! and it does not change when a message is reworded.
 
+use assemblash_core::history::HistoryError;
 use assemblash_core::page_sets::PageSetError;
 use assemblash_core::pages::PagesError;
 use assemblash_core::session::SessionError;
@@ -318,6 +319,12 @@ impl From<SessionError> for ApiError {
                 Self::new(StatusCode::CONFLICT, "versionConflict", message)
                     .with_details(json!({ "expected": expected, "actual": actual }))
             }
+            // The same code: for a client, it is the same refusal with the
+            // same answer, to read the document again.
+            SessionError::RevisionConflict { expected, actual } => {
+                Self::new(StatusCode::CONFLICT, "versionConflict", message)
+                    .with_details(json!({ "expectedRevision": expected, "actualRevision": actual }))
+            }
             // Not the core text: over HTTP and MCP the reader is often an
             // agent, and the one thing it must never do is delete the lock
             // file while the editor that holds it is alive.
@@ -333,6 +340,13 @@ impl From<SessionError> for ApiError {
                 message,
             ),
             SessionError::Storage(storage) => Self::from(storage),
+            // Not a refusal: the edit may be there after the next open.
+            SessionError::History(HistoryError::Uncertain { .. }) => {
+                Self::new(StatusCode::INTERNAL_SERVER_ERROR, "saveUncertain", message)
+            }
+            SessionError::History(HistoryError::Changed) => {
+                Self::new(StatusCode::CONFLICT, "projectFilesChanged", message)
+            }
             SessionError::History(_) => {
                 Self::new(StatusCode::UNPROCESSABLE_ENTITY, "historyRefused", message)
             }
@@ -746,6 +760,26 @@ mod tests {
         let error = ApiError::from(RenderError::RegionRenderTooLarge { limit: 4096 });
         assert_eq!(error.status(), StatusCode::BAD_REQUEST);
         assert_eq!(error.code(), crate::preview::PREVIEW_TOO_LARGE);
+    }
+
+    #[test]
+    fn an_edit_that_may_have_been_saved_is_not_called_refused() {
+        let source = std::io::Error::other("/home/person/project");
+        let lost = SessionError::History(HistoryError::Uncertain { source });
+        let error = ApiError::from(PagesError::Session(lost));
+        assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(error.code(), "saveUncertain");
+        assert!(error.message().contains("may have been saved"));
+        assert!(!error.message().contains("/home"));
+    }
+
+    #[test]
+    fn files_that_another_program_changed_ask_for_a_new_open() {
+        let changed = SessionError::History(HistoryError::Changed);
+        let error = ApiError::from(PagesError::Session(changed));
+        assert_eq!(error.status(), StatusCode::CONFLICT);
+        assert_eq!(error.code(), "projectFilesChanged");
+        assert!(error.message().contains("open the project again"));
     }
 
     #[test]

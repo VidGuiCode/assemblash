@@ -775,7 +775,36 @@ pub struct UpdateCanvasArgs {
     /// from the canvas edge. Omit to preserve them; pass null to clear them.
     #[serde(default, deserialize_with = "nullable")]
     pub margins: Option<Option<assemblash_core::Insets>>,
+    /// All guide lines, as one new list. vertical: from the left edge,
+    /// horizontal: from the top. [] removes all. Read the document first, and
+    /// pass its revision as expectedRevision.
+    #[serde(default, deserialize_with = "nullable")]
+    #[schemars(schema_with = "guides_schema")]
+    pub guides: Option<Option<Vec<assemblash_core::GuideEntry>>>,
+    #[serde(default)]
+    #[schemars(schema_with = "revision_schema")]
+    pub expected_revision: Option<String>,
 }
+fn revision_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({ "type": "string" })
+}
+
+/// Written by hand: the schema of the document type repeats long texts, and the
+/// tool listing has a size limit.
+fn guides_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": ["array", "null"],
+        "items": {
+            "type": "object",
+            "required": ["axis", "position"],
+            "properties": {
+                "axis": { "enum": ["horizontal", "vertical"] },
+                "position": { "type": "number" }
+            }
+        }
+    })
+}
+
 fn nullable_color<'de, D>(deserializer: D) -> Result<Option<Option<Color>>, D::Error>
 where
     D: Deserializer<'de>,
@@ -983,6 +1012,9 @@ pub struct ApplyOperationsArgs {
     /// is refused.
     #[schemars(with = "Vec<serde_json::Map<String, serde_json::Value>>")]
     pub operations: Vec<serde_json::Value>,
+    #[serde(default)]
+    #[schemars(schema_with = "revision_schema")]
+    pub expected_revision: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -1003,7 +1035,7 @@ pub struct ChangePagesArgs {
     /// Make every check and change nothing.
     #[serde(default)]
     pub dry_run: bool,
-    /// Who to record in the audit trail. Recorded as an agent either way.
+    /// Who to record in the audit trail, always as an agent.
     #[serde(default)]
     pub actor: Option<String>,
 }
@@ -1810,14 +1842,18 @@ impl AssemblashMcp {
 
     /// Changes canvas dimensions or background without scaling layers.
     #[tool(
-        description = "Update the canvas. Existing root layers translate only according to anchor; they never scale. Omit background to preserve it; pass null to clear it. bleed and margins are print geometry ({top, right, bottom, left} in pixels): omit to preserve, null to clear. They never change a PNG or SVG export."
+        description = "Update the canvas. Existing root layers translate only according to anchor; they never scale. Omit background to preserve it; pass null to clear it. bleed and margins are print geometry ({top, right, bottom, left} in pixels): omit to preserve, null to clear. They never change a PNG or SVG export. guides are never exported."
     )]
     async fn update_canvas(
         &self,
         Parameters(args): Parameters<UpdateCanvasArgs>,
     ) -> Result<Json<WriteOutcome>, ErrorData> {
+        let write = WriteEnvelope {
+            expected_revision: args.expected_revision,
+            ..args.write
+        };
         self.write(
-            &args.write,
+            &write,
             Operation::UpdateCanvas(UpdateCanvas {
                 width: args.width,
                 height: args.height,
@@ -1827,6 +1863,7 @@ impl AssemblashMcp {
                 anchor: args.anchor,
                 bleed: args.bleed,
                 margins: args.margins,
+                guides: args.guides.map(Option::unwrap_or_default),
             }),
         )
     }
@@ -2086,8 +2123,12 @@ impl AssemblashMcp {
             })?;
             operations.push(operation);
         }
+        let write = WriteEnvelope {
+            expected_revision: args.expected_revision,
+            ..args.write
+        };
         self.backend()
-            .apply_operations(&self.resolved(&args.write), &args.label, operations)
+            .apply_operations(&self.resolved(&write), &args.label, operations)
             .map(Json)
             .map_err(to_error)
     }

@@ -498,15 +498,51 @@ body.stopped .topbar-actions { opacity: 0.45; pointer-events: none; }
    a contrast line beside it, so it shows on each artwork colour. */
 /* The colours go with the page and not with the theme: a white page is white in both. */
 #page-marks { position: absolute; z-index: 2; inset: 0; pointer-events: none;
-  --mark-grid: rgb(30 95 205 / 45%); --mark-margins: #a226c9; --mark-trim: #1f6fd6; --mark-bleed: #d3322b; --mark-halo: rgb(255 255 255 / 82%); }
+  --mark-grid: rgb(30 95 205 / 45%); --mark-margins: #a226c9; --mark-trim: #1f6fd6; --mark-bleed: #d3322b; --mark-guide: #00857a; --mark-guide-moving: #d3322b; --mark-halo: rgb(255 255 255 / 82%); }
 #page-marks[data-paper="dark"] {
-  --mark-grid: rgb(130 180 255 / 50%); --mark-margins: #dc8cf5; --mark-trim: #7db4ff; --mark-bleed: #ff8f88; --mark-halo: rgb(20 23 28 / 82%); }
+  --mark-grid: rgb(130 180 255 / 50%); --mark-margins: #dc8cf5; --mark-trim: #7db4ff; --mark-bleed: #ff8f88; --mark-guide: #4fe0d0; --mark-guide-moving: #ff8f88; --mark-halo: rgb(20 23 28 / 82%); }
 .page-grid { position: absolute; display: block; }
 .page-grid path { stroke: var(--mark-grid); fill: none; shape-rendering: crispEdges; }
 .page-line { position: absolute; border: 1px solid; box-shadow: 0 0 0 1px var(--mark-halo); }
 .page-margins { border-style: dashed; border-color: var(--mark-margins); }
 .page-trim { border-color: var(--mark-trim); }
-.page-bleed { border-style: dotted; border-color: var(--mark-bleed); }
+/* The bleed line is outside the page, on the pasteboard: its colours go with the theme. */
+.page-bleed { --mark-halo: var(--color-canvas); border-style: dotted; border-color: #d3322b; }
+:root[data-mantine-color-scheme="dark"] .page-bleed { border-color: #ff8f88; }
+
+/* The saved guides (1.17.5). The lines take no pointer events. With the rulers
+   on, each line has a grip in the overlay: over the layers and below the
+   handles of a selection. A selected layer can cover the page, so the grip
+   has an end on each side beside the page, up to the middle of the space to
+   the next one. The ends are below the buttons and the name of a page. */
+.page-guides { position: absolute; inset: 0; }
+.page-guide { position: absolute; background: var(--mark-guide); }
+.page-guide-vertical { top: 0; bottom: 0; width: 1px; box-shadow: 1px 0 0 var(--mark-halo); }
+.page-guide-horizontal { right: 0; left: 0; height: 1px; box-shadow: 0 1px 0 var(--mark-halo); }
+.page-guide-moving { background: var(--mark-guide-moving); }
+.guide-grip { --beside: 28px; position: absolute; }
+.guide-grip span { position: absolute; z-index: 2; inset: 0; touch-action: none; }
+.guide-grip::before, .guide-grip::after { content: ""; position: absolute; z-index: 0; touch-action: none; background: linear-gradient(#12998c, #12998c) no-repeat; }
+.guide-grip-vertical { top: 0; bottom: 0; left: calc(var(--at) - 3px); width: 7px; cursor: ew-resize; }
+.guide-grip-vertical::before, .guide-grip-vertical::after { left: 0; width: 7px; height: var(--beside); background-size: 3px 18px; }
+.guide-grip-vertical::before { bottom: 100%; background-position: 2px 0; }
+.guide-grip-vertical::after { top: 100%; background-position: 2px 100%; }
+.guide-grip-horizontal { right: 0; left: 0; top: calc(var(--at) - 3px); height: 7px; cursor: ns-resize; }
+.guide-grip-horizontal::before, .guide-grip-horizontal::after { top: 0; width: var(--beside); height: 7px; background-size: 18px 3px; }
+.guide-grip-horizontal::before { right: 100%; background-position: 0 2px; }
+.guide-grip-horizontal::after { left: 100%; background-position: 100% 2px; }
+.ruler { touch-action: none; }
+.ruler-top { cursor: ns-resize; }
+.ruler-left { cursor: ew-resize; }
+#guide-readout {
+  position: fixed; z-index: 40; padding: 2px var(--space-2); border-radius: var(--radius-md);
+  background: var(--color-ink); color: var(--color-surface); font-size: var(--text-xs); pointer-events: none; white-space: nowrap;
+}
+#guide-readout[hidden] { display: none; }
+.guide-list { display: grid; gap: var(--space-1); max-height: 18rem; overflow-y: auto; }
+.guide-row .guide-axis { flex: 0 0 5.5rem; line-height: 30px; }
+.guide-position { min-width: 0; flex: 1 1 auto; }
+.guide-add { display: grid; gap: var(--space-2); }
 
 /* The zoom pill, at the bottom right of the free area. */
 #canvas-controls-root { position: absolute; z-index: 7; inset: 0; pointer-events: none; }
@@ -534,7 +570,7 @@ body.stopped .topbar-actions { opacity: 0.45; pointer-events: none; }
 .page-ghost img.page-region { position: absolute; max-width: none; }
 .page-ghost img[hidden] { display: none; }
 .page-ghost:hover, .page-ghost:focus-visible { box-shadow: 0 0 0 2px var(--color-accent, #3b82f6), var(--artboard-shadow); }
-#page-stack > .page-name { pointer-events: none; height: 28px; line-height: 28px; font-size: var(--text-sm);
+#page-stack > .page-name { user-select: none; height: 28px; line-height: 28px; font-size: var(--text-sm);
   font-weight: 700; color: var(--color-ink-soft); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .page-name.active { color: var(--color-ink); }
 .page-actions { display: flex; gap: 2px; height: 28px; }

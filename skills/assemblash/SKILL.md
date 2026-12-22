@@ -469,6 +469,16 @@ prints the whole array as JSON on stdout instead and leaves stderr quiet.
   `updateCanvas` refuses a negative side, and margins that leave no safe area
   after the change. A document always loads, whatever these fields hold. A
   `marginsLeaveNoSafeArea` export warning says that the margins need fixing.
+- `canvas.guides` (1.17.5 and newer) is an optional list of
+  `{axis: "vertical" | "horizontal", position}` lines for a person in Studio.
+  A vertical position is from the left edge, a horizontal one from the top.
+  No export, preview, or thumbnail shows a guide, and nothing snaps to it.
+  Set it with `updateCanvas` / MCP `update_canvas` (`guides`: omit to keep,
+  `[]` to clear) or `assemblash canvas set --guides v:120,h:337.5`
+  (`--no-guides` clears). The list replaces all guides: read the document
+  first, keep the entries of others, and send its `revision` as
+  `expectedRevision` (HTTP, `update_canvas`, `apply_operations`). A version
+  number can come back after an undo with other guides behind it.
 - Exports are sRGB only. `colorSpace: "cmyk"` on an export is refused with
   `colorSpaceNotSupported`. Do not promise a CMYK file.
 

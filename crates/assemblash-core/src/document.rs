@@ -86,6 +86,7 @@ impl Document {
                 background_image: None,
                 bleed: None,
                 margins: None,
+                guides: None,
                 extra: Extras::new(),
             },
             assets: Vec::new(),
@@ -156,10 +157,104 @@ pub struct Canvas {
     /// this field. It is used by the print-proofing warnings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub margins: Option<Insets>,
+    /// Guide lines: a layout aid for a person in an editor.
+    ///
+    /// Absent means no guides. No export, preview or thumbnail reads this
+    /// field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<Vec<Guide>>")]
+    pub guides: Option<CanvasGuides>,
     /// Keys this build does not know about, preserved verbatim.
     #[serde(flatten)]
     pub extra: Extras,
 }
+
+/// The direction of a guide line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum GuideAxis {
+    /// A line from left to right. Its position is a distance from the top edge.
+    Horizontal,
+    /// A line from top to bottom. Its position is a distance from the left edge.
+    Vertical,
+}
+
+impl GuideAxis {
+    /// The name in a document.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Horizontal => "horizontal",
+            Self::Vertical => "vertical",
+        }
+    }
+}
+
+/// One guide line across the whole canvas.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Guide {
+    /// The direction of the line.
+    pub axis: GuideAxis,
+    /// Distance in canvas pixels from the top edge of a horizontal line, or
+    /// from the left edge of a vertical line. A fraction is permitted.
+    pub position: f64,
+    /// Keys this build does not know about, preserved verbatim.
+    #[serde(flatten)]
+    pub extra: Extras,
+}
+
+/// An entry of the guide list, as it is in the file.
+///
+/// Releases before 1.17.5 keep `canvas.guides` as an unknown field, so a
+/// project can hold any value there. Such a project must still open, and must
+/// keep the value.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum GuideEntry {
+    /// A guide that this build knows.
+    Guide(Guide),
+    /// Anything else, preserved verbatim.
+    Other(serde_json::Value),
+}
+
+impl GuideEntry {
+    /// The guide, when this build knows it.
+    pub fn guide(&self) -> Option<&Guide> {
+        match self {
+            Self::Guide(guide) => Some(guide),
+            Self::Other(_) => None,
+        }
+    }
+}
+
+impl From<Guide> for GuideEntry {
+    fn from(guide: Guide) -> Self {
+        Self::Guide(guide)
+    }
+}
+
+/// The value of `canvas.guides`, as it is in the file. See [`GuideEntry`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum CanvasGuides {
+    /// The guides, in the order of the file.
+    List(Vec<GuideEntry>),
+    /// A value that is not a list, preserved verbatim.
+    Other(serde_json::Value),
+}
+
+impl CanvasGuides {
+    /// The entries. A value that is not a list has none.
+    pub fn entries(&self) -> &[GuideEntry] {
+        match self {
+            Self::List(entries) => entries,
+            Self::Other(_) => &[],
+        }
+    }
+}
+
+/// How many guides `updateCanvas` permits on one canvas.
+pub const MAX_CANVAS_GUIDES: usize = 200;
 
 /// Four distances, one for each canvas edge, in canvas pixels.
 ///

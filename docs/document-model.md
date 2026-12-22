@@ -58,6 +58,7 @@ The canvas is the fixed-size surface under the layers.
 | `backgroundImage` | An asset and a fit. The image is above the background colour and below every layer. |
 | `bleed` | Optional. Print bleed: `top`, `right`, `bottom`, and `left`, in pixels. |
 | `margins` | Optional. Print margins: `top`, `right`, `bottom`, and `left`, in pixels. |
+| `guides` | Optional. A list of guide lines. See [Guides](#guides). |
 
 A canvas change does not scale the layers. The layers keep their sizes. The `anchor` sets the point of the old canvas that stays fixed. The anchor changes only the positions of the layers.
 
@@ -71,7 +72,7 @@ assemblash canvas set ./poster --no-background
 assemblash undo ./poster
 ```
 
-MCP has `update_canvas` with `width`, `height`, `background`, `anchor`, `bleed`, `margins`, `expectedVersion`, and `dryRun`. HTTP takes the same fields in an `updateCanvas` operation. Omit `background`, `bleed`, or `margins` to keep it. Send `null` to remove it.
+MCP has `update_canvas` with `width`, `height`, `background`, `anchor`, `bleed`, `margins`, `guides`, `expectedVersion`, and `dryRun`. HTTP takes the same fields in an `updateCanvas` operation. Omit `background`, `bleed`, `margins`, or `guides` to keep it. Send `null` to remove it.
 
 The engine refuses a resize that moves locked, protected, or read-only content. Nothing changes.
 
@@ -114,6 +115,50 @@ assemblash canvas set ./poster --no-bleed --no-margins
 `--bleed` and `--margins` take one number for all sides, or four numbers in the order `top,right,bottom,left`.
 
 Studio edits the two fields in the canvas properties and sends them in one `updateCanvas` operation. It draws the margins, the trim box, and the bleed as lines above the page. The lines are a part of the view. They are not in the document, in the history, or in an export.
+
+### Guides
+
+`guides` is a list of straight lines across the canvas. They help a person to position the layers. No layer snaps to a guide in this release.
+
+```json
+"canvas": {
+  "width": 1080,
+  "height": 1350,
+  "guides": [
+    { "axis": "vertical", "position": 120 },
+    { "axis": "horizontal", "position": 337.5 }
+  ]
+}
+```
+
+- `axis` is `vertical` or `horizontal`.
+- `position` is a distance in canvas pixels. For a `vertical` guide, it is the distance from the left edge. For a `horizontal` guide, it is the distance from the top edge. A fraction is permitted.
+- Each page has its own guides.
+
+No export, preview, or thumbnail reads `guides`. The exported bytes are the same with and without them. A document without guides does not have the field.
+
+Set the list with the `updateCanvas` operation, the MCP tool `update_canvas`, or `canvas set`. The list replaces all guides. Omit it to keep the guides. Send an empty list to remove them. One undo reverts the change.
+
+If a different program can edit the project at the same time, send `expectedRevision` with the list (HTTP and MCP). The engine refuses the change when the document is not the one that you read. Without it, your list replaces the guides that the other program added. `expectedVersion` alone is not sufficient: after an undo and a new edit, the same version number has other content. See [One operation layer](automation.md#one-operation-layer). `canvas set` has no such check. It reads and changes the project in one step, and it replaces the full list.
+
+Use a number that JavaScript can hold exactly for a value that your program adds to a guide. Studio sends the full list, and it rounds a larger integer, such as `9007199254740993`. A text keeps its value.
+
+The engine refuses these requests, and nothing changes:
+
+- a new guide outside the canvas. A position on an edge is permitted;
+- a new guide with the axis and the position of a different guide;
+- a list that is longer than 200 guides and longer than the list before it.
+
+These rules apply only to new guides in an `updateCanvas` operation. An entry that the canvas already has is always accepted. Loading a document does not apply the rules. Thus a document always opens, and a save keeps each entry that this release does not know. If `guides` is not a list, remove it with an empty list first.
+
+A change of the canvas size does not move the guides, also when `anchor` moves the layers. A guide that is then outside the canvas stays in the document. Studio shows it in the list of guides.
+
+```sh
+assemblash canvas set ./poster --guides v:120,h:337.5
+assemblash canvas set ./poster --no-guides
+```
+
+`v` is a vertical guide and `h` is a horizontal guide.
 
 ## Pages of a project
 
@@ -403,7 +448,7 @@ A path shape paints its fill and its stroke. The stroke of a path is centred on 
 
 Assemblash saves every change immediately. There is no Save button.
 
-Every successful operation is one journal entry with its actor and transaction ID. A refused operation does not change the document. You can undo and redo an operation, also after a restart. Undo rebuilds the state by replaying the journal onto the nearest snapshot.
+Every successful operation is one journal entry with its actor and transaction ID. A refused operation does not change the document. When the disk fails two times in sequence, the engine cannot know whether the entry stays. It then answers `saveUncertain`, and not a refusal. You can undo and redo an operation, also after a restart. Undo rebuilds the state by replaying the journal onto the nearest snapshot. From 1.17.5, each change of the guides also writes a snapshot. See [Compatibility](#compatibility).
 
 In a project with more than one page, undo and redo work on the full project. See [Undo and redo across pages](#undo-and-redo-across-pages).
 
@@ -416,6 +461,8 @@ A document written by release 1.0 stays readable by every 1.x release. The schem
 - Gradient paints need 1.11.0. See [Paint and rendering](paint-and-rendering.md).
 - Canvas editing needs 1.4.0 or newer. When a project history contains `updateCanvas`, 1.3.1 refuses `show` and `history`, also after undo. Continue to use the newer executable.
 - `canvas.bleed` and `canvas.margins` need 1.14.0 or newer. An older 1.x release keeps them as unknown canvas fields, and its exports are the same.
+- `canvas.guides` needs 1.17.5 or newer. Release 1.17.4 and earlier 1.x releases keep the guides as an unknown canvas field, and their exports are the same. They do not show the guides and cannot change them.
+- Releases 1.4.0 to 1.17.4 ignore `guides` when they rebuild a state from the journal. For this reason, 1.17.5 writes a snapshot after each change of the guides. Then an undo or a redo in these releases keeps the guides. There is one exception. If 1.17.5 stops between the journal entry and its snapshot, and an older release opens the project next, that older release loses this one change of the guides. The guides before it stay. If 1.17.5 opens the project first, it writes the missing snapshot.
 - Page sets need 1.14.0 or newer. An older release does not read `page-sets/`. It opens each member project unchanged.
 - The export of a page set, the PDF, JPEG, and WebP exports, and the print PDF need 1.14.0 or newer. They add no document field. Release 1.13.1 opens each exported project unchanged, but it cannot write these formats.
 - The pages of a project need 1.17.1 or newer. An older build opens the root page only and keeps the other page files unchanged. See [Older builds and copies](#older-builds-and-copies).

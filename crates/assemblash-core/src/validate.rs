@@ -7,8 +7,8 @@
 use std::collections::HashSet;
 
 use crate::document::{
-    Clip, Color, Document, Effect, GradientCenter, GradientStop, Layer, LayerKind, ShapeKind,
-    ShapeLayer, UnknownGradient,
+    CanvasGuides, Clip, Color, Document, Effect, GradientCenter, GradientStop, GuideAxis,
+    GuideEntry, Layer, LayerKind, ShapeKind, ShapeLayer, UnknownGradient, MAX_CANVAS_GUIDES,
 };
 use crate::error::{ValidationError, ValidationErrors};
 use crate::ids::AssetId;
@@ -112,6 +112,79 @@ pub fn check_canvas_update(
                     size,
                 });
             }
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(ValidationErrors::new(errors))
+    }
+}
+
+/// The checks `updateCanvas` makes on the guides that it sets.
+///
+/// An entry that the canvas already has is always accepted. So a client can
+/// change one guide beside a guide that a smaller canvas left outside, or
+/// beside an entry of a later release. Each other entry must be a guide on
+/// the canvas, both edges included, at a position that no other guide has.
+///
+/// [`validate`] does not make these checks, so a document never fails to load
+/// because of its guides.
+pub(crate) fn check_guides_update(
+    request: &crate::ops::UpdateCanvas,
+    before: &crate::document::Canvas,
+    after: &crate::document::Canvas,
+) -> Result<(), ValidationErrors> {
+    let Some(entries) = request.guides.as_deref().filter(|list| !list.is_empty()) else {
+        return Ok(());
+    };
+    if matches!(before.guides, Some(CanvasGuides::Other(_))) {
+        return Err(ValidationErrors::new(vec![
+            ValidationError::UnreadableCanvasGuides,
+        ]));
+    }
+    let present = before
+        .guides
+        .as_ref()
+        .map_or(&[][..], CanvasGuides::entries);
+    if entries.len() > MAX_CANVAS_GUIDES.max(present.len()) {
+        return Err(ValidationErrors::new(vec![
+            ValidationError::TooManyCanvasGuides {
+                count: entries.len(),
+                limit: MAX_CANVAS_GUIDES,
+            },
+        ]));
+    }
+    let mut unused: Vec<&GuideEntry> = present.iter().collect();
+    let mut errors = Vec::new();
+    for (index, entry) in entries.iter().enumerate() {
+        if let Some(at) = unused.iter().position(|kept| *kept == entry) {
+            unused.remove(at);
+            continue;
+        }
+        let Some(guide) = entry.guide() else {
+            errors.push(ValidationError::InvalidCanvasGuide { number: index + 1 });
+            continue;
+        };
+        let (axis, position) = (guide.axis.as_str(), guide.position);
+        let size = match guide.axis {
+            GuideAxis::Horizontal => after.height,
+            GuideAxis::Vertical => after.width,
+        };
+        if !(0.0..=size).contains(&position) {
+            errors.push(ValidationError::CanvasGuideOutside {
+                axis,
+                position,
+                size,
+            });
+        }
+        let same = |other: &GuideEntry| {
+            other
+                .guide()
+                .is_some_and(|other| other.axis == guide.axis && other.position == position)
+        };
+        if entries.iter().filter(|other| same(other)).count() > 1 {
+            errors.push(ValidationError::DuplicateCanvasGuide { axis, position });
         }
     }
     if errors.is_empty() {

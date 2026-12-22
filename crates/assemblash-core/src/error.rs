@@ -79,6 +79,48 @@ pub enum ValidationError {
         size: f64,
     },
 
+    /// An entry of the new guide list is not a guide.
+    #[error(
+        "guide {number} must have the axis \"horizontal\" or \"vertical\" and a number as its position"
+    )]
+    InvalidCanvasGuide {
+        /// Place in the list, from 1.
+        number: usize,
+    },
+
+    /// A new guide is outside the canvas.
+    #[error("{axis} guide at {position} is outside the canvas: use 0 to {size}")]
+    CanvasGuideOutside {
+        /// `horizontal` or `vertical`.
+        axis: &'static str,
+        /// The offending position.
+        position: f64,
+        /// The canvas size on that axis.
+        size: f64,
+    },
+
+    /// A new guide is at the position of another one.
+    #[error("there is more than one {axis} guide at {position}")]
+    DuplicateCanvasGuide {
+        /// `horizontal` or `vertical`.
+        axis: &'static str,
+        /// The position of both guides.
+        position: f64,
+    },
+
+    /// More guides than one canvas can hold.
+    #[error("a canvas can have {limit} guides, got {count}")]
+    TooManyCanvasGuides {
+        /// The number of guides in the request.
+        count: usize,
+        /// [`crate::MAX_CANVAS_GUIDES`].
+        limit: usize,
+    },
+
+    /// `canvas.guides` holds a value of another program.
+    #[error("canvas.guides holds a value that is not a list of guides; remove it with an empty list first")]
+    UnreadableCanvasGuides,
+
     /// A transform field is negative where it may not be, or not a number.
     #[error("layer {layer}: transform {field} is invalid ({value})")]
     InvalidTransform {

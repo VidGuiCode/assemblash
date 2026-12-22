@@ -117,6 +117,8 @@ struct RemoteInner {
     base: String,
     /// The editor process, so a restart on the same port is a new target.
     pid: u32,
+    /// The Assemblash version that the editor recorded.
+    version: String,
     endpoint: String,
     token: Option<String>,
     session: Mutex<Option<Session>>,
@@ -368,6 +370,13 @@ impl Relay {
             Target::Remote(remote) => {
                 let remote = remote.clone();
                 let output = self.output.clone();
+                // The editor of this same build knows every argument.
+                if remote.inner.version != env!("CARGO_PKG_VERSION") {
+                    if let Some(reason) = needs_newer_editor(&message, &remote.inner.version) {
+                        answer_error(&output, &message, &reason);
+                        return;
+                    }
+                }
                 if method == "initialize" {
                     // Inline: its answer carries the session every later
                     // request needs.
@@ -470,7 +479,12 @@ impl Relay {
         self.leave();
         self.target = match found {
             Some((base, pid)) => {
-                let remote = Remote::new(base, pid, self.token.clone());
+                let version = self
+                    .last_record
+                    .as_ref()
+                    .map(|running| running.version.clone())
+                    .unwrap_or_default();
+                let remote = Remote::new(base, pid, version, self.token.clone());
                 if let Some(initialize) = &self.initialize {
                     remote.set_initialize(initialize);
                 }
@@ -667,12 +681,13 @@ enum PostError {
 }
 
 impl Remote {
-    fn new(base: String, pid: u32, token: Option<String>) -> Self {
+    fn new(base: String, pid: u32, version: String, token: Option<String>) -> Self {
         Self {
             inner: Arc::new(RemoteInner {
                 endpoint: format!("{base}{MCP_PATH}"),
                 base,
                 pid,
+                version,
                 token,
                 session: Mutex::new(None),
                 initialize: Mutex::new(None),
@@ -864,6 +879,37 @@ impl Remote {
     }
 }
 
+/// The first release whose `update_canvas` tool reads `guides`.
+const GUIDES_SINCE: [u64; 3] = [1, 17, 5];
+
+/// Why an older editor cannot run this call, when it cannot.
+///
+/// The tools of an editor ignore an argument that they do not know. So an
+/// `update_canvas` with `guides` would change no guide and report success, and
+/// a change with `expectedRevision` would not be checked.
+fn needs_newer_editor(message: &Value, editor: &str) -> Option<String> {
+    let params = message.get("params")?;
+    let has = |argument: &str| params["arguments"].get(argument).is_some();
+    let new = match params["name"].as_str()? {
+        "update_canvas" if has("guides") => "guides need",
+        "update_canvas" | "apply_operations" if has("expectedRevision") => "expectedRevision needs",
+        _ => return None,
+    };
+    if message["method"] != "tools/call" {
+        return None;
+    }
+    let mut parts = editor
+        .split(['.', '-', '+'])
+        .map_while(|part| part.parse::<u64>().ok());
+    let version = [(); 3].map(|()| parts.next().unwrap_or(0));
+    (version < GUIDES_SINCE).then(|| {
+        format!(
+            "the running editor is Assemblash {editor}, and {new} 1.17.5 or newer. Nothing \
+             was changed. Close the editor, start the newer version, and send the request again"
+        )
+    })
+}
+
 fn error_text(error: &PostError) -> String {
     match error {
         PostError::SessionExpired => "the editor ended the session".to_owned(),
@@ -982,10 +1028,42 @@ mod tests {
     }
 
     #[test]
+    fn guides_are_not_sent_to_an_editor_that_ignores_them() {
+        let call = |arguments: Value| {
+            json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": "update_canvas", "arguments": arguments }
+            })
+        };
+        let guides = call(json!({ "project": "poster", "guides": [] }));
+        for old in ["1.17.4", "1.9.12", "0.9.0", "unknown", ""] {
+            let reason = needs_newer_editor(&guides, old);
+            assert!(reason.is_some_and(|text| text.contains("1.17.5")), "{old}");
+        }
+        for new in ["1.17.5", "1.17.10", "1.18.0", "2.0.0"] {
+            assert_eq!(needs_newer_editor(&guides, new), None, "{new}");
+        }
+        for tool in ["update_canvas", "apply_operations"] {
+            let mut checked = call(json!({ "project": "poster", "expectedRevision": "1-a" }));
+            checked["params"]["name"] = json!(tool);
+            let reason = needs_newer_editor(&checked, "1.17.4");
+            assert!(reason.is_some_and(|text| text.contains("expectedRevision needs 1.17.5")));
+            assert_eq!(needs_newer_editor(&checked, "1.17.5"), None);
+        }
+        let width = call(json!({ "project": "poster", "width": 100 }));
+        assert_eq!(needs_newer_editor(&width, "1.17.4"), None);
+        assert_eq!(
+            needs_newer_editor(&json!({ "method": "ping" }), "1.0.0"),
+            None
+        );
+    }
+
+    #[test]
     fn the_token_is_not_in_debug_output() {
         let remote = Remote::new(
             "http://127.0.0.1:1".to_owned(),
             1,
+            "1.0.0".to_owned(),
             Some("relay-secret".to_owned()),
         );
         let printed = format!("{remote:?}");

@@ -130,6 +130,18 @@ export type Insets = {
   [key: string]: unknown;
 };
 
+/// One guide line across the whole canvas.
+export type Guide = {
+  /** The direction of the line. */
+  axis: GuideAxis;
+  /** Distance in canvas pixels from the top edge of a horizontal line, or */
+  position: number;
+  [key: string]: unknown;
+};
+
+/// The direction of a guide line.
+export type GuideAxis = "horizontal" | "vertical";
+
 /// Changes canvas properties without scaling any layer.
 export type UpdateCanvas = {
   width?: number | null;
@@ -145,6 +157,8 @@ export type UpdateCanvas = {
   bleed?: Insets | null;
   /** Print margins. Absent preserves them; null clears them. */
   margins?: Insets | null;
+  /** The complete list of guide lines. Absent preserves the guides; an */
+  guides?: Guide[] | null;
   [key: string]: unknown;
 };
 

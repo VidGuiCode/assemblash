@@ -1296,6 +1296,92 @@ async fn canvas_tool_sets_preserves_and_clears_bleed_and_margins() {
     client.cancel().await.unwrap();
 }
 
+#[tokio::test]
+async fn canvas_tool_sets_preserves_and_clears_guides() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("workspace");
+    workspace_with_project(&root);
+    let path = root.join("projects/poster/document.json");
+    let read = || -> Value { serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap() };
+    let mut command = tokio::process::Command::new(binary());
+    command.arg("mcp").arg("--workspace").arg(&root);
+    let client = ().serve(TokioChildProcess::new(command).unwrap()).await.unwrap();
+    let list = json!([
+        { "axis": "vertical", "position": 40.5 },
+        { "axis": "horizontal", "position": 0.0 }
+    ]);
+
+    for (fields, wanted) in [
+        (json!({ "guides": list }), list.clone()),
+        (json!({ "background": "#ffffff" }), list.clone()),
+        (json!({ "guides": [] }), Value::Null),
+        (json!({ "guides": list }), list.clone()),
+        (json!({ "guides": null }), Value::Null),
+        (json!({ "guides": list }), list.clone()),
+    ] {
+        let mut fields = fields;
+        fields["project"] = json!("poster");
+        let answer = client
+            .call_tool(call("update_canvas", arguments(fields.clone())))
+            .await
+            .unwrap();
+        assert_ne!(answer.is_error, Some(true), "{fields}");
+        assert_eq!(read()["canvas"]["guides"], wanted, "{fields}");
+    }
+
+    let unchanged = std::fs::read(&path).unwrap();
+    for guides in [
+        json!([{ "axis": "vertical", "position": -1 }]),
+        json!([{ "axis": "diagonal", "position": 1 }]),
+        json!("v:1"),
+    ] {
+        let refused = client
+            .call_tool(call(
+                "update_canvas",
+                arguments(json!({ "project": "poster", "guides": guides })),
+            ))
+            .await;
+        assert!(refused.is_err() || refused.as_ref().unwrap().is_error == Some(true));
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), unchanged);
+
+    // The version of a state that was undone comes back with a new edit. The
+    // revision does not.
+    let send = async |tool: &'static str, mut fields: Value| {
+        fields["project"] = json!("poster");
+        client.call_tool(call(tool, arguments(fields))).await
+    };
+    let state = async || structured(&send("get_document_state", json!({})).await.unwrap());
+    let seen = state().await;
+    send("undo", json!({})).await.unwrap();
+    let theirs = json!([{ "axis": "vertical", "position": 50.0 }]);
+    send("update_canvas", json!({ "guides": theirs }))
+        .await
+        .unwrap();
+    assert_eq!(state().await["version"], seen["version"]);
+    let operations = json!([{ "op": "updateCanvas", "guides": [] }]);
+    let stale = [
+        ("update_canvas", json!({ "guides": [] })),
+        ("update_canvas", json!({ "guides": [], "dryRun": true })),
+        (
+            "apply_operations",
+            json!({ "label": "clear", "operations": operations }),
+        ),
+    ];
+    for (tool, mut fields) in stale {
+        fields["expectedVersion"] = seen["version"].clone();
+        fields["expectedRevision"] = seen["revision"].clone();
+        let refused = send(tool, fields.clone()).await.expect_err("a stale list");
+        assert!(format!("{refused:?}").contains("versionConflict"));
+        assert_eq!(read()["canvas"]["guides"], theirs);
+
+        fields["expectedRevision"] = state().await["revision"].clone();
+        fields["dryRun"] = json!(true);
+        send(tool, fields).await.unwrap();
+    }
+    client.cancel().await.unwrap();
+}
+
 /// DEF-29: markers and whole-geometry replacement over MCP.
 ///
 /// Before the repair, `update_layer {markerStart, markerEnd}` answered ok and

@@ -5083,3 +5083,152 @@ mod page_selection;
 
 #[path = "api/export_safety.rs"]
 mod export_safety;
+
+/// `guides` over HTTP: one page only, a stale list is refused, and neither the
+/// preview nor the thumbnail changes.
+#[test]
+fn guides_belong_to_one_page_and_a_stale_list_is_refused() {
+    let harness = Harness::start();
+    create_coloured(&harness, "poster", "#c0392b");
+    let page = http::post_json(
+        &harness.url("/api/projects/poster/pages"),
+        &json!({ "action": "insert" }),
+    );
+    assert_eq!(page.status, 200, "{}", page.json());
+    let pages = http::get(&harness.url("/api/projects/poster/pages")).json();
+    let id = |at: usize| pages["pages"][at]["pageId"].as_str().unwrap().to_owned();
+    let document = |page: &str| {
+        http::get(&harness.url(&format!("/api/projects/poster/document?pageId={page}"))).json()
+    };
+    let picture = |page: &str| {
+        http::get(&harness.url(&format!(
+            "/api/projects/poster/preview.png?pageId={page}&v={}",
+            document(page)["version"]
+        )))
+    };
+    let first = picture(&id(1));
+    assert_eq!(first.status, 200);
+
+    let version = document(&id(1))["version"].clone();
+    let send = |guides: Value| {
+        http::post_json(
+            &harness.url("/api/projects/poster/operations"),
+            &json!({
+                "pageId": id(1),
+                "expectedVersion": version,
+                "operation": { "op": "updateCanvas", "guides": guides }
+            }),
+        )
+    };
+    let list = json!([{ "axis": "vertical", "position": 12.5 }]);
+    let set = send(list.clone());
+    assert_eq!(set.status, 200, "{}", set.json());
+    // The second client read the same version.
+    let stale = send(json!([]));
+    assert_eq!(stale.status, 409, "{}", stale.json());
+    assert_eq!(error_code(&stale), "versionConflict");
+
+    assert_eq!(document(&id(1))["canvas"]["guides"], list);
+    assert!(document(&id(0))["canvas"].get("guides").is_none());
+    assert_eq!(picture(&id(1)).body, first.body);
+
+    let outside = http::post_json(
+        &harness.url("/api/projects/poster/operations"),
+        &json!({
+            "pageId": id(1),
+            "operation": {
+                "op": "updateCanvas",
+                "guides": [{ "axis": "horizontal", "position": 99999 }]
+            }
+        }),
+    );
+    assert_eq!(outside.status, 422, "{}", outside.json());
+    assert_eq!(document(&id(1))["canvas"]["guides"], list);
+}
+
+/// Two clients. After an undo and a new edit, the version number that the
+/// first client read is there again, with other content behind it.
+#[test]
+fn a_used_again_version_does_not_let_a_stale_guide_list_through() {
+    let harness = Harness::start();
+    create_coloured(&harness, "one", "#c0392b");
+    let deck = paged_project(&harness, "deck");
+    for (project, page) in [
+        ("one", None),
+        ("deck", Some(&deck[0])),
+        ("deck", Some(&deck[1])),
+    ] {
+        let url = |rest: &str| harness.url(&format!("/api/projects/{project}/{rest}"));
+        let query = page.map_or(String::new(), |page| format!("?pageId={page}"));
+        let read = || {
+            let answer = http::get(&url(&format!("document{query}")));
+            let revision = answer
+                .header("x-assemblash-revision")
+                .expect("the revision of the document");
+            (answer.json(), revision)
+        };
+        let guides = |at: f64| json!({ "op": "updateCanvas", "guides": [{ "axis": "vertical", "position": at }] });
+        let send = |rest: &str, mut body: Value| {
+            if let Some(page) = page {
+                body["pageId"] = json!(page);
+            }
+            http::post_json(&url(rest), &body)
+        };
+        let set = |at: f64| send("operations", json!({ "operation": guides(at) }));
+
+        assert_eq!(set(20.0).status, 200);
+        let (seen, revision) = read();
+        assert_eq!(http::post_json(&url("undo"), &json!({})).status, 200);
+        assert_eq!(set(50.0).status, 200);
+        let (now, current) = read();
+        assert_eq!(seen["version"], now["version"], "the number is used again");
+        assert_ne!(revision, current);
+
+        let stale = json!({ "expectedVersion": seen["version"], "expectedRevision": revision });
+        let with = |more: Value| {
+            let mut body = stale.clone();
+            body.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            body
+        };
+        for answer in [
+            send("operations", with(json!({ "operation": guides(25.0) }))),
+            send(
+                "operations",
+                with(json!({ "operation": guides(25.0), "dryRun": true })),
+            ),
+            send(
+                "operation-batches",
+                with(json!({ "label": "move a guide", "commands": [guides(25.0)] })),
+            ),
+        ] {
+            assert_eq!(answer.status, 409, "{}", answer.json());
+            assert_eq!(error_code(&answer), "versionConflict");
+            let details = &answer.json()["error"]["details"];
+            assert_eq!(details["actualRevision"], json!(current));
+        }
+        assert_eq!(read(), (now, current.clone()), "nothing changed");
+
+        // The answer of a write has the revision for the next one.
+        let moved = send(
+            "operations?includeDocument=true",
+            json!({ "expectedRevision": current, "operation": guides(55.0) }),
+        );
+        assert_eq!(moved.status, 200, "{}", moved.json());
+        assert_eq!(moved.json()["revision"], json!(read().1));
+        let batch = send(
+            "operation-batches?includeDocument=true",
+            json!({
+                "label": "again",
+                "expectedVersion": moved.json()["version"],
+                "expectedRevision": moved.json()["revision"],
+                "commands": [guides(60.0)]
+            }),
+        );
+        assert_eq!(batch.status, 200, "{}", batch.json());
+        assert_eq!(batch.json()["revision"], json!(read().1));
+        // Without the document, the answer is as before.
+        assert!(set(61.0).json().get("revision").is_none());
+    }
+}

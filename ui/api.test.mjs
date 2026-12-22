@@ -52,6 +52,32 @@ test("a document of another page than the one asked for is refused", async () =>
   }
 });
 
+test("a document keeps the revision that came with it, and an edit can name it", async () => {
+  const { getDocument, applyOperation, noteRevision, revisionOf } = await import("./.test-dist/api.js");
+  const original = globalThis.fetch;
+  const bodies = [];
+  globalThis.fetch = async (_path, init) => {
+    if (!init) return Response.json({ id: "doc_ONE" }, { headers: { "x-assemblash-revision": "1-a" } });
+    bodies.push(JSON.parse(init.body));
+    return Response.json({ version: 2, document: { id: "doc_ONE" }, revision: "2-b" });
+  };
+  try {
+    const read = await getDocument("card", null);
+    assert.equal(revisionOf(read), "1-a");
+    const copy = structuredClone(read);
+    assert.equal(revisionOf(copy), null);
+    noteRevision(copy, revisionOf(read));
+    assert.equal(revisionOf(copy), "1-a");
+    const written = await applyOperation("card", null, { op: "updateCanvas", guides: [] }, 1, false, revisionOf(read));
+    assert.equal(revisionOf(written.document), "2-b");
+    await applyOperation("card", null, { op: "updateCanvas", width: 5 }, 2);
+    assert.equal(bodies[0].expectedRevision, "1-a");
+    assert.equal("expectedRevision" in bodies[1], false);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
 test("hue rotation starts neutral and exposes degrees", async () => {
   const { newEffect, effectFields } = await import("./.test-dist/api.js");
   assert.deepEqual(newEffect("hueRotate"), { type: "hueRotate", degrees: 0 });

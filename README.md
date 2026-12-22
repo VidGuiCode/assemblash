@@ -45,13 +45,13 @@ You do not need an account or an AI model.
 
 ## Quick start
 
-This guide covers **1.17.4**. See the [changelog](CHANGELOG.md) for other versions.
+This guide covers **1.17.5**. See the [changelog](CHANGELOG.md) for other versions.
 
 ### Start Studio on Windows
 
 1. Open [GitHub Releases](https://github.com/VidGuiCode/assemblash/releases/latest).
-2. Download `assemblash-v1.17.4-windows-x86_64-setup.exe` for Intel or AMD.
-   For Windows on ARM64, use `assemblash-v1.17.4-windows-aarch64-setup.exe`.
+2. Download `assemblash-v1.17.5-windows-x86_64-setup.exe` for Intel or AMD.
+   For Windows on ARM64, use `assemblash-v1.17.5-windows-aarch64-setup.exe`.
 3. Check the source, publisher information and release checksum before you open Setup.
 4. Open Setup and check the installation folder.
 5. Select the desktop shortcut if you want one.
@@ -65,7 +65,7 @@ If you start Studio again with the same workspace, it opens the running editor.
 <details>
 <summary>Windows portable ZIP, CLI access, repair and removal</summary>
 
-For a portable copy, download `assemblash-v1.17.4-windows-x86_64.zip` or `assemblash-v1.17.4-windows-aarch64.zip`.
+For a portable copy, download `assemblash-v1.17.5-windows-x86_64.zip` or `assemblash-v1.17.5-windows-aarch64.zip`.
 Extract the complete ZIP into a writable folder.
 Open `assemblash-studio.exe`. Keep `assemblash.exe` and the `.assemblash-portable` file beside it.
 If you move this folder, copy your MCP configuration again.
@@ -92,7 +92,7 @@ Find your file on the [release page](https://github.com/VidGuiCode/assemblash/re
 - **macOS or Linux archive** — Extract the `.tar.gz` file. Open `assemblash` in the extracted folder.
   Keep the terminal open while you work.
 - **Debian or Ubuntu** — Open a terminal in the download folder.
-  Run `sudo apt install ./assemblash_1.17.4-1_amd64.deb`. Use the `arm64` file on ARM64.
+  Run `sudo apt install ./assemblash_1.17.5-1_amd64.deb`. Use the `arm64` file on ARM64.
   Open Assemblash from the application menu.
 
 Studio opens in your browser.
@@ -150,7 +150,7 @@ The browser saves your panel layout when local storage is available.
 </details>
 
 <details>
-<summary>Rulers, margins and bleed</summary>
+<summary>Rulers, guides, margins and bleed</summary>
 
 Select **View options** (the ruler icon) beside the zoom controls to show or hide these view aids:
 
@@ -158,6 +158,7 @@ Select **View options** (the ruler icon) beside the zoom controls to show or hid
 - **Show grid** shows lines at the numbers of the rulers.
 - **Show margins** shows the safe area of the page.
 - **Show trim and bleed** shows the page edge and the bleed edge.
+- **Show guides** shows the guides of the page.
 
 The lines show on the page that you edit only.
 The margin lines and the bleed lines show only when the page has these values.
@@ -180,6 +181,15 @@ Values that you did not apply stay with their page when you select a layer or go
 If a different client changed a field that you edited, your text stays and Studio shows the new saved value.
 Select **Reset** to show the saved values again.
 See [Print geometry](docs/document-model.md#print-geometry).
+
+A guide is a line across the page that helps you to position layers. The project keeps the guides. No export shows them.
+
+1. Show the rulers. Drag from the top ruler for a horizontal guide, or from the left ruler for a vertical guide.
+2. Drag a guide to move it. If a selected layer covers the page, drag the end of the guide beside the page. Drag a guide onto its ruler or off the page to remove it. Press **Escape** during the drag to change nothing.
+3. To enter an exact position, select the canvas size beside the zoom controls. Then use **Guides** in the properties. **Remove all guides** is there too. Write the number as the rulers show it in your language.
+
+Each change is one undo step. Hide the rulers to make sure that a drag does not move a guide.
+See [Guides](docs/document-model.md#guides).
 
 </details>
 
@@ -244,7 +254,7 @@ This setting changes only the editor appearance.
 
 ### Check for an update
 
-**If you use 1.16.4 or earlier**, stop Assemblash before you install 1.17.4 from the [release page](https://github.com/VidGuiCode/assemblash/releases/latest).
+**If you use 1.16.4 or earlier**, stop Assemblash before you install 1.17.5 from the [release page](https://github.com/VidGuiCode/assemblash/releases/latest).
 Keep your existing workspace. For a managed installation, use the same package manager.
 
 **From 1.16.5**, use the local editor for the next update.
@@ -429,10 +439,10 @@ cargo install --locked --path crates/assemblash-cli
 
 Use the [Windows build guide](packaging/windows/README.md) to build the Studio launcher and Setup.
 
-After publication, use the release tag to install the 1.17.4 CLI.
+After publication, use the release tag to install the 1.17.5 CLI.
 
 ```sh
-cargo install --git https://github.com/VidGuiCode/assemblash --tag v1.17.4 assemblash-cli
+cargo install --git https://github.com/VidGuiCode/assemblash --tag v1.17.5 assemblash-cli
 ```
 
 <details>

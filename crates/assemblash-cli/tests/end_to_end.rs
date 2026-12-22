@@ -1349,3 +1349,108 @@ fn read_only_page_set_commands_refuse_a_missing_workspace_and_create_nothing() {
         assert!(!out.exists(), "{args:?} wrote {}", out.display());
     }
 }
+
+#[test]
+fn canvas_set_sets_keeps_and_clears_guides_and_no_export_changes() {
+    let scratch = tempfile::tempdir().unwrap();
+    let project = scratch.path().join("layout");
+    let project_arg = project.to_str().unwrap();
+    run(&["new", project_arg, "--width", "200", "--height", "100"]);
+    run(&["canvas", "set", project_arg, "--background", "#ffffff"]);
+    run(&["canvas", "set", project_arg, "--bleed", "9"]);
+    let bytes = || std::fs::read(project.join("document.json")).unwrap();
+    let guides = || -> serde_json::Value {
+        serde_json::from_slice::<serde_json::Value>(&bytes()).unwrap()["canvas"]["guides"].clone()
+    };
+    let before = bytes();
+    let export = |name: &str, more: &[&str]| -> Vec<u8> {
+        let out = scratch.path().join(name);
+        let mut args = vec!["export", project_arg, out.to_str().unwrap()];
+        args.extend(more);
+        run(&args);
+        std::fs::read(&out).unwrap()
+    };
+    let formats: [(&str, &[&str]); 7] = [
+        ("a.png", &[]),
+        ("a.svg", &["--format", "svg"]),
+        ("a.jpg", &["--format", "jpeg"]),
+        ("a.webp", &["--format", "webp"]),
+        ("a.pdf", &["--format", "pdf"]),
+        ("b.pdf", &["--format", "pdf", "--pdf-mode", "vector"]),
+        ("c.pdf", &["--format", "pdf", "--print"]),
+    ];
+    let without: Vec<_> = formats
+        .iter()
+        .map(|(name, more)| export(name, more))
+        .collect();
+
+    run(&[
+        "canvas",
+        "set",
+        project_arg,
+        "--guides",
+        "v:0, v:120.5, vertical:200, h:33.25, horizontal:100",
+    ]);
+    assert_eq!(guides().as_array().unwrap().len(), 5);
+    assert_eq!(guides()[1]["position"], 120.5);
+    assert_eq!(guides()[4]["axis"], "horizontal");
+    for ((name, more), wanted) in formats.iter().zip(&without) {
+        assert!(
+            export(name, more) == *wanted,
+            "guides changed the bytes of {name}"
+        );
+    }
+
+    // Another canvas change keeps them. A refusal changes nothing.
+    run(&["canvas", "set", project_arg, "--margins", "4"]);
+    assert_eq!(guides().as_array().unwrap().len(), 5);
+    let kept = bytes();
+    for (list, wanted) in [
+        ("v:201", "use 0 to 200"),
+        ("v:-1", "use 0 to 200"),
+        ("v:5,v:5", "more than one vertical guide at 5"),
+        ("x:5", "--guides"),
+        ("5", "--guides"),
+        ("v:5,,h:5", "--guides"),
+        ("v:NaN", "--guides"),
+    ] {
+        let error = run_failing(&["canvas", "set", project_arg, "--guides", list]);
+        assert!(error.contains(wanted), "{list}: {error}");
+    }
+    run_failing(&[
+        "canvas",
+        "set",
+        project_arg,
+        "--guides",
+        "v:5",
+        "--no-guides",
+    ]);
+    run_failing(&[
+        "canvas",
+        "set",
+        project_arg,
+        "--guides",
+        "v:5",
+        "--expect-version",
+        "0",
+    ]);
+    assert_eq!(bytes(), kept);
+
+    // A copy has the guides of its source.
+    let copy = scratch.path().join("copy");
+    run(&["new", copy.to_str().unwrap(), "--from", project_arg]);
+    let copied: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(copy.join("document.json")).unwrap()).unwrap();
+    assert_eq!(copied["canvas"]["guides"], guides());
+
+    run(&["canvas", "set", project_arg, "--no-guides"]);
+    assert!(guides().is_null());
+    run(&["undo", project_arg]);
+    assert_eq!(bytes(), kept);
+    run(&["canvas", "set", project_arg, "--guides", ""]);
+    assert!(guides().is_null());
+    for _ in 0..3 {
+        run(&["undo", project_arg]);
+    }
+    assert_eq!(bytes(), before);
+}

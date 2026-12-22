@@ -35,6 +35,7 @@ use sha2::{Digest, Sha256};
 
 use crate::document::Document;
 use crate::ids::{DocumentId, IdSource, TransactionId};
+use crate::journal_file::{faults, AppendError, Fate, JournalFile, Line};
 use crate::ops::{OpError, OpOutcome, Operation};
 
 /// Directory holding history, inside a project.
@@ -249,6 +250,20 @@ pub enum HistoryError {
         /// Exact marker supplied by the writer.
         marker: serde_json::Value,
     },
+    /// The disk did not confirm a write, and the entry of the edit could not
+    /// be taken out of the journal: it is not known whether the edit stays.
+    #[error(
+        "the disk did not confirm the write, and the edit may have been saved: \
+         open the project again to see its state"
+    )]
+    Uncertain {
+        /// What did not work.
+        source: std::io::Error,
+    },
+    /// Another program, such as a sync program, changed a journal that has to
+    /// be corrected first. Nothing was written.
+    #[error("the project files changed outside this program: open the project again")]
+    Changed,
     /// A history file could not be read or written.
     #[error("{operation} {}: {source}", crate::storage::shown(.path))]
     Io {
@@ -355,6 +370,14 @@ struct SnapshotAssociation {
 }
 
 impl HistoryError {
+    fn append(path: &Path, error: AppendError) -> Self {
+        match error {
+            AppendError::Refused(what, source) => Self::io(what, path, source),
+            AppendError::Changed => Self::Changed,
+            AppendError::Uncertain(source) => Self::Uncertain { source },
+        }
+    }
+
     fn io(operation: &'static str, path: impl Into<PathBuf>, source: std::io::Error) -> Self {
         Self::Io {
             operation,
@@ -373,6 +396,18 @@ pub struct History {
     max_applied_position: u64,
     /// The document of this history, when it is a page of a project.
     document: Option<DocumentId>,
+    file: JournalFile,
+    /// A half-written last line that the open dropped. It goes before the
+    /// next entry.
+    torn: Option<Box<Line>>,
+}
+
+/// A snapshot that is written and flushed beside its place.
+struct PreparedSnapshot {
+    position: u64,
+    temporary: PathBuf,
+    path: PathBuf,
+    association: SnapshotAssociation,
 }
 
 impl History {
@@ -382,7 +417,7 @@ impl History {
     /// opens with an empty history rather than failing.
     pub fn open(project_dir: &Path) -> Result<Self, HistoryError> {
         let dir = project_dir.join(HISTORY_DIR);
-        let entries = read_journal(&dir.join(JOURNAL_FILE))?;
+        let (entries, torn) = read_journal(&dir.join(JOURNAL_FILE))?;
         let max_applied_position = entries
             .iter()
             .filter(|entry| entry.is_applied())
@@ -394,6 +429,8 @@ impl History {
             entries,
             max_applied_position,
             document: None,
+            file: JournalFile::default(),
+            torn: torn.map(Box::new),
         })
     }
 
@@ -459,7 +496,7 @@ impl History {
         &mut self,
         operation: &Operation,
         outcome: &OpOutcome,
-        document: &Document,
+        (before, document): (&Document, &Document),
         actor: &Actor,
         recorded_at: Option<u64>,
         ids: &mut dyn IdSource,
@@ -478,13 +515,8 @@ impl History {
             },
         };
         self.associate_branch_snapshots(position)?;
-        self.append(entry)?;
-
-        // Snapshot on the interval, and always at position 1, so a rebuild
-        // never has to start from nothing.
-        if position == 1 || position.is_multiple_of(SNAPSHOT_INTERVAL) {
-            self.write_snapshot(position, document)?;
-        }
+        let snapshot = snapshot_is_due(position, before, document).then_some(document);
+        self.commit(entry, snapshot)?;
         Ok(transaction)
     }
 
@@ -493,7 +525,7 @@ impl History {
         &mut self,
         batch: (&str, &[Operation]),
         outcome: &OpOutcome,
-        document: &Document,
+        (before, document): (&Document, &Document),
         actor: &Actor,
         recorded_at: Option<u64>,
         ids: &mut dyn IdSource,
@@ -501,7 +533,8 @@ impl History {
         let position = self.position() + 1;
         let transaction = TransactionId::generate(ids);
         self.associate_branch_snapshots(position)?;
-        self.append(JournalEntry {
+        let snapshot = snapshot_is_due(position, before, document).then_some(document);
+        let entry = JournalEntry {
             transaction: transaction.clone(),
             position,
             actor: actor.clone(),
@@ -512,11 +545,114 @@ impl History {
                 operations: batch.1.to_vec(),
                 outcome: outcome.clone(),
             },
-        })?;
-        if position == 1 || position.is_multiple_of(SNAPSHOT_INTERVAL) {
+        };
+        self.commit(entry, snapshot)?;
+        Ok(transaction)
+    }
+
+    /// Writes an entry, and the snapshot of its result when there is one.
+    ///
+    /// The steps, and what a failure or a stop at each one leaves:
+    ///
+    /// 1. The snapshot goes to a temporary file, and its hash to the index.
+    ///    Nothing reads them for another entry, because no entry has this
+    ///    transaction yet.
+    /// 2. The entry goes to the journal. From here on, a stop keeps the edit:
+    ///    the next open rebuilds the document.
+    /// 3. The snapshot takes its place.
+    ///
+    /// A failure is a refusal: the journal is cut back to its old length. The
+    /// caller saves the document next, and calls [`History::take_back`] when
+    /// that fails. When the journal cannot be cut back, the answer is as
+    /// [`crate::journal_file`] says.
+    fn commit(
+        &mut self,
+        entry: JournalEntry,
+        snapshot: Option<&Document>,
+    ) -> Result<(), HistoryError> {
+        if let Some(torn) = self.torn.take() {
+            self.file.owe(*torn);
+        }
+        self.settle()?;
+        let position = entry.position;
+        let transaction = if entry.is_applied() {
+            Some(entry.transaction.clone())
+        } else {
+            self.transaction_at(position).cloned()
+        };
+        let prepared = snapshot
+            .map(|document| self.prepare_snapshot(position, transaction, document))
+            .transpose()?
+            .flatten();
+        crate::crash_point("snapshot-prepared");
+        if let Err(error) = self.append(entry) {
+            discard(prepared.as_ref());
+            return Err(error);
+        }
+        let Some(prepared) = prepared else {
+            return Ok(());
+        };
+        crate::crash_point("before-snapshot");
+        if let Err(error) = self.install_snapshot(&prepared) {
+            discard(Some(&prepared));
+            self.take_back(error)?;
+        }
+        crate::crash_point("snapshot-installed");
+        Ok(())
+    }
+
+    /// Takes the newest entry out of the journal, because a later step failed
+    /// with `error`. Answers the refusal, or `Ok` when the entry had to stay:
+    /// then the edit stands.
+    ///
+    /// A snapshot of the entry can stay in its place. No rebuild uses it,
+    /// because it names a transaction that the journal does not have.
+    pub(crate) fn take_back<E: From<HistoryError>>(&mut self, error: E) -> Result<(), E> {
+        let error = match self.file.take_back(&self.dir.join(JOURNAL_FILE)) {
+            Fate::Stays => return Ok(()),
+            Fate::Gone => error,
+            Fate::Changed => HistoryError::Changed.into(),
+            Fate::Unknown(source) => HistoryError::Uncertain { source }.into(),
+        };
+        self.entries.pop();
+        self.max_applied_position = self
+            .entries
+            .iter()
+            .filter(|entry| entry.is_applied())
+            .map(|entry| entry.position)
+            .max()
+            .unwrap_or(0);
+        Err(error)
+    }
+
+    /// Completes a cut of the journal that did not work before.
+    pub(crate) fn settle(&mut self) -> Result<(), HistoryError> {
+        let path = self.dir.join(JOURNAL_FILE);
+        self.file
+            .settle(&path)
+            .map_err(|error| HistoryError::append(&path, error))
+    }
+
+    /// Whether the entry of a position sets the canvas guides.
+    ///
+    /// Releases 1.4.0 to 1.17.4 replay such an entry without the guides. With
+    /// a snapshot of its result, no release replays it: a rebuild starts at
+    /// the snapshot, or before the entry.
+    fn sets_guides(&self, position: u64) -> bool {
+        self.effective(position)
+            .is_some_and(|entry| entry.operations().iter().any(Operation::sets_guides))
+    }
+
+    /// Writes the snapshot that an interrupted write of a guide edit did not
+    /// reach. `document` is the rebuilt state of the current position.
+    pub(crate) fn complete_guide_snapshot(&self, document: &Document) -> Result<(), HistoryError> {
+        let position = self.position();
+        if self.sets_guides(position)
+            && !matches!(self.base_snapshot(position)?, Some((at, _)) if at == position)
+        {
             self.write_snapshot(position, document)?;
         }
-        Ok(transaction)
+        Ok(())
     }
 
     /// Records the state a project starts from.
@@ -570,17 +706,17 @@ impl History {
         let document = self.rebuild(target)?;
 
         let transaction = TransactionId::generate(ids);
-        self.append(JournalEntry {
+        let entry = JournalEntry {
             transaction: transaction.clone(),
             position: target,
             actor: actor.clone(),
             recorded_at,
             operation_semantics: None,
             kind: EntryKind::Undone { target: undone },
-        })?;
+        };
         // Snapshot every undo and redo: it costs one small file and means a
         // rebuild never has to reason about what an undo entry meant.
-        self.write_snapshot(target, &document)?;
+        self.commit(entry, Some(&document))?;
         Ok((document, transaction))
     }
 
@@ -602,28 +738,26 @@ impl History {
             .unwrap_or_else(|| TransactionId::new("txn_unknown"));
 
         let transaction = TransactionId::generate(ids);
-        self.append(JournalEntry {
+        let entry = JournalEntry {
             transaction: transaction.clone(),
             position: target,
             actor: actor.clone(),
             recorded_at,
             operation_semantics: None,
             kind: EntryKind::Redone { target: redone },
-        })?;
-        self.write_snapshot(target, &document)?;
+        };
+        self.commit(entry, Some(&document))?;
         Ok((document, transaction))
     }
 
     /// Rebuilds the document as it was at a position.
     pub fn rebuild(&self, position: u64) -> Result<Document, HistoryError> {
-        let snapshots = self.valid_snapshots(position)?;
-        let (base_position, path) = snapshots
-            .range(..=position)
-            .next_back()
+        let (base_position, path) = self
+            .base_snapshot(position)?
             .ok_or(HistoryError::NoBaseSnapshot { position })?;
 
         let bytes =
-            std::fs::read(path).map_err(|source| HistoryError::io("reading", path, source))?;
+            std::fs::read(&path).map_err(|source| HistoryError::io("reading", &path, source))?;
         let mut document: Document =
             serde_json::from_slice(&bytes).map_err(|source| HistoryError::CorruptSnapshot {
                 path: path.clone(),
@@ -665,25 +799,13 @@ impl History {
 
     fn append(&mut self, entry: JournalEntry) -> Result<(), HistoryError> {
         let path = self.dir.join(JOURNAL_FILE);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|source| HistoryError::io("creating", parent, source))?;
-        }
         let mut line = serde_json::to_string(&entry).unwrap_or_default();
         line.push('\n');
 
-        end_last_line(&path).map_err(|source| HistoryError::io("repairing", &path, source))?;
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .map_err(|source| HistoryError::io("opening", &path, source))?;
-        file.write_all(line.as_bytes())
-            .map_err(|source| HistoryError::io("appending to", &path, source))?;
-        // Flushed to disk before the caller is told it happened: a journal
-        // that lives only in the page cache is not an audit trail.
-        file.sync_all()
-            .map_err(|source| HistoryError::io("flushing", &path, source))?;
+        end_last_line(&path)?;
+        self.file
+            .append(&path, &line)
+            .map_err(|error| HistoryError::append(&path, error))?;
 
         if entry.is_applied() {
             self.max_applied_position = self.max_applied_position.max(entry.position);
@@ -814,38 +936,89 @@ impl History {
     }
 
     fn write_snapshot(&self, position: u64, document: &Document) -> Result<(), HistoryError> {
+        let transaction = self.transaction_at(position).cloned();
+        let Some(prepared) = self.prepare_snapshot(position, transaction, document)? else {
+            return Ok(());
+        };
+        self.install_snapshot(&prepared)
+            .inspect_err(|_| discard(Some(&prepared)))
+    }
+
+    /// Writes a snapshot beside its place, and says in the index what it is.
+    ///
+    /// Until the snapshot takes its place, the file of an older snapshot can
+    /// be there. The index names the new one then, and the file beside the
+    /// older one still names that. So each release can tell, after a stop at
+    /// any step, which of the two is in place.
+    ///
+    /// `None` when the snapshot is there already, as after most undo steps.
+    fn prepare_snapshot(
+        &self,
+        position: u64,
+        transaction: Option<TransactionId>,
+        document: &Document,
+    ) -> Result<Option<PreparedSnapshot>, HistoryError> {
         let dir = self.dir.join(SNAPSHOTS_DIR);
         std::fs::create_dir_all(&dir)
             .map_err(|source| HistoryError::io("creating", &dir, source))?;
         let path = dir.join(format!("{position:012}.json"));
-
         let mut json = serde_json::to_string(document).unwrap_or_default();
         json.push('\n');
 
-        let temporary = path.with_extension("json.tmp");
-        std::fs::write(&temporary, &json)
-            .map_err(|source| HistoryError::io("writing", &temporary, source))?;
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(&temporary)
-            .and_then(|file| file.sync_all())
-            .map_err(|source| HistoryError::io("flushing", &temporary, source))?;
-        std::fs::rename(&temporary, &path)
-            .map_err(|source| HistoryError::io("replacing", &path, source))?;
-        sync_parent_directory(&path)
-            .map_err(|source| HistoryError::io("flushing directory for", &path, source))?;
-
-        let mut index = self.read_snapshot_index()?;
-        let transaction = self
-            .effective(position)
-            .map(|entry| entry.transaction.clone());
         let association = SnapshotAssociation {
             transaction,
             sha256: snapshot_hash(json.as_bytes()),
         };
-        self.write_snapshot_association(position, &association)?;
-        index.insert(position, association);
-        self.write_snapshot_index(&index)?;
+        let mut index = self.read_snapshot_index()?;
+        let old = match std::fs::read(&path) {
+            Ok(bytes) => {
+                let sha256 = snapshot_hash(&bytes);
+                self.snapshot_association(&index, position, &sha256)?
+                    .filter(|old| old.sha256 == sha256)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(source) => return Err(HistoryError::io("reading", &path, source)),
+        };
+        if old.as_ref() == Some(&association) && index.get(&position) == Some(&association) {
+            return Ok(None);
+        }
+
+        let prepared = PreparedSnapshot {
+            position,
+            temporary: path.with_extension("json.tmp"),
+            path,
+            association: association.clone(),
+        };
+        write_and_flush(&prepared.temporary, json.as_bytes())?;
+        let announced = old
+            .map_or(Ok(()), |old| {
+                self.write_snapshot_association(position, &old)
+            })
+            .and_then(|()| {
+                index.insert(position, association);
+                self.write_snapshot_index(&index)
+            });
+        if let Err(error) = announced {
+            discard(Some(&prepared));
+            return Err(error);
+        }
+        Ok(Some(prepared))
+    }
+
+    /// Moves a prepared snapshot to its place.
+    fn install_snapshot(&self, prepared: &PreparedSnapshot) -> Result<(), HistoryError> {
+        let path = &prepared.path;
+        if faults::fails(faults::Fault::Install, path) {
+            return Err(HistoryError::io("replacing", path, faults::error()));
+        }
+        std::fs::rename(&prepared.temporary, path)
+            .map_err(|source| HistoryError::io("replacing", path, source))?;
+        sync_parent_directory(path)
+            .map_err(|source| HistoryError::io("flushing directory for", path, source))?;
+        crate::crash_point("snapshot-renamed");
+        // A second copy of what the index says already. The snapshot is good
+        // without it, so a failure here does not refuse the edit.
+        let _ = self.write_snapshot_association(prepared.position, &prepared.association);
         Ok(())
     }
 
@@ -875,46 +1048,34 @@ impl History {
         Ok(found)
     }
 
-    fn valid_snapshots(&self, at_or_before: u64) -> Result<BTreeMap<u64, PathBuf>, HistoryError> {
+    /// The newest snapshot at or before a position that a rebuild can start
+    /// from. It reads the files from the newest one back, and stops at the
+    /// first good one: an older snapshot has nothing more to say.
+    fn base_snapshot(&self, position: u64) -> Result<Option<(u64, PathBuf)>, HistoryError> {
         let snapshots = self.snapshots()?;
         let index = self.read_snapshot_index()?;
-        let mut valid = BTreeMap::new();
-        let mut ambiguous = None;
-        for (position, path) in snapshots.range(..=at_or_before) {
-            let bytes =
-                std::fs::read(path).map_err(|source| HistoryError::io("reading", path, source))?;
+        for (at, path) in snapshots.into_iter().rev() {
+            if at > position {
+                continue;
+            }
+            let bytes = std::fs::read(&path)
+                .map_err(|source| HistoryError::io("reading", &path, source))?;
             let sha256 = snapshot_hash(&bytes);
-            let Some(association) = self.snapshot_association(&index, *position, &sha256)? else {
-                if self.legacy_snapshot_is_unambiguous(*position) {
-                    valid.insert(*position, path.clone());
-                } else {
-                    ambiguous = Some((*position, path.clone()));
-                }
-                continue;
+            let association = self
+                .snapshot_association(&index, at, &sha256)?
+                .filter(|association| association.sha256 == sha256);
+            let good = match association {
+                Some(association) => association.transaction.as_ref() == self.transaction_at(at),
+                None if self.legacy_snapshot_is_unambiguous(at) => true,
+                // Nothing newer holds the state that a replay needs. Without
+                // it, a replay could lose imported metadata or revive a branch.
+                None => return Err(HistoryError::UnassociatedSnapshot { position: at, path }),
             };
-
-            if association.sha256 != sha256 {
-                if self.legacy_snapshot_is_unambiguous(*position) {
-                    valid.insert(*position, path.clone());
-                } else {
-                    ambiguous = Some((*position, path.clone()));
-                }
-                continue;
-            }
-
-            let current = self.effective(*position).map(|entry| &entry.transaction);
-            if association.transaction.as_ref() == current {
-                valid.insert(*position, path.clone());
+            if good {
+                return Ok(Some((at, path)));
             }
         }
-        if let Some((position, path)) = ambiguous {
-            // A later verified snapshot contains the state needed for replay.
-            // Otherwise replay could lose imported metadata or revive a branch.
-            if valid.range(position..).next().is_none() {
-                return Err(HistoryError::UnassociatedSnapshot { position, path });
-            }
-        }
-        Ok(valid)
+        Ok(None)
     }
 
     fn legacy_snapshot_is_unambiguous(&self, position: u64) -> bool {
@@ -932,15 +1093,39 @@ impl History {
     }
 }
 
-fn write_snapshot_metadata(path: &Path, bytes: &[u8]) -> Result<(), HistoryError> {
-    let temporary = path.with_extension("json.tmp");
-    std::fs::write(&temporary, bytes)
-        .map_err(|source| HistoryError::io("writing", &temporary, source))?;
+/// Whether the state after an entry gets a snapshot.
+fn snapshot_is_due(position: u64, before: &Document, after: &Document) -> bool {
+    // On the interval, and always at position 1, so a rebuild never has to
+    // start from nothing.
+    position == 1
+        || position.is_multiple_of(SNAPSHOT_INTERVAL)
+        // Releases 1.4.0 to 1.17.4 replay the entry without the guides. With a
+        // snapshot of its result, no release replays it: a rebuild starts at
+        // the snapshot, or before the entry. An entry that leaves the guides
+        // as they were gives them the same result.
+        || before.canvas.guides != after.canvas.guides
+}
+
+/// Removes the temporary file of a snapshot that is not used. A file that
+/// stays is harmless: nothing reads it, and the next one replaces it.
+fn discard(prepared: Option<&PreparedSnapshot>) {
+    if let Some(prepared) = prepared {
+        let _ = std::fs::remove_file(&prepared.temporary);
+    }
+}
+
+fn write_and_flush(path: &Path, bytes: &[u8]) -> Result<(), HistoryError> {
+    std::fs::write(path, bytes).map_err(|source| HistoryError::io("writing", path, source))?;
     std::fs::OpenOptions::new()
         .write(true)
-        .open(&temporary)
+        .open(path)
         .and_then(|file| file.sync_all())
-        .map_err(|source| HistoryError::io("flushing", &temporary, source))?;
+        .map_err(|source| HistoryError::io("flushing", path, source))
+}
+
+fn write_snapshot_metadata(path: &Path, bytes: &[u8]) -> Result<(), HistoryError> {
+    let temporary = path.with_extension("json.tmp");
+    write_and_flush(&temporary, bytes)?;
     std::fs::rename(&temporary, path)
         .map_err(|source| HistoryError::io("replacing", path, source))?;
     sync_parent_directory(path)
@@ -1018,54 +1203,65 @@ impl IdSource for ReplayIds {
 }
 
 /// Makes the journal end with a line end, so that the next entry gets a line
-/// of its own. A complete last entry gets its line end. A half-written one,
-/// which reading drops, is removed.
-fn end_last_line(path: &Path) -> std::io::Result<()> {
+/// of its own. A half-written one that the open dropped is gone already, so
+/// another one is from another program.
+fn end_last_line(path: &Path) -> Result<(), HistoryError> {
     use std::io::{Read as _, Seek as _, SeekFrom};
+    let io = |source| HistoryError::io("repairing", path, source);
     let mut file = match std::fs::File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
+        Err(error) => return Err(io(error)),
     };
-    if file.metadata()?.len() == 0 {
+    if file.metadata().map_err(io)?.len() == 0 {
         return Ok(());
     }
     // The usual case reads one byte, however long the journal is.
     let mut last = [0; 1];
-    file.seek(SeekFrom::End(-1))?;
-    file.read_exact(&mut last)?;
+    file.seek(SeekFrom::End(-1)).map_err(io)?;
+    file.read_exact(&mut last).map_err(io)?;
     if last == *b"\n" {
         return Ok(());
     }
     drop(file);
-    let bytes = std::fs::read(path)?;
+    let bytes = std::fs::read(path).map_err(io)?;
     let start = bytes
         .iter()
         .rposition(|byte| *byte == b'\n')
         .map_or(0, |at| at + 1);
-    let mut file = std::fs::OpenOptions::new().write(true).open(path)?;
-    if serde_json::from_slice::<JournalEntry>(&bytes[start..]).is_ok() {
-        file.seek(SeekFrom::End(0))?;
-        file.write_all(b"\n")
-    } else {
-        file.set_len(start as u64)
+    let tail = &bytes[start..];
+    if !tail.trim_ascii().is_empty() && serde_json::from_slice::<JournalEntry>(tail).is_err() {
+        return Err(HistoryError::Changed);
     }
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(b"\n"))
+        .map_err(io)
 }
 
-/// Reads a journal, tolerating a truncated last line.
-fn read_journal(path: &Path) -> Result<Vec<JournalEntry>, HistoryError> {
+/// Reads a journal, tolerating a truncated last line, which it also answers.
+fn read_journal(path: &Path) -> Result<(Vec<JournalEntry>, Option<Line>), HistoryError> {
     let mut bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok((Vec::new(), None))
+        }
         Err(source) => return Err(HistoryError::io("reading", path, source)),
     };
     // A write can stop inside a character. Only the last line can be torn.
+    let start = bytes
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map_or(0, |at| at + 1);
+    let tail = Line {
+        start: start as u64,
+        bytes: bytes[start..].to_vec(),
+    };
+    let mut torn = false;
     if !bytes.ends_with(b"\n") && std::str::from_utf8(&bytes).is_err() {
-        let end = bytes
-            .iter()
-            .rposition(|byte| *byte == b'\n')
-            .map_or(0, |at| at + 1);
-        bytes.truncate(end);
+        bytes.truncate(start);
+        torn = true;
     }
     let text = String::from_utf8(bytes).map_err(|error| {
         let source = std::io::Error::new(std::io::ErrorKind::InvalidData, error);
@@ -1102,6 +1298,7 @@ fn read_journal(path: &Path) -> Result<Vec<JournalEntry>, HistoryError> {
                 // before that operation, which is consistent with everything
                 // else on disk. Anywhere else, the file is damaged.
                 if is_last && !ends_cleanly {
+                    torn = true;
                     break;
                 }
                 return Err(HistoryError::CorruptJournal {
@@ -1112,7 +1309,7 @@ fn read_journal(path: &Path) -> Result<Vec<JournalEntry>, HistoryError> {
             }
         }
     }
-    Ok(entries)
+    Ok((entries, torn.then_some(tail)))
 }
 
 #[cfg(test)]

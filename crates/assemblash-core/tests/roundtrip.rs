@@ -15,8 +15,8 @@ use assemblash_core::{
         Extras, FontStyle, GroupLayer, ImageFit, ImageLayer, TextAlign, TextLayer, VerticalAlign,
     },
     ids::{AssetId, DocumentId, LayerId},
-    validate, Asset, BlendMode, Canvas, Color, Document, Layer, LayerKind, Transform,
-    SCHEMA_VERSION,
+    validate, Asset, BlendMode, Canvas, CanvasGuides, Color, Document, Guide, GuideAxis,
+    GuideEntry, Layer, LayerKind, Transform, SCHEMA_VERSION,
 };
 use proptest::prelude::*;
 
@@ -320,6 +320,22 @@ fn insets(max: f64) -> impl Strategy<Value = assemblash_core::Insets> {
     )
 }
 
+/// Guides of this release, and entries that only another program knows.
+fn guide() -> impl Strategy<Value = GuideEntry> {
+    prop_oneof![
+        3 => (any::<bool>(), 0.0f64..8000.0, extras()).prop_map(|(vertical, position, extra)| {
+            GuideEntry::Guide(Guide {
+                axis: if vertical { GuideAxis::Vertical } else { GuideAxis::Horizontal },
+                position,
+                extra,
+            })
+        }),
+        1 => "[a-z]{1,8}".prop_map(|axis| {
+            GuideEntry::Other(serde_json::json!({ "axis": format!("x{axis}"), "position": 1 }))
+        }),
+    ]
+}
+
 fn document() -> impl Strategy<Value = Document> {
     (0usize..3).prop_flat_map(|asset_count| {
         let assets: Vec<Asset> = (0..asset_count).map(asset).collect();
@@ -337,6 +353,7 @@ fn document() -> impl Strategy<Value = Document> {
             // Below half of the smallest canvas side, so any two margins
             // still leave a safe area.
             prop::option::of(insets(0.49)),
+            prop::option::of(prop::collection::vec(guide(), 0..5)),
         )
             .prop_map(
                 move |(
@@ -350,6 +367,7 @@ fn document() -> impl Strategy<Value = Document> {
                     presets,
                     bleed,
                     margins,
+                    guides,
                 )| {
                     let mut next = 0;
                     assign_ids(&mut layers, &mut next);
@@ -365,6 +383,7 @@ fn document() -> impl Strategy<Value = Document> {
                             background_image: None,
                             bleed,
                             margins,
+                            guides: guides.map(CanvasGuides::List),
                             extra: canvas_extra,
                         },
                         assets: assets.clone(),

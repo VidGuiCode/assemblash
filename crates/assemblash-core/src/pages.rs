@@ -56,8 +56,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::document::{Document, Extras};
-use crate::history::Actor;
+use crate::history::{Actor, HistoryError};
 use crate::ids::{DocumentId, IdSource, LayerId, TransactionId};
+use crate::journal_file::{AppendError, Fate, JournalFile};
 use crate::ops::{OpOutcome, Operation};
 use crate::session::{Session, SessionError};
 use crate::storage::{self, StorageError, DOCUMENT_FILE};
@@ -350,6 +351,12 @@ pub enum PagesError {
     Interrupted(&'static str),
 }
 
+impl From<HistoryError> for PagesError {
+    fn from(error: HistoryError) -> Self {
+        Self::Session(SessionError::History(error))
+    }
+}
+
 impl From<PagesError> for StorageError {
     /// Keeps a storage error as it is, so a caller that only knows
     /// [`StorageError`] still sees, for example, a missing asset file.
@@ -590,8 +597,8 @@ fn read_journal(path: &Path) -> Result<(Vec<PageJournalEntry>, JournalEnd), Page
 }
 
 /// Replaces the journal in one step: all of `entries`, or the old file. The
-/// next append starts on a line of its own.
-fn rewrite_journal(path: &Path, entries: &[PageJournalEntry]) -> Result<(), PagesError> {
+/// next append starts on a line of its own. Answers the new text.
+fn rewrite_journal(path: &Path, entries: &[PageJournalEntry]) -> Result<String, PagesError> {
     let mut text = String::new();
     for entry in entries {
         text.push_str(&serde_json::to_string(entry).unwrap_or_default());
@@ -610,7 +617,26 @@ fn rewrite_journal(path: &Path, entries: &[PageJournalEntry]) -> Result<(), Page
     drop(file);
     step("page-journal-tmp-written")?;
     std::fs::rename(&temporary, path).map_err(|e| PagesError::io("replacing", path, e))?;
-    Ok(())
+    Ok(text)
+}
+
+/// The answer to an edit whose entry may be in a journal.
+fn uncertain(source: std::io::Error) -> PagesError {
+    PagesError::Session(SessionError::History(HistoryError::Uncertain { source }))
+}
+
+pub(crate) fn is_uncertain(error: &PagesError) -> bool {
+    matches!(
+        error,
+        PagesError::Session(SessionError::History(HistoryError::Uncertain { .. }))
+    )
+}
+
+pub(crate) fn is_changed(error: &PagesError) -> bool {
+    matches!(
+        error,
+        PagesError::Session(SessionError::History(HistoryError::Changed))
+    )
 }
 
 fn marker_of(document: &Document) -> Option<PageMarker> {
@@ -737,6 +763,10 @@ pub struct ProjectPages<R = Session> {
     /// `None` while the project has never had a second page.
     index: Option<PageIndex>,
     journal: Vec<PageJournalEntry>,
+    file: JournalFile,
+    /// The history of a page can have a step that the journal does not have.
+    /// [`ProjectPages::settle`] adopts it.
+    unsettled: bool,
     report: OpenReport,
 }
 
@@ -755,8 +785,11 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
     /// Reads the page index and the project journal again, repairs them if
     /// needed, and adopts one trailing page edit. Cheap for a project
     /// without pages: it reads two absent files.
-    pub fn attach(root: R, project_dir: &Path, now: Option<u64>) -> Result<Self, PagesError> {
+    pub fn attach(mut root: R, project_dir: &Path, now: Option<u64>) -> Result<Self, PagesError> {
         let mut report = OpenReport::default();
+        // The project is read again: if the disk works again, its state is
+        // certain again. If not, the next step tries it once more.
+        let _ = root.borrow_mut().settle();
         let root_id = root.borrow().document().id.clone();
 
         let journal_path = project_dir.join(PAGES_DIR).join(PAGE_JOURNAL_FILE);
@@ -792,6 +825,8 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
             layer_pages: None,
             index,
             journal,
+            file: JournalFile::default(),
+            unsettled: false,
             report,
         };
 
@@ -801,7 +836,7 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
                 if pages.journal.is_empty() {
                     // An index without a journal: a copy without history.
                     // Start the journal from the index as it is.
-                    pages.append(PageJournalEntry {
+                    let base = PageJournalEntry {
                         transaction: TransactionId::new(format!("txn_base_{}", index.position)),
                         position: index.position,
                         pages: index.pages.clone(),
@@ -809,7 +844,8 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
                         recorded_at: now,
                         kind: PageEntryKind::Base,
                         page_state: None,
-                    })?;
+                    };
+                    pages.append(base).map_err(|e| pages.append_error(e))?;
                 }
                 for page in &index.pages {
                     if !pages.page_document_path(page).is_file() {
@@ -939,6 +975,26 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         }
         self.require_known(page)?;
         load_page(&self.project_dir, page)
+    }
+
+    /// Refuses a change that was made for other content than the page has
+    /// now. Use it with the project held, before the change.
+    pub fn check_revision(
+        &self,
+        page: &DocumentId,
+        expected: Option<&str>,
+    ) -> Result<(), PagesError> {
+        let Some(expected) = expected else {
+            return Ok(());
+        };
+        let (_, actual) = self.page_at_revision(page)?;
+        if actual == expected {
+            return Ok(());
+        }
+        Err(PagesError::Session(SessionError::RevisionConflict {
+            expected: expected.to_owned(),
+            actual,
+        }))
     }
 
     fn require_known(&self, page: &DocumentId) -> Result<(), PagesError> {
@@ -1345,6 +1401,7 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         ) -> Result<(OpOutcome, TransactionId), SessionError>,
     ) -> Result<(OpOutcome, TransactionId), PagesError> {
         self.require_current(page)?;
+        self.settle()?;
         if self.index.is_none() {
             return Ok(edit(self.root.borrow_mut(), ids)?);
         }
@@ -1355,7 +1412,7 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         let page_position = state.position;
         step("page-edit-applied")?;
         let pages = self.pages();
-        self.append(PageJournalEntry {
+        self.append_page_step(PageJournalEntry {
             transaction: TransactionId::generate(ids),
             position: self.position() + 1,
             pages,
@@ -1367,7 +1424,7 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
                 page_position,
             },
             page_state: Some(state),
-        })?;
+        });
         Ok((outcome, transaction))
     }
 
@@ -1413,6 +1470,7 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         now: Option<u64>,
         ids: &mut dyn IdSource,
     ) -> Result<TransactionId, PagesError> {
+        self.settle()?;
         if self.index.is_none() {
             return Ok(self.root.borrow_mut().undo(actor, now, ids)?);
         }
@@ -1457,19 +1515,18 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
             step("page-history-moved")?;
         }
         let transaction = TransactionId::generate(ids);
-        self.append(PageJournalEntry {
+        let entry = PageJournalEntry {
             transaction: transaction.clone(),
             position: current - 1,
-            pages: before.clone(),
+            pages: before,
             actor: actor.clone(),
             recorded_at: now,
             kind: PageEntryKind::Undone {
                 target: entry.transaction,
             },
             page_state,
-        })?;
-        step("page-journal-appended")?;
-        self.publish(before, current - 1)?;
+        };
+        self.commit_step(entry)?;
         Ok(transaction)
     }
 
@@ -1480,6 +1537,7 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         now: Option<u64>,
         ids: &mut dyn IdSource,
     ) -> Result<TransactionId, PagesError> {
+        self.settle()?;
         if self.index.is_none() {
             return Ok(self.root.borrow_mut().redo(actor, now, ids)?);
         }
@@ -1512,19 +1570,18 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
             step("page-history-moved")?;
         }
         let transaction = TransactionId::generate(ids);
-        self.append(PageJournalEntry {
+        let entry = PageJournalEntry {
             transaction: transaction.clone(),
             position: target,
-            pages: entry.pages.clone(),
+            pages: entry.pages,
             actor: actor.clone(),
             recorded_at: now,
             kind: PageEntryKind::Redone {
                 target: entry.transaction,
             },
             page_state,
-        })?;
-        step("page-journal-appended")?;
-        self.publish(entry.pages, target)?;
+        };
+        self.commit_step(entry)?;
         Ok(transaction)
     }
 
@@ -1687,7 +1744,7 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
             ) {
                 continue;
             }
-            self.append(entry)?;
+            self.append(entry).map_err(|e| self.append_error(e))?;
             self.report.adopted.push(page);
         }
         Ok(())
@@ -1713,14 +1770,18 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
             let result = f(self.root.borrow_mut());
             if result.is_ok() {
                 // An undo of the root page can rebuild a state from before
-                // the marker. Put it back.
-                self.update_marker()?;
+                // the marker. Put it back. The step is made: if this does
+                // not work, the next open puts the marker back.
+                let _ = self.update_marker();
             }
             result
         } else {
             let mut session =
                 Session::open_held(&page_dir(&self.project_dir, page), &self.project_dir)?;
-            f(&mut session)
+            let result = f(&mut session);
+            // The next step reads this history again, and adopts what it has.
+            self.unsettled |= result.as_ref().is_err_and(is_uncertain);
+            result
         }
     }
 
@@ -1786,6 +1847,7 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         now: Option<u64>,
         ids: &mut dyn IdSource,
     ) -> Result<TransactionId, PagesError> {
+        self.settle()?;
         let start = if self.journal.is_empty() {
             self.first_entries(now)
         } else {
@@ -1796,7 +1858,7 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         let entry = PageJournalEntry {
             transaction: transaction.clone(),
             position,
-            pages: pages.clone(),
+            pages,
             actor: actor.clone(),
             recorded_at: now,
             kind: PageEntryKind::Structure {
@@ -1805,25 +1867,125 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
             page_state: None,
         };
         if start.is_empty() {
-            self.append(entry)?;
+            self.commit_step(entry)?;
         } else {
             // The imported steps and this change, or nothing. With only a
             // part of them, the rest of the undo and redo steps are lost.
             let mut entries = start;
+            let pages = entry.pages.clone();
             entries.push(entry);
-            let path = self.project_dir.join(PAGES_DIR).join(PAGE_JOURNAL_FILE);
-            rewrite_journal(&path, &entries)?;
+            let path = self.journal_path();
+            self.file = JournalFile::made(rewrite_journal(&path, &entries)?);
             self.layer_pages = None;
+            step("page-journal-appended")?;
+            if let Err(error) = self.write_index_of(&pages, position) {
+                if matches!(error, PagesError::Interrupted(_)) {
+                    return Err(error);
+                }
+                self.take_back(error).inspect_err(|error| {
+                    // The project had no journal. An empty one is the same.
+                    if !is_uncertain(error) && !is_changed(error) {
+                        let _ = std::fs::remove_file(&path);
+                    }
+                })?;
+            }
             self.journal = entries;
+            self.publish(pages, position)?;
         }
-        step("page-journal-appended")?;
-        self.publish(pages, position)?;
         Ok(transaction)
     }
 
-    /// Writes the index and the marker for the state at `position`.
+    /// Appends the entry of a step and publishes its page list.
+    ///
+    /// When that fails, the step is refused, and its entry goes out of the
+    /// journal again. A step that is already in the history of a page stands:
+    /// see [`ProjectPages::append_page_step`].
+    fn commit_step(&mut self, entry: PageJournalEntry) -> Result<(), PagesError> {
+        let (pages, position) = (entry.pages.clone(), entry.position);
+        if entry.page_state.is_some() {
+            self.append_page_step(entry);
+            step("page-journal-appended")?;
+            // The page list did not change.
+            return self.publish(pages, position);
+        }
+        self.append(entry).map_err(|error| match error {
+            AppendError::Uncertain(source) => uncertain(source),
+            refused => self.append_error(refused),
+        })?;
+        step("page-journal-appended")?;
+        if let Err(error) = self.write_index_of(&pages, position) {
+            if matches!(error, PagesError::Interrupted(_)) {
+                return Err(error);
+            }
+            // If the entry stays, the step stands. The next open writes the
+            // index from the journal.
+            if let Err(error) = self.take_back(error) {
+                self.journal.pop();
+                return Err(error);
+            }
+        }
+        self.publish(pages, position)
+    }
+
+    /// Appends the entry of a step that the history of a page already has.
+    ///
+    /// Without the entry, the project is as after a stop at this place: the
+    /// next step or the next open adopts the step of the page.
+    fn append_page_step(&mut self, entry: PageJournalEntry) {
+        if self.append(entry).is_err() {
+            self.unsettled = true;
+        }
+    }
+
+    /// [`JournalFile::take_back`], as an answer: `Ok` when the entry stays.
+    fn take_back(&mut self, error: PagesError) -> Result<(), PagesError> {
+        match self.file.take_back(&self.journal_path()) {
+            Fate::Stays => Ok(()),
+            Fate::Gone => Err(error),
+            Fate::Changed => Err(HistoryError::Changed.into()),
+            Fate::Unknown(source) => Err(uncertain(source)),
+        }
+    }
+
+    /// Completes both journals after a write that did not work. Without it,
+    /// no step is made.
+    fn settle(&mut self) -> Result<(), PagesError> {
+        self.root.borrow_mut().settle()?;
+        let path = self.journal_path();
+        let settled = self.file.settle(&path);
+        settled.map_err(|e| self.append_error(e))?;
+        if self.unsettled {
+            self.adopt_trailing_edits()?;
+            self.unsettled = false;
+        }
+        Ok(())
+    }
+
+    fn journal_path(&self) -> PathBuf {
+        self.project_dir.join(PAGES_DIR).join(PAGE_JOURNAL_FILE)
+    }
+
+    /// Publishes the page list of a step that the journal has. The journal
+    /// is the authority: the next open repairs a file that is behind it.
     fn publish(&mut self, pages: Vec<DocumentId>, position: u64) -> Result<(), PagesError> {
-        let index = PageIndex {
+        let index = self.index_of(pages, position);
+        if let Err(error @ PagesError::Interrupted(_)) = write_index(&self.project_dir, &index) {
+            return Err(error);
+        }
+        // The open session can be older than the first page list.
+        self.root.borrow_mut().expect_document(index.root.clone());
+        self.index = Some(index);
+        step("page-index-written")?;
+        let _ = self.update_marker();
+        Ok(())
+    }
+
+    fn write_index_of(&self, pages: &[DocumentId], position: u64) -> Result<(), PagesError> {
+        write_index(&self.project_dir, &self.index_of(pages.to_vec(), position))
+    }
+
+    fn index_of(&self, pages: Vec<DocumentId>, position: u64) -> PageIndex {
+        PageIndex {
             page_index_version: PAGE_INDEX_VERSION,
             root: self.root_id().clone(),
             position,
@@ -1833,13 +1995,7 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
                 .as_ref()
                 .map(|i| i.extra.clone())
                 .unwrap_or_default(),
-        };
-        write_index(&self.project_dir, &index)?;
-        // The open session can be older than the first page list.
-        self.root.borrow_mut().expect_document(index.root.clone());
-        self.index = Some(index);
-        step("page-index-written")?;
-        self.update_marker()
+        }
     }
 
     fn update_marker(&mut self) -> Result<(), PagesError> {
@@ -1855,25 +2011,24 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         Ok(())
     }
 
-    fn append(&mut self, entry: PageJournalEntry) -> Result<(), PagesError> {
+    fn append(&mut self, entry: PageJournalEntry) -> Result<(), AppendError> {
         self.layer_pages = None;
-        let path = self.project_dir.join(PAGES_DIR).join(PAGE_JOURNAL_FILE);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| PagesError::io("creating", parent, e))?;
-        }
         let mut line = serde_json::to_string(&entry).unwrap_or_default();
         line.push('\n');
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .map_err(|e| PagesError::io("opening", &path, e))?;
-        file.write_all(line.as_bytes())
-            .map_err(|e| PagesError::io("appending to", &path, e))?;
-        file.sync_all()
-            .map_err(|e| PagesError::io("flushing", &path, e))?;
+        self.file.append(&self.journal_path(), &line)?;
         self.journal.push(entry);
         Ok(())
+    }
+
+    /// The error of an entry that no person asked for: a step that this
+    /// project already has. No edit is uncertain then.
+    fn append_error(&self, error: AppendError) -> PagesError {
+        let (what, source) = match error {
+            AppendError::Refused(what, source) => (what, source),
+            AppendError::Changed => return HistoryError::Changed.into(),
+            AppendError::Uncertain(source) => ("flushing", source),
+        };
+        PagesError::io(what, self.journal_path(), source)
     }
 
     fn find_orphans(&self) -> Result<Vec<PathBuf>, PagesError> {

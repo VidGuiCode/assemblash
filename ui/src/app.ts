@@ -80,7 +80,10 @@ import { mountProjectTabs } from "./project-tabs-mantine.js";
 import { SHORTCUTS, shortcutHint, shortcutScopes, type ShortcutId } from "./shortcuts.js";
 import { pagePreference, savePagePreference, panelPreference, savePanelPreference } from "./preferences.js";
 import { shownBleed, SIDES, type Side } from "./measure.js";
-import { overlaySwitches, PageOverlays, subscribeOverlays, toggleOverlay } from "./page-overlays.js";
+import { GuideGesture, type GuideDrag } from "./guide-gesture.js";
+import { guideProblemMessage, mountGuidePanel, showGuides } from "./guides-mantine.js";
+import { editedGuides, GuideProblem, guidesOf, guidesOperation, onPage, type GuideEdit } from "./guides.js";
+import { guidePlace, overlaySwitches, PageOverlays, RULER_SIZE, subscribeOverlays, toggleOverlay } from "./page-overlays.js";
 import { mountCommandPalette, type StudioCommand } from "./command-palette.js";
 import { mountStructurePanel, type DockView, type ReorderPosition, type StructureSnapshot } from "./structure-mantine.js";
 import { mountPaintInput, setPaintDocument } from "./paint-input.js";
@@ -777,6 +780,8 @@ const knownApiErrors = {
   noSuchProject: "errors.noSuchProject",
   projectExists: "errors.projectExists",
   versionConflict: "errors.versionConflict",
+  saveUncertain: "errors.saveUncertain",
+  projectFilesChanged: "errors.projectFilesChanged",
   projectLocked: "errors.projectLocked",
   invalidProjectId: "errors.invalidProjectId",
   malformedRequest: "errors.malformedRequest",
@@ -802,6 +807,8 @@ function report(_what: string, error: unknown): void {
   setSaveState("ph-warning-circle", "save.needsAttention");
   if (error instanceof api.ApiError) {
     say(apiErrorMessage(error), "error");
+  } else if (error instanceof GuideProblem) {
+    say(guideProblemMessage(error), "error");
   } else {
     say(translate("errors.unexpected", { message: String(error) }), "error");
   }
@@ -1478,6 +1485,7 @@ function lookAtStack(moving = cameraGesture !== null || viewIdleTimer !== 0): vo
     x: -rect.x * ratio, y: -rect.y * ratio, scale: layoutScale * ratio, width: rect.width * ratio, height: rect.height * ratio,
   });
   pageStack.look({ rect, zoom: layoutScale * ratio, density: window.devicePixelRatio || 1, moving });
+  guideGesture.viewChanged();
 }
 
 /** The rulers, the grid and the print lines. They are in this page only. */
@@ -1492,6 +1500,150 @@ subscribeOverlays(() => {
   showRulerSpace();
   if (canvasSize) drawPageStack(canvasSize);
   lookAtStack();
+  drawGuides();
+});
+
+// --- the saved guides ---------------------------------------------------------
+
+/** The line of the drag in work. */
+let guideDrag: GuideDrag<EditTarget> | null = null;
+/** What an edit in the queue makes of the guides, until the engine answers. */
+let guideEcho: { target: EditTarget; list: unknown[] } | null = null;
+const guideReadout = document.createElement("div");
+guideReadout.id = "guide-readout";
+guideReadout.setAttribute("aria-hidden", "true");
+guideReadout.hidden = true;
+document.body.append(guideReadout);
+
+/** The canvas with the guides that the page shows now. */
+function guideCanvas(doc: Document): Document["canvas"] {
+  return guideEcho && targetIsShown(guideEcho.target)
+    ? { ...doc.canvas, guides: guideEcho.list as Document["canvas"]["guides"] } : doc.canvas;
+}
+
+/** The layer or the page below a guide. */
+function belowGuides(x: number, y: number): HTMLElement | null {
+  return document.elementsFromPoint(x, y)
+    .find((one): one is HTMLElement => one instanceof HTMLElement && one.matches(".layer-hitbox, #overlay")) ?? null;
+}
+
+const guideGesture = new GuideGesture<EditTarget>({
+  target: shownTarget,
+  isShown: (target) => targetIsShown(target) && !dom.canvas.hidden,
+  page(axis) {
+    const rect = dom.canvas.getBoundingClientRect();
+    if (!state.document || rect.width === 0) return null;
+    const { width, height } = state.document.canvas;
+    return axis === "vertical"
+      ? { from: rect.left, scale: rect.width / width, size: width }
+      : { from: rect.top, scale: rect.height / height, size: height };
+  },
+  overRuler(axis, x, y) {
+    if (!overlaySwitches().rulers) return false;
+    const box = el("rulers").getBoundingClientRect();
+    return axis === "vertical" ? x < box.left + RULER_SIZE : y < box.top + RULER_SIZE;
+  },
+  capture(pointerId, on) {
+    try {
+      if (on) dom.canvas.setPointerCapture(pointerId);
+      else if (dom.canvas.hasPointerCapture(pointerId)) dom.canvas.releasePointerCapture(pointerId);
+    } catch { /* The pointer went before the capture. The window listeners end the drag. */ }
+  },
+  draw(drag) {
+    guideDrag = drag;
+    drawGuides();
+  },
+  commit(edit, target) {
+    const problem = editGuides(edit, target);
+    if (problem) report("edit guides", problem);
+  },
+  click(event) {
+    const below = belowGuides(event.clientX, event.clientY);
+    if (below?.matches(".layer-hitbox")) {
+      const { clientX, clientY, shiftKey, ctrlKey, metaKey } = event;
+      below.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, clientX, clientY, shiftKey, ctrlKey, metaKey }));
+    } else if (state.selection.length && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+      state.selection = [];
+      drawLayers();
+      drawInspector();
+      drawOverlay();
+    }
+  },
+});
+
+/**
+ * Makes one edit of the guides: one operation and one undo step. The list is
+ * made again when the edit is sent, on top of the document of that moment.
+ */
+function editGuides(edit: GuideEdit, target: EditTarget): GuideProblem | null {
+  if (state.document && targetIsShown(target)) {
+    try {
+      const list = editedGuides(edit, guideCanvas(state.document));
+      guideEcho = { target, list };
+    } catch (error) {
+      if (error instanceof GuideProblem) return error;
+      throw error;
+    }
+  }
+  const echo = guideEcho;
+  // A new guide that does not show would look like a fault.
+  if (edit.kind === "add" && !overlaySwitches().guides) toggleOverlay("guides");
+  drawGuides();
+  void send("edit guides", (doc) => guidesOperation(edit, doc.canvas) as Operation, undefined, target, () => true).finally(() => {
+    if (guideEcho !== echo) return;
+    guideEcho = null;
+    drawGuides();
+  });
+  return null;
+}
+
+/** Draws the guide lines, the strips that take the pointer, and the list. */
+function drawGuides(): void {
+  dom.overlay.querySelectorAll(".guide-grip").forEach((grip) => grip.remove());
+  const doc = state.document;
+  const target = shownTarget();
+  guideReadout.hidden = !guideDrag;
+  if (!doc || !target) return showGuides(null);
+  const canvas = guideCanvas(doc);
+  const guides = guidesOf(canvas);
+  const drag = guideDrag;
+  const kept = drag?.guide ? guides.filter((guide) => JSON.stringify(guide) !== JSON.stringify(drag.guide)) : guides;
+  pageOverlays.drawGuides(canvas, kept, drag && drag.position !== null ? { axis: drag.axis, position: drag.position } : null);
+  if (drag) {
+    guideReadout.textContent = drag.position !== null ? translate("guides.readout", { position: formatNumber(drag.position) })
+      : translate(drag.guide ? "guides.releaseRemoves" : "guides.releaseCancels");
+    guideReadout.style.left = `${drag.pointer.x + 14}px`;
+    guideReadout.style.top = `${drag.pointer.y + 14}px`;
+  }
+  // With the rulers off, a guide is a line only, and each press goes to the artwork.
+  const { rulers, guides: shown } = overlaySwitches();
+  if (rulers && shown) {
+    const handles = dom.overlay.querySelector(".handle-box");
+    for (const guide of kept.filter((one) => onPage(canvas, one))) {
+      const grip = document.createElement("div");
+      grip.className = `guide-grip guide-grip-${guide.axis}`;
+      grip.dataset["position"] = String(guide.position);
+      grip.style.setProperty("--at", guidePlace(canvas, guide));
+      grip.append(document.createElement("span"));
+      grip.addEventListener("pointerdown", (event) => guideGesture.begin(event, guide.axis, guide));
+      for (const type of ["dblclick", "contextmenu"]) {
+        grip.addEventListener(type, (event) => {
+          if (!(event instanceof MouseEvent)) return;
+          event.preventDefault();
+          event.stopPropagation();
+          const { clientX, clientY } = event;
+          belowGuides(clientX, clientY)?.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX, clientY }));
+        });
+      }
+      dom.overlay.insertBefore(grip, handles);
+    }
+  }
+  showGuides({ page: `${target.project}:${target.document}`, canvas });
+}
+
+el("rulers").addEventListener("pointerdown", (event) => {
+  const ruler = event.target instanceof Element ? event.target.closest(".ruler") : null;
+  if (ruler) guideGesture.begin(event, ruler.classList.contains("ruler-top") ? "horizontal" : "vertical", null);
 });
 
 /** Adds a blank page at a position and shows it. */
@@ -1632,6 +1784,7 @@ function applyDocument(doc: Document, pagesRead = false): void {
   }
   const previous = state.document;
   state.document = doc;
+  guideGesture.pageChanged();
   setPaintDocument(doc);
   const changed = previous !== doc && (!previous || api.versionOf(previous) !== api.versionOf(doc) ||
     JSON.stringify(previous) !== JSON.stringify(doc));
@@ -2257,6 +2410,7 @@ function canvasAncestorOffset(
 function drawOverlay(): void {
   floatingTools.reposition();
   dom.overlay.replaceChildren();
+  drawGuides();
   if (!state.document) return;
 
   const { width, height } = state.document.canvas;
@@ -2633,6 +2787,7 @@ function drawCanvasInspector(target: HTMLElement): void {
   }
   function edited(): void {
     refusal.hidden = true;
+    refusal.textContent = "";
     update();
   }
   const read = (event: Event): void => {
@@ -2679,7 +2834,7 @@ function drawCanvasInspector(target: HTMLElement): void {
     const sent = draft;
     const measures = Object.keys(sent.texts).length > 0;
     draft = emptyDraft();
-    update();
+    edited();
     keep();
     void send("update canvas", (doc) => canvasOperation(sent, doc.canvas) as Operation, (error) => {
       const shown = targetIsShown(pageTarget);
@@ -2695,7 +2850,7 @@ function drawCanvasInspector(target: HTMLElement): void {
       }
       canvasForm = null;
       drawInspector();
-    }, pageTarget);
+    }, pageTarget, (before, now) => JSON.stringify(before.canvas) === JSON.stringify(now.canvas));
   });
 
   function keep(): void {
@@ -2849,6 +3004,13 @@ function drawInspectorContent(): void {
     if (state.document) {
       const canvasPane = dockSection(dom.advancedInspector, "Canvas");
       drawCanvasInspector(canvasPane);
+      const target = shownTarget();
+      if (target) {
+        mountedInspectorWidgets.push(mountGuidePanel(dockSection(dom.advancedInspector, "Guides"), (edit) => {
+          const problem = editGuides(edit, target);
+          return problem && guideProblemMessage(problem);
+        }, (message) => say(message, "error")));
+      }
     }
     return;
   }
@@ -4168,12 +4330,14 @@ function echoOperations(operations: api.OperationBatchCommand[]): boolean {
 function snapshotForEcho(): () => void {
   const target = shownTarget();
   const before = state.document ? structuredClone(state.document) : null;
+  if (before && state.document) api.noteRevision(before, api.revisionOf(state.document));
   return () => {
     // Another page can have the same version number: only the page the
     // snapshot shows can take it back.
     if (!before || !target || !targetIsShown(target)) return;
     const current = state.document;
-    if (current && api.versionOf(current) === api.versionOf(before)) {
+    // The same version can be other content after an undo by somebody else.
+    if (current && api.versionOf(current) === api.versionOf(before) && api.revisionOf(current) === api.revisionOf(before)) {
       // The prediction was refused: the painted pixels say a state the
       // server never accepted, so they go before anything redraws.
       unmountDragPreview();
@@ -4244,6 +4408,9 @@ async function send(
   // happens to be there when it leaves. A dialog or a form that opened earlier
   // passes the page it opened on.
   target: EditTarget | null = shownTarget(),
+  // For an operation that a function makes: whether to make it again when
+  // somebody else changed the page before it arrived.
+  again: (before: Document, now: Document) => boolean = () => false,
 ): Promise<void> {
   if (!target) return;
   const restore = echoOnPage(target, typeof operation === "function" ? [] : [operation]);
@@ -4253,12 +4420,8 @@ async function send(
     coalesceKey: typeof operation === "function" ? null : coalesceKeyOf(operation),
     run: async () => {
       const doc = requireShown(target);
-      const result = await api.applyOperation(
-        target.project,
-        pageOf(target),
-        typeof operation === "function" ? operation(doc) : operation,
-        api.versionOf(doc),
-      );
+      const result = typeof operation === "function" ? await applyMade(target, doc, operation, again)
+        : await api.applyOperation(target.project, pageOf(target), operation, api.versionOf(doc));
       applied = true;
       say(translate("status.editDone", { version: result.version }));
       if (result.created?.length) state.selection = result.created;
@@ -4277,6 +4440,38 @@ async function send(
     },
     onSuperseded: restore,
   });
+}
+
+/**
+ * Applies an operation that is made from the whole document, such as a list
+ * that it replaces. It goes only onto the exact content it was made from: the
+ * version number alone can be the one of other content after an undo.
+ *
+ * When somebody else changed the page, the page shows that change first. Then
+ * the operation is made again on top of it, or it is refused.
+ */
+async function applyMade(
+  target: EditTarget,
+  shown: Document,
+  make: (doc: Document) => Operation,
+  again: (before: Document, now: Document) => boolean,
+): Promise<api.OperationResult> {
+  const read = async (): Promise<Document> => {
+    const fresh = await api.getDocument(target.project, pageOf(target));
+    if (targetIsShown(target)) applyDocument(fresh);
+    return fresh;
+  };
+  let doc = api.revisionOf(shown) === null ? await read() : shown;
+  for (let left = 2; ; left--) {
+    try {
+      return await api.applyOperation(target.project, pageOf(target), make(doc), api.versionOf(doc), false, api.revisionOf(doc));
+    } catch (error) {
+      if (!(error instanceof api.ApiError && error.code === "versionConflict")) throw error;
+      const now = await read();
+      if (left === 0 || !again(doc, now)) throw error;
+      doc = now;
+    }
+  }
 }
 
 /**
@@ -5899,6 +6094,7 @@ function stashVisibleTab(): void {
   if (!entry) return;
   const record = entry.record;
   cancelResizeGesture();
+  guideGesture.cancel();
   settleCamera();
   notePan();
   forgetCanvasLayout();
@@ -6926,7 +7122,7 @@ function stageWheel(event: WheelEvent): void {
   if (!(event.ctrlKey || event.metaKey)) return;
   event.preventDefault();
   // A layer drag and a marquee measure from where they began.
-  if (state.drag || dom.overlay.querySelector(".selection-marquee")) return;
+  if (state.drag || guideGesture.active || dom.overlay.querySelector(".selection-marquee")) return;
   const delta = event.deltaMode === WheelEvent.DOM_DELTA_LINE
     ? event.deltaY * 16
     : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
@@ -7101,7 +7297,7 @@ dom.stageViewport.addEventListener("pointerdown", (event) => {
 }, { capture: true });
 
 const cancelStageSelection = trackStageSelection(dom.stage, dom.overlay,
-  () => Boolean(state.document && !state.drag && !pendingResize && !state.editingText &&
+  () => Boolean(state.document && !state.drag && !pendingResize && !guideGesture.active && !state.editingText &&
     !spacePressed && !finishActivePan && !contextMenuController.isOpen() && !positionPopoverIsOpen()),
   (ids, additive) => {
     if (!ids.length && !state.selection.length) return;
@@ -7162,9 +7358,9 @@ function typingInAField(target: EventTarget | null): boolean {
 function showCommands(): void {
   if (state.drag || pendingResize || state.editingText || settings.isOpen() || palette.isOpen()) return;
   const commands: StudioCommand[] = [];
-  const action = (key: MessageKey, icon: string, run: () => void, group: MessageKey = "commands.actions") => {
+  const action = (key: MessageKey, icon: string, run: () => void, group: MessageKey = "commands.actions", keywords?: string) => {
     const shortcut = SHORTCUTS.find((item) => item.label === key);
-    commands.push({ id: key, label: translate(key), group: translate(group), icon, run,
+    commands.push({ id: key, label: translate(key), group: translate(group), icon, run, keywords,
       hint: shortcut ? shortcutHint(shortcut.id) : undefined });
   };
   action("projects.newButton", "ph-plus", () => dom.newProject.click());
@@ -7180,8 +7376,18 @@ function showCommands(): void {
     if (!dom.undo.disabled) action("history.undo", "ph-arrow-counter-clockwise", () => dom.undo.click());
     if (!dom.redo.disabled) action("history.redo", "ph-arrow-clockwise", () => dom.redo.click());
     action("shortcuts.panelsToggle", "ph-sidebar", () => dom.panelsToggle.click());
-    action("editor.canvasSizeBackground", "ph-frame-corners", () => dom.editCanvas.click());
-    for (const { name, label, icon } of OVERLAYS) action(label, icon, () => toggleOverlay(name), "view.menu");
+    // The English word too: many programs use it in each language.
+    const guideWords = `guide ${translate("guides.section")}`;
+    action("editor.canvasSizeBackground", "ph-frame-corners", () => dom.editCanvas.click(), undefined, guideWords);
+    action("guides.add", "ph-line-segments", () => {
+      dom.editCanvas.click();
+      const field = document.querySelector<HTMLInputElement>("#guide-new-position");
+      field?.focus();
+      field?.scrollIntoView({ block: "center" });
+    }, undefined, guideWords);
+    for (const { name, label, icon } of OVERLAYS) {
+      action(label, icon, () => toggleOverlay(name), "view.menu", name === "guides" ? guideWords : undefined);
+    }
     for (const [view, key] of [["properties", "properties.tab"], ["layers", "layers.tab"],
       ["history", "history.tab"], ["activity", "activity.tab"]] as const) {
       action(key, "ph-sidebar-simple", () => {
@@ -7246,6 +7452,12 @@ function showCommands(): void {
 el("command-palette").addEventListener("click", showCommands);
 window.addEventListener("keydown", (event) => {
   if (palette.isOpen() || updates.busy() || event.isComposing || event.defaultPrevented) return;
+  if (guideGesture.active) {
+    // Escape ends the drag. No other key acts on a page with a drag in work.
+    event.preventDefault();
+    if (event.key === "Escape") guideGesture.cancel();
+    return;
+  }
   const matches = (id: ShortcutId) => shortcutScopes(id, event).length > 0;
   const inDialog = event.target instanceof Element && event.target.closest(KEYBOARD_OWNERS);
   if (!inDialog && !settings.isOpen() && !state.editingText && !state.drag && !pendingResize &&
@@ -7271,8 +7483,10 @@ window.addEventListener("keydown", (event) => {
     setPanelsHidden(!panelsHidden());
     return;
   }
-  // Never steal a key from someone editing a value.
-  if (typingInAField(event.target)) return;
+  // Never steal a key from someone editing a value. A guide field without a
+  // text of its own has nothing to undo: there, the keys are for the page.
+  const steps = (matches("undo") || matches("redo")) && event.target instanceof Element && event.target.matches("[data-untouched]");
+  if (typingInAField(event.target) && !steps) return;
   // On the canvas, and with no text edit, Tab hides the panels. In every
   // other place Tab moves the focus: a resize handle or the rotation handle
   // that has the focus is not the canvas. The handles and the template tools
@@ -7866,6 +8080,8 @@ function stillTyping(): boolean {
   if (typingIn instanceof Node && !typingIn.isConnected) typingIn = null;
   // The number fields of the canvas form keep their text and the focus.
   if (typingIn instanceof HTMLInputElement && typingIn.type === "number" && canvasForm?.form.contains(typingIn)) return false;
+  // The list of guides follows in place too.
+  if (typingIn instanceof Element && typingIn.closest("#guides-panel")) return false;
   return typingIn !== null;
 }
 
@@ -7953,6 +8169,7 @@ async function followDocument(change: Change): Promise<void> {
     // the contents too, since undo can reuse a version. The journal can
     // still have a new head even when the document is identical.
     const unchanged = api.versionOf(held) === api.versionOf(doc) && JSON.stringify(held) === JSON.stringify(doc);
+    if (unchanged) api.noteRevision(held, api.revisionOf(doc));
     if (entry === tabs.active) {
       if (unchanged) refreshDocumentPanels();
       else applyDocument(doc);
