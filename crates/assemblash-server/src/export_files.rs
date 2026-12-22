@@ -389,14 +389,13 @@ impl ExportFolder {
 /// A write that fails in the middle can leave a part of the file.
 /// `projects` are the projects that the export reads.
 pub fn write_in_place(output: &Path, bytes: &[u8], projects: &[PathBuf]) -> Result<()> {
-    // For a path that cannot be followed, the write below has the error.
-    if !names_folder(output) {
-        if let Ok(target) = Target::resolve(output) {
-            if first_of_a_project(&[target], projects).is_some() {
-                return Err(OutputError::ProjectFile {
-                    path: output.to_path_buf(),
-                });
-            }
+    // For a path that cannot be followed, the write below has the error. A
+    // path such as `plain/.` has no exception here: Windows writes `plain`.
+    if let Ok(target) = Target::resolve(output) {
+        if first_of_a_project(&[target], projects).is_some() {
+            return Err(OutputError::ProjectFile {
+                path: output.to_path_buf(),
+            });
         }
     }
     if let Some(folder) = output.parent().filter(|path| !path.as_os_str().is_empty()) {

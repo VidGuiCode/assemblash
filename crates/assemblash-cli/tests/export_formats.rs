@@ -1249,9 +1249,14 @@ fn an_export_holds_the_selected_pages_of_a_project() {
         .lines()
         .map(|line| line.split('\t').next().unwrap())
         .collect();
+    // The program joins the names with the separator of the system.
+    let folder = out("sep");
     assert_eq!(
         paths,
-        [text(&out("sep/card-2.png")), text(&out("sep/card-3.png"))]
+        [
+            text(&folder.join("card-2.png")),
+            text(&folder.join("card-3.png"))
+        ]
     );
     assert_eq!(std::fs::read(out("sep/card-2.png")).unwrap(), green);
     assert_eq!(std::fs::read_dir(out("sep")).unwrap().count(), 2);

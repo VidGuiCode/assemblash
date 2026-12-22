@@ -259,9 +259,41 @@ fn an_output_that_names_a_folder_is_refused() {
             let output = format!("{}/{name}", text(scratch.path()));
             let mut args = vec!["export", text(&project), &output];
             args.extend(kind);
+            let plain = scratch.path().join("plain");
+            if cfg!(windows) && name == "plain/." && kind == KINDS[0] {
+                // Windows takes this as `plain`, and so did 1.17.1.
+                run(&args);
+                std::fs::remove_file(plain).unwrap();
+                continue;
+            }
             run_failing(&args);
-            assert!(!scratch.path().join("plain").exists(), "{kind:?} {name}");
+            assert!(!plain.exists(), "{kind:?} {name}");
             assert!(!scratch.path().join("plain-1").exists(), "{kind:?} {name}");
+        }
+    }
+}
+
+/// Windows takes `document.json/.` as `document.json`. Other systems refuse
+/// the path. In no case does the project change.
+#[test]
+fn a_project_file_with_the_form_of_a_folder_is_refused() {
+    let scratch = tempfile::tempdir().unwrap();
+    let (project, ids) = paged_project(scratch.path());
+    let before = files(&project);
+    for file in [
+        "document.json/.",
+        "document.json/",
+        "pages.json/.",
+        "history/.",
+        "assets/new.png/.",
+        &format!("pages/{}/document.json/.", ids[1]),
+    ] {
+        for kind in KINDS {
+            let output = format!("{}/{file}", text(&project));
+            let mut args = vec!["export", text(&project), &output];
+            args.extend(kind);
+            run_failing(&args);
+            assert!(files(&project) == before, "{kind:?} {file}");
         }
     }
 }
