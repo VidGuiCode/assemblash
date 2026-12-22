@@ -23,14 +23,12 @@
 // frame gaps compare two builds on one host. They are not the frame rate of a
 // person's screen.
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { createServer, request as httpRequest } from "node:http";
-import { createServer as createTcpServer } from "node:net";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { cpus, loadavg, platform, tmpdir, totalmem } from "node:os";
-import { dirname, extname, join, normalize, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { deflateSync, crc32 } from "node:zlib";
 import { startBrowser } from "../ui/browser-harness.mjs";
+import { cli, pause, serve, serveInterface } from "./page_view_server.mjs";
 
 const options = {};
 for (let at = 2; at < process.argv.length; at += 1) {
@@ -52,47 +50,7 @@ const fixtureNames = ["1", "10", "50", "100", "heavy"];
 for (const name of names) assert.ok(fixtureNames.includes(name), `--pages takes ${fixtureNames.join(", ")}`);
 const projectId = (name) => name === "heavy" ? "heavy" : `a4-${name.padStart(3, "0")}`;
 const repo = resolve(import.meta.dirname, "..");
-const env = { ...process.env };
-for (const key of ["ASSEMBLASH_WORKSPACE", "ASSEMBLASH_FONT_STORE", "ASSEMBLASH_BIND", "ASSEMBLASH_TOKEN"]) delete env[key];
-const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 mkdirSync(dirname(output), { recursive: true });
-
-function cli(...args) {
-  const run = spawnSync(binary, args.map(String), { env, encoding: "utf8", windowsHide: true, timeout: 60000 });
-  assert.equal(run.status, 0, `${args[0]}: ${run.stderr}`);
-  return run.stdout.trim();
-}
-
-async function freePort() {
-  const probe = createTcpServer();
-  await new Promise((done) => probe.listen(0, "127.0.0.1", done));
-  const { port } = probe.address();
-  await new Promise((done) => probe.close(done));
-  return port;
-}
-
-async function serve(workspace) {
-  const port = await freePort();
-  const base = `http://127.0.0.1:${port}`;
-  const child = spawn(binary, ["serve", "--workspace", workspace, "--port", String(port), "--reclaim-stale-locks"],
-    { env, stdio: "ignore", windowsHide: true });
-  for (let tries = 0; ; tries += 1) {
-    try { if ((await fetch(`${base}/api/version`)).ok) break; } catch { /* not yet */ }
-    assert.ok(child.exitCode === null && tries < 300, "the server did not start");
-    await pause(50);
-  }
-  return {
-    base,
-    child,
-    async stop() {
-      try {
-        await fetch(`${base}/api/shutdown`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
-      } catch { /* already gone */ }
-      for (let tries = 0; child.exitCode === null && tries < 60; tries += 1) await pause(50);
-      if (child.exitCode === null) child.kill();
-    },
-  };
-}
 
 // --- the fixture --------------------------------------------------------------
 
@@ -167,18 +125,18 @@ async function buildFixture() {
   // Made in the temporary folder: each write waits for the disk, and that
   // folder is often on the faster one.
   const making = mkdtempSync(join(tmpdir(), "assemblash-page-view-fixture-"));
-  cli("workspace", "--workspace", making);
+  cli(binary, "workspace", "--workspace", making);
   writeFileSync(join(making, "config.toml"), "open-browser = false\nbind = '127.0.0.1'\n");
   for (const font of ["Inter-Regular.ttf", "Montserrat-ExtraBold.ttf"]) {
-    cli("font", "add", join(repo, "examples", "fonts", font), "--license", "OFL-1.1", "--font-store", join(making, "fonts"));
+    cli(binary, "font", "add", join(repo, "examples", "fonts", font), "--license", "OFL-1.1", "--font-store", join(making, "fonts"));
   }
   const photos = Array.from({ length: PHOTOS }, (_, index) => photo(1800, 1200, index + 1));
   for (const name of fixtureNames) {
     const heavy = name === "heavy";
-    cli("new", join(making, "projects", projectId(name)), "--width", heavy ? 3000 : 1240, "--height", heavy ? 3000 : 1754,
+    cli(binary, "new", join(making, "projects", projectId(name)), "--width", heavy ? 3000 : 1240, "--height", heavy ? 3000 : 1754,
       "--background", heavy ? "#1e2228" : "#ffffff", "--name", heavy ? "Heavy" : `A4 ${name}`);
   }
-  const server = await serve(making);
+  const server = await serve(binary, making);
   const call = async (path, body, type = "application/json") => {
     const response = await fetch(server.base + path, {
       method: "POST", headers: { "content-type": type }, body: type === "application/json" ? JSON.stringify(body) : body,
@@ -241,36 +199,6 @@ async function buildFixture() {
   cpSync(making, partial, { recursive: true });
   renameSync(partial, fixture);
   rmSync(making, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-}
-
-// --- another interface build --------------------------------------------------
-
-/** Serves `folder` in front of the engine: same API, another interface. */
-async function serveInterface(folder, engine) {
-  const target = new URL(engine);
-  const types = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".json": "application/json", ".woff2": "font/woff2", ".txt": "text/plain" };
-  const server = createServer((incoming, outgoing) => {
-    const { pathname } = new URL(incoming.url, "http://localhost");
-    const file = join(folder, normalize(pathname === "/" ? "/index.html" : pathname));
-    if (!pathname.startsWith("/api/") && file.startsWith(folder) && existsSync(file) && statSync(file).isFile()) {
-      outgoing.writeHead(200, { "content-type": types[extname(file)] ?? "application/octet-stream", "cache-control": "no-cache" });
-      outgoing.end(readFileSync(file));
-      return;
-    }
-    const headers = { ...incoming.headers, host: target.host };
-    if (headers.origin) headers.origin = target.origin;
-    const upstream = httpRequest({ host: target.hostname, port: target.port, path: incoming.url, method: incoming.method, headers }, (answer) => {
-      outgoing.writeHead(answer.statusCode, answer.headers);
-      answer.pipe(outgoing);
-    });
-    upstream.on("error", () => outgoing.destroy());
-    // The page cancelled the request: the engine must see that too.
-    outgoing.on("close", () => upstream.destroy());
-    incoming.pipe(upstream);
-  });
-  const port = await freePort();
-  await new Promise((done) => server.listen(port, "127.0.0.1", done));
-  return { base: `http://127.0.0.1:${port}`, stop: () => { server.closeAllConnections(); server.close(); } };
 }
 
 // --- what the page records ----------------------------------------------------
@@ -342,8 +270,8 @@ const QUIET_MS = 500;
 const round = (value, digits = 0) => value === null || value === undefined ? null : Number(value.toFixed(digits));
 const mebibytes = (bytes) => round(bytes / 1048576, 1);
 
-/** Private memory of the browser and its helpers, on Linux. */
-function browserMemory(root) {
+/** Private memory of the browser and its helpers in bytes, on Linux: the sum, and each kind of process. */
+function browserMemory(root, kinds = {}) {
   if (platform() !== "linux") return null;
   const parents = new Map();
   for (const entry of readdirSync("/proc")) {
@@ -362,7 +290,11 @@ function browserMemory(root) {
   for (const pid of family) {
     try {
       const text = readFileSync(`/proc/${pid}/status`, "latin1");
-      for (const name of ["RssAnon", "RssShmem"]) total += Number(new RegExp(`${name}:\\s+(\\d+)`).exec(text)?.[1] ?? 0) * 1024;
+      let bytes = 0;
+      for (const name of ["RssAnon", "RssShmem"]) bytes += Number(new RegExp(`${name}:\\s+(\\d+)`).exec(text)?.[1] ?? 0) * 1024;
+      total += bytes;
+      const kind = /--type=([\w-]+)/.exec(readFileSync(`/proc/${pid}/cmdline`, "latin1"))?.[1] ?? "browser";
+      kinds[kind] = (kinds[kind] ?? 0) + bytes;
     } catch { /* the process ended */ }
   }
   return total;
@@ -521,6 +453,9 @@ async function measure(name, engine, base) {
       // A smooth wheel scroll continues after the last tick.
       for (let last = NaN, now = (await range()).top; now !== last;) { last = now; await pause(60); now = (await range()).top; }
     };
+    // At the speed of a person who looks for a page: 3000 pixels in a second.
+    if (name !== "1") await step("scrollSteady", () => wheel(50, 150, 50));
+    await step("backToStart", () => scrollTo("start"));
     for (let turn = 1; turn <= (long ? 3 : 1); turn += 1) {
       await step(`scrollDown${turn}`, () => scrollTo("end"));
       await step(`scrollUp${turn}`, () => scrollTo("start"));
@@ -529,7 +464,9 @@ async function measure(name, engine, base) {
     }
     await pause(500);
     const last = await metrics();
-    result.memory = { peakMiB: mebibytes(peak), endMiB: mebibytes(browserMemory(child.pid) ?? 0), heapMiB: mebibytes(last.JSHeapUsedSize), domNodes: last.Nodes };
+    const kinds = {};
+    browserMemory(child.pid, kinds);
+    result.memory = { kindsMiB: Object.fromEntries(Object.entries(kinds).map(([kind, bytes]) => [kind, mebibytes(bytes)])), peakMiB: mebibytes(peak), endMiB: mebibytes(browserMemory(child.pid) ?? 0), heapMiB: mebibytes(last.JSHeapUsedSize), domNodes: last.Nodes };
     if (platform() === "linux") {
       const status = readFileSync(`/proc/${engine.pid}/status`, "latin1");
       result.memory.enginePeakMiB = round(Number(/VmHWM:\s+(\d+)/.exec(status)?.[1] ?? 0) / 1024, 1);
@@ -565,7 +502,7 @@ let front;
 try {
   for (const entry of ["config.toml", "fonts"]) cpSync(join(fixture, entry), join(workspace, entry), { recursive: true });
   for (const name of names) cpSync(join(fixture, "projects", projectId(name)), join(workspace, "projects", projectId(name)), { recursive: true });
-  server = await serve(workspace);
+  server = await serve(binary, workspace);
   if (typeof options.ui === "string") front = await serveInterface(resolve(options.ui), server.base);
   const version = await (await fetch(`${server.base}/api/version`)).json();
   report.conditions = {
