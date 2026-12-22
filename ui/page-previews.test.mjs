@@ -152,6 +152,8 @@ async function startPictureServer() {
       if (route === "close") return send(200, { closed: true });
       if (route === "history") return send(200, { position: 0, head: 0, entries: [] });
       if (route === "pages") {
+        const fault = faults.get("list")?.shift();
+        if (fault) return refuse(fault, "busy");
         return send(200, {
           root: own[0].id,
           pages: own.map((one) => ({ pageId: one.id, width: one.canvas.width, height: one.canvas.height, version: one.version, layers: 0, ...(named ? { revision: revision(one.id) } : {}) })),
@@ -177,7 +179,7 @@ async function startPictureServer() {
     edit: (page) => { pages.find((one) => one.id === page).version += 1; change(page); },
     /** Whether the server sends the revision of each page. */
     names: (on) => { named = on; },
-    /** The answers to the next previews of a page (or of its regions: `<page> region`): a status, or `cut` for no answer. */
+    /** The answers to the next previews of a page (of its regions: `<page> region`; of the page list: `list`): a status, or `cut` for no answer. */
     fault: (page, list) => faults.set(page, list),
     previews: (page) => previews.filter((one) => one.page === page),
     event(event) {
@@ -393,6 +395,14 @@ test("a page beside the canvas shows its content as it is now", { timeout: 12000
     // An undo and another edit between two polls: the version is the same.
     fixture.paint(TWO, GREEN);
     await showsTwo(GREEN, "other content of page 2 with the same version", 9000);
+  });
+
+  await t.test("a page list that failed one time after an event is read again", async () => {
+    await openRed();
+    fixture.fault("list", [503, 503]);
+    fixture.paint(TWO, GREEN);
+    fixture.event({ type: "workspace" });
+    await showsTwo(GREEN, "the new content of page 2");
   });
 
   await t.test("a late picture of older content is not current", async () => {

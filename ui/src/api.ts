@@ -141,7 +141,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       // A response that is not the envelope is still a failure; keep the
       // status as the code rather than inventing one.
     }
-    throw new ApiError(code, message, details);
+    throw new ApiError(code, message, details, response.status);
   }
   if (response.status === 204) {
     return undefined as T;
@@ -450,7 +450,7 @@ async function optionalRoute<T>(path: string, init: RequestInit | undefined, mis
     } catch {
       // Not the error envelope; the status is the code.
     }
-    throw new ApiError(code, message, details);
+    throw new ApiError(code, message, details, response.status);
   }
   return (await response.json()) as T;
 }

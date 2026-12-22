@@ -5502,7 +5502,7 @@ async function H(e, t) {
       i?.error && (o = i.error.code ?? o, r = i.error.message ?? r, s = i.error.details ?? null);
     } catch {
     }
-    throw new Ce(o, r, s);
+    throw new Ce(o, r, s, n.status);
   }
   if (n.status !== 204)
     return await n.json();
@@ -5626,7 +5626,7 @@ async function Bt(e, t, n) {
       r = a?.error?.code ?? r, s = a?.error?.message ?? s, i = a?.error?.details ?? null;
     } catch {
     }
-    throw new Ce(r, s, i);
+    throw new Ce(r, s, i, o.status);
   }
   return await o.json();
 }

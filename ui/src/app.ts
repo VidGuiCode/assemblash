@@ -1251,12 +1251,18 @@ async function syncPages(project: string, wanted: string | null = null): Promise
  * whether its stored picture is current. When the page on the screen left
  * the list, another page takes its place.
  */
-function followPages(project: string): void {
+function followPages(project: string, attempt = 0): void {
   void syncPages(project).then((page) => {
     if (project !== state.project || !state.document) return;
     if (page !== api.activePage(project)) void guard("follow pages", () => refresh());
     else if (polling) followShownPage(project, state.document.id);
-  }).catch((error: unknown) => report("pages", error));
+  }).catch((error: unknown) => {
+    if (attempt === 0) report("pages", error);
+    // The change that asked for this read has no second event.
+    const wait = api.isRefusal(error) ? undefined : RETRY_DELAYS[attempt];
+    if (wait === undefined) return;
+    window.setTimeout(() => { if (project === state.project) followPages(project, attempt + 1); }, wait);
+  });
 }
 
 /** The page and the revision whose document was asked for last while polling. */
@@ -1405,7 +1411,7 @@ function keepStackInPlace(page: string): void {
 const pageStack = new PageStackView(dom.pageStack, {
   fetch: (project, page, scale, region, signal) => api.fetchPicture(
     api.pngUrl(project, page.version, scale, { pageId: page.pageId, encode: "fast", ...(region ? { region } : {}) }), signal),
-  outdated: followPages,
+  outdated: (project) => followPages(project),
   refused: api.isRefusal,
   text: (label, index) => {
     switch (label) {
