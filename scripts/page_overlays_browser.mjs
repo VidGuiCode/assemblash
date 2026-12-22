@@ -19,6 +19,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { startBrowser } from "../ui/browser-harness.mjs";
 import { Mcp } from "./browser_mcp.mjs";
 import { cli, pause, serve, serveInterface } from "./page_view_server.mjs";
+import { exportEveryFormat } from "./studio_exports.mjs";
 
 const options = Object.fromEntries(process.argv.slice(2).reduce((all, value, index, args) => {
   if (value.startsWith("--")) all.push([value.slice(2), args[index + 1]]);
@@ -124,7 +125,7 @@ try {
   /** Sets the switches with the view menu. */
   async function switches(wanted) {
     await page.click("#view-menu");
-    await page.waitFor(`document.querySelectorAll("[data-overlay]").length === 4`, "the view menu");
+    await page.waitFor(`document.querySelectorAll("[data-overlay]").length === 5`, "the view menu");
     for (const name of names) {
       const on = await page.evaluate(`document.querySelector('[data-overlay="${name}"]').getAttribute("aria-checked") === "true"`);
       if (name in wanted && on !== wanted[name]) await page.click(`[data-overlay="${name}"]`);
@@ -458,46 +459,7 @@ try {
   await open("card");
   await page.waitFor(`document.querySelector("#canvas-width")?.value === "900"`, "the card");
   await still("the card for the exports");
-  const FORMATS = [["png"], ["jpeg"], ["webp"], ["svg"], ["pdf", "raster"], ["pdf", "vector"], ["pdf", "raster", "print"], ["pdf", "vector", "print"]];
-  async function exportAll(label) {
-    const files = {};
-    await page.evaluate(`window.dispatchEvent(new Event("assemblash:export-open"))`);
-    await page.waitFor(`document.querySelector("#export-dialog").dataset.state === "open" && document.querySelector("#export-formats")`, "the export dialog");
-    for (const [format, mode, print] of FORMATS) {
-      const name = [label, format, mode, print].filter(Boolean).join("-");
-      const pick = async (group, attribute, value) => {
-        const node = `document.querySelector('${group} [${attribute}="${value}"]')`;
-        await page.waitFor(node, `${name}: ${value}`);
-        await page.evaluate(`${node}.click()`);
-        await page.waitFor(`${node}.getAttribute("aria-checked") === "true"`, `${name}: ${value} selected`);
-      };
-      await pick("#export-formats", "data-format", format);
-      if (mode) await pick("#export-pdf-mode", "data-pdf-mode", mode);
-      if (format !== "svg" && mode !== "vector") await pick("#export-options", "data-resolution", "original");
-      if (format === "pdf") {
-        await page.waitFor(`document.querySelector("#export-print")`, "the print switch");
-        if (await page.evaluate(`document.querySelector("#export-print").checked !== ${Boolean(print)}`)) await page.click("#export-print");
-      }
-      await page.evaluate(`(() => {
-        const input = document.querySelector("#export-name");
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, ${JSON.stringify(name)});
-        input.dispatchEvent(new Event("input", { bubbles: true })); input.dispatchEvent(new Event("change", { bubbles: true }));
-      })()`);
-      await page.waitFor(`document.querySelector("#export-name").value === ${JSON.stringify(name)}`, "the file name");
-      await page.click("#export-confirm");
-      await page.waitFor(`document.querySelector("#export-error") || (!document.querySelector("#export-download").hidden && document.querySelector("#export-download").download.startsWith(${JSON.stringify(`${name}.`)}))`, `${name}: the download`, 60000);
-      const data = await page.evaluate(`(async () => {
-        const error = document.querySelector("#export-error");
-        if (error) return "!" + error.textContent;
-        const bytes = new Uint8Array(await (await fetch(document.querySelector("#export-download").href)).arrayBuffer());
-        return bytes.length + ":" + [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map((one) => one.toString(16).padStart(2, "0")).join("");
-      })()`);
-      files[[format, mode, print].filter(Boolean).join("-")] = data;
-    }
-    await page.click("#export-cancel");
-    await page.waitFor(`document.querySelector("#export-dialog").dataset.state === "closed"`, "the export dialog closed");
-    return files;
-  }
+  const exportAll = (label) => exportEveryFormat(page, label);
   const same = (a, b, without = []) => Object.keys(a).filter((name) => !without.includes(name) && (a[name] !== b[name] || a[name].startsWith("!")));
   await every(true);
   const state = projectFiles("card");
@@ -537,7 +499,7 @@ try {
     await pause(200);
     await page.evaluate(`document.querySelector("#view-menu").scrollIntoView({ block: "nearest", inline: "nearest" })`);
     await page.click("#view-menu");
-    await page.waitFor(`document.querySelectorAll("[data-overlay]").length === 4 && document.querySelector("[data-overlay]").getBoundingClientRect().height > 0`, "the view menu");
+    await page.waitFor(`document.querySelectorAll("[data-overlay]").length === 5 && document.querySelector("[data-overlay]").getBoundingClientRect().height > 0`, "the view menu");
     await pause(200);
     const look = await page.evaluate(`(() => {
       const inside = (node) => { const b = node.getBoundingClientRect(); return b.width > 0 && b.left >= -0.5 && b.top >= -0.5 && b.right <= innerWidth + 0.5 && b.bottom <= innerHeight + 0.5; };

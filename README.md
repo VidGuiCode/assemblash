@@ -150,7 +150,7 @@ The browser saves your panel layout when local storage is available.
 </details>
 
 <details>
-<summary>Rulers, margins and bleed</summary>
+<summary>Rulers, guides, margins and bleed</summary>
 
 Select **View options** (the ruler icon) beside the zoom controls to show or hide these view aids:
 
@@ -158,6 +158,7 @@ Select **View options** (the ruler icon) beside the zoom controls to show or hid
 - **Show grid** shows lines at the numbers of the rulers.
 - **Show margins** shows the safe area of the page.
 - **Show trim and bleed** shows the page edge and the bleed edge.
+- **Show guides** shows the guides of the page.
 
 The lines show on the page that you edit only.
 The margin lines and the bleed lines show only when the page has these values.
@@ -180,6 +181,15 @@ Values that you did not apply stay with their page when you select a layer or go
 If a different client changed a field that you edited, your text stays and Studio shows the new saved value.
 Select **Reset** to show the saved values again.
 See [Print geometry](docs/document-model.md#print-geometry).
+
+A guide is a line across the page that helps you to position layers. The project keeps the guides. No export shows them.
+
+1. Show the rulers. Drag from the top ruler for a horizontal guide, or from the left ruler for a vertical guide.
+2. Drag a guide to move it. Drag it onto its ruler or off the page to remove it. Press **Escape** during the drag to change nothing.
+3. To enter an exact position, select the canvas size beside the zoom controls. Then use **Guides** in the properties. **Remove all guides** is there too.
+
+Each change is one undo step. Hide the rulers to make sure that a drag does not move a guide.
+See [Guides](docs/document-model.md#guides).
 
 </details>
 
