@@ -1616,7 +1616,7 @@ where
     folder.check(&names)?;
     // Each page goes to disk when it is ready, so a large selection does not
     // hold every image in memory.
-    let files = folder.start_set()?;
+    let files = folder.start_set(&names)?;
     let jobs: Vec<(&PageSource, &String)> = pages.iter().zip(&names).collect();
     let done = parallel_in_order(&jobs, |(page, name)| -> Result<_, E> {
         let assets = load(page)?;

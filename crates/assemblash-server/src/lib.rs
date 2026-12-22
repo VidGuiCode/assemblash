@@ -20,6 +20,7 @@ pub mod client_paths;
 pub mod error;
 pub mod events;
 pub mod export_files;
+mod export_target;
 pub mod generated;
 pub mod instance;
 pub mod page_selection;

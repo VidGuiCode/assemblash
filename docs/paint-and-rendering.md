@@ -282,11 +282,15 @@ A request without these fields gives the same files as in 1.17.1. The response h
 
 These rules apply from 1.17.3.
 
+- The engine follows the links in a path and then asks the file system what is there. The text of the path does not count.
 - HTTP and MCP write to and read from the `exports/` directory of the project. Exports stay inside the project folder: a link that leads to another place is refused with `exportOutsideProject`.
-- An export never replaces a file of a project, also not through a link. These are `document.json`, `pages.json`, the lock, and all files in `pages/`, `history/`, and `assets/`. The refusal is `exportOverProjectFile`. In the CLI, this rule also applies to `render`. The CLI can write to `exports/`.
+- An export never replaces a file of a project. These are `document.json`, `pages.json`, the lock, and all files in `pages/`, `history/`, and `assets/`. If one of them is a link, the file behind the link is also a file of the project. The refusal is `exportOverProjectFile`. In the CLI, this rule also applies to `render`. The CLI can write to `exports/`.
+- On Linux, `Assets/` and `assets/` are two different folders, so the CLI can write to `Assets/`. On a file system that ignores the case, they are one folder.
+- On Linux and macOS, a hard link to a file of the project is also refused. On Windows, the engine does not find such a hard link. An export of selected pages then replaces only that name, and the file of the project does not change. An export without selected pages writes into the file.
 - HTTP, MCP, and a CLI export of selected pages write a new file and then put it in the place of the old one. If this is not possible, the export gives an error and the old file does not change.
-- A CLI export without selected pages writes into the existing file, as in 1.17.1. Hard links to that file stay.
-- An output can be a pipe or a device, for example `/dev/stdout`, only when it is the one file of a CLI export. In all other cases, it is refused with `exportOverSpecialFile`.
+- If the output of a CLI export of selected pages is a link, the link stays and the file behind it is replaced. In a set of separate files, and in `exports/` over HTTP and MCP, the new file replaces the link.
+- A CLI export without selected pages writes into the existing file, as in 1.17.1. Hard links to that file stay. If the write fails, the file can be incomplete.
+- An output can be a pipe or a device, for example `/dev/stdout`, only when it is the one file of a CLI export. In all other cases, it is refused with `exportOverSpecialFile`. If `/dev/stdout` leads to a normal file, the rules for a normal file apply.
 - `--output` must name a file. A path that ends with a separator is refused.
 - `hash` in the response is the SHA-256 of the file. `GET .../exports/{file}` sends the hash of its bytes in the `x-assemblash-hash` header. If the two are different, another export replaced the file. Studio makes this check before it gives you a file.
 

@@ -38,7 +38,7 @@ An export request without the new fields gives the same files as in 1.17.1. The 
 - Studio: the summary and the buttons of the export dialog stay in view in a low window.
 - Studio: the result of an earlier choice does not show after you change the choice or close the dialog.
 - Exports stay inside the project folder. 1.17.1 and older wrote through a linked `exports` folder to a place outside the project.
-- An export never replaces a file of a project. The CLI refuses such an output (`exportOverProjectFile`).
+- An export never replaces a file of a project, or the file behind a link in the project. The CLI refuses such an output (`exportOverProjectFile`).
 - An export over HTTP or MCP, or of selected pages, that fails while it writes keeps the file that was there before.
 - Studio: if another program replaces the file of an export before the download, Studio shows an error.
 - A project whose `pages.json` is missing or damaged never gets the document of another page as its first page. The project gives `pageDocumentMismatch`, and no file changes.
@@ -51,6 +51,7 @@ An export request without the new fields gives the same files as in 1.17.1. The 
 ### Known limits
 
 - A project with a damaged `document.json` exports no page. This file holds the project information.
+- On Windows, the CLI does not find that an output is a hard link to a file of a project. An export without selected pages then writes into that file.
 
 ## [1.17.2] — 2026-12-22
 

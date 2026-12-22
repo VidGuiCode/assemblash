@@ -203,7 +203,7 @@ pub(crate) fn shown(path: &Path) -> String {
 ///
 /// `exports/` is not one of them: an export goes there, and the project does
 /// not need it.
-const PROJECT_NAMES: [&str; 9] = [
+pub const PROJECT_NAMES: [&str; 9] = [
     DOCUMENT_FILE,
     "document.json.tmp",
     crate::pages::PAGE_INDEX_FILE,
@@ -215,41 +215,12 @@ const PROJECT_NAMES: [&str; 9] = [
     crate::copy::STAGING_DIR,
 ];
 
-/// Whether `path` is a file of a project, or a place where a project keeps
-/// files. Any project counts.
-///
-/// `path` is a real path, without a link in it. The file does not have to be
-/// there.
-pub fn is_project_file(path: &Path) -> bool {
-    path.ancestors().skip(1).any(|folder| {
-        let first = path
-            .strip_prefix(folder)
-            .ok()
-            .and_then(|rest| rest.components().next());
-        first.is_some_and(|name| is_project_name(name.as_os_str())) && is_project_folder(folder)
-    })
-}
-
-/// A file system can take `Document.JSON` as `document.json`, so the case
-/// does not count. Windows also ignores dots and spaces at the end.
-fn is_project_name(name: &std::ffi::OsStr) -> bool {
-    let name = name.to_string_lossy();
-    let name = if cfg!(windows) {
-        name.trim_end_matches(['.', ' '])
-    } else {
-        &name
-    };
-    PROJECT_NAMES
-        .iter()
-        .any(|known| known.eq_ignore_ascii_case(name))
-}
-
 /// Whether a folder holds a project, or what is left of one.
 ///
 /// Another program can have a file `document.json` too, beside a folder
 /// `assets`. So the file must have a schema version, or a history or a lock
 /// must be there.
-fn is_project_folder(folder: &Path) -> bool {
+pub fn is_project_folder(folder: &Path) -> bool {
     let journal = |parent: &str| {
         folder
             .join(parent)
@@ -261,29 +232,6 @@ fn is_project_folder(folder: &Path) -> bool {
         || crate::copy::is_there(&folder.join(crate::session::LOCK_FILE))
         || std::fs::read(folder.join(DOCUMENT_FILE))
             .is_ok_and(|bytes| String::from_utf8_lossy(&bytes).contains("\"schemaVersion\""))
-}
-
-/// The files of the project in `project_dir`, for a caller that compares a
-/// file with each of them. A folder that cannot be read gives no file.
-pub fn project_files(project_dir: &Path) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    let mut open: Vec<PathBuf> = PROJECT_NAMES
-        .iter()
-        .map(|name| project_dir.join(name))
-        .collect();
-    while let Some(path) = open.pop() {
-        match path.symlink_metadata() {
-            Ok(found) if found.is_dir() => open.extend(
-                std::fs::read_dir(&path)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|entry| Some(entry.ok()?.path())),
-            ),
-            Ok(_) => files.push(path),
-            Err(_) => {}
-        }
-    }
-    files
 }
 
 impl StorageError {

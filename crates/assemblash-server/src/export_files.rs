@@ -4,30 +4,34 @@
 //! # May I write here
 //!
 //! [`ExportFolder::check`] answers this, before a file or a folder is made.
-//! It looks at the *real* path, with each link followed.
+//! It asks the file system where the path leads and what is there, and never
+//! goes by the text of a path; see [`crate::export_target`].
 //!
-//! 1. HTTP and MCP write into `exports/` of one project. The folder and the
-//!    file must be inside the project folder. [`ExportFolder::read`] has the
-//!    same rule. The command line writes where the person says.
+//! 1. HTTP and MCP write into `exports/` of one project. The real folder must
+//!    be inside the project folder, and so must the file behind a link in it.
+//!    [`ExportFolder::read`] has the same rule. The command line writes where
+//!    the person says.
 //! 2. An output is never a file of a project: `document.json`, `pages.json`,
-//!    `history/`, `pages/`, `assets/` and the lock
-//!    ([`assemblash_core::storage::is_project_file`]). This holds for each
-//!    project, also through a link. A second name of such a file (a hard
-//!    link) is refused for the projects that the export reads, on Unix.
+//!    `history/`, `pages/`, `assets/` and the lock, or the file behind one of
+//!    them that is a link. This holds for each project. A second name of such
+//!    a file (a hard link) is refused on Unix, for the projects that the
+//!    export reads and the ones that the output is in.
 //! 3. An output that is there is a normal file. A pipe or a device is
 //!    permitted in one case only: a person gives it as the one output on the
 //!    command line, such as `/dev/stdout`.
 //!
 //! # How
 //!
-//! 1. The bytes go to a new file beside the output, and a rename puts it in
+//! 1. The folder is resolved one time. The check, the new file and the rename
+//!    all use that real folder.
+//! 2. The bytes go to a new file beside the output, and a rename puts it in
 //!    place ([`ExportFolder::write`]). A full disk or a stopped process
 //!    leaves the earlier export complete. If that is not possible, the export
 //!    fails. It never writes into the old file instead.
-//! 2. The files of one export with several files are all new, or none is
+//! 3. The files of one export with several files are all new, or none is
 //!    ([`FileSet`]).
-//! 3. A pipe or a device takes the bytes directly.
-//! 4. On the command line, an export without a page selection writes into the
+//! 4. Only a pipe or a device takes the bytes directly.
+//! 5. On the command line, an export without a page selection writes into the
 //!    file that is there ([`write_in_place`]), as each version before 1.17.3
 //!    does. Its hard links and its folder stay as they are.
 //!
@@ -38,14 +42,15 @@
 //! defence against a program that changes the folder in the same moment and
 //! can already write into it.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
+use std::hash::{BuildHasher as _, Hasher as _};
 use std::io::{Error, ErrorKind, Write as _};
-use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use assemblash_core::copy::{move_entry, EXPORTS_DIR};
-use assemblash_core::storage::is_project_file;
+
+use crate::export_target::{first_of_a_project, names_folder, Folder, Target, There};
 
 /// Why an export did not write, or read, a file.
 #[derive(Debug, thiserror::Error)]
@@ -121,13 +126,8 @@ impl ExportFolder {
     /// A path that ends with a separator or with `.` names a folder. It is
     /// refused, as the system does when a program opens it.
     pub fn of_output<'a>(output: &'a Path, projects: &[PathBuf]) -> Result<(Self, &'a OsStr)> {
-        let text = output.to_string_lossy();
-        let ends_as_folder = text.ends_with(std::path::is_separator)
-            || text
-                .strip_suffix('.')
-                .is_some_and(|rest| rest.ends_with(std::path::is_separator));
         match output.file_name() {
-            Some(name) if !ends_as_folder => Ok((
+            Some(name) if !names_folder(output) => Ok((
                 Self {
                     path: output.parent().map(Path::to_path_buf).unwrap_or_default(),
                     owner: Owner::Person {
@@ -154,104 +154,170 @@ impl ExportFolder {
     /// May each of these files be written here? See the rules of this module.
     /// `names` are the files of one export. Nothing is written.
     pub fn check<N: AsRef<OsStr>>(&self, names: &[N]) -> Result<()> {
-        for name in names {
-            let path = self.path_of(name);
-            self.check_path(&path, false)?;
+        let folder = self.folder()?;
+        for (name, target) in names.iter().zip(self.targets(&folder, names)?) {
+            self.replaceable(name.as_ref(), &target)?;
         }
         Ok(())
     }
 
-    /// Answers the real path.
-    fn check_path(&self, path: &Path, special_is_good: bool) -> Result<PathBuf> {
-        let real = real_path(path).map_err(|error| io("finding", path, error))?;
-        let projects = match &self.owner {
-            Owner::Project(project) => {
-                let inside = std::fs::canonicalize(project)
-                    .map_err(|error| io("finding", project, error))?;
-                if !real.starts_with(&inside) || real == inside {
-                    return Err(OutputError::OutsideProject {
-                        path: path.to_path_buf(),
-                    });
-                }
-                std::slice::from_ref(project)
+    fn outside(&self, path: PathBuf) -> OutputError {
+        OutputError::OutsideProject { path }
+    }
+
+    /// The real folder. For a project, it is inside the project folder.
+    fn folder(&self) -> Result<Folder> {
+        match (&self.owner, Folder::resolve(&self.path)) {
+            (Owner::Project(project), Ok(folder)) if !folder.is_in(project) => {
+                Err(self.outside(self.path.clone()))
             }
-            Owner::Person { projects } => projects,
-        };
-        if is_project_file(&real) || has_name_in(&real, projects) {
-            return Err(OutputError::ProjectFile {
-                path: path.to_path_buf(),
-            });
-        }
-        match std::fs::metadata(&real).or_else(|_| std::fs::metadata(path)) {
-            Ok(found) if found.is_dir() => Err(io("writing", path, ErrorKind::IsADirectory.into())),
-            Ok(found) if !found.is_file() && !special_is_good => Err(OutputError::SpecialFile {
-                path: path.to_path_buf(),
-            }),
-            _ => Ok(real),
+            // `exports` is a link that leads nowhere.
+            (Owner::Project(_), Err(_)) if self.path.is_symlink() => {
+                Err(self.outside(self.path.clone()))
+            }
+            (_, folder) => folder.map_err(|error| io("finding", &self.path, error)),
         }
     }
 
-    fn create(&self) -> Result<()> {
-        if self.path.as_os_str().is_empty() {
-            return Ok(());
+    /// [`ExportFolder::folder`], made when it is not there. The answer is the
+    /// real path that each later step uses.
+    fn make(&self) -> Result<PathBuf> {
+        let path = self.folder()?.path();
+        std::fs::create_dir_all(&path).map_err(|error| io("creating", &self.path, error))?;
+        Ok(path)
+    }
+
+    /// Where the files lead, after the rules 1 and 2.
+    fn targets<N: AsRef<OsStr>>(&self, folder: &Folder, names: &[N]) -> Result<Vec<Target>> {
+        let real = folder.path();
+        let mut targets = Vec::with_capacity(names.len());
+        for name in names {
+            let path = self.path_of(name);
+            let target = Target::resolve(&real.join(name.as_ref()));
+            let target = target.map_err(|error| io("finding", &path, error))?;
+            if matches!(&self.owner, Owner::Project(project) if !target.is_in(project)) {
+                return Err(self.outside(path));
+            }
+            targets.push(target);
         }
-        std::fs::create_dir_all(&self.path).map_err(|error| io("creating", &self.path, error))
+        let projects = match &self.owner {
+            Owner::Project(project) => std::slice::from_ref(project),
+            Owner::Person { projects } => projects,
+        };
+        match first_of_a_project(&targets, projects).and_then(|index| names.get(index)) {
+            Some(name) => Err(OutputError::ProjectFile {
+                path: self.path_of(name),
+            }),
+            None => Ok(targets),
+        }
+    }
+
+    /// Rule 3, for a file that is replaced.
+    fn replaceable(&self, name: &OsStr, target: &Target) -> Result<()> {
+        let path = self.path_of(name);
+        match target.there {
+            There::Nothing | There::File => Ok(()),
+            There::Folder => Err(io("writing", &path, ErrorKind::IsADirectory.into())),
+            There::Special => Err(OutputError::SpecialFile { path }),
+        }
     }
 
     /// Writes the one file of an export.
     pub fn write(&self, name: impl AsRef<OsStr>, bytes: &[u8]) -> Result<()> {
+        let name = name.as_ref();
         let path = self.path_of(name);
-        let person = matches!(self.owner, Owner::Person { .. });
-        let real = self.check_path(&path, person)?;
-        self.create()?;
-        if person && takes_bytes_directly(&path) {
-            return std::fs::write(&path, bytes).map_err(|error| io("writing", &path, error));
+        let failed = |error| io("writing", &path, error);
+        if let Owner::Person { projects } = &self.owner {
+            let target = Target::resolve(&path).map_err(failed)?;
+            if first_of_a_project(std::slice::from_ref(&target), projects).is_some() {
+                return Err(OutputError::ProjectFile { path });
+            }
+            if target.there == There::Special {
+                return write_to_special(&path, bytes).map_err(failed);
+            }
+            self.replaceable(name, &target)?;
+            // The file behind the links of the person. The links stay.
+            let end = target.end().unwrap_or_else(|| path.clone());
+            if let Some(folder) = end.parent() {
+                std::fs::create_dir_all(folder).map_err(|error| io("creating", folder, error))?;
+            }
+            return Staged::new(end, bytes, &[])
+                .and_then(|staged| move_entry(&staged.temporary, &staged.target))
+                .map_err(failed);
         }
-        let target = if person { &real } else { &path };
-        let staged = stage(target, bytes).map_err(|error| io("writing", &path, error))?;
-        move_entry(&staged.temporary, target).map_err(|error| io("writing", &path, error))
+        self.check(&[name])?;
+        let set = self.start_set(&[name])?;
+        set.stage(name, bytes)?;
+        set.publish()
     }
 
-    /// Starts the files of one export with several files. They must pass
+    /// Starts an export with the files `names`. They must pass
     /// [`ExportFolder::check`] first.
-    pub fn start_set(&self) -> Result<FileSet<'_>> {
-        self.create()?;
+    pub fn start_set<N: AsRef<OsStr>>(&self, names: &[N]) -> Result<FileSet<'_>> {
         Ok(FileSet {
             folder: self,
+            real: self.make()?,
+            names: names.iter().map(|name| name.as_ref().to_owned()).collect(),
             staged: Mutex::default(),
         })
     }
 
     /// Reads one export back. `None` when there is no such file.
     pub fn read(&self, name: &str) -> Result<Option<Vec<u8>>> {
-        let path = self.path_of(name);
-        if !self.has(name) {
+        let folder = self.folder()?;
+        let target = match self.targets(&folder, &[name]) {
+            Ok(mut targets) => targets.pop(),
+            // A link that leads to itself is not an export.
+            Err(OutputError::Io { .. }) => None,
+            Err(error) => return Err(error),
+        };
+        // A folder or a pipe is not an export.
+        let Some(end) = target
+            .filter(|target| target.there == There::File)
+            .and_then(|target| target.end())
+        else {
             return Ok(None);
-        }
-        match self.check_path(&path, false) {
-            Ok(real) => match std::fs::read(real) {
-                Ok(bytes) => Ok(Some(bytes)),
-                Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-                Err(error) => Err(io("reading", &path, error)),
-            },
-            // A folder or a pipe is not an export.
-            Err(OutputError::SpecialFile { .. } | OutputError::Io { .. }) => Ok(None),
-            Err(error) => Err(error),
+        };
+        match std::fs::read(end) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(io("reading", &self.path_of(name), error)),
         }
     }
 }
 
 /// Writes an export without a page selection on the command line: into the
-/// file that is there, as each version before 1.17.3 does.
+/// file that is there, as each version before 1.17.3 does. Only a file of a
+/// project is refused.
 ///
 /// A write that fails in the middle can leave a part of the file.
 /// `projects` are the projects that the export reads.
 pub fn write_in_place(output: &Path, bytes: &[u8], projects: &[PathBuf]) -> Result<()> {
-    if let Ok((folder, _)) = ExportFolder::of_output(output, projects) {
-        folder.check_path(output, true)?;
-        folder.create()?;
+    // For a path that cannot be followed, the write below has the error.
+    if !names_folder(output) {
+        if let Ok(target) = Target::resolve(output) {
+            if first_of_a_project(&[target], projects).is_some() {
+                return Err(OutputError::ProjectFile {
+                    path: output.to_path_buf(),
+                });
+            }
+        }
+    }
+    if let Some(folder) = output.parent().filter(|path| !path.as_os_str().is_empty()) {
+        std::fs::create_dir_all(folder).map_err(|error| io("creating", folder, error))?;
     }
     std::fs::write(output, bytes).map_err(|error| io("writing", output, error))
+}
+
+/// Gives the bytes to a pipe or a device. The open file is asked again: a
+/// normal file that took the place in the meantime is not touched.
+fn write_to_special(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut open = std::fs::OpenOptions::new().write(true).open(path)?;
+    if open.metadata().is_ok_and(|found| found.is_file()) {
+        return Err(Error::other("the output changed during the export"));
+    }
+    open.write_all(bytes)?;
+    open.flush()
 }
 
 /// One written file that is not in place yet. Dropped, it is gone.
@@ -268,32 +334,31 @@ impl Drop for Staged {
     }
 }
 
-/// Writes `bytes` to a new file beside `target`, with the permissions of the
-/// file that is there.
-fn stage(target: &Path, bytes: &[u8]) -> std::io::Result<Staged> {
-    let old = target
-        .symlink_metadata()
-        .ok()
-        .filter(std::fs::Metadata::is_file);
-    // A rename does not ask for the permission of the file it replaces. A
-    // write did, and a file that a person protected stays protected.
-    if old.as_ref().is_some_and(|old| old.permissions().readonly()) {
-        return Err(Error::new(
-            ErrorKind::PermissionDenied,
-            "the file is read-only",
-        ));
+impl Staged {
+    /// Writes `bytes` to a new file beside `target`, with the permissions of
+    /// the file that is there. `names` are the other files of the export.
+    fn new(target: PathBuf, bytes: &[u8], names: &[OsString]) -> std::io::Result<Self> {
+        let old = target
+            .symlink_metadata()
+            .ok()
+            .filter(std::fs::Metadata::is_file);
+        // A rename does not ask for the permission of the file it replaces. A
+        // write did, and a file that a person protected stays protected.
+        if old.as_ref().is_some_and(|old| old.permissions().readonly()) {
+            return Err(Error::new(
+                ErrorKind::PermissionDenied,
+                "the file is read-only",
+            ));
+        }
+        let (temporary, mut file) = create_beside(&target, names)?;
+        let staged = Self { temporary, target };
+        file.write_all(bytes)?;
+        drop(file);
+        if let Some(old) = old {
+            std::fs::set_permissions(&staged.temporary, old.permissions())?;
+        }
+        Ok(staged)
     }
-    let (temporary, mut file) = create_beside(target)?;
-    let staged = Staged {
-        temporary,
-        target: target.to_path_buf(),
-    };
-    file.write_all(bytes)?;
-    drop(file);
-    if let Some(old) = old {
-        std::fs::set_permissions(&staged.temporary, old.permissions())?;
-    }
-    Ok(staged)
 }
 
 /// The files of one export, written but not in place yet.
@@ -303,16 +368,19 @@ fn stage(target: &Path, bytes: &[u8]) -> std::io::Result<Staged> {
 #[derive(Debug)]
 pub struct FileSet<'a> {
     folder: &'a ExportFolder,
+    /// The real folder. No step resolves it again.
+    real: PathBuf,
+    names: Vec<OsString>,
     staged: Mutex<Vec<Staged>>,
 }
 
 impl FileSet<'_> {
     /// Writes one file beside its target. Several threads can do this at the
     /// same time.
-    pub fn stage(&self, name: &str, bytes: &[u8]) -> Result<()> {
-        let path = self.folder.path_of(name);
-        self.folder.check_path(&path, false)?;
-        let staged = stage(&path, bytes).map_err(|error| io("writing", &path, error))?;
+    pub fn stage(&self, name: impl AsRef<OsStr>, bytes: &[u8]) -> Result<()> {
+        let name = name.as_ref();
+        let staged = Staged::new(self.real.join(name), bytes, &self.names)
+            .map_err(|error| io("writing", &self.folder.path_of(name), error))?;
         self.staged
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -327,23 +395,33 @@ impl FileSet<'_> {
             .staged
             .into_inner()
             .unwrap_or_else(PoisonError::into_inner);
+        let failed = |file: &Staged, error| {
+            let name = file.target.file_name().unwrap_or_default();
+            io("writing", &self.folder.path_of(name), error)
+        };
         // The render took time. A name can be something else now.
-        for file in &staged {
-            self.folder.check_path(&file.target, false)?;
+        let real =
+            Folder::resolve(&self.real).map_err(|error| io("finding", &self.folder.path, error))?;
+        for (name, target) in self
+            .names
+            .iter()
+            .zip(self.folder.targets(&real, &self.names)?)
+        {
+            self.folder.replaceable(name, &target)?;
         }
         let mut kept = Kept::default();
         // One rename is complete or did not happen, so one file needs no way
         // back.
         if staged.len() > 1 {
             for file in &staged {
-                kept.keep(&file.target)
-                    .map_err(|error| io("writing", &file.target, error))?;
+                kept.keep(&file.target, &self.names)
+                    .map_err(|error| failed(file, error))?;
             }
         }
         for (index, file) in staged.iter().enumerate() {
             if let Err(error) = move_entry(&file.temporary, &file.target) {
                 kept.restore(index);
-                return Err(io("writing", &file.target, error));
+                return Err(failed(file, error));
             }
         }
         Ok(())
@@ -360,11 +438,11 @@ struct Kept {
 }
 
 impl Kept {
-    fn keep(&mut self, target: &Path) -> std::io::Result<()> {
+    fn keep(&mut self, target: &Path, names: &[OsString]) -> std::io::Result<()> {
         let second = match target.symlink_metadata() {
             Err(error) if error.kind() == ErrorKind::NotFound => None,
             Err(error) => return Err(error),
-            Ok(_) => Some(second_name(target)?),
+            Ok(_) => Some(second_name(target, names)?),
         };
         self.files.push((target.to_path_buf(), second));
         Ok(())
@@ -397,14 +475,14 @@ impl Drop for Kept {
 
 /// Gives the file at `target` a second name beside it: a hard link, or a copy
 /// on a file system without hard links.
-fn second_name(target: &Path) -> std::io::Result<PathBuf> {
+fn second_name(target: &Path, names: &[OsString]) -> std::io::Result<PathBuf> {
     loop {
-        let path = beside(target);
+        let path = beside(target, names);
         match std::fs::hard_link(target, &path) {
             Ok(()) => return Ok(path),
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
             Err(_) => {
-                let (path, file) = create_beside(target)?;
+                let (path, file) = create_beside(target, names)?;
                 drop(file);
                 if let Err(error) = std::fs::copy(target, &path) {
                     let _ = std::fs::remove_file(&path);
@@ -416,110 +494,34 @@ fn second_name(target: &Path) -> std::io::Result<PathBuf> {
     }
 }
 
-fn create_beside(target: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
+fn create_beside(target: &Path, names: &[OsString]) -> std::io::Result<(PathBuf, std::fs::File)> {
     loop {
-        let path = beside(target);
+        let path = beside(target, names);
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&path)
         {
             Ok(file) => return Ok((path, file)),
-            // A stopped process with the same number left it.
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),
         }
     }
 }
 
-/// A new name in the folder of `target`.
-fn beside(target: &Path) -> PathBuf {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let number = NEXT.fetch_add(1, Ordering::Relaxed);
-    target.with_file_name(format!(".export-{}-{number}.tmp", std::process::id()))
-}
-
-/// Where a write to `path` arrives: each link is followed, also one that
-/// leads to a file that is not there yet. Folders that are not there yet stay
-/// as they are named.
-fn real_path(path: &Path) -> std::io::Result<PathBuf> {
-    fn follow(path: &Path, links_left: u32) -> std::io::Result<PathBuf> {
-        if let Ok(real) = std::fs::canonicalize(path) {
-            return Ok(real);
+/// A new name in the folder of `target`. It is random, and never the name of
+/// a file of this export.
+fn beside(target: &Path, names: &[OsString]) -> PathBuf {
+    loop {
+        let random = std::hash::RandomState::new().build_hasher().finish();
+        let name = OsString::from(format!(".export-{}-{random:016x}.tmp", std::process::id()));
+        let own = target.file_name().unwrap_or_default();
+        if !name.eq_ignore_ascii_case(own)
+            && !names.iter().any(|other| name.eq_ignore_ascii_case(other))
+        {
+            return target.with_file_name(name);
         }
-        let mut real = PathBuf::new();
-        for part in std::path::absolute(path)?.components() {
-            match part {
-                Component::CurDir => {}
-                Component::ParentDir => {
-                    real.pop();
-                }
-                Component::Normal(name) => {
-                    let next = real.join(name);
-                    real = if let Ok(there) = std::fs::canonicalize(&next) {
-                        there
-                    } else if let Ok(to) = std::fs::read_link(&next) {
-                        let left = links_left
-                            .checked_sub(1)
-                            .ok_or_else(|| Error::other("too many links"))?;
-                        follow(&real.join(to), left)?
-                    } else {
-                        next
-                    };
-                }
-                root => real.push(root),
-            }
-        }
-        Ok(real)
     }
-    follow(path, 40)
-}
-
-/// Whether the file is one of the files of these projects under a second
-/// name. The standard library compares two files on Unix only.
-#[cfg(unix)]
-fn has_name_in(real: &Path, projects: &[PathBuf]) -> bool {
-    use assemblash_core::storage::project_files;
-    use std::os::unix::fs::MetadataExt as _;
-    let Ok(output) = std::fs::metadata(real) else {
-        return false;
-    };
-    output.nlink() > 1
-        && projects
-            .iter()
-            .flat_map(|project| project_files(project))
-            .filter_map(|file| std::fs::metadata(file).ok())
-            .any(|file| (file.dev(), file.ino()) == (output.dev(), output.ino()))
-}
-
-#[cfg(not(unix))]
-fn has_name_in(_real: &Path, _projects: &[PathBuf]) -> bool {
-    false
-}
-
-/// Whether a path that a person gave is a pipe or a device, or a name for an
-/// open file of this process, such as `/dev/stdout`. There is no file to
-/// replace then.
-fn takes_bytes_directly(path: &Path) -> bool {
-    if std::fs::metadata(path).is_ok_and(|found| !found.is_file()) {
-        return true;
-    }
-    let Ok(path) = std::path::absolute(path) else {
-        return false;
-    };
-    if cfg!(unix) {
-        return ["/dev/stdout", "/dev/stderr"]
-            .iter()
-            .any(|name| path == Path::new(name))
-            || path.starts_with("/dev/fd")
-            || path.starts_with("/proc");
-    }
-    // `NUL`, `CON` and `\\.\pipe\…`: the absolute path of a device starts
-    // with `\\.\`.
-    matches!(
-        path.components().next(),
-        Some(Component::Prefix(prefix)) if matches!(prefix.kind(), std::path::Prefix::DeviceNS(_))
-    )
 }
 
 #[cfg(test)]
@@ -551,7 +553,7 @@ mod tests {
     }
 
     fn set<'a>(folder: &'a ExportFolder, names: &[&str]) -> FileSet<'a> {
-        let set = folder.start_set().unwrap();
+        let set = folder.start_set(names).unwrap();
         for name in names {
             set.stage(name, b"new").unwrap();
         }
@@ -693,6 +695,34 @@ mod tests {
         assert_eq!(names(&folder), ["a.png", "x.png", "y.png"]);
     }
 
+    /// The name of an output can look like the name of a temporary file.
+    #[test]
+    fn an_output_can_have_a_name_like_a_temporary_file() {
+        let (_directory, folder) = project();
+        let names: Vec<String> = (0..1200)
+            .map(|number| format!(".export-{}-{number}.tmp", std::process::id()))
+            .collect();
+        // Two ways down, one step apart: a counter in the names meets one.
+        let (low, high) = names.split_at(400);
+        let between = "a.png".to_owned();
+        for name in low.iter().rev().chain([&between]).chain(high.iter().rev()) {
+            folder.write(name, b"one").unwrap();
+            assert_eq!(read(&folder, name), b"one", "{name}");
+        }
+        for name in &names {
+            std::fs::remove_file(folder.path_of(name)).unwrap();
+        }
+        let set = folder.start_set(&names).unwrap();
+        for name in &names {
+            set.stage(name, b"new").unwrap();
+        }
+        set.publish().unwrap();
+        for name in &names {
+            assert_eq!(read(&folder, name), b"new", "{name}");
+        }
+        assert_eq!(super::tests::names(&folder).len(), names.len() + 1);
+    }
+
     #[test]
     fn an_output_that_ends_as_a_folder_has_no_file_name() {
         for name in ["plain/", "plain/.", "a/plain/", "..", "/", ""] {
@@ -704,8 +734,10 @@ mod tests {
         }
         if cfg!(windows) {
             ExportFolder::of_output(Path::new("plain\\"), &[]).unwrap_err();
-            for device in ["NUL", r"\\.\pipe\x"] {
-                assert!(takes_bytes_directly(Path::new(device)), "{device}");
+            // The system says that these are devices.
+            for device in ["NUL", "nul"] {
+                let target = Target::resolve(Path::new(device)).unwrap();
+                assert_eq!(target.there, There::Special, "{device}");
             }
         }
     }

@@ -266,6 +266,293 @@ fn an_output_that_names_a_folder_is_refused() {
     }
 }
 
+/// A set of files writes `a-1.png` for the output `a.png`.
+#[cfg(unix)]
+fn output_of(kind: &[&str], target: &Path) -> std::path::PathBuf {
+    let name = target.file_name().unwrap().to_str().unwrap();
+    match kind == KINDS[2] {
+        true => target.with_file_name(name.replacen("-1.png", ".png", 1)),
+        false => target.to_path_buf(),
+    }
+}
+
+/// What one export does to the thing at its output, in some words.
+#[cfg(unix)]
+fn outcome(project: &Path, target: &Path, kind: &[&str]) -> String {
+    use std::os::unix::fs::MetadataExt as _;
+    let special = std::fs::metadata(target).is_ok_and(|found| !found.is_file() && !found.is_dir());
+    let old = std::fs::metadata(target).ok().map(|found| found.ino());
+    let was_link = target.is_symlink();
+    let behind = std::fs::read_link(target)
+        .ok()
+        .map(|to| target.parent().unwrap().join(to));
+    let kept = behind
+        .as_ref()
+        .filter(|_| !special)
+        .and_then(|path| std::fs::read(path).ok());
+    let output = output_of(kind, target);
+    let mut args = vec!["export", text(project), text(&output)];
+    args.extend(kind);
+    if kind == KINDS[2] {
+        args.extend(["--page-numbers", "1"]);
+    }
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_assemblash"))
+        .args(&args)
+        .output()
+        .unwrap();
+    if !result.status.success() {
+        let message = String::from_utf8_lossy(&result.stderr).into_owned();
+        let reason = [
+            ("file of a project", "project file"),
+            ("not a normal file", "special file"),
+            ("directory", "folder"),
+        ]
+        .into_iter()
+        .find_map(|(part, reason)| message.contains(part).then_some(reason));
+        return format!("refused: {}", reason.unwrap_or(&message));
+    }
+    if special {
+        let same = std::fs::metadata(target).unwrap().ino() == old.unwrap();
+        return if same { "direct" } else { "REPLACED" }.to_owned();
+    }
+    assert_eq!(decode_png(&std::fs::read(target).unwrap()).0, 120);
+    let now = std::fs::metadata(target).unwrap().ino();
+    let how = match old {
+        None => "new",
+        Some(old) if old == now => "same file",
+        Some(_) => "other file",
+    };
+    match (was_link, target.is_symlink()) {
+        (true, true) => format!("{how} behind the link"),
+        (true, false) => {
+            let same = std::fs::read(behind.unwrap()).ok() == kept;
+            format!("link replaced{}", if same { "" } else { " AND ITS FILE" })
+        }
+        (false, _) => how.to_owned(),
+    }
+}
+
+/// Every kind of output with every kind of export, in one place. The table
+/// is what the command line does.
+#[cfg(unix)]
+#[test]
+fn each_kind_of_output_with_each_kind_of_export() {
+    use std::os::unix::fs::symlink;
+    type Make = fn(&Path, &Path, &Path);
+    // How each output starts. The arguments: the output, the project, and a
+    // folder outside it that has `old.png`.
+    let makes: &[(&str, &str, Make)] = &[
+        ("new file", "", |_, _, _| {}),
+        ("old file", "", |at, _, _| {
+            std::fs::write(at, "old").unwrap()
+        }),
+        ("link to a file outside", "", |at, _, out| {
+            symlink(out.join("old.png"), at).unwrap()
+        }),
+        ("link into exports/", "", |at, project, _| {
+            symlink(project.join("exports/old.png"), at).unwrap();
+        }),
+        ("link to nothing", "", |at, _, out| {
+            symlink(out.join("later.png"), at).unwrap()
+        }),
+        ("link to a project file", "", |at, project, _| {
+            symlink(project.join("document.json"), at).unwrap()
+        }),
+        ("second name of a project file", "", |at, project, _| {
+            std::fs::hard_link(project.join("document.json"), at).unwrap();
+        }),
+        ("in exports/, new file", "exports", |_, _, _| {}),
+        ("in exports/, link outside", "exports", |at, _, out| {
+            symlink(out.join("old.png"), at).unwrap()
+        }),
+        ("in assets/, new file", "assets", |_, _, _| {}),
+        ("folder", "", |at, _, _| std::fs::create_dir(at).unwrap()),
+        ("pipe", "", |at, _, _| {
+            assert!(std::process::Command::new("mkfifo")
+                .arg(at)
+                .status()
+                .unwrap()
+                .success());
+        }),
+        ("link to a device", "", |at, _, _| {
+            symlink("/dev/null", at).unwrap()
+        }),
+        #[cfg(target_os = "linux")]
+        ("in Assets/, new file", "Assets", |_, _, _| {}),
+    ];
+    let mut table = String::new();
+    for (name, folder, make) in makes {
+        let mut row = format!("{name:<30}");
+        for kind in KINDS {
+            let scratch = tempfile::tempdir().unwrap();
+            let (project, _) = paged_project(scratch.path());
+            let out = scratch.path().join("outside");
+            for folder in [&out, &project.join("exports")] {
+                std::fs::create_dir_all(folder).unwrap();
+                std::fs::write(folder.join("old.png"), "old").unwrap();
+            }
+            let parent = match folder.is_empty() {
+                true => scratch.path().join("out"),
+                false => project.join(folder),
+            };
+            std::fs::create_dir_all(&parent).unwrap();
+            let target = parent.join(if kind == KINDS[2] { "a-1.png" } else { "a.png" });
+            make(&target, &project, &out);
+            let read = |project: &Path| -> Vec<_> {
+                files(project)
+                    .into_iter()
+                    .filter(|(path, _)| {
+                        !path.starts_with(project.join("exports")) && *path != target
+                    })
+                    .collect()
+            };
+            let before = read(&project);
+            let pipe = (*name == "pipe" && kind != KINDS[2]).then(|| {
+                let pipe = target.clone();
+                std::thread::spawn(move || std::fs::read(pipe).unwrap())
+            });
+            let what = outcome(&project, &target, kind);
+            if let Some(pipe) = pipe {
+                assert!(
+                    pipe.join().unwrap().starts_with(b"\x89PNG"),
+                    "{name} {kind:?}"
+                );
+            }
+            assert!(
+                read(&project) == before,
+                "{name} {kind:?} changed the project"
+            );
+            let left: Vec<_> = std::fs::read_dir(&parent)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .filter(|name| name.starts_with('.'))
+                .collect();
+            assert!(left.is_empty(), "{name} {kind:?} leaves {left:?}");
+            row.push_str(&format!("| {what:<27}"));
+        }
+        table.push_str(row.trim_end());
+        table.push('\n');
+    }
+    let wanted = "\
+new file                      | new                        | new                        | new
+old file                      | same file                  | other file                 | other file
+link to a file outside        | same file behind the link  | other file behind the link | link replaced
+link into exports/            | same file behind the link  | other file behind the link | link replaced
+link to nothing               | new behind the link        | new behind the link        | link replaced
+link to a project file        | refused: project file      | refused: project file      | refused: project file
+second name of a project file | refused: project file      | refused: project file      | refused: project file
+in exports/, new file         | new                        | new                        | new
+in exports/, link outside     | same file behind the link  | other file behind the link | link replaced
+in assets/, new file          | refused: project file      | refused: project file      | refused: project file
+folder                        | refused: folder            | refused: folder            | refused: folder
+pipe                          | direct                     | direct                     | refused: special file
+link to a device              | direct                     | direct                     | refused: special file
+in Assets/, new file          | new                        | new                        | new
+";
+    let wanted: String = wanted
+        .lines()
+        .take(makes.len())
+        .map(|line| format!("{line}\n"))
+        .collect();
+    assert_eq!(table, wanted, "\n{table}");
+}
+
+/// The files of a project can be links, for example into a shared folder.
+/// The file behind the link is the file of the project.
+#[cfg(unix)]
+#[test]
+fn the_file_behind_a_linked_project_file_is_a_project_file() {
+    let scratch = tempfile::tempdir().unwrap();
+    let (project, ids) = paged_project(scratch.path());
+    let behind = scratch.path().join("behind");
+    std::fs::create_dir(&behind).unwrap();
+    std::fs::create_dir_all(project.join("assets")).unwrap();
+    std::fs::create_dir_all(project.join("history")).unwrap();
+    std::fs::write(project.join("history/more.json"), "{}").unwrap();
+    for (index, file) in [
+        "document.json".to_owned(),
+        "history/more.json".to_owned(),
+        // First the file in the folder of a page, then that folder.
+        format!("pages/{}/document.json", ids[1]),
+        format!("pages/{}", ids[1]),
+        "assets".to_owned(),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let moved = behind.join(format!("ordinary-{index}"));
+        std::fs::rename(project.join(file), &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, project.join(file)).unwrap();
+        let mut outputs = match moved.is_dir() {
+            true => vec![moved.join("a.png"), project.join(file).join("a.png")],
+            false => vec![moved.clone(), project.join(file)],
+        };
+        // Behind two links after the folder is moved too.
+        outputs.extend((index > 2).then(|| behind.join("ordinary-2")));
+        let before = (files(&behind), files(&project));
+        for output in outputs {
+            for kind in &KINDS[..2] {
+                let mut args = vec!["export", text(&project), text(&output)];
+                args.extend(*kind);
+                let message = run_failing(&args);
+                assert!(
+                    message.contains("file of a project"),
+                    "{file} {kind:?}: {message}"
+                );
+                assert!(
+                    (files(&behind), files(&project)) == before,
+                    "{file} {kind:?}"
+                );
+            }
+        }
+    }
+}
+
+/// `/proc/self/cwd/a.pdf` is an ordinary file, and so is `/dev/stdout` when
+/// the shell sends it to one. A write that fails leaves it as it was.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_name_of_the_system_for_a_normal_file_is_a_normal_file() {
+    let scratch = tempfile::tempdir().unwrap();
+    let (project, _) = paged_project(scratch.path());
+    let output = scratch.path().join("a.png");
+    let export = |path: &str, limit: &str, stdout: std::process::Stdio| {
+        std::process::Command::new("sh")
+            .args(["-c", &format!("trap '' XFSZ; {limit} exec \"$@\""), "sh"])
+            .arg(env!("CARGO_BIN_EXE_assemblash"))
+            .args(["export", text(&project), path, "--page-numbers", "1"])
+            .current_dir(scratch.path())
+            .stdout(stdout)
+            .output()
+            .unwrap()
+    };
+    for path in ["/proc/self/cwd/a.png", "/dev/stdout"] {
+        std::fs::write(&output, "old").unwrap();
+        let open = || {
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(&output)
+                .unwrap()
+                .into()
+        };
+        assert!(!export(path, "ulimit -f 0;", open()).status.success());
+        assert_eq!(std::fs::read(&output).unwrap(), b"old", "{path}");
+        let done = export(path, "", open());
+        assert!(done.status.success(), "{path}: {done:?}");
+        assert_eq!(
+            decode_png(&std::fs::read(&output).unwrap()).0,
+            120,
+            "{path}"
+        );
+    }
+    // A file without a name has no place for a new one. No file appears.
+    let nameless = tempfile::tempfile().unwrap();
+    let before = files(scratch.path());
+    let done = export("/dev/stdout", "", nameless.into());
+    assert!(!done.status.success());
+    assert!(files(scratch.path()) == before);
+}
+
 /// The command line is on the machine of the person: it says the full path.
 #[test]
 fn a_damaged_file_is_named_with_its_full_path() {

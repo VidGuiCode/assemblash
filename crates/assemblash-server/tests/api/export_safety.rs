@@ -136,6 +136,39 @@ fn an_exports_folder_that_leads_out_of_the_project_is_not_used() {
     );
 }
 
+/// The folder is outside, and the file in it leads back into the project. A
+/// write would replace the file in the folder outside.
+#[cfg(unix)]
+#[test]
+fn an_outside_folder_is_not_used_when_its_files_lead_back() {
+    let harness = Harness::start();
+    paged_project(&harness, "deck");
+    let project = directory(&harness, "deck");
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::create_dir(project.join("mine")).unwrap();
+    std::fs::write(project.join("mine/real"), b"real").unwrap();
+    for name in ["a.png", "a.pdf", "a.svg", "a-1.png", "a-2.png", "a-3.png"] {
+        std::os::unix::fs::symlink(project.join("mine/real"), outside.path().join(name)).unwrap();
+    }
+    std::os::unix::fs::symlink(outside.path(), project.join("exports")).unwrap();
+    let before = names(outside.path());
+    for (what, request) in writes(&harness) {
+        let response = request();
+        assert_eq!(
+            (response.status, error_code(&response).as_str()),
+            (409, "exportOutsideProject"),
+            "{what}"
+        );
+        assert_eq!(names(outside.path()), before, "{what}");
+        assert!(outside.path().join("a.png").is_symlink(), "{what}");
+    }
+    let read = http::get(&harness.url("/api/projects/deck/exports/a.png"));
+    assert_eq!(
+        (read.status, error_code(&read).as_str()),
+        (409, "exportOutsideProject")
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn an_export_file_that_leads_out_of_the_project_is_not_written_and_not_read() {
