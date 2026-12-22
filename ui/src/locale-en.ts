@@ -656,6 +656,7 @@ export const en = {
   "common.delete": "Delete",  "status.editDone": "Edit complete (version {version}).",
   "status.editNotSent": "Edit not sent because another project is open.",
   "status.layersChanged": "The last change was not saved, because another change came first. The page shows the current state.",
+  "status.dialogOld": "Not saved: this layer changed after the dialog opened. Close the dialog and open it again to see the current state.",
   "status.textDraftOld": "The text of this layer changed while you typed. Press Ctrl+Enter to replace it with yours, or Escape to discard yours. A click outside keeps yours for later.",
   "status.textKeptOpen": "Your text was not saved, because the page changed first. It is still in the editor. Press Ctrl+Enter to save it, or Escape to discard it.",
   "status.textKept": "Your text was not saved. Studio keeps it: open the text of the layer to continue.",

@@ -668,7 +668,7 @@ const dom = {
   canvasHints: el<HTMLParagraphElement>("canvas-hints"),
 };
 
-const floatingTools = selectionTools(el<HTMLElement>("selection-tools-root"), dom.stageViewport, stageInsets);
+const floatingTools = selectionTools(el<HTMLElement>("selection-tools-root"), dom.stageViewport, stageInsets, () => drawSelectionTools());
 mountStatusChrome(
   dom.statusChromeRoot,
   (consent) => { void recordConsent(consent); },
@@ -3142,7 +3142,7 @@ function drawInspectorContent(): void {
   renderPositionFields(layers);
   // The contextual pill shows only while a layer is selected.
   dom.inspector.hidden = layers.length === 0;
-  floatingTools.set(layers.length ? selectionCommands(layers, openFor("tools")) : [], layers.some((one) => Boolean(one.protected)));
+  drawSelectionTools();
 
   if (layers.length === 0) {
     const note = document.createElement("p");
@@ -4585,10 +4585,35 @@ function actOn(opened: Basis | null, run: () => void, needs: "content" | "layers
   return true;
 }
 
-/** A message showed the person the new state. The next try from the same place starts from it. */
+/**
+ * A message told the person about the new state, and what is open shows it.
+ * The next try from the same place starts from it. A dialog and a field for a
+ * name still show what they opened with, so they keep their basis.
+ */
 function renew(opened: Basis): void {
+  if (opened === openedFor.get("dialog") || opened === openedFor.get("rename")) return;
   if (!state.document || !targetIsShown(opened.target)) return;
   Object.assign(opened, { seen: statesOf(answerOf(state.document), opened), broken: false, checked: null });
+}
+
+/**
+ * The tools above a selection. They keep the basis from the moment they show
+ * for these layers. A new page draws the buttons again, but does not make a
+ * change of another client a state that the person decided on. During a press
+ * they stay as they are, and the release draws them.
+ */
+function drawSelectionTools(): void {
+  if (floatingTools.pressed()) return;
+  const layers = selectedLayers();
+  const old = openedFor.get("tools");
+  if (!layers.length) {
+    if (old) heldBases.delete(old);
+    openedFor.delete("tools");
+    floatingTools.set([], false);
+    return;
+  }
+  const same = old && old.ids?.join() === state.selection.join() && targetIsShown(old.target);
+  floatingTools.set(selectionCommands(layers, same ? old : openFor("tools")), layers.some((one) => Boolean(one.protected)));
 }
 
 /** The own step whose document reaches the page next. Another version is not only that step. */
@@ -4772,7 +4797,7 @@ let lastCreated: string[] | null = null;
 
 /** Whether new layers can become the selection. They do not take it away from the person. */
 function selectionIsFree(edit: PendingEdit): boolean {
-  if (contextMenuController.isOpen() || positionPopoverIsOpen() || palette.isOpen() || state.editingText) return false;
+  if (floatingTools.pressed() || contextMenuController.isOpen() || positionPopoverIsOpen() || palette.isOpen() || state.editingText) return false;
   if (state.selection === lastCreated) return true;
   const there = new Set(api.flatten(state.document ? api.layersOf(state.document) : []).map(({ layer }) => layer.id));
   return state.selection.join() === edit.selection.filter((id) => there.has(id)).join();
@@ -4807,6 +4832,9 @@ async function queueEdit(what: string, edit: PendingEdit, attempt: EditAttempt, 
       const covered = edit.dropped && error instanceof api.ApiError && error.code === "editDropped";
       if (!covered && !silent) report(what, error);
       if (edit.opened) renew(edit.opened);
+      // The message is about the layers of the tools too, and they show no values.
+      const tools = openedFor.get("tools");
+      if (tools && !floatingTools.pressed() && edit.layers.some((id) => tools.ids?.includes(id))) renew(tools);
       onRefusal?.(error);
     },
     onSuperseded: () => { pendingEdits.delete(edit); },
@@ -7346,12 +7374,14 @@ async function uploadFor(target: EditTarget, doc: Document, file: File): Promise
 function editForDialog(what: string, target: EditTarget, opened: Basis | null, write: EditAttempt, done: (result: WriteResult) => void): Promise<void> {
   return new Promise((resolve, reject) => {
     // The dialog changes a layer: it must be the one that the dialog showed.
+    // It shows what it opened with, so after another change only a new dialog helps.
+    const outdated = (): boolean => Boolean(opened && state.document && targetIsShown(target) && !basisHolds(opened, answerOf(state.document)));
     let edit = opened ? null : startEdit(target, []);
-    if (opened && !actOn(opened, () => { edit = startEdit(target, []); })) return reject(new Error(translate(targetIsShown(target) ? "errors.versionConflict" : "status.editNotSentPage")));
+    if (opened && !actOn(opened, () => { edit = startEdit(target, []); })) return reject(new Error(translate(outdated() ? "status.dialogOld" : "status.editNotSentPage")));
     void queueEdit(what, edit!, write, {
       done,
       silent: true,
-      onRefusal: (error) => reject(new Error(error instanceof api.ApiError
+      onRefusal: (error) => reject(new Error(outdated() ? translate("status.dialogOld") : error instanceof api.ApiError
         // A malformed spec gets the parser's own words: the generic
         // message would not say which field to correct.
         ? (error.code === "malformedRequest" ? error.message : apiErrorMessage(error))

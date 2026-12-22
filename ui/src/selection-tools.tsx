@@ -6,15 +6,18 @@ import type { ContextMenuItem } from "./context-menu-mantine.js";
 type Action = Extract<ContextMenuItem, { kind: "item" }>;
 const order: MessageKey[] = ["context.duplicate", "context.lock", "context.unlock", "context.bringForward", "context.sendBackward", "context.delete"];
 
-function SelectionTools({ commands, protectedLayer }: { commands: Action[]; protectedLayer: boolean }) {
+function SelectionTools({ commands, protectedLayer, press, release }: { commands: Action[]; protectedLayer: boolean; press(): void; release(): void }) {
   useLocaleRevision();
-  return <div role="group" aria-label={t("editor.selectionTools")} className="selection-tools float-surface">
+  return <div role="group" aria-label={t("editor.selectionTools")} className="selection-tools float-surface"
+    // Here and not on the buttons: a tooltip replaces the pointer handler of its button.
+    onPointerDown={(event) => { if (event.button === 0) press(); }} onKeyDown={(event) => { if (event.key === " ") press(); }}>
     {commands.map((command) => {
       const shield = protectedLayer && (command.key === "context.lock" || command.key === "context.unlock");
       const label = t(shield ? "layers.protectedMark" : command.key);
       return <Tooltip key={command.key} label={label} openDelay={350} withArrow>
         <ActionIcon size={30} variant="subtle" color={command.key === "context.delete" ? "red" : "gray"}
-          aria-label={label} data-selection-action={command.key} disabled={command.disabled} onClick={() => command.run()}>
+          aria-label={label} data-selection-action={command.key} disabled={command.disabled}
+          onClick={() => { command.run(); release(); }}>
           <i className={`ph ${shield ? "ph-shield-check" : command.icon}`} aria-hidden="true" />
         </ActionIcon>
       </Tooltip>;
@@ -26,8 +29,29 @@ function SelectionTools({ commands, protectedLayer }: { commands: Action[]; prot
  * The strip is a sibling of the stage so a zoom never scales its buttons. */
 export function selectionTools(target: HTMLElement, viewport: HTMLElement, insets: () => {
   left: number; top: number; right: number; bottom: number;
-}) {
+}, onRelease: () => void) {
   let frame = 0;
+  // From the press to the click the strip keeps its place and its commands, so
+  // the command is for the layers that the person pressed it for.
+  let pressed = false;
+  let ending = 0;
+  const release = () => {
+    window.clearTimeout(ending);
+    if (!pressed) return;
+    pressed = false;
+    onRelease();
+    reposition();
+  };
+  const press = () => { window.clearTimeout(ending); pressed = true; };
+  // The click comes after the release; for a finger it can come a little later.
+  const ends = (event: Event) => {
+    if (!pressed) return;
+    window.clearTimeout(ending);
+    ending = window.setTimeout(release, event instanceof PointerEvent && event.pointerType !== "mouse" ? 350 : 0);
+  };
+  for (const type of ["pointerup", "pointercancel", "keyup"]) window.addEventListener(type, ends, true);
+  // Not in the capture phase: there it is also the blur of each element.
+  window.addEventListener("blur", ends);
   const place = () => {
     frame = 0;
     target.style.pointerEvents = "";
@@ -55,7 +79,7 @@ export function selectionTools(target: HTMLElement, viewport: HTMLElement, inset
     target.style.top = `${Math.round(y - view.top)}px`;
   };
   const reposition = () => {
-    if (frame || !target.firstElementChild) return;
+    if (pressed || frame || !target.firstElementChild) return;
     // Until the next frame the strip is at its old place, and the layer can be
     // below it already. A quick press there is for the layer.
     target.style.pointerEvents = "none";
@@ -66,6 +90,7 @@ export function selectionTools(target: HTMLElement, viewport: HTMLElement, inset
   let destroy: (() => void) | undefined;
   return {
     reposition,
+    pressed: () => pressed,
     set(items: ContextMenuItem[], protectedLayer: boolean) {
       if (!items.length) {
         target.hidden = true;
@@ -75,7 +100,7 @@ export function selectionTools(target: HTMLElement, viewport: HTMLElement, inset
       }
       const actions = items.filter((item): item is Action => item.kind === "item" && order.includes(item.key));
       actions.sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key));
-      destroy = mountMantinePortal("selection-tools", target, <SelectionTools commands={actions} protectedLayer={protectedLayer} />);
+      destroy = mountMantinePortal("selection-tools", target, <SelectionTools commands={actions} protectedLayer={protectedLayer} press={press} release={release} />);
       reposition();
     },
   };
