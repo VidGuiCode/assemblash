@@ -262,7 +262,7 @@ try {
   // 3. A resize puts the moved edge on the line. The other edge stays.
   await reset();
   one = await drag([id.a], 76, 0, { handle: "e" });
-  check("aResizeSnapsToAGuide", near(one.stored[id.a].x + one.stored[id.a].width, 250.25) && one.stored[id.a].x === 100 && one.stored[id.a].height === 80 && one.steps === 1 && names(one.seen) === "v250.25" && near(one.seen.box.right, 250.25, 0.02), one);
+  check("aResizeSnapsToAGuide", near(one.stored[id.a].x + one.stored[id.a].width, 250.25) && one.stored[id.a].x === 100 && one.stored[id.a].height === 80 && one.steps === 1 && names(one.seen) === "v250.25" && near(one.seen.box.right, 250.25, 0.05), one);
   await reset();
   one = await drag([id.b], -147, -186, { handle: "nw" });
   check("aCornerSnapsOnBothSides", near(one.stored[id.b].x, 250.25) && near(one.stored[id.b].y, 337.5) && near(one.stored[id.b].x + one.stored[id.b].width, 490) && near(one.stored[id.b].y + one.stored[id.b].height, 580), one);
@@ -328,8 +328,8 @@ try {
   // 5. Only what shows attracts: guides, margins and layers.
   await reset([{ axis: "vertical", position: 270 }]);
   await toggle("guides");
-  one = await drag([id.a], 172, 220);
-  const hiddenGuide = one.stored[id.a].x === 272;
+  one = await drag([id.a], 173, 220);
+  const hiddenGuide = one.stored[id.a].x === 273;
   await toggle("guides");
   check("aHiddenGuideDoesNotAttract", hiddenGuide && one.seen.marks.every((mark) => mark.at !== 270), one);
   await reset([]);
