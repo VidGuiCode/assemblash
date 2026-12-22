@@ -1296,6 +1296,57 @@ async fn canvas_tool_sets_preserves_and_clears_bleed_and_margins() {
     client.cancel().await.unwrap();
 }
 
+#[tokio::test]
+async fn canvas_tool_sets_preserves_and_clears_guides() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("workspace");
+    workspace_with_project(&root);
+    let path = root.join("projects/poster/document.json");
+    let read = || -> Value { serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap() };
+    let mut command = tokio::process::Command::new(binary());
+    command.arg("mcp").arg("--workspace").arg(&root);
+    let client = ().serve(TokioChildProcess::new(command).unwrap()).await.unwrap();
+    let list = json!([
+        { "axis": "vertical", "position": 40.5 },
+        { "axis": "horizontal", "position": 0.0 }
+    ]);
+
+    for (fields, wanted) in [
+        (json!({ "guides": list }), list.clone()),
+        (json!({ "background": "#ffffff" }), list.clone()),
+        (json!({ "guides": [] }), Value::Null),
+        (json!({ "guides": list }), list.clone()),
+        (json!({ "guides": null }), Value::Null),
+        (json!({ "guides": list }), list.clone()),
+    ] {
+        let mut fields = fields;
+        fields["project"] = json!("poster");
+        let answer = client
+            .call_tool(call("update_canvas", arguments(fields.clone())))
+            .await
+            .unwrap();
+        assert_ne!(answer.is_error, Some(true), "{fields}");
+        assert_eq!(read()["canvas"]["guides"], wanted, "{fields}");
+    }
+
+    let unchanged = std::fs::read(&path).unwrap();
+    for guides in [
+        json!([{ "axis": "vertical", "position": -1 }]),
+        json!([{ "axis": "diagonal", "position": 1 }]),
+        json!("v:1"),
+    ] {
+        let refused = client
+            .call_tool(call(
+                "update_canvas",
+                arguments(json!({ "project": "poster", "guides": guides })),
+            ))
+            .await;
+        assert!(refused.is_err() || refused.as_ref().unwrap().is_error == Some(true));
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), unchanged);
+    client.cancel().await.unwrap();
+}
+
 /// DEF-29: markers and whole-geometry replacement over MCP.
 ///
 /// Before the repair, `update_layer {markerStart, markerEnd}` answered ok and

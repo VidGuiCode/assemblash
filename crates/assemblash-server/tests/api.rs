@@ -5083,3 +5083,65 @@ mod page_selection;
 
 #[path = "api/export_safety.rs"]
 mod export_safety;
+
+/// `guides` over HTTP: one page only, a stale list is refused, and neither the
+/// preview nor the thumbnail changes.
+#[test]
+fn guides_belong_to_one_page_and_a_stale_list_is_refused() {
+    let harness = Harness::start();
+    create_coloured(&harness, "poster", "#c0392b");
+    let page = http::post_json(
+        &harness.url("/api/projects/poster/pages"),
+        &json!({ "action": "insert" }),
+    );
+    assert_eq!(page.status, 200, "{}", page.json());
+    let pages = http::get(&harness.url("/api/projects/poster/pages")).json();
+    let id = |at: usize| pages["pages"][at]["pageId"].as_str().unwrap().to_owned();
+    let document = |page: &str| {
+        http::get(&harness.url(&format!("/api/projects/poster/document?pageId={page}"))).json()
+    };
+    let picture = |page: &str| {
+        http::get(&harness.url(&format!(
+            "/api/projects/poster/preview.png?pageId={page}&v={}",
+            document(page)["version"]
+        )))
+    };
+    let first = picture(&id(1));
+    assert_eq!(first.status, 200);
+
+    let version = document(&id(1))["version"].clone();
+    let send = |guides: Value| {
+        http::post_json(
+            &harness.url("/api/projects/poster/operations"),
+            &json!({
+                "pageId": id(1),
+                "expectedVersion": version,
+                "operation": { "op": "updateCanvas", "guides": guides }
+            }),
+        )
+    };
+    let list = json!([{ "axis": "vertical", "position": 12.5 }]);
+    let set = send(list.clone());
+    assert_eq!(set.status, 200, "{}", set.json());
+    // The second client read the same version.
+    let stale = send(json!([]));
+    assert_eq!(stale.status, 409, "{}", stale.json());
+    assert_eq!(error_code(&stale), "versionConflict");
+
+    assert_eq!(document(&id(1))["canvas"]["guides"], list);
+    assert!(document(&id(0))["canvas"].get("guides").is_none());
+    assert_eq!(picture(&id(1)).body, first.body);
+
+    let outside = http::post_json(
+        &harness.url("/api/projects/poster/operations"),
+        &json!({
+            "pageId": id(1),
+            "operation": {
+                "op": "updateCanvas",
+                "guides": [{ "axis": "horizontal", "position": 99999 }]
+            }
+        }),
+    );
+    assert_eq!(outside.status, 422, "{}", outside.json());
+    assert_eq!(document(&id(1))["canvas"]["guides"], list);
+}

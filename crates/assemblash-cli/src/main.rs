@@ -1151,6 +1151,21 @@ enum CanvasCommand {
         /// Remove the print margins.
         #[arg(long)]
         no_margins: bool,
+        /// The complete list of guide lines, for example `v:120,h:33.5`. `v`
+        /// is a vertical line and its distance from the left edge. `h` is a
+        /// horizontal line and its distance from the top edge. The list
+        /// replaces all guides. An empty value removes them. Never changes an
+        /// export.
+        #[arg(
+            long,
+            value_name = "GUIDES",
+            conflicts_with = "no_guides",
+            allow_hyphen_values = true
+        )]
+        guides: Option<String>,
+        /// Remove all guide lines.
+        #[arg(long)]
+        no_guides: bool,
         #[command(flatten)]
         who: ActorArgs,
     },
@@ -2130,6 +2145,44 @@ fn optional_insets(
     Ok(Some(Some(insets)))
 }
 
+/// Reads `--guides` and `--no-guides` into the request shape: absent keeps
+/// the guides, `--no-guides` and an empty value clear them.
+fn optional_guides(
+    raw: Option<String>,
+    clear: bool,
+) -> Result<Option<Vec<assemblash_core::GuideEntry>>, CliError> {
+    if clear {
+        return Ok(Some(Vec::new()));
+    }
+    let Some(raw) = raw else { return Ok(None) };
+    if raw.trim().is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    raw.split(',')
+        .map(|part| {
+            let bad = || CliError::Guides(part.trim().to_owned());
+            let (axis, position) = part.split_once(':').ok_or_else(bad)?;
+            let axis = match axis.trim() {
+                "v" | "vertical" => assemblash_core::GuideAxis::Vertical,
+                "h" | "horizontal" => assemblash_core::GuideAxis::Horizontal,
+                _ => return Err(bad()),
+            };
+            let position = position.trim().parse::<f64>().map_err(|_| bad())?;
+            // JSON has no text for these, so a running editor cannot get them.
+            if !position.is_finite() {
+                return Err(bad());
+            }
+            Ok(assemblash_core::Guide {
+                axis,
+                position,
+                extra: Extras::new(),
+            }
+            .into())
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
+}
+
 fn optional_color(raw: String) -> Result<Option<Color>, CliError> {
     if raw == "none" {
         Ok(None)
@@ -2633,6 +2686,15 @@ enum CliError {
     PageSet(#[from] assemblash_core::page_sets::PageSetError),
     #[error("--{flag} takes one number or four numbers as top,right,bottom,left, got {value:?}")]
     Insets { flag: &'static str, value: String },
+    #[error(
+        "--guides takes guides as v:POSITION or h:POSITION with a comma between them, got {0:?}"
+    )]
+    Guides(String),
+    #[error(
+        "the running editor is older than 1.17.5 and does not know guides. Nothing was changed. \
+         Close the editor, start the newer version, and try again"
+    )]
+    EditorBeforeGuides,
     #[error("{0} (colorSpaceNotSupported)")]
     ColorSpace(#[from] assemblash_core::color_space::ColorSpaceNotSupported),
     #[error(transparent)]
@@ -3929,6 +3991,8 @@ fn run(command: Command) -> Result<(), CliError> {
             no_bleed,
             margins,
             no_margins,
+            guides,
+            no_guides,
             who,
         }) => {
             let mut target = open_target(&project, false)?;
@@ -3953,6 +4017,7 @@ fn run(command: Command) -> Result<(), CliError> {
                     anchor: anchor.map(Into::into),
                     bleed: optional_insets("bleed", bleed, no_bleed)?,
                     margins: optional_insets("margins", margins, no_margins)?,
+                    guides: optional_guides(guides, no_guides)?,
                 }),
                 &who.actor(),
                 who.expect_version,

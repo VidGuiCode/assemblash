@@ -432,6 +432,17 @@ impl std::fmt::Debug for RemoteProject {
     }
 }
 
+/// An editor before 1.17.5 refuses `guides` as an unknown property. Says what
+/// to do about it.
+fn older_editor(error: CliError) -> CliError {
+    match error {
+        CliError::Editor { message, .. } if message.contains("unknown property \"guides\"") => {
+            CliError::EditorBeforeGuides
+        }
+        other => other,
+    }
+}
+
 impl RemoteProject {
     /// The editor that serves the workspace this project is in, if any.
     ///
@@ -607,7 +618,7 @@ impl RemoteProject {
         if let Some(page) = page() {
             body["pageId"] = json!(page.as_str());
         }
-        let answer = self.post_json("operations", &body)?;
+        let answer = self.post_json("operations", &body).map_err(older_editor)?;
         Ok(serde_json::from_value(answer)?)
     }
 
@@ -733,4 +744,24 @@ fn generated_answer(answer: &Value) -> (String, String) {
         answer["layer"].as_str().unwrap_or_default().to_owned(),
         answer["assetHash"].as_str().unwrap_or_default().to_owned(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{older_editor, CliError};
+
+    #[test]
+    fn an_older_editor_that_refuses_guides_gets_a_clear_message() {
+        let refused = |message: &str| {
+            older_editor(CliError::Editor {
+                code: "operationRefused".to_owned(),
+                message: message.to_owned(),
+            })
+            .to_string()
+        };
+        // The text of releases 1.17.0 to 1.17.4.
+        let guides = refused("unknown property \"guides\" on an updateCanvas operation");
+        assert!(guides.contains("older than 1.17.5"), "{guides}");
+        assert_eq!(refused("the canvas is locked"), "the canvas is locked");
+    }
 }

@@ -775,7 +775,29 @@ pub struct UpdateCanvasArgs {
     /// from the canvas edge. Omit to preserve them; pass null to clear them.
     #[serde(default, deserialize_with = "nullable")]
     pub margins: Option<Option<assemblash_core::Insets>>,
+    /// All guide lines; replaces the list. vertical: from the left edge,
+    /// horizontal: from the top. Omit to preserve, [] to remove. Read the
+    /// document first and pass its version.
+    #[serde(default, deserialize_with = "nullable")]
+    #[schemars(schema_with = "guides_schema")]
+    pub guides: Option<Option<Vec<assemblash_core::GuideEntry>>>,
 }
+/// Written by hand: the schema of the document type repeats long texts, and the
+/// tool listing has a size limit.
+fn guides_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": ["array", "null"],
+        "items": {
+            "type": "object",
+            "required": ["axis", "position"],
+            "properties": {
+                "axis": { "enum": ["horizontal", "vertical"] },
+                "position": { "type": "number" }
+            }
+        }
+    })
+}
+
 fn nullable_color<'de, D>(deserializer: D) -> Result<Option<Option<Color>>, D::Error>
 where
     D: Deserializer<'de>,
@@ -1810,7 +1832,7 @@ impl AssemblashMcp {
 
     /// Changes canvas dimensions or background without scaling layers.
     #[tool(
-        description = "Update the canvas. Existing root layers translate only according to anchor; they never scale. Omit background to preserve it; pass null to clear it. bleed and margins are print geometry ({top, right, bottom, left} in pixels): omit to preserve, null to clear. They never change a PNG or SVG export."
+        description = "Update the canvas. Existing root layers translate only according to anchor; they never scale. Omit background to preserve it; pass null to clear it. bleed and margins are print geometry ({top, right, bottom, left} in pixels): omit to preserve, null to clear. They never change a PNG or SVG export. guides are never exported."
     )]
     async fn update_canvas(
         &self,
@@ -1827,6 +1849,7 @@ impl AssemblashMcp {
                 anchor: args.anchor,
                 bleed: args.bleed,
                 margins: args.margins,
+                guides: args.guides.map(Option::unwrap_or_default),
             }),
         )
     }
