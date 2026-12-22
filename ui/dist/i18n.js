@@ -567,8 +567,8 @@ const s = {
   "properties.effects": "Effects",
   "properties.presets": "Presets",
   "properties.slots": "Slots",
-  "editor.canvasSizeBackground": "Canvas size and background",
-  "editor.setCanvasHint": "Set the canvas size and background colour.",
+  "editor.canvasSizeBackground": "Canvas size, background, margins and bleed",
+  "editor.setCanvasHint": "Set the canvas size, the background colour, the margins and the bleed.",
   "editor.openProjectHint": "Open a project to edit its properties.",
   "editor.fontFamily": "Font family",
   "editor.fontSize": "Font size",
@@ -973,7 +973,32 @@ const s = {
   "pages.showPage": "Show page {index}",
   "pages.addAfter": "Add a blank page after page {index}",
   "pages.duplicateNumbered": "Duplicate page {index}",
-  "pages.insertHere": "Insert a blank page here"
+  "pages.insertHere": "Insert a blank page here",
+  "view.menu": "View options",
+  "view.rulers": "Show rulers",
+  "view.grid": "Show grid",
+  "view.margins": "Show margins",
+  "view.bleed": "Show trim and bleed",
+  "canvas.margins": "Margins (px)",
+  "canvas.bleed": "Bleed (px)",
+  "canvas.side.top": "Top",
+  "canvas.side.right": "Right",
+  "canvas.side.bottom": "Bottom",
+  "canvas.side.left": "Left",
+  "canvas.sidesLinked": "Same on all sides",
+  "canvas.clearMargins": "Clear margins",
+  "canvas.clearBleed": "Clear bleed",
+  "canvas.marginsHint": "The safe area inside each page edge. An image export does not show it.",
+  "canvas.bleedHint": "The area outside each page edge that is cut off after printing.",
+  "canvas.invalidInset": "Enter a number of zero or more.",
+  "canvas.overtaken": "The saved value changed: {fields}. What you entered stays until you apply it.",
+  "canvas.emptySide": "Enter a number for this side, or empty all four sides.",
+  "canvas.noSafeWidth": "These margins leave no room on the page. Left and right are {total} px together, and the page is {size} px wide. Enter smaller margins.",
+  "canvas.noSafeHeight": "These margins leave no room on the page. Top and bottom are {total} px together, and the page is {size} px high. Enter smaller margins.",
+  "canvas.reset": "Reset",
+  "canvas.resetHint": "Show the saved values again",
+  "canvas.invalidColor": "Enter a colour such as #1a2b3c.",
+  "updates.canvasDropped": "Canvas values that you did not apply before the update were not kept."
 }, S = {
   "updates.title": "Mises à jour",
   "updates.installed": "Version installée",
@@ -1542,8 +1567,8 @@ const s = {
   "properties.effects": "Effets",
   "properties.presets": "Préréglages",
   "properties.slots": "Champs",
-  "editor.canvasSizeBackground": "Taille et arrière-plan du canevas",
-  "editor.setCanvasHint": "Définissez la taille et la couleur d’arrière-plan du canevas.",
+  "editor.canvasSizeBackground": "Taille, arrière-plan, marges et fond perdu du canevas",
+  "editor.setCanvasHint": "Définissez la taille, la couleur d’arrière-plan, les marges et le fond perdu du canevas.",
   "editor.openProjectHint": "Ouvrez un projet pour modifier ses propriétés.",
   "editor.fontFamily": "Famille de polices",
   "editor.fontSize": "Taille de police",
@@ -1949,7 +1974,32 @@ const s = {
   "pages.showPage": "Afficher la page {index}",
   "pages.addAfter": "Ajouter une page vierge après la page {index}",
   "pages.duplicateNumbered": "Dupliquer la page {index}",
-  "pages.insertHere": "Insérer une page vierge ici"
+  "pages.insertHere": "Insérer une page vierge ici",
+  "view.menu": "Options d’affichage",
+  "view.rulers": "Afficher les règles",
+  "view.grid": "Afficher la grille",
+  "view.margins": "Afficher les marges",
+  "view.bleed": "Afficher la ligne de coupe et le fond perdu",
+  "canvas.margins": "Marges (px)",
+  "canvas.bleed": "Fond perdu (px)",
+  "canvas.side.top": "Haut",
+  "canvas.side.right": "Droite",
+  "canvas.side.bottom": "Bas",
+  "canvas.side.left": "Gauche",
+  "canvas.sidesLinked": "Identique sur tous les côtés",
+  "canvas.clearMargins": "Effacer les marges",
+  "canvas.clearBleed": "Effacer le fond perdu",
+  "canvas.marginsHint": "La zone de sécurité à l’intérieur de chaque bord de page. Une image exportée ne la montre pas.",
+  "canvas.bleedHint": "La zone à l’extérieur de chaque bord de page, coupée après l’impression.",
+  "canvas.invalidInset": "Saisissez un nombre supérieur ou égal à zéro.",
+  "canvas.overtaken": "La valeur enregistrée a changé : {fields}. Votre saisie reste jusqu’à son application.",
+  "canvas.emptySide": "Saisissez un nombre pour ce côté, ou videz les quatre côtés.",
+  "canvas.noSafeWidth": "Ces marges ne laissent aucune place sur la page. À gauche et à droite, elles font {total} px au total, et la page a une largeur de {size} px. Saisissez des marges plus petites.",
+  "canvas.noSafeHeight": "Ces marges ne laissent aucune place sur la page. En haut et en bas, elles font {total} px au total, et la page a une hauteur de {size} px. Saisissez des marges plus petites.",
+  "canvas.reset": "Réinitialiser",
+  "canvas.resetHint": "Afficher de nouveau les valeurs enregistrées",
+  "canvas.invalidColor": "Saisissez une couleur, par exemple #1a2b3c.",
+  "updates.canvasDropped": "Les valeurs du canevas non appliquées avant la mise à jour n’ont pas été conservées."
 }, y = {
   "updates.title": "Updates",
   "updates.installed": "Installiert",
@@ -2519,8 +2569,8 @@ const s = {
   "properties.effects": "Effekte",
   "properties.presets": "Voreinstellungen",
   "properties.slots": "Felder",
-  "editor.canvasSizeBackground": "Leinwandgröße und Hintergrund",
-  "editor.setCanvasHint": "Legen Sie Leinwandgröße und Hintergrundfarbe fest.",
+  "editor.canvasSizeBackground": "Leinwandgröße, Hintergrund, Ränder und Anschnitt",
+  "editor.setCanvasHint": "Legen Sie Leinwandgröße, Hintergrundfarbe, Ränder und Anschnitt fest.",
   "editor.openProjectHint": "Öffnen Sie ein Projekt, um seine Eigenschaften zu bearbeiten.",
   "editor.fontFamily": "Schriftfamilie",
   "editor.fontSize": "Schriftgröße",
@@ -2925,7 +2975,32 @@ const s = {
   "pages.showPage": "Seite {index} anzeigen",
   "pages.addAfter": "Leere Seite nach Seite {index} hinzufügen",
   "pages.duplicateNumbered": "Seite {index} duplizieren",
-  "pages.insertHere": "Hier eine leere Seite einfügen"
+  "pages.insertHere": "Hier eine leere Seite einfügen",
+  "view.menu": "Ansichtsoptionen",
+  "view.rulers": "Lineale anzeigen",
+  "view.grid": "Raster anzeigen",
+  "view.margins": "Ränder anzeigen",
+  "view.bleed": "Schnittlinie und Anschnitt anzeigen",
+  "canvas.margins": "Ränder (px)",
+  "canvas.bleed": "Anschnitt (px)",
+  "canvas.side.top": "Oben",
+  "canvas.side.right": "Rechts",
+  "canvas.side.bottom": "Unten",
+  "canvas.side.left": "Links",
+  "canvas.sidesLinked": "Auf allen Seiten gleich",
+  "canvas.clearMargins": "Ränder löschen",
+  "canvas.clearBleed": "Anschnitt löschen",
+  "canvas.marginsHint": "Der sichere Bereich innerhalb jeder Seitenkante. Ein Bildexport zeigt ihn nicht.",
+  "canvas.bleedHint": "Der Bereich außerhalb jeder Seitenkante, der nach dem Druck abgeschnitten wird.",
+  "canvas.invalidInset": "Geben Sie eine Zahl von null oder mehr ein.",
+  "canvas.overtaken": "Der gespeicherte Wert hat sich geändert: {fields}. Ihre Eingabe bleibt, bis Sie sie anwenden.",
+  "canvas.emptySide": "Geben Sie eine Zahl für diese Seite ein, oder leeren Sie alle vier Seiten.",
+  "canvas.noSafeWidth": "Diese Ränder lassen keinen Platz auf der Seite. Links und rechts sind zusammen {total} px, und die Seite ist {size} px breit. Geben Sie kleinere Ränder ein.",
+  "canvas.noSafeHeight": "Diese Ränder lassen keinen Platz auf der Seite. Oben und unten sind zusammen {total} px, und die Seite ist {size} px hoch. Geben Sie kleinere Ränder ein.",
+  "canvas.reset": "Zurücksetzen",
+  "canvas.resetHint": "Die gespeicherten Werte wieder anzeigen",
+  "canvas.invalidColor": "Geben Sie eine Farbe wie #1a2b3c ein.",
+  "updates.canvasDropped": "Leinwandwerte, die Sie vor der Aktualisierung nicht angewendet haben, wurden nicht behalten."
 }, f = "assemblash.language", k = {
   en: s,
   fr: S,
@@ -2941,17 +3016,17 @@ function x() {
     return "en";
   }
 }
-let r = typeof window > "u" ? "en" : x();
+let a = typeof window > "u" ? "en" : x();
 function A() {
-  return r;
+  return a;
 }
 function z(e) {
-  r = v(e);
+  a = v(e);
   try {
-    window.localStorage.setItem(f, r);
+    window.localStorage.setItem(f, a);
   } catch {
   }
-  document.documentElement.lang = r === "pseudo" ? "en" : r, g(), window.dispatchEvent(new Event("assemblash:localechange"));
+  document.documentElement.lang = a === "pseudo" ? "en" : a, g(), window.dispatchEvent(new Event("assemblash:localechange"));
 }
 function w(e) {
   return `⟦${e.replace(
@@ -2960,22 +3035,22 @@ function w(e) {
   )}⟧`;
 }
 function u(e, t = {}) {
-  const a = (r === "pseudo" ? s[e] : k[r][e]) ?? s[e] ?? `[${e}]`;
-  return (r === "pseudo" ? w(a) : a).replace(
+  const r = (a === "pseudo" ? s[e] : k[a][e]) ?? s[e] ?? `[${e}]`;
+  return (a === "pseudo" ? w(r) : r).replace(
     /\{([a-zA-Z][a-zA-Z0-9]*)\}/g,
     (o, i) => Object.hasOwn(t, i) ? String(t[i]) : o
   );
 }
 let p;
 function b() {
-  const e = r === "pseudo" ? "en" : r;
+  const e = a === "pseudo" ? "en" : a;
   return p?.language !== e && (p = { language: e, numbers: new Intl.NumberFormat(e), plurals: new Intl.PluralRules(e) }), p;
 }
 function P(e) {
   return b().numbers.format(e);
 }
 function C(e, t, n = {}) {
-  const a = b().plurals.select(t), o = `${e}.${a}`, i = `${e}.other`, l = Object.hasOwn(s, o) ? o : i;
+  const r = b().plurals.select(t), o = `${e}.${r}`, i = `${e}.other`, l = Object.hasOwn(s, o) ? o : i;
   return u(l, { ...n, count: P(t) });
 }
 const j = /* @__PURE__ */ new Set(["title", "placeholder", "aria-label", "aria-description", "alt"]);
@@ -2983,8 +3058,8 @@ function g(e = document) {
   const t = [];
   e instanceof Element && t.push(e), t.push(...e.querySelectorAll("[data-i18n], [data-i18n-attr], [data-i18n-count]"));
   for (const n of t) {
-    const a = n.getAttribute("data-i18n");
-    a && Object.hasOwn(s, a) && (n.textContent = u(a));
+    const r = n.getAttribute("data-i18n");
+    r && Object.hasOwn(s, r) && (n.textContent = u(r));
     const o = n.getAttribute("data-i18n-count"), i = Number(n.getAttribute("data-count"));
     o && Number.isFinite(i) && Object.hasOwn(s, `${o}.other`) && (n.textContent = C(o, i));
     const l = n.getAttribute("data-i18n-attr");
@@ -2998,12 +3073,12 @@ function g(e = document) {
   }
 }
 if (typeof document < "u") {
-  document.documentElement.lang = r === "pseudo" ? "en" : r;
+  document.documentElement.lang = a === "pseudo" ? "en" : a;
   const e = () => {
     g(), new MutationObserver((t) => {
       for (const n of t)
-        for (const a of n.addedNodes)
-          a instanceof Element && g(a);
+        for (const r of n.addedNodes)
+          r instanceof Element && g(r);
     }).observe(document.body, { childList: !0, subtree: !0 });
   };
   document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", e, { once: !0 }) : e();

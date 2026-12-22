@@ -58,6 +58,7 @@
   /* The space between a floating panel and its neighbours. */
   --float-gap: 0.75rem;
   /* The place of the rulers at the top and left edges of the stage. */
+  --ruler-size: 20px;
   --ruler-top: 0px;
   --ruler-left: 0px;
   --transition-fast: 140ms ease;
@@ -328,11 +329,12 @@ body.stopped .topbar-actions { opacity: 0.45; pointer-events: none; }
   --inset-right: calc(var(--float-gap) + var(--inspector-space));
   --inset-bottom: calc(var(--float-gap) + var(--zoom-space) + var(--status-space) + var(--rail-bottom-space));
 }
+.workspace.show-rulers { --ruler-top: var(--ruler-size); --ruler-left: var(--ruler-size); }
 .workspace[data-notice] { --notice-space: calc(var(--notice-height) + var(--float-gap)); }
 .workspace:has(> .add-panel.collapsed) { --drawer-space: 0px; }
 .toolrail {
-  position: absolute; z-index: 12; top: var(--float-gap); left: var(--float-gap);
-  display: flex; width: var(--toolrail-width); max-height: calc(100% - 2 * var(--float-gap));
+  position: absolute; z-index: 12; top: calc(var(--ruler-top) + var(--float-gap)); left: calc(var(--ruler-left) + var(--float-gap));
+  display: flex; width: var(--toolrail-width); max-height: calc(100% - var(--ruler-top) - 2 * var(--float-gap));
   flex-direction: column; align-items: stretch; gap: var(--space-1); padding: var(--space-1);
   overflow-y: auto; scrollbar-width: none;
 }
@@ -347,8 +349,8 @@ body.stopped .topbar-actions { opacity: 0.45; pointer-events: none; }
 .tool.active, .tool[aria-pressed="true"] { color: var(--color-accent); background: var(--color-accent-soft); }
 .toolrail-spacer { height: 1px; flex: 0 0 auto; margin: var(--space-1) var(--space-2); background: var(--hairline); }
 .add-panel {
-  position: absolute; z-index: 11; top: var(--float-gap); left: calc(var(--float-gap) + var(--rail-space));
-  width: var(--add-panel-width); max-height: calc(100% - 2 * var(--float-gap)); min-width: 0; overflow-y: auto;
+  position: absolute; z-index: 11; top: calc(var(--ruler-top) + var(--float-gap)); left: calc(var(--ruler-left) + var(--float-gap) + var(--rail-space));
+  width: var(--add-panel-width); max-height: calc(100% - var(--ruler-top) - 2 * var(--float-gap)); min-width: 0; overflow-y: auto;
 }
 .add-panel.collapsed { display: none; }
 .panel-heading {
@@ -368,7 +370,7 @@ body.stopped .topbar-actions { opacity: 0.45; pointer-events: none; }
 .editor:has(#canvas[data-view="moving"], .inline-text-editor, .selection-marquee, .stage-viewport.panning, .handle-box:active) #selection-tools-root { visibility: hidden; }
 /* The contextual pill: at the top centre of the free area, only with a selection. */
 .contextual-toolbar {
-  position: absolute; z-index: 9; top: var(--float-gap); right: var(--inset-right); left: var(--inset-left);
+  position: absolute; z-index: 9; top: calc(var(--ruler-top) + var(--float-gap)); right: var(--inset-right); left: var(--inset-left);
   display: flex; width: fit-content; max-width: calc(100% - var(--inset-left) - var(--inset-right));
   height: var(--pill-height); min-width: 0; margin-inline: auto; align-items: center;
   gap: var(--space-1); padding: 0 var(--space-2); overflow-x: auto; overflow-y: hidden;
@@ -482,6 +484,30 @@ body.stopped .topbar-actions { opacity: 0.45; pointer-events: none; }
 .stage-viewport.pan-ready, .stage-viewport.pan-ready * { cursor: grab !important; }
 .stage-viewport.panning, .stage-viewport.panning * { cursor: grabbing !important; user-select: none; }
 
+/* The rulers (1.17.4): at the top and left edges of the stage, over the page
+   and under the panels. The controller sets their length. */
+.rulers { position: absolute; z-index: 9; inset: 0; pointer-events: none; }
+.rulers::after { content: ""; position: absolute; top: 0; left: 0; width: var(--ruler-size); height: var(--ruler-size); background: var(--color-surface); }
+.ruler { position: absolute; top: 0; left: 0; overflow: hidden; background: var(--color-surface); pointer-events: auto; user-select: none; }
+.ruler-top { height: var(--ruler-size); box-shadow: 0 1px 0 var(--color-line); }
+.ruler-left { width: var(--ruler-size); box-shadow: 1px 0 0 var(--color-line); }
+.ruler-page { fill: var(--color-surface-hover); }
+.ruler-lines { stroke: var(--color-ink-faint); fill: none; shape-rendering: crispEdges; }
+.ruler text { fill: var(--color-ink-soft); font: 500 9px / 1 var(--font-ui); font-variant-numeric: tabular-nums; }
+/* The lines on the page (1.17.4). They take no pointer events. Each line has
+   a contrast line beside it, so it shows on each artwork colour. */
+/* The colours go with the page and not with the theme: a white page is white in both. */
+#page-marks { position: absolute; z-index: 2; inset: 0; pointer-events: none;
+  --mark-grid: rgb(30 95 205 / 45%); --mark-margins: #a226c9; --mark-trim: #1f6fd6; --mark-bleed: #d3322b; --mark-halo: rgb(255 255 255 / 82%); }
+#page-marks[data-paper="dark"] {
+  --mark-grid: rgb(130 180 255 / 50%); --mark-margins: #dc8cf5; --mark-trim: #7db4ff; --mark-bleed: #ff8f88; --mark-halo: rgb(20 23 28 / 82%); }
+.page-grid { position: absolute; display: block; }
+.page-grid path { stroke: var(--mark-grid); fill: none; shape-rendering: crispEdges; }
+.page-line { position: absolute; border: 1px solid; box-shadow: 0 0 0 1px var(--mark-halo); }
+.page-margins { border-style: dashed; border-color: var(--mark-margins); }
+.page-trim { border-color: var(--mark-trim); }
+.page-bleed { border-style: dotted; border-color: var(--mark-bleed); }
+
 /* The zoom pill, at the bottom right of the free area. */
 #canvas-controls-root { position: absolute; z-index: 7; inset: 0; pointer-events: none; }
 .zoom-controls {
@@ -522,7 +548,7 @@ body.stopped .topbar-actions { opacity: 0.45; pointer-events: none; }
 .page-indicator { min-width: 3.25rem; text-align: center; font-size: var(--text-sm); font-weight: 700;
   font-variant-numeric: tabular-nums; color: var(--color-ink-soft); }
 .structure {
-  position: absolute; z-index: 11; top: var(--float-gap); right: var(--float-gap); bottom: var(--float-gap);
+  position: absolute; z-index: 11; top: calc(var(--ruler-top) + var(--float-gap)); right: var(--float-gap); bottom: var(--float-gap);
   width: var(--structure-width); min-width: 0; min-height: 0; overflow: hidden;
 }
 /* Hide all panels: only the canvas, the zoom pill and the status line stay. */
@@ -570,7 +596,13 @@ body.stopped .topbar-actions { opacity: 0.45; pointer-events: none; }
 .canvas-anchor-fieldset legend { margin-bottom: var(--space-2); color: var(--color-ink-soft); font-size: var(--text-xs); }
 .canvas-size-anchor-grid { display: grid; grid-template-columns: repeat(3, 2.35rem); gap: var(--space-1); }
 .canvas-anchor-fieldset .hint { margin: var(--space-3) 0 0; line-height: 1.5; }
-#canvas-apply { width: 100%; margin-top: var(--space-1); }
+.canvas-insets { display: grid; min-width: 0; margin: var(--space-2) 0 0; padding: 0; border: 0; gap: var(--space-2); }
+.canvas-insets legend { margin-bottom: var(--space-1); color: var(--color-ink-soft); font-size: var(--text-xs); }
+.canvas-insets .hint { margin: 0; line-height: 1.5; }
+#canvas-error { margin: 0; overflow-wrap: anywhere; }
+.canvas-actions { display: flex; min-width: 0; margin-top: var(--space-1); flex-wrap: wrap; gap: var(--space-2); }
+.canvas-actions > :last-child { min-width: 0; flex: 1 1 auto; }
+#canvas-apply { width: 100%; }
 
 .position-popover { position: fixed; z-index: 80; width: 20rem; max-height: min(32rem, calc(100vh - 2rem)); padding: var(--space-3); overflow-y: auto; }
 .context-menu { width: 14rem; max-height: calc(100vh - 1rem); overflow-y: auto; outline: 0; }
@@ -679,9 +711,9 @@ body.stopped .topbar-actions { opacity: 0.45; pointer-events: none; }
    bottom sheet. The rail stays. */
 @media (max-width: 900px) {
   .workspace, .workspace:has(> .add-panel.collapsed) { --drawer-space: 0px; --inspector-space: 0px; }
-  .add-panel { width: min(var(--add-panel-width), calc(100% - var(--rail-space) - 2 * var(--float-gap))); box-shadow: var(--elevation-3); }
+  .add-panel { width: min(var(--add-panel-width), calc(100% - var(--ruler-left) - var(--rail-space) - 2 * var(--float-gap))); box-shadow: var(--elevation-3); }
   .structure {
-    z-index: 30; top: auto; left: calc(var(--float-gap) + var(--rail-space)); width: auto;
+    z-index: 30; top: auto; left: calc(var(--ruler-left) + var(--float-gap) + var(--rail-space)); width: auto;
     height: min(26rem, 55%); box-shadow: var(--elevation-3);
     max-height: max(8rem, calc(100% - var(--inset-top) - var(--float-gap) - var(--rail-bottom-space)));
   }
@@ -703,10 +735,14 @@ body.stopped .topbar-actions { opacity: 0.45; pointer-events: none; }
   }
   .tool { min-width: 3rem; min-height: 3.25rem; }
   .toolrail-spacer { display: none; }
-  .add-panel { width: min(20rem, calc(100% - 2 * var(--float-gap))); max-height: calc(100% - 2 * var(--float-gap) - var(--rail-bottom-space)); }
+  .add-panel { width: min(20rem, calc(100% - var(--ruler-left) - 2 * var(--float-gap))); max-height: calc(100% - var(--ruler-top) - 2 * var(--float-gap) - var(--rail-bottom-space)); }
   .structure { bottom: calc(var(--float-gap) + var(--rail-bottom-space)); height: 50%; }
   .contextual-toolbar { padding: 0 var(--space-1); }
   #document-dimensions { display: none; }
+  /* The pill is wider than a phone: it scrolls, so each control stays reachable. */
+  .zoom-controls { max-width: calc(100% - var(--inset-left) - var(--inset-right)); overflow-x: auto; scrollbar-width: none; }
+  .zoom-controls::-webkit-scrollbar { display: none; }
+  .zoom-controls > *, .page-controls > * { flex-shrink: 0; }
   .position-popover { right: 0.5rem; left: auto !important; width: min(20rem, calc(100vw - 1rem)); }
   .templates.open { inset: calc(var(--topbar-height) + var(--float-gap)) var(--float-gap) calc(4rem + 2 * var(--float-gap)) var(--float-gap); }
 }
@@ -890,6 +926,7 @@ body.stopped .topbar-actions { opacity: 0.45; pointer-events: none; }
 .workspace:has(> .studio-home:not([hidden])) {
   --inset-left: var(--float-gap); --inset-right: var(--float-gap);
   --pill-space: 0px; --rail-bottom-space: 0px; --rail-space: 0px;
+  --ruler-top: 0px; --ruler-left: 0px;
 }
 .workspace:has(> .studio-home:not([hidden])) > :is(.editor, .toolrail, .structure),
 .workspace:has(> .studio-home:not([hidden])) > .add-panel:not(:has(#add-fonts-section:not([hidden]))),
