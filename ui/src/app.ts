@@ -1149,7 +1149,7 @@ dom.settingsForm.addEventListener("submit", (event) => {
 
 /** The layers that a command is for: those that its menu opened for, or the selection. */
 function chosenIds(): readonly string[] {
-  return actingOn ?? state.selection;
+  return actingFor?.ids ?? state.selection;
 }
 
 function selectedLayer(): Layer | null {
@@ -4455,7 +4455,7 @@ interface Basis {
   /** The document that was compared last, with the same state. */
   checked: Document | null;
 }
-interface PendingEdit { target: EditTarget; operations: api.OperationBatchCommand[]; layers: string[]; basis: Basis | null; dropped: boolean; started: number; selection: readonly string[] }
+interface PendingEdit { target: EditTarget; operations: api.OperationBatchCommand[]; layers: string[]; basis: Basis | null; dropped: boolean; started: number; selection: readonly string[]; opened: Basis | null }
 /** The edits on their way, in the order of the person. */
 const pendingEdits = new Set<PendingEdit>();
 /** The bases of what is open: the text editor, a menu, a dialog. */
@@ -4550,7 +4550,8 @@ function takeOver(from: Document, to: Document): void {
  */
 type Surface = "menu" | "popover" | "palette" | "tools" | "dialog" | "rename";
 const openedFor = new Map<Surface, Basis>();
-let actingOn: string[] | null = null;
+/** What the command that runs now belongs to. */
+let actingFor: Basis | null = null;
 
 function openFor(surface: Surface, ids: readonly string[] = state.selection): Basis | null {
   const old = openedFor.get(surface);
@@ -4574,15 +4575,20 @@ function actOn(opened: Basis | null, run: () => void, needs: "content" | "layers
   const now = doc && statesOf(doc, opened);
   const holds = doc && now && (needs === "page" || (needs === "layers" ? [...now.values()].every(Boolean) : basisHolds(opened, doc)));
   if (!holds) {
-    // The message shows the person the new state. The next try starts from it.
-    if (now) Object.assign(opened, { seen: now, broken: false, checked: null });
+    renew(opened);
     report("command", new api.ApiError(doc ? "versionConflict" : state.project === opened.target.project ? "editNotSentPage" : "editNotSent", "not done", null));
     return false;
   }
-  const before = actingOn;
-  actingOn = opened.ids;
-  try { run(); } finally { actingOn = before; }
+  const before = actingFor;
+  actingFor = opened;
+  try { run(); } finally { actingFor = before; }
   return true;
+}
+
+/** A message showed the person the new state. The next try from the same place starts from it. */
+function renew(opened: Basis): void {
+  if (!state.document || !targetIsShown(opened.target)) return;
+  Object.assign(opened, { seen: statesOf(answerOf(state.document), opened), broken: false, checked: null });
 }
 
 /** The own step whose document reaches the page next. Another version is not only that step. */
@@ -4652,7 +4658,7 @@ function showEdits(doc: Document): boolean {
 
 /** Puts an edit on its way and shows it, when its page is on the screen. */
 function startEdit(target: EditTarget, operations: api.OperationBatchCommand[], basis = basisOf(target)): PendingEdit {
-  const edit: PendingEdit = { target, operations, layers: layersOfEdit(operations), basis, dropped: false, started: ++editsStarted, selection: state.selection };
+  const edit: PendingEdit = { target, operations, layers: layersOfEdit(operations), basis, dropped: false, started: ++editsStarted, selection: state.selection, opened: actingFor };
   pendingEdits.add(edit);
   if (state.document && targetIsShown(target) && hasGeometry(edit) && showEdits(state.document)) {
     // Geometry changes the canvas handles immediately. Rebuild the inspector
@@ -4800,6 +4806,7 @@ async function queueEdit(what: string, edit: PendingEdit, attempt: EditAttempt, 
       // The message of the edit before it is still there.
       const covered = edit.dropped && error instanceof api.ApiError && error.code === "editDropped";
       if (!covered && !silent) report(what, error);
+      if (edit.opened) renew(edit.opened);
       onRefusal?.(error);
     },
     onSuperseded: () => { pendingEdits.delete(edit); },
@@ -6102,9 +6109,9 @@ function renderPositionFields(layers: Layer[]): void {
     opened = undefined;
   }
   if (!opened) return batchMantinePortals(() => renderPositionFieldsContent(layers, null));
-  const before = actingOn;
-  actingOn = opened.ids;
-  try { batchMantinePortals(() => renderPositionFieldsContent(selectedLayers(), opened)); } finally { actingOn = before; }
+  const before = actingFor;
+  actingFor = opened;
+  try { batchMantinePortals(() => renderPositionFieldsContent(selectedLayers(), opened)); } finally { actingFor = before; }
 }
 
 function renderPositionFieldsContent(layers: Layer[], opened: Basis | null): void {
@@ -7337,8 +7344,9 @@ async function uploadFor(target: EditTarget, doc: Document, file: File): Promise
 function editForDialog(what: string, target: EditTarget, opened: Basis | null, write: EditAttempt, done: (result: WriteResult) => void): Promise<void> {
   return new Promise((resolve, reject) => {
     // The dialog changes a layer: it must be the one that the dialog showed.
-    if (opened && !actOn(opened, () => {})) return reject(new Error(translate(targetIsShown(target) ? "errors.versionConflict" : "status.editNotSentPage")));
-    void queueEdit(what, startEdit(target, []), write, {
+    let edit = opened ? null : startEdit(target, []);
+    if (opened && !actOn(opened, () => { edit = startEdit(target, []); })) return reject(new Error(translate(targetIsShown(target) ? "errors.versionConflict" : "status.editNotSentPage")));
+    void queueEdit(what, edit!, write, {
       done,
       silent: true,
       onRefusal: (error) => reject(new Error(error instanceof api.ApiError

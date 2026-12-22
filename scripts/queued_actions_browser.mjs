@@ -569,6 +569,11 @@ try {
       await quiet();
       check(content(await read()) === content(before), "the command changed a layer that the person did not see");
       check((await spoken()).length > 0, "no message");
+      if (name !== "position panel, a number") return;
+      // The person saw the message and the new state: the next number is saved.
+      await act();
+      await quiet();
+      check(made(await read()), "the next try was refused too");
     });
     if (!noChange && !name.startsWith("a new name")) await testCase(`opened, then another page shows: ${name}`, async (check) => {
       await select("b");
