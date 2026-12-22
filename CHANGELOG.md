@@ -79,6 +79,7 @@ The checks ran in a headless browser, on Linux. They did not run on a real scree
 - When a different client changes the clip of a group, Studio does not see this as a change of the layers in the group.
 - A file that you choose in **Uploads** goes to the page that shows when you confirm the file.
 - A layer that you drag in the **Layers** panel takes its place from the list at the moment of the drop.
+- A quick double click on **Group** makes a group in a group. A quick double click on **Delete** deletes the layer and then says that the last change was not saved. This was also in earlier releases.
 - When you tap a layer that is not selected with a finger, its menu opens after half a second, as after a long press. This was also in earlier releases.
 - When a copy arrives while you press a button of the toolbar above the page, for example **Duplicate**, the press has no effect. Press the button again. This was also in earlier releases.
 - A request that never gets an answer stops the edits after it until you reload the page. This was also in earlier releases.
