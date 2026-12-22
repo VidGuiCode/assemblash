@@ -6351,6 +6351,23 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
       await freshEditor(1400 + extra, 900 + extra, 1);
       await page.click("#zoom-100");
       await waitForView(page, "100 %");
+      // A pan settles too when the pointer is still for a moment. The test
+      // holds the timers of the page during a drag, so on a slow computer as
+      // well only the release of the button ends the pan.
+      await page.evaluate(`(() => {
+        const start = window.setTimeout.bind(window), stop = window.clearTimeout.bind(window);
+        const due = new Map();
+        let held = false;
+        window.setTimeout = (run, delay, ...values) => {
+          const id = start(() => { if (held) due.set(id, () => run(...values)); else run(...values); }, delay);
+          return id;
+        };
+        window.clearTimeout = (id) => { due.delete(id); stop(id); };
+        window.__holdTimers = (hold) => {
+          held = hold;
+          if (!hold) for (const [id, run] of [...due]) if (due.delete(id)) run();
+        };
+      })()`);
       // Toward the lower right corner, then toward the upper left one. Each
       // drag stays inside the viewport; four of them reach the edge.
       for (const direction of [1, -1]) {
@@ -6361,6 +6378,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
           const corner = await viewportPoint(page, direction > 0 ? 0.15 : 0.85, direction > 0 ? 0.15 : 0.85);
           const start = { x: Math.round(corner.x), y: Math.round(corner.y) };
           const end = { x: start.x + direction * Math.round(size.width * 0.7), y: start.y + direction * Math.round(size.height * 0.7) };
+          await page.evaluate("window.__holdTimers(true)");
           await page.send("Input.dispatchMouseEvent", { type: "mousePressed", x: start.x, y: start.y, button: "middle", buttons: 4, clickCount: 1 });
           await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: end.x, y: end.y, button: "middle", buttons: 4 });
           const gesture = await page.evaluate(`(async () => { await ${frames}; return ${viewSnapshot}; })()`);
@@ -6368,6 +6386,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
           await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: end.x, y: end.y, button: "middle", buttons: 0, clickCount: 1 });
           await page.waitFor(`!document.querySelector("#stage-viewport").classList.contains("panning")`, "the pan to end");
           settled = await page.evaluate(viewSnapshot);
+          await page.evaluate("window.__holdTimers(false)");
           assert.equal(settled.transform, "");
           assert.ok(Math.abs(settled.canvas.left - gesture.canvas.left) < 0.01 && Math.abs(settled.canvas.top - gesture.canvas.top) < 0.01,
             `the canvas moved when the gesture settled: ${JSON.stringify({ extra, direction, drag, gesture: gesture.canvas, settled: settled.canvas })}`);
