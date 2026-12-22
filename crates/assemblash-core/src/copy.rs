@@ -108,7 +108,7 @@ fn duplicate_into(
 }
 
 /// The folder inside the target where a copy is built.
-const STAGING_DIR: &str = ".assemblash-copy";
+pub(crate) const STAGING_DIR: &str = ".assemblash-copy";
 
 /// A copy that is not finished yet.
 ///
@@ -592,12 +592,14 @@ pub(crate) mod tests {
     }
 
     thread_local! {
-        static MOVES: std::cell::RefCell<Option<Box<dyn FnMut(&std::ffi::OsStr)>>> =
+        static MOVES: std::cell::RefCell<Option<MoveCheck>> =
             const { std::cell::RefCell::new(None) };
     }
 
+    type MoveCheck = Box<dyn FnMut(&std::ffi::OsStr)>;
+
     /// Runs `check` before each file or folder that a copy moves into place.
-    pub(crate) fn on_each_move(check: Option<Box<dyn FnMut(&std::ffi::OsStr)>>) {
+    pub(crate) fn on_each_move(check: Option<MoveCheck>) {
         MOVES.with(|cell| *cell.borrow_mut() = check);
     }
 

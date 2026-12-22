@@ -442,17 +442,28 @@ impl Session {
         })?;
         let lock = ProjectLock::acquire(project_dir, now)?;
         // Callers check first, but another process can create a project here
-        // between their check and the lock.
-        let file = project_dir.join(storage::DOCUMENT_FILE);
-        if file.symlink_metadata().is_ok() {
-            return Err(SessionError::Storage(StorageError::Io {
-                operation: "creating",
-                path: file,
-                source: std::io::Error::new(
-                    std::io::ErrorKind::AlreadyExists,
-                    "a project is already there",
-                ),
-            }));
+        // between their check and the lock. A history without a document, or
+        // the staging folder of a copy, is what an interrupted copy leaves:
+        // the next open would bring that project back over the new one.
+        for (name, why) in [
+            (storage::DOCUMENT_FILE, "a project is already there"),
+            (
+                crate::history::HISTORY_DIR,
+                "the folder has the history of another project; give another folder",
+            ),
+            (
+                crate::copy::STAGING_DIR,
+                "a copy into this folder was interrupted; give another folder",
+            ),
+        ] {
+            let path = project_dir.join(name);
+            if path.symlink_metadata().is_ok() {
+                return Err(SessionError::Storage(StorageError::Io {
+                    operation: "creating a project over",
+                    path,
+                    source: std::io::Error::new(std::io::ErrorKind::AlreadyExists, why),
+                }));
+            }
         }
 
         storage::save(&document, project_dir)?;

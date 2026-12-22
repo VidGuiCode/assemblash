@@ -1714,3 +1714,17 @@ fn a_new_project_never_replaces_a_project() {
         before
     );
 }
+
+/// What an interrupted copy leaves is not a place for a new project: the old
+/// history would replace it on the next open.
+#[test]
+fn a_new_project_refuses_the_leftovers_of_a_copy() {
+    for name in ["history", ".assemblash-copy"] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(name)).unwrap();
+        let document = Document::new(&mut UlidIdSource, 10.0, 10.0);
+        assert!(Session::create(dir.path(), document, None).is_err());
+        assert!(!dir.path().join(DOCUMENT_FILE).exists());
+        assert!(!dir.path().join(crate::session::LOCK_FILE).exists());
+    }
+}

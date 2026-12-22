@@ -38,6 +38,7 @@ A project with more than one page needs 1.17.1 to show and edit every page. An o
 - An undo whose save was interrupted is completed on the next open. Before, the layer stayed on the canvas.
 - A history journal that lost its last line end stays readable after the next change. A save that stopped inside a character, for example `é`, no longer stops the project from opening.
 - A copy is not a project until all its files are there. Before, another process could edit a copy that was not complete.
+- A new project refuses a folder that has the history of another project, or the files of an interrupted copy. Before, the next open replaced the new project with the old one.
 
 ### Known limits
 
