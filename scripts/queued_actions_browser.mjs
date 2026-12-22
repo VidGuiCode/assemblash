@@ -962,6 +962,98 @@ try {
       check(await page.evaluate(`(() => { const one = document.querySelector("${button.startsWith("#group") ? button : "#delete-layer"}"); return one.disabled || !one.getClientRects().length; })()`), "the buttons stayed after the press");
     });
   }
+  // A click never acts on the layers of a different press.
+  const tap = async ({ x, y }) => { await page.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] }); await page.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }); };
+  for (const [name, [names, button, , copies]] of Object.entries(PRESSED)) {
+    const group = names.length > 1;
+    const later = group ? ["a", "t"] : ["a"];
+    const start = async () => {
+      await page.click("#layers-tab");
+      if (group) await select(...names); else await clickOn("b");
+      await wait(`document.querySelector(${JSON.stringify(button)})?.getClientRects().length`, "the button");
+      await quietFrames();
+      return spot(button);
+    };
+    // The button is where it shows: the tools go to the selected layer with the next frame.
+    const ready = async () => { await quietFrames(); await wait(`(() => { const one = document.querySelector(${JSON.stringify(button)}), box = one?.getBoundingClientRect(); return box && one.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)); })()`, "the button in its place"); };
+    const done = async (check) => {
+      const after = await read();
+      if (group) check(after.layers.some((one) => one.type === "group" && one.children.map((child) => child.id).sort().join() === [id.a, id.t].sort().join()) && at(after, "b") !== -1 && at(after, "c") !== -1, "the group is not the one of the last press");
+      else check(at(after, "a") === -1 && at(after, "b") !== -1, "the command was for the layer of a different press");
+      check((await spoken()).length === 0, "a refusal without a reason");
+    };
+    await testCase(`presses on ${name}: a cancelled swipe, then a tap for another layer`, async (check) => {
+      const first = await start();
+      await run(`window.cancelled = 0; window.addEventListener("pointercancel", () => { window.cancelled = performance.now(); }, { once: true, capture: true });`);
+      await page.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [first] });
+      await page.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
+      if (group) await select(...later); else { await tap(await centre("a")); await wait(`document.querySelector('.layer.selected[data-id="${id.a}"]')`, "the selection"); }
+      await ready();
+      await tap(await spot(button));
+      const waited = await page.evaluate("window.cancelled ? performance.now() - window.cancelled : -1");
+      check(waited > 0 && waited < 350, `the tap came ${waited} ms after the cancel`);
+      await quiet();
+      // After a tap on a layer its menu opens, as in earlier releases.
+      await pause(600);
+      await run(`document.querySelector("#context-menu").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));`);
+      await done(check);
+    });
+    await testCase(`presses on ${name}: Space is down, then the mouse for another layer`, async (check) => {
+      await start();
+      await mouse("mouseMoved", { x: 700, y: 10 });
+      await run(`document.querySelector(${JSON.stringify(button)}).focus();`);
+      await rawKey("keyDown", " ", "Space");
+      if (group) await select(...later); else await clickOn("a");
+      await ready();
+      const point = await spot(button);
+      await mouse("mouseMoved", point);
+      await mouse("mousePressed", point);
+      await mouse("mouseReleased", point);
+      await rawKey("keyUp", " ", "Space");
+      await quiet();
+      await done(check);
+    });
+    await testCase(`presses on ${name}: a copy arrives while another window is in front`, async (check) => {
+      await start();
+      await run("gate.hold = true;");
+      await press("d", ", ctrlKey: true");
+      await wait("gate.held.length", "the copy on its way");
+      await quietFrames();
+      const point = await spot(button);
+      await mouse("mouseMoved", point);
+      await mouse("mousePressed", point);
+      await run(`window.dispatchEvent(new Event("blur"));`);
+      await release("pass", false);
+      await wait(`document.querySelectorAll(".layer[data-id]").length >= 5`, "the copy");
+      await pause(150);
+      await run(`window.dispatchEvent(new Event("focus"));`);
+      await mouse("mouseReleased", point);
+      await quiet();
+      const after = await read(), copied = after.layers.filter((one) => !Object.values(id).includes(one.id) && one.type !== "group");
+      check(copied.length === names.length, "the command was for the copy");
+      // The tools can move to the copy then, and the release is beside them.
+      if (PANEL_BUTTONS[button]) check(copies(after) && PANEL_BUTTONS[button][1](after), "the command was not for the layers of the press");
+    });
+    await testCase(`presses on ${name}: Enter while Space is down`, async (check) => {
+      await start();
+      await mouse("mouseMoved", { x: 700, y: 10 });
+      await run(`document.querySelector(${JSON.stringify(button)}).focus();`);
+      await rawKey("keyDown", " ", "Space");
+      if (group) await select(...later); else await clickOn("a");
+      await run(`document.querySelector(${JSON.stringify(button)}).focus();`);
+      await keyEvent("keyDown", "Enter");
+      await keyEvent("keyUp", "Enter");
+      const point = { x: 700, y: 10 };
+      await quiet();
+      await done(check);
+      const before = content(await read());
+      await mouse("mouseMoved", point);
+      await rawKey("keyUp", " ", "Space");
+      await quiet();
+      const after = await read();
+      check(content(after) === before || !group && at(after, "b") === -1 && at(after, "c") !== -1 || group && [id.b, id.c].every((one) => after.layers.find((layer) => layer.type === "group" && layer.children.some((child) => child.id === one))), "Space acted on layers that it was not pressed for");
+    });
+  }
   await testCase("the dialog of a chart, another project shows", async (check) => {
     const spec = { kind: "chart", type: "bar", categories: ["A"], series: [{ name: "One", values: [1] }] };
     const made = await call("/generated-layers", { pageId: root, actor, spec, expectedVersion: (await read()).version });

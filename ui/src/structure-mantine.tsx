@@ -4,7 +4,7 @@ import * as api from "./api.js";
 import { ActivityView, actorLabel, dateFormats, operationLabel } from "./activity-view.js";
 import { getLocale, t, type MessageKey } from "./i18n.js";
 import { mountMantinePortal, useLocaleRevision } from "./mantine-root.js";
-import type { PressEvent } from "./selection-tools.js";
+import type { Presses } from "./selection-tools.js";
 import { cachedThumbnail, hasThumbnail, requestThumbnail, thumbnailKey, thumbnailUrl, type ThumbnailOffset, type ThumbnailSource } from "./layer-thumbnails.js";
 
 export type DockView = "properties" | "layers" | "history" | "activity";
@@ -12,7 +12,7 @@ export type ReorderPosition = { at: "root"; index?: number } | { at: "in"; paren
 export interface StructureSnapshot {
   document: api.Document | null;
   selectedIds: readonly string[];
-  /** A button for the selection is down. */
+  /** A button for the selection is down, so the buttons stay. */
   pressed?: boolean;
   query: string;
   history: { entries: readonly api.HistoryEntry[]; position: number; head: number } | null;
@@ -28,11 +28,9 @@ export interface StructureCommands {
   /** The field for a new name opens. */
   renameStarts?(id: string): void;
   rename(id: string, name: string): void;
-  /** A button for the selection is down. Until its click the selection stays. */
-  pressSelection(event: PressEvent): void;
   reorder(draggedId: string, targetId: string, position: ReorderPosition): void;
-  groupSelection(click: MouseEvent): void;
-  deleteSelection(click: MouseEvent): void;
+  /** Group and Delete, for the selection. */
+  presses: Pick<Presses, "down" | "click">;
   undo(): void;
   redo(): void;
   showDock(view: DockView): void;
@@ -364,12 +362,12 @@ export function StructurePanel({ snapshot, commands }: { snapshot: StructureSnap
         {/* The actions show only when they can act. The buttons stay in the
             document, because the controller holds them by id. */}
         <Group className="structure-actions" gap="xs" wrap="nowrap" hidden={!editable}
-          onPointerDown={(event) => commands.pressSelection(event.nativeEvent)}
-          onKeyDown={(event) => commands.pressSelection(event.nativeEvent)}>
+          onPointerDown={(event) => commands.presses.down(event.nativeEvent)}
+          onKeyDown={(event) => commands.presses.down(event.nativeEvent)}>
           <Button id="group-layers" variant="default" size="xs" hidden={!canGroup} disabled={!canGroup}
-            leftSection={icon("ph-stack")} onClick={(event) => commands.groupSelection(event.nativeEvent)}>{t("layers.groupButton")}</Button>
+            leftSection={icon("ph-stack")} data-selection-action="context.group" onClick={(event) => commands.presses.click(event.nativeEvent)}>{t("layers.groupButton")}</Button>
           <Button id="delete-layer" variant="subtle" color="red" size="xs" hidden={!editable} disabled={!editable}
-            leftSection={icon("ph-trash")} onClick={(event) => commands.deleteSelection(event.nativeEvent)}>{t("layers.deleteButton")}</Button>
+            leftSection={icon("ph-trash")} data-selection-action="context.delete" onClick={(event) => commands.presses.click(event.nativeEvent)}>{t("layers.deleteButton")}</Button>
         </Group>
       </Stack>
     </Tabs.Panel>

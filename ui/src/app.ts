@@ -36,6 +36,7 @@ import { resizePreviewLayers, resizePreviewMatrix } from "./resize-preview.js";
 import { LatestRequest } from "./latest-request.js";
 import { trackStageSelection } from "./stage-selection.js";
 import { selectionTools } from "./selection-tools.js";
+import { buttonPresses } from "./button-presses.js";
 import {
   basePreviewScale,
   canvasLayout,
@@ -566,13 +567,10 @@ const structurePanel = mountStructurePanel(el<HTMLElement>("structure-panel"), {
       : { at: "in" as const, parent: position.parent, index: position.index };
     void send("reorder layer", { op: "reorder", id: draggedId, to } as Operation);
   },
-  groupSelection(click) {
-    actOnSelection(() => {
-      if (chosenIds().length > 1) void send("group", { op: "group", ids: [...chosenIds()] } as Operation);
-    }, click);
+  presses: {
+    down: (event) => selectionPresses.down(event),
+    click: (event) => selectionPresses.click(event),
   },
-  deleteSelection(click) { actOnSelection(() => deleteSelection(), click); },
-  pressSelection(event) { floatingTools.press(event); },
   undo() { dom.undo.click(); },
   redo() { dom.redo.click(); },
   showDock(view) { showDock(view); },
@@ -670,7 +668,12 @@ const dom = {
   canvasHints: el<HTMLParagraphElement>("canvas-hints"),
 };
 
-const floatingTools = selectionTools(el<HTMLElement>("selection-tools-root"), dom.stageViewport, stageInsets, () => { drawSelectionTools(); drawLayers(); });
+const selectionPresses = buttonPresses(
+  (target) => target instanceof Element ? target.closest<HTMLElement>("[data-selection-action]") : null,
+  selectionPress,
+  () => { drawSelectionTools(); drawLayers(); },
+);
+const floatingTools = selectionTools(el<HTMLElement>("selection-tools-root"), dom.stageViewport, stageInsets, selectionPresses);
 mountStatusChrome(
   dom.statusChromeRoot,
   (consent) => { void recordConsent(consent); },
@@ -2474,7 +2477,7 @@ function drawLayers(): void {
   structurePanel.setSnapshot({
     document: state.document,
     selectedIds: state.selection,
-    pressed: floatingTools.pressed(),
+    pressed: selectionPresses.held(),
     query: layerQuery,
     history: historySnapshot,
     dock: activeDock,
@@ -4521,7 +4524,7 @@ function basisHolds(basis: Basis, doc: Document): boolean {
 }
 
 function liveBases(): Basis[] {
-  return [...[...pendingEdits].map(({ basis }) => basis), ...heldBases, state.drag?.basis, pendingResize?.basis].filter((one) => one != null);
+  return [...[...pendingEdits].map(({ basis }) => basis), ...heldBases, ...selectionPresses.commands().map(({ basis }) => basis), state.drag?.basis, pendingResize?.basis].filter((one) => one != null);
 }
 
 /**
@@ -4595,34 +4598,47 @@ function renew(opened: Basis): void {
   if (opened === openedFor.get("dialog") || opened === openedFor.get("rename")) return;
   if (!state.document || !targetIsShown(opened.target)) return;
   Object.assign(opened, { seen: statesOf(answerOf(state.document), opened), broken: false, checked: null });
+  // The tools show the same layers, and the message was about them.
+  const tools = openedFor.get("tools");
+  if (tools && tools !== opened && tools.ids?.join() === opened.ids?.join()) renew(tools);
 }
 
 /**
  * The tools above a selection. They keep the basis from the moment they show
  * for these layers. A new page draws the buttons again, but does not make a
- * change of another client a state that the person decided on. During a press
- * they stay as they are, and the release draws them.
+ * change of another client a state that the person decided on.
  */
 function drawSelectionTools(): void {
-  if (floatingTools.pressed()) return;
   const layers = selectedLayers();
-  dom.deleteLayer.disabled = layers.length === 0 || layers.some((one) => !editableLayer(one));
-  dom.groupLayers.disabled = layers.length < 2 || layers.some((one) => !editableLayer(one));
+  // During a press the buttons stay in their place. This is only the drawing:
+  // the basis below always belongs to the selection of this moment.
+  const held = selectionPresses.held();
+  if (!held) {
+    dom.deleteLayer.disabled = layers.length === 0 || layers.some((one) => !editableLayer(one));
+    dom.groupLayers.disabled = layers.length < 2 || layers.some((one) => !editableLayer(one));
+  }
   const old = openedFor.get("tools");
   if (!layers.length) {
     if (old) heldBases.delete(old);
     openedFor.delete("tools");
-    floatingTools.set([], false);
+    if (!held) floatingTools.set([], false);
     return;
   }
   const same = old && old.ids?.join() === state.selection.join() && targetIsShown(old.target);
-  floatingTools.set(selectionCommands(layers, same ? old : openFor("tools")), layers.some((one) => Boolean(one.protected)));
+  const opened = same ? old : openFor("tools");
+  if (!held) floatingTools.set(selectionCommands(layers, opened), layers.some((one) => Boolean(one.protected)));
 }
 
-/** A button for the selection in another panel. It has the press and the basis of the tools above the selection. */
-function actOnSelection(run: () => void, click: MouseEvent): void {
-  actOn(openedFor.get("tools") ?? null, run);
-  floatingTools.clicked(click);
+/** A command of a button for the selection, with a basis of its own. */
+interface SelectionPress { basis: Basis; run(): void }
+
+/** The command of a button for the layers that are selected now, in the state that the tools show. */
+function selectionPress(button: HTMLElement): SelectionPress | null {
+  const tools = openedFor.get("tools");
+  if (!tools) return null;
+  const basis = { ...tools, seen: new Map(tools.seen) };
+  const command = selectionCommands(selectedLayers(), basis).find((one) => one.kind === "item" && one.key === button.dataset["selectionAction"]);
+  return command?.kind === "item" && !command.disabled ? { basis, run: command.run } : null;
 }
 
 /** The own step whose document reaches the page next. Another version is not only that step. */
@@ -4806,7 +4822,7 @@ let lastCreated: string[] | null = null;
 
 /** Whether new layers can become the selection. They do not take it away from the person. */
 function selectionIsFree(edit: PendingEdit): boolean {
-  if (floatingTools.pressed() || contextMenuController.isOpen() || positionPopoverIsOpen() || palette.isOpen() || state.editingText) return false;
+  if (contextMenuController.isOpen() || positionPopoverIsOpen() || palette.isOpen() || state.editingText) return false;
   if (state.selection === lastCreated) return true;
   const there = new Set(api.flatten(state.document ? api.layersOf(state.document) : []).map(({ layer }) => layer.id));
   return state.selection.join() === edit.selection.filter((id) => there.has(id)).join();
@@ -4843,7 +4859,7 @@ async function queueEdit(what: string, edit: PendingEdit, attempt: EditAttempt, 
       if (edit.opened) renew(edit.opened);
       // The message is about the layers of the tools too, and they show no values.
       const tools = openedFor.get("tools");
-      if (tools && !floatingTools.pressed() && edit.layers.some((id) => tools.ids?.includes(id))) renew(tools);
+      if (tools && edit.layers.some((id) => tools.ids?.includes(id))) renew(tools);
       onRefusal?.(error);
     },
     onSuperseded: () => { pendingEdits.delete(edit); },
