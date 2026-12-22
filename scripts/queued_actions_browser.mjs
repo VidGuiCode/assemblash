@@ -852,10 +852,14 @@ try {
   };
   for (const [button, [names, made, copies]] of Object.entries(PANEL_BUTTONS)) {
     for (const how of ["mouse", " ", "Enter"]) await testCase(`Layers panel, a copy arrives during the press on ${button}, ${how === " " ? "Space" : how}`, async (check) => {
+      // A case before this one can leave another panel open.
+      await page.click("#layers-tab");
+      await wait(`document.querySelector("#layers-view").getClientRects().length`, "the Layers panel");
       await select(...names);
       await run("gate.hold = true;");
       await press("d", ", ctrlKey: true");
       await wait("gate.held.length", "the copy on its way");
+      await wait(`document.querySelector("${button}").getClientRects().length`, "the button");
       const point = await spot(button);
       if (how === "mouse") { await mouse("mouseMoved", point); await mouse("mousePressed", point); }
       else { await mouse("mouseMoved", { x: 700, y: 10 }); await run(`document.querySelector("${button}").focus();`); await keyEvent("keyDown", how); }
