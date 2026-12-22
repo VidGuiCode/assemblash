@@ -158,7 +158,7 @@ From 1.17.1, a project can hold more than one page. See [Pages of a project](doc
 | Command | Effect |
 | --- | --- |
 | `page list <PROJECT>` | Print one line for each page, in order. A line has the page ID, a tab, and the size as `<WIDTH>x<HEIGHT>`. The root page also has a tab and `root`. `--json` prints the JSON of `GET /api/projects/{id}/pages`. |
-| `page add <PROJECT>` | Add a blank page and print its ID. `--at` sets the position. `--width` and `--height` set the size. Without them, the page has the size of the page before it. |
+| `page add <PROJECT>` | Add a blank white page and print its ID. `--at` sets the position. `--width` and `--height` set the size. Without them, the page has the size of the page before it. |
 | `page add-images <PROJECT> <FILE>...` | Add one page for each PNG, JPEG, WebP, or GIF file, in the given order, as one undo step. Print the new page IDs. |
 | `page duplicate <PROJECT> <PAGE_ID>` | Copy a page directly after it and print the ID of the copy. |
 | `page move <PROJECT> <PAGE_ID> --to <N>` | Move a page to position `N`. `N` counts the positions without the page. |

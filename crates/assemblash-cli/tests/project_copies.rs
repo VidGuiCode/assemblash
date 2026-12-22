@@ -620,8 +620,8 @@ fn writes_that_miss_their_page_are_refused() {
     let project = scratch.path().join("deck");
     let deck = project.to_str().unwrap();
     run(&["new", deck, "--width", "400", "--height", "300"]);
-    let root = page_order(&project).remove(0);
     let second = run(&["page", "add", deck]).trim().to_owned();
+    let root = page_order(&project).remove(0);
 
     // A QR code goes to the root page only, and undo takes it alone.
     let error = refused(&["add-qr", deck, "--page", &second, "--data", "hello"]);

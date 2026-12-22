@@ -926,7 +926,7 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         Ok(added)
     }
 
-    /// Inserts one blank page at `at`, with the given size.
+    /// Inserts one blank white page at `at`, with the given size.
     pub fn insert_blank(
         &mut self,
         at: usize,
@@ -936,7 +936,8 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         now: Option<u64>,
         ids: &mut dyn IdSource,
     ) -> Result<DocumentId, PagesError> {
-        let document = Document::new(ids, width, height);
+        let mut document = Document::new(ids, width, height);
+        document.canvas.background = Some(crate::Color::new("#ffffff"));
         let mut added = self.insert_documents(at, vec![document], actor, now, ids)?;
         Ok(added.remove(0))
     }

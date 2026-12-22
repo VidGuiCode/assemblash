@@ -1252,3 +1252,12 @@ fn an_interrupted_journal_start_keeps_the_earlier_undo_steps() {
         assert_eq!(layer_count(&pages, &root), left);
     }
 }
+
+#[test]
+fn a_blank_page_is_white() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, second) = two_pages(dir.path());
+    let pages = ProjectPages::open(dir.path(), Some(3)).unwrap();
+    let canvas = pages.page_document(&second).unwrap().canvas;
+    assert_eq!(canvas.background, Some(Color::new("#ffffff")));
+}

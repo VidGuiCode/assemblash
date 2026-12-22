@@ -144,7 +144,7 @@ The schema version stays `1`. A page document is a normal document.
 
 | Action | Result |
 | --- | --- |
-| `insert` | Adds a blank page at `at`. Without `width` and `height`, the page has the size of the page before it. |
+| `insert` | Adds a blank white page at `at`. Without `width` and `height`, the page has the size of the page before it. |
 | `insertImages` | Adds one page for each image asset in `assets`, in that order. Each page has the pixel size of its image and holds one image layer that fills the page. One change adds 1 to 100 pages. |
 | `duplicate` | Copies the page `pageId` directly after it. The copy gets new IDs. A change to the copy does not change the source. |
 | `move` | Moves the page `pageId` to the position `to`. `to` counts the positions without the page. |

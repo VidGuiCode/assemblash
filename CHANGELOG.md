@@ -20,7 +20,7 @@ A project with more than one page needs 1.17.1 to show and edit every page. An o
 ### Added
 
 - One project can hold more than one page. The root page stays in `document.json`. Each other page is a normal document in `pages/<pageId>/document.json`. `pages.json` gives the order. All pages share `assets/`. See [Pages of a project](docs/document-model.md#pages-of-a-project).
-- Page changes: insert a blank page, insert one page for each image, duplicate, move and remove. Each change is one undo step. Remove keeps the page files, and undo restores the page. `expectedPages` refuses a change to a page list that changed (`pageListChanged`).
+- Page changes: insert a blank white page, insert one page for each image, duplicate, move and remove. Each change is one undo step. Remove keeps the page files, and undo restores the page. `expectedPages` refuses a change to a page list that changed (`pageListChanged`).
 - HTTP: `GET` and `POST /api/projects/{id}/pages`. An optional `pageId` on operations, operation batches, asset uploads, `document`, `preview.png`, `preview.svg`, `text-layout`, `overlaps` and `export`.
 - CLI: `page list`, `page add`, `page add-images`, `page duplicate`, `page move` and `page remove`. A global `--page <PAGE_ID>` for changes, `show`, `render`, `export`, `bounds` and `overlaps`.
 - MCP: `list_pages` and `change_pages`. An optional `pageId` on every change tool and on `get_document_state`, `list_layers`, `get_layer`, `get_canvas_preview`, `render_document`, `find_overlaps`, `export_document` and `import_asset`. The server has 65 tools.
