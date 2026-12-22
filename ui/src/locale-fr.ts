@@ -587,6 +587,7 @@ export const fr: Record<keyof typeof en, string> = {
   "errors.noSuchProject": "Projet introuvable.",
   "errors.projectExists": "Un projet portant ce nom existe déjà.",
   "errors.versionConflict": "Le projet a changé. Actualisez-le et réessayez.",
+  "errors.saveUncertain": "Le disque n’a pas confirmé l’enregistrement. La modification a peut-être été enregistrée. Rouvrez le projet pour voir son état.",
   "errors.projectLocked": "Un autre processus a ouvert ce projet.",
   "errors.invalidProjectId": "Nom de projet non valide.",
   "errors.malformedRequest": "La requête n’est pas valide.",

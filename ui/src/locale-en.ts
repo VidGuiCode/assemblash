@@ -586,6 +586,7 @@ export const en = {
   "errors.noSuchProject": "Project not found.",
   "errors.projectExists": "A project with this name exists.",
   "errors.versionConflict": "The project changed. Refresh it and try again.",
+  "errors.saveUncertain": "The disk did not confirm the save. The change may have been saved. Open the project again to see its state.",
   "errors.projectLocked": "Another process has this project open.",
   "errors.invalidProjectId": "Invalid project name.",
   "errors.malformedRequest": "The request is invalid.",
