@@ -569,4 +569,92 @@ test("the page on the screen, the page controls and the target of an edit agree"
     await shows("2 / 2", 777);
     assert.deepEqual(fixture.writes, [], "a draft is not an edit");
   });
+
+  await t.test("the label and the buttons of a page never cover each other", async () => {
+    await openDeck();
+    const labels = () => page.evaluate(`(() => {
+      const box = (node) => node.getBoundingClientRect();
+      const actions = [...document.querySelectorAll("#page-stack .page-actions")];
+      const free = (label) => actions.every((one) => {
+        const a = box(label), b = box(one);
+        return a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top;
+      });
+      const inView = (node) => { const a = box(node); return a.top > 80 && a.bottom < innerHeight - 120; };
+      const buttons = actions.flatMap((one) => [...one.children]).filter(inView);
+      return {
+        zoom: document.querySelector("#zoom-value").textContent.trim(),
+        width: Math.round(box(document.querySelector("#canvas")).width),
+        labels: [...document.querySelectorAll("#page-stack .page-name")].map((label) => free(label)),
+        buttons: actions.length,
+        clickable: buttons.every((node) => {
+          const a = box(node);
+          return document.elementFromPoint(a.x + a.width / 2, a.y + a.height / 2)?.closest("button") === node;
+        }),
+      };
+    })()`);
+    const wide = await labels();
+    assert.equal(wide.buttons, 2, "pages with space keep their buttons");
+    const seen = [wide];
+    for (let step = 0; step < 20; step += 1) {
+      const last = seen.at(-1);
+      await page.click("#zoom-out");
+      await settled();
+      const next = await labels();
+      if (next.zoom === last.zoom) break;
+      seen.push(next);
+    }
+    assert.ok(seen.at(-1).width <= 110, `the lowest zoom shows a narrow page: ${JSON.stringify(seen.at(-1))}`);
+    for (const one of seen) {
+      assert.deepEqual(one.labels, [true, true], `a label is under the page buttons: ${JSON.stringify(one)}`);
+      assert.ok(one.clickable, `a page button is covered: ${JSON.stringify(one)}`);
+    }
+  });
+
+  for (const [width, height] of [[1400, 900], [900, 800]]) {
+    await t.test(`+ Add page scrolls clear of the bars at Fit, ${width}x${height}`, async () => {
+      await page.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+      try {
+        await openDeck();
+        // The points of the button that a click reaches, from its first to its last pixel.
+        const covered = () => page.evaluate(`(() => {
+          const button = document.querySelector("#page-stack .page-add-below");
+          const box = button.getBoundingClientRect();
+          const over = [];
+          for (const y of [1, box.height / 2, box.height - 2]) for (const x of [1, box.width / 4, box.width / 2, box.width * 3 / 4, box.width - 2]) {
+            const node = document.elementFromPoint(box.x + x, box.y + y);
+            if (node?.closest(".page-add-below") !== button) over.push(node?.closest("[id]")?.id ?? "outside");
+          }
+          return [...new Set(over)];
+        })()`);
+        const wheelDown = async () => {
+          const at = await page.evaluate(`(() => {
+            const box = document.querySelector("#canvas").getBoundingClientRect();
+            return { x: box.x + box.width / 2, y: box.y + Math.min(box.height / 2, 200) };
+          })()`);
+          for (let step = 0; step < 12; step += 1) {
+            await page.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: at.x, y: at.y, deltaX: 0, deltaY: 120 });
+          }
+          await settled();
+          await new Promise((ready) => setTimeout(ready, 300));
+        };
+        const atFit = () => page.evaluate(`document.querySelector("#stage-viewport").classList.contains("at-fit")`);
+
+        await page.click("#page-next");
+        await shows("2 / 2", 800);
+        await settled();
+        await wheelDown();
+        assert.equal(await atFit(), true);
+        assert.deepEqual(await covered(), [], "below the last of two pages");
+
+        await choose("plain");
+        await page.waitFor(`document.querySelector("#canvas-width")?.value === "640"`, "the project with one page");
+        await settled();
+        await wheelDown();
+        assert.equal(await atFit(), true);
+        assert.deepEqual(await covered(), [], "below a single page");
+      } finally {
+        await page.send("Emulation.setDeviceMetricsOverride", { width: 1400, height: 900, deviceScaleFactor: 1, mobile: false });
+      }
+    });
+  }
 });

@@ -1381,6 +1381,9 @@ function stackButton(className: string, iconName: string, label: string, run: ()
   return button;
 }
 
+/** The width of a page, in CSS pixels, that has space for "Page 100" (about 62) and the two page buttons (58). */
+const PAGE_ACTIONS_MIN_WIDTH = 132;
+
 /**
  * Draws the stack around the canvas: a label above each page when there are
  * several, **Duplicate page** and **Add page** above each page at the right,
@@ -1417,17 +1420,20 @@ function drawPageStack(size: { width: number; height: number; scale: number }): 
       place(name, slot.x, slot.y - 34);
       nodes.push(name);
     }
-    const actions = document.createElement("div");
-    actions.className = "page-actions";
-    actions.append(
-      stackButton("page-duplicate", "ph-copy", translate("pages.duplicateNumbered", { index }),
-        () => void guard("duplicate page", () => duplicatePageOf(slot.pageId))),
-      stackButton("page-add-after", "ph-plus", translate("pages.addAfter", { index }),
-        () => void guard("add page", () => addPageAt(slot.index + 1))),
-    );
-    actions.style.top = `${slot.y - 34}px`;
-    actions.style.right = `${size.width - slot.x - slot.width}px`;
-    nodes.push(actions);
+    // A page too narrow for its label and its buttons shows the label only.
+    if (!multi || slot.width >= PAGE_ACTIONS_MIN_WIDTH) {
+      const actions = document.createElement("div");
+      actions.className = "page-actions";
+      actions.append(
+        stackButton("page-duplicate", "ph-copy", translate("pages.duplicateNumbered", { index }),
+          () => void guard("duplicate page", () => duplicatePageOf(slot.pageId))),
+        stackButton("page-add-after", "ph-plus", translate("pages.addAfter", { index }),
+          () => void guard("add page", () => addPageAt(slot.index + 1))),
+      );
+      actions.style.top = `${slot.y - 34}px`;
+      actions.style.right = `${size.width - slot.x - slot.width}px`;
+      nodes.push(actions);
+    }
     if (slot.index < stack.slots.length - 1) {
       const insert = stackButton("page-insert", "ph-plus", translate("pages.insertHere"),
         () => void guard("add page", () => addPageAt(slot.index + 1)));
