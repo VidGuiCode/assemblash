@@ -271,11 +271,24 @@ From 1.17.3, an export can hold some of the pages of a project.
 - `separateFiles` without selected pages writes all pages.
 - One export with `separateFiles` writes at most 200 files. PNG, JPEG, and WebP files have at most 400 000 000 output pixels together.
 - If one file of the export cannot be written, no file of the export changes.
-- The export reads the selected pages only. A missing font or a missing image on another page does not stop it and gives no warning.
+- The export reads the project information and the selected pages only. A missing font or a missing image on another page does not stop it and gives no warning.
+- The `document.json` of the project folder holds the project information. If it is damaged, no page can be exported.
 - An export does not change the project.
 - One selected page gives the same file as `pageId`. All selected pages give the same PDF as no selection.
 
-A request without these fields gives the same files and the same response as in 1.17.1.
+A request without these fields gives the same files as in 1.17.1. The response has the same fields, and `hash`.
+
+### Output files
+
+These rules apply from 1.17.3.
+
+- HTTP and MCP write to and read from the `exports/` directory of the project. Exports stay inside the project folder: a link that leads to another place is refused with `exportOutsideProject`.
+- An export never replaces a file of a project, also not through a link. These are `document.json`, `pages.json`, the lock, and all files in `pages/`, `history/`, and `assets/`. The refusal is `exportOverProjectFile`. In the CLI, this rule also applies to `render`. The CLI can write to `exports/`.
+- HTTP, MCP, and a CLI export of selected pages write a new file and then put it in the place of the old one. If this is not possible, the export gives an error and the old file does not change.
+- A CLI export without selected pages writes into the existing file, as in 1.17.1. Hard links to that file stay.
+- An output can be a pipe or a device, for example `/dev/stdout`, only when it is the one file of a CLI export. In all other cases, it is refused with `exportOverSpecialFile`.
+- `--output` must name a file. A path that ends with a separator is refused.
+- `hash` in the response is the SHA-256 of the file. `GET .../exports/{file}` sends the hash of its bytes in the `x-assemblash-hash` header. If the two are different, another export replaced the file. Studio makes this check before it gives you a file.
 
 ### Page sets
 
@@ -353,8 +366,11 @@ A refused export writes no file. The engine checks the format fields before it r
 | `timestampNeedsPng` | CLI only. `--timestamp` with a format other than `png`. |
 | `exportEncodingFailed` | The encoder cannot write the image, for example because it is too large. |
 | `colorSpaceNotSupported` | A colour space other than `srgb`. |
+| `exportOutsideProject` | The `exports/` directory or the file leads out of the project folder. |
+| `exportOverProjectFile` | The output is a file of a project, or a link to one. |
+| `exportOverSpecialFile` | The output is a pipe, a device, or another special file. |
 
-HTTP returns these refusals with status `422`. A set that does not resolve gives a page-set code, for example `pageSetNotFound`. See [Page sets](document-model.md#page-sets).
+HTTP returns `exportOutsideProject`, `exportOverProjectFile`, and `exportOverSpecialFile` with status `409`, and the other refusals with status `422`. A set that does not resolve gives a page-set code, for example `pageSetNotFound`. See [Page sets](document-model.md#page-sets).
 
 ## Export warnings
 

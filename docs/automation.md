@@ -315,9 +315,9 @@ An export request has this shape. Every field is optional:
 - `pageSize` is `canvas` (the default), `a4`, `a3`, or `letter`. PDF only. See [PDF page size](paint-and-rendering.md#pdf-page-size).
 - A request with `pdfMode` or `pageSize` and a format other than `pdf` is refused with `pdfModeNeedsPdf` or `pageSizeNeedsPdf`. An unknown value is refused with `pdfModeNotSupported` or `pageSizeNotSupported`. The engine writes no file.
 
-The response has `path`, `bytes`, `width`, `height`, and `warnings`. A page-set export also has `pages`, the number of pages. `width` and `height` are the pixel size of the first page.
+The response has `path`, `bytes`, `hash` (1.17.3), `width`, `height`, and `warnings`. `hash` is `sha256:` and the SHA-256 of the file. A page-set export also has `pages`, the number of pages. `width` and `height` are the pixel size of the first page.
 
-A request with `pageNumbers`, `pageIds`, `expectedPages`, or `separateFiles` also gets `pages` and `pageIds`, the IDs of the exported pages in order. With `separateFiles`, `files` has one entry for each file: `page`, `pageId`, `path`, `bytes`, `width`, and `height`. Then `path`, `width`, and `height` are of the first file, and `bytes` is the sum. Each warning has the `pageId` of its page.
+A request with `pageNumbers`, `pageIds`, `expectedPages`, or `separateFiles` also gets `pages` and `pageIds`, the IDs of the exported pages in order. With `separateFiles`, `files` has one entry for each file: `page`, `pageId`, `path`, `bytes`, `hash`, `width`, and `height`. Then `path`, `hash`, `width`, and `height` are of the first file, and `bytes` is the sum. Each warning has the `pageId` of its page.
 
 ```sh
 curl -X POST -H 'Content-Type: application/json' \
@@ -360,7 +360,7 @@ curl -o deck.pdf http://127.0.0.1:8787/api/projects/cover/exports/deck.pdf
 
 The response has `dryRun`, `transaction`, `pageIds`, and `pages`. `pageIds` lists the new pages, or the page that the change moved or removed. `pages` is the page list after the change. A dry run has no `transaction`. A dry run of an insert has no new page IDs. A change sends a `workspace` event. See [Page errors](document-model.md#page-errors) for the refusals.
 
-`GET .../exports/{file}` serves the `.png`, `.svg`, `.pdf`, `.jpg`, and `.webp` files of the `exports/` directory, with the media type of the format. A JPEG export is always `<name>.jpg`.
+`GET .../exports/{file}` serves the `.png`, `.svg`, `.pdf`, `.jpg`, and `.webp` files of the `exports/` directory, with the media type of the format. A JPEG export is always `<name>.jpg`. From 1.17.3, the `x-assemblash-hash` header holds the hash of the bytes, in the form of `hash` in the export response. A later export with the same name replaces the file, so compare the two. See [Output files](paint-and-rendering.md#output-files).
 
 `POST .../variants` takes `variants` or `csv`, and `scale`, `format`, `quality`, `name`, `preview`, `pdfMode`, and `pageSize`. A `pdf` batch writes one PDF with one page for each variant. A vector PDF batch has `warnings` in the response. See [Variants](paint-and-rendering.md#variants).
 
@@ -502,7 +502,10 @@ An error has one envelope. The common codes are:
 - `409` for a project name that is not free: `projectExists` when a project has it, or `projectNameNotFree` when its folder has other files. `details` has the `id` and the `reason`: `leftovers`, `unfinishedCopy`, `claimed`, or `notEmpty`. Choose another name.
 - `404` for `pageSetNotFound` or `noSuchPage`.
 - A page refusal, such as `pageListChanged`. See [Page errors](document-model.md#page-errors).
+- `409` for an export that cannot write to its place: `exportOutsideProject`, `exportOverProjectFile`, or `exportOverSpecialFile`. See [Output files](paint-and-rendering.md#output-files).
 - `422` for `operationRefused`, `renderFailed`, `colorSpaceNotSupported`, an export refusal such as `lossyWebpNotSupported`, or a page-set refusal such as `pageSetLoop`. See [Refusals](paint-and-rendering.md#refusals).
+
+An error about a file that the engine cannot read or write names the project, not a path of the server. From 1.17.3, `details` can have `project`, `pageId`, and `path`. `path` is relative to the project folder. This also applies to MCP. The CLI shows the full path.
 
 ## MCP
 

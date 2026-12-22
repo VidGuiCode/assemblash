@@ -436,6 +436,13 @@ prints the whole array as JSON on stdout instead and leaves stderr quiet.
   for each page. The answer has `pageIds` and `files`. Prefer `pageIds`: a
   number is a position. `pageListChanged` means that the list is another one
   now: read it again and check your choice. A refused export writes no file.
+- Exports stay inside the project folder, and never replace a file of a
+  project (`exportOutsideProject`, `exportOverProjectFile`,
+  `exportOverSpecialFile`). Do not work around these refusals: give another
+  file name, or tell the person about the link.
+- From 1.17.3 an export answer has `hash`. The `x-assemblash-hash` header of
+  `GET .../exports/{file}` must be equal to it. If not, another export
+  replaced the file: export again.
 - Charts, tables and QR codes go on the root page only (`pageNotSupported`).
   `get_history`, `validate_document`, slots, presets lists and variants read
   the root page.

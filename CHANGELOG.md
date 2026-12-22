@@ -13,7 +13,7 @@ schema change is always noted explicitly.
 **Export selected pages**
 
 `schemaVersion` stays 1. The operation API does not change. The new export fields are optional.
-An export request without the new fields gives the same files and the same response as in 1.17.1.
+An export request without the new fields gives the same files as in 1.17.1. The response has one more field, `hash`.
 
 ### Added
 
@@ -24,6 +24,7 @@ An export request without the new fields gives the same files and the same respo
 - Studio: **Export** has **Current page**, **Selected pages** and **All pages** for a project with more than one page. Select pages with their thumbnails, or type a page range. Several image pages come as one ZIP file.
 - Studio: if another program changes the page list while the dialog is open, the export stops. The dialog shows the new list and keeps your pages.
 - The page list has `bleed: true` for a page with bleed.
+- The answer of an export has the `hash` of each file. `GET .../exports/{file}` sends the hash of its bytes in the `x-assemblash-hash` header.
 - `scripts/page_selection_browser.mjs`: a browser journey for the export of selected pages.
 
 ### Changed
@@ -37,14 +38,18 @@ An export request without the new fields gives the same files and the same respo
 - Studio: the export dialog showed a text about a render before the export started.
 - Studio: the summary and the buttons of the export dialog stay in view in a low window.
 - Studio: the result of an earlier choice does not show after you change the choice or close the dialog.
-- An export that fails while it writes keeps the file that was there before.
+- Exports stay inside the project folder.
+- An export never replaces a file of a project. The CLI refuses such an output (`exportOverProjectFile`).
+- An export over HTTP or MCP, or of selected pages, that fails while it writes keeps the file that was there before.
+- Studio: if another program replaces the file of an export before the download, Studio shows an error.
 - A duplicate or a new project with a name that is not free gives `409` with the project ID. Before, a folder with other files gave `500` and showed a path of the server. The new code is `projectNameNotFree`.
 - `new` in the folder of an interrupted copy says that the folder is not free. Before, it said that another process had the project open.
 - Error messages do not name the internal files of a project.
+- HTTP and MCP errors about a damaged file name the project, the page and a path in the project. They do not show a path of the server.
 
 ### Known limits
 
-- Studio reads the file after the engine wrote it. If another program exports with the same name at that moment, Studio can show the other file.
+- A project with a damaged `document.json` exports no page. This file holds the project information.
 
 ## [1.17.2] — 2026-12-22
 
