@@ -84,6 +84,7 @@ import { GuideGesture, type GuideDrag } from "./guide-gesture.js";
 import { guideProblemMessage, mountGuidePanel, showGuides } from "./guides-mantine.js";
 import { editedGuides, GuideProblem, guidesOf, guidesOperation, onPage, type GuideEdit } from "./guides.js";
 import { DRAG_START, hasLine, resizeMarks, SNAP_DISTANCE, snapLines, snapMove, snapResize, type SnapLines, type SnapMark } from "./snapping.js";
+import { darkPaper } from "./measure.js";
 import { guidePlace, overlaySwitches, PageOverlays, RULER_SIZE, subscribeOverlays, toggleOverlay } from "./page-overlays.js";
 import { mountCommandPalette, type StudioCommand } from "./command-palette.js";
 import { mountStructurePanel, type DockView, type ReorderPosition, type StructureSnapshot } from "./structure-mantine.js";
@@ -117,6 +118,7 @@ import {
   setDocumentDimensions,
   setSaveIndicator,
   setStatusKind,
+  currentStatusMessage,
   setStatusMessage,
   setUpdateBanner,
 } from "./status-chrome.js";
@@ -327,15 +329,29 @@ function setSaveState(iconName: string, key: "save.working" | "save.allChangesSa
 let queueBusy = false;
 /** An edit of the running series was refused. A later success does not cover that message. */
 let refusalStands = false;
+/** Counts the edits. An edit that started after the refusal has its own message. */
+let editsStarted = 0;
+let refusedAt = 0;
+function noteRefusal(): void {
+  refusalStands = true;
+  refusedAt = editsStarted;
+}
+/** The refusal of the series before this one. It goes when this series succeeds. */
+let oldRefusal: string | null = null;
 
 queue.onActiveChange = (active: boolean, background: boolean): void => {
-  if (active && !queueBusy) refusalStands = false;
+  if (active && !queueBusy) {
+    refusalStands = false;
+    if (!background) oldRefusal = currentStatusKind() === "error" ? currentStatusMessage() : null;
+  }
   queueBusy = active;
   if (background) return;
   if (active) {
     if (!refusalStands) setStatusKind("info");
     setSaveState("ph-circle-notch", "save.working");
   } else if (currentStatusKind() !== "error") {
+    if (oldRefusal !== null && currentStatusMessage() === oldRefusal) say("");
+    oldRefusal = null;
     setSaveState("ph-check-circle", "save.allChangesSaved");
   }
 };
@@ -745,7 +761,21 @@ let shapeControlErrorsSelection = "";
  * business now, so nothing here decides whether "now" is a good moment.
  */
 async function guard(what: string, run: () => Promise<void>): Promise<void> {
-  await queue.enqueue({ label: what, coalesceKey: null, run, onError: (error) => report(what, error) });
+  await queue.enqueue({
+    label: what,
+    coalesceKey: null,
+    run: async () => {
+      const target = shownTarget();
+      try {
+        await run();
+      } catch (error) {
+        // The message says that the page shows the current state.
+        if (target && targetIsShown(target) && error instanceof api.ApiError && error.code === "versionConflict") await readPage(target).catch(() => {});
+        throw error;
+      }
+    },
+    onError: (error) => report(what, error),
+  });
 }
 
 // --- the page an edit belongs to ----------------------------------------------
@@ -827,7 +857,7 @@ function apiErrorMessage(error: api.ApiError): string {
 
 /** Shows a translated known refusal or the unchanged diagnostic for an unknown code. */
 function report(_what: string, error: unknown): void {
-  refusalStands = true;
+  noteRefusal();
   setSaveState("ph-warning-circle", "save.needsAttention");
   if (error instanceof api.ApiError) {
     say(apiErrorMessage(error), "error");
@@ -4332,7 +4362,7 @@ interface Basis {
   /** The document that was compared last, with the same state. */
   checked: Document | null;
 }
-interface PendingEdit { target: EditTarget; operations: api.OperationBatchCommand[]; basis: Basis | null; dropped: boolean }
+interface PendingEdit { target: EditTarget; operations: api.OperationBatchCommand[]; basis: Basis | null; dropped: boolean; started: number }
 /** The edits on their way, in the order of the person. */
 const pendingEdits = new Set<PendingEdit>();
 /** A basis of something that is not in the queue yet and not a drag. */
@@ -4463,7 +4493,7 @@ function showEdits(doc: Document): boolean {
 
 /** Puts an edit on its way and shows it, when its page is on the screen. */
 function startEdit(target: EditTarget, operations: api.OperationBatchCommand[], basis = basisOf(target, layersOfEdit(operations))): PendingEdit {
-  const edit: PendingEdit = { target, operations, basis, dropped: false };
+  const edit: PendingEdit = { target, operations, basis, dropped: false, started: ++editsStarted };
   pendingEdits.add(edit);
   if (state.document && targetIsShown(target) && hasGeometry(edit) && showEdits(state.document)) {
     // Geometry changes the canvas handles immediately. Rebuild the inspector
@@ -4547,7 +4577,10 @@ async function writeEdit<Result extends { version: number; revision?: string; cr
   }
   pendingEdits.delete(edit);
   if (result.created?.length) state.selection = result.created;
-  if (!refusalStands) say(translate("status.editDone", { version: result.version }));
+  if (!refusalStands || edit.started > refusedAt) {
+    refusalStands = false;
+    say(translate("status.editDone", { version: result.version }));
+  }
   // The response carries the document when the server offers it: the
   // read-after-write round trip disappears, and the version the next
   // queued action sends is the one this write produced.
@@ -5109,15 +5142,27 @@ function resizeModifiers(drag: NonNullable<State["drag"]>, shift: boolean, alt: 
   drag.shift = shift; drag.alt = alt; drag.epoch += 1; drag.measurement = undefined;
 }
 
+/** The part of the canvas that the window shows between the panels, in whole canvas pixels. */
+function canvasInWindow(): { x: number; y: number; width: number; height: number } {
+  const view = viewportBox(), insets = stageInsets(), own = dom.canvas.getBoundingClientRect(), scale = dragScale();
+  const x = Math.floor((view.left + insets.left - own.left) * scale), y = Math.floor((view.top + insets.top - own.top) * scale);
+  return {
+    x, y,
+    width: Math.ceil((view.left + view.width - insets.right - own.left) * scale) - x,
+    height: Math.ceil((view.top + view.height - insets.bottom - own.top) * scale) - y,
+  };
+}
+
 /** The lines that attract the layers of a drag now, or `null` with snapping off. */
 function dragLines(drag: NonNullable<State["drag"]>): SnapLines | null {
   const { snap, guides, margins } = overlaySwitches();
   // The side of a rotated box is not parallel to a line, so its resize is free.
   if (!state.document || drag.free || !snap || (drag.mode === "resize" && drag.origins.some(({ rotation }) => rotation % 360 !== 0))) return null;
   const canvas = guideCanvas(state.document);
-  const key = `${documentRevision}:${guides}:${margins}:${canvas === state.document.canvas ? "" : JSON.stringify(canvas.guides)}`;
+  const view = canvasInWindow();
+  const key = `${documentRevision}:${guides}:${margins}:${Object.values(view).join()}:${canvas === state.document.canvas ? "" : JSON.stringify(canvas.guides)}`;
   if (drag.snap?.key !== key) {
-    drag.snap = { key, lines: snapLines({ canvas, layers: api.layersOf(state.document), moving: new Set(drag.ids), guides, margins }) };
+    drag.snap = { key, lines: snapLines({ canvas, layers: api.layersOf(state.document), moving: new Set(drag.ids), guides, margins, view }) };
   }
   return drag.snap.lines;
 }
@@ -5154,7 +5199,7 @@ function loseGesture(drag: NonNullable<State["drag"]>): void {
   if (state.drag) cancelDrag();
   else cancelResizeGesture();
   if (silent) return;
-  refusalStands = true;
+  noteRefusal();
   say(translate("status.layersChanged"), "error");
 }
 
@@ -5189,6 +5234,7 @@ function drawMarks(marks: readonly SnapMark[]): void {
     const node = document.createElement("div");
     node.className = `smart-guide ${axis}`;
     node.dataset["position"] = String(at);
+    node.dataset["paper"] = darkPaper(canvas.background) ? "dark" : "light";
     node.style[axis === "vertical" ? "left" : "top"] = guidePlace(canvas, { axis, position: at });
     return node;
   }) };

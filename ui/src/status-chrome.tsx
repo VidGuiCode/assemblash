@@ -167,6 +167,10 @@ export function setStatusKind(kind: "info" | "error"): void {
   updateSnapshot({ kind });
 }
 
+export function currentStatusMessage(): string {
+  return snapshot.message;
+}
+
 export function currentStatusKind(): "info" | "error" {
   return snapshot.kind;
 }

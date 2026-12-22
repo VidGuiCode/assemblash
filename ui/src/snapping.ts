@@ -21,9 +21,15 @@ const SAME = 1e-6;
 /** What a line is. The first one wins at the same distance. */
 const RANK = { guide: 0, margin: 1, page: 2, layer: 3 } as const;
 
+interface Line { at: number; rank: number }
 interface AxisLines {
-  /** Sorted by position, with one line for each place. */
-  lines: { at: number; rank: number }[];
+  /**
+   * The lines for an edge and for a centre, sorted, with one line for each
+   * place. An edge of a layer attracts only edges, and its centre only centres:
+   * with all pairs, a page with 30 layers has a line almost everywhere.
+   */
+  edges: Line[];
+  centres: Line[];
   /** The near and the far edges of the other layers, sorted. For equal gaps. */
   starts: number[];
   ends: number[];
@@ -38,6 +44,8 @@ export interface SnapPage {
   moving: ReadonlySet<string>;
   guides: boolean;
   margins: boolean;
+  /** The part of the canvas in the window. A layer outside it attracts nothing. Without it, each layer counts. */
+  view?: Rect;
 }
 
 /** The canvas boxes of the layers that show, except the moving ones. One walk of the tree. */
@@ -55,19 +63,30 @@ function layerBoxes(layers: readonly Layer[], moving: ReadonlySet<string>, x: nu
   return out;
 }
 
-function axisLines(found: { at: number; rank: number }[], starts: number[], ends: number[]): AxisLines {
-  const lines: { at: number; rank: number }[] = [];
+function sortedLines(found: readonly Line[]): Line[] {
+  const lines: Line[] = [];
   for (const line of found.filter(({ at }) => Number.isFinite(at)).sort((left, right) => left.at - right.at || left.rank - right.rank)) {
     const last = lines[lines.length - 1];
     if (!last || line.at - last.at > SAME) lines.push(line);
     else if (line.rank < last.rank) lines[lines.length - 1] = line;
   }
+  return lines;
+}
+
+/** `lines` are for edges and centres. Each layer has a start and a size on the axis. */
+function axisLines(lines: readonly Line[], layers: readonly { start: number; size: number }[]): AxisLines {
+  const starts = layers.map(({ start }) => start), ends = layers.map(({ start, size }) => start + size);
+  const line = (at: number): Line => ({ at, rank: RANK.layer });
   const ascending = (values: number[]): number[] => values.filter(Number.isFinite).sort((left, right) => left - right);
-  return { lines, starts: ascending(starts), ends: ascending(ends) };
+  return {
+    edges: sortedLines([...lines, ...starts.map(line), ...ends.map(line)]),
+    centres: sortedLines([...lines, ...layers.map(({ start, size }) => line(start + size / 2))]),
+    starts: ascending(starts), ends: ascending(ends),
+  };
 }
 
 /** Collects the lines that attract. Only what shows on the page is a line. */
-export function snapLines({ canvas, layers, moving, guides, margins }: SnapPage): SnapLines {
+export function snapLines({ canvas, layers, moving, guides, margins, view }: SnapPage): SnapLines {
   const { width, height } = canvas;
   const page = (size: number) => [0, size / 2, size].map((at) => ({ at, rank: RANK.page as number }));
   const x = page(width);
@@ -82,16 +101,13 @@ export function snapLines({ canvas, layers, moving, guides, margins }: SnapPage)
     for (const at of [safe.left, width - safe.right]) x.push({ at, rank: RANK.margin });
     for (const at of [safe.top, height - safe.bottom]) y.push({ at, rank: RANK.margin });
   }
-  const boxes = layerBoxes(layers, moving, 0, 0, []);
-  for (const box of boxes) {
-    for (const part of [0, 0.5, 1]) {
-      x.push({ at: box.x + box.width * part, rank: RANK.layer });
-      y.push({ at: box.y + box.height * part, rank: RANK.layer });
-    }
-  }
+  const left = Math.max(0, view?.x ?? 0), right = Math.min(width, view ? view.x + view.width : width);
+  const top = Math.max(0, view?.y ?? 0), bottom = Math.min(height, view ? view.y + view.height : height);
+  const boxes = layerBoxes(layers, moving, 0, 0, []).filter((box) => !view ||
+    (box.x < right && box.x + box.width > left && box.y < bottom && box.y + box.height > top));
   return {
-    x: axisLines(x, boxes.map((box) => box.x), boxes.map((box) => box.x + box.width)),
-    y: axisLines(y, boxes.map((box) => box.y), boxes.map((box) => box.y + box.height)),
+    x: axisLines(x, boxes.map((box) => ({ start: box.x, size: box.width }))),
+    y: axisLines(y, boxes.map((box) => ({ start: box.y, size: box.height }))),
   };
 }
 
@@ -108,10 +124,10 @@ function below<T>(list: readonly T[], value: number, read: (entry: T) => number)
 }
 const own = (value: number): number => value;
 
-/** The line that is nearest to one of the edges, within reach. */
-function nearest(edges: readonly number[], { lines }: AxisLines, reach: number): { edge: number; at: number; distance: number } | null {
+/** The line that is nearest to one of the places, within reach. */
+function nearest(places: readonly { value: number; lines: readonly Line[] }[], reach: number): { edge: number; at: number; distance: number } | null {
   let best: { edge: number; at: number; distance: number; rank: number } | null = null;
-  for (const [edge, value] of edges.entries()) {
+  for (const [edge, { value, lines }] of places.entries()) {
     const next = below(lines, value, (line) => line.at);
     for (const line of [lines[next - 1], lines[next]]) {
       if (!line) continue;
@@ -125,23 +141,25 @@ function nearest(edges: readonly number[], { lines }: AxisLines, reach: number):
   return best;
 }
 
+function lineAt(lines: readonly Line[], at: number): number | undefined {
+  const line = lines[below(lines, at - SAME, (one) => one.at)];
+  return line && line.at <= at + SAME ? line.at : undefined;
+}
+
 /** Whether a line is at this place. */
 export function hasLine(lines: SnapLines, { axis, at }: SnapMark): boolean {
-  const list = (axis === "vertical" ? lines.x : lines.y).lines;
-  const next = list[below(list, at - SAME, (line) => line.at)];
-  return next !== undefined && next.at <= at + SAME;
+  const { edges, centres } = axis === "vertical" ? lines.x : lines.y;
+  return lineAt(edges, at) !== undefined || lineAt(centres, at) !== undefined;
 }
 
 function moveAxis(start: number, size: number, delta: number, lines: AxisLines, reach: number): { delta: number; at: number[] } {
   const offsets = [0, size / 2, size];
-  const best = nearest(offsets.map((offset) => start + offset + delta), lines, reach);
+  const lists = [lines.edges, lines.centres, lines.edges];
+  const best = nearest(offsets.map((offset, index) => ({ value: start + offset + delta, lines: lists[index]! })), reach);
   if (best) {
     const snapped = best.at - (start + offsets[best.edge]!);
     // Each other edge that is on a line now shows its line too.
-    const at = offsets.map((offset) => start + offset + snapped).flatMap((value) => {
-      const line = lines.lines[below(lines.lines, value - SAME, (one) => one.at)];
-      return line && line.at <= value + SAME ? [line.at] : [];
-    });
+    const at = offsets.flatMap((offset, index) => lineAt(lists[index]!, start + offset + snapped) ?? []);
     return { delta: snapped, at: [...new Set(at)] };
   }
   // Between two layers: the place with the same gap on both sides.
@@ -183,7 +201,7 @@ export function snapResize(
     const edge = way > 0 ? start + size : start;
     const opposite = way > 0 ? start : start + size;
     // From its centre, a resize moves the opposite edge too.
-    const best = nearest(centre ? [edge + delta, opposite - delta] : [edge + delta], axis, reach);
+    const best = nearest((centre ? [edge + delta, opposite - delta] : [edge + delta]).map((value) => ({ value, lines: axis.edges })), reach);
     if (!best) return null;
     const moved = best.edge === 0 ? best.at - edge : opposite - best.at;
     const factor = 1 + (way * moved * (centre ? 2 : 1)) / size;

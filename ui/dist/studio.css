@@ -935,9 +935,14 @@ body.stopped .topbar-actions { opacity: 0.45; pointer-events: none; }
 }
 .resize-handle:hover, .rotation-handle:hover { background: var(--color-accent); color: var(--color-surface); }
 .rotation-handle::after { background: var(--color-accent); box-shadow: 1px 0 0 var(--selection-contrast); }
-.smart-guide { background: var(--color-focus); }
-.smart-guide.vertical { box-shadow: 1px 0 0 var(--selection-contrast); }
-.smart-guide.horizontal { box-shadow: 0 1px 0 var(--selection-contrast); }
+/* The snap line. Its colour goes with the page, as for the other lines on it. It is
+   the only line that is pink or yellow, and the only one of 2 px, so it shows over the
+   page edge too. */
+.smart-guide { --snap: #e0007a; --halo: rgb(255 255 255 / 82%); }
+.smart-guide[data-paper="dark"] { --snap: #ffe14d; --halo: rgb(20 23 28 / 82%); }
+.smart-guide::before { content: ""; position: absolute; background: var(--snap); box-shadow: 0 0 0 1px var(--halo); }
+.smart-guide.vertical::before { inset: 0 auto 0 -1px; width: 2px; }
+.smart-guide.horizontal::before { inset: -1px 0 auto 0; height: 2px; }
 .selection-marquee {
   background: color-mix(in srgb, var(--color-focus) 10%, transparent);
   box-shadow: inset 0 0 0 1px var(--selection-contrast);

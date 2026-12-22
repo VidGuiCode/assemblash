@@ -1,9 +1,9 @@
 import { useSyncExternalStore } from "react";
-import { ActionIcon, Button, Kbd, Menu } from "@mantine/core";
+import { ActionIcon, Button, Kbd, Menu, Text } from "@mantine/core";
 import { mountMantinePortal, useLocaleRevision } from "./mantine-root.js";
 import { t, type MessageKey } from "./i18n.js";
 import { DocumentDimensions } from "./status-chrome.js";
-import { shortcutHint } from "./shortcuts.js";
+import { bindingHint, shortcutHint } from "./shortcuts.js";
 import { pageView, runPageAction, subscribePageView } from "./pages.js";
 import { overlaySwitches, subscribeOverlays, toggleOverlay, type OverlayName } from "./page-overlays.js";
 
@@ -108,7 +108,10 @@ function ViewMenu() {
       {OVERLAYS.map(({ name, label }) => <Menu.Item key={name} role="menuitemcheckbox" aria-checked={shown[name]}
         data-overlay={name} leftSection={<i className="ph ph-check" aria-hidden="true" style={{ opacity: shown[name] ? 1 : 0 }} />}
         rightSection={name === "rulers" ? <Kbd size="xs">{shortcutHint("rulers")}</Kbd> : undefined}
-        onClick={() => toggleOverlay(name)}>{t(label)}</Menu.Item>)}
+        aria-label={t(label)} aria-describedby={name === "snap" ? "snap-hint" : undefined}
+        onClick={() => toggleOverlay(name)}>{t(label)}
+        {name === "snap" && <Text id="snap-hint" size="xs" c="dimmed" maw={250}>{t("view.snapHint", { key: bindingHint("Mod") })}</Text>}
+      </Menu.Item>)}
     </Menu.Dropdown>
   </Menu>;
 }

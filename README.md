@@ -196,7 +196,8 @@ From 1.17.6, a layer snaps when you move it or change its size with the mouse:
 
 - An edge or the centre of the layer stops at the nearest line that is not more than 6 screen pixels away.
   The lines are the guides, the margins, the edges and the centre of the page, and the edges and the centres of the other layers.
-- A line shows where the layer snapped. The project saves exactly this position.
+- Only layers that show in the window attract. Their edges attract edges, and their centres attract centres.
+- A pink line shows where the layer snapped. On a dark page the line is yellow. The project saves exactly this position.
 - Hidden guides, hidden margins and hidden layers do not attract.
 - Hold **Ctrl** (**Command** on macOS) during the drag to turn snapping off for that moment.
   You can also zoom in, or use the arrow keys to move the layer by one pixel. The arrow keys do not snap.

@@ -607,6 +607,71 @@ try {
   seenThen = await look();
   check("aRefusedEditTakesTheNextWithIt", (await steps()) === before && both.left === 101 && both.top === 101 && one.x === 100 && one.y === 100 && near(seenThen.box.left, 100, 0.05) && near(seenThen.box.top, 100, 0.05), { one, both, shown: seenThen.box, steps: (await steps()) - before });
 
+  // A layer below the window attracts nothing until it shows.
+  const reached = {};
+  for (const [name, height] of [["hidden", 560], ["shown", 1000]]) {
+    await page.send("Emulation.setDeviceMetricsOverride", { width: 1500, height, deviceScaleFactor: density, mobile: false });
+    await pause(300);
+    await page.click("#zoom-fit");
+    await page.click("#zoom-100");
+    await reset([]);
+    await only(id.a, id.b);
+    await page.evaluate(`document.querySelector("#stage-viewport").scrollTop = document.querySelector("#stage-viewport").scrollTop + document.querySelector("#canvas").getBoundingClientRect().top - document.querySelector("#stage-viewport").getBoundingClientRect().top - 60`);
+    await pause(300);
+    await select(id.a);
+    from = middle(await look());
+    to = await pull(from, 303, 0);
+    reached[name] = names(await look());
+    await key("rawKeyDown", "Escape", "Escape");
+    await mouse("mouseReleased", to);
+  }
+  check("onlyLayersInTheWindowAttract", reached.hidden === "" && reached.shown.includes("v400"), reached);
+
+  // The snap line has a colour of its own, on white and on dark paper.
+  const colours = {};
+  for (const background of ["#ffffff", "#101418"]) {
+    await reset();
+    await edit({ op: "updateCanvas", background, margins: { top: 20, right: 20, bottom: 20, left: 20 }, bleed: { top: 9, right: 9, bottom: 9, left: 9 } });
+    await follow("the paper");
+    await only(id.a);
+    await select(id.a);
+    to = await pull(middle(await look()), 147, 0);
+    colours[background] = await page.evaluate(`(() => { const line = getComputedStyle(document.querySelector(".smart-guide"), "::before"), marks = getComputedStyle(document.querySelector("#page-marks"));
+      return { snap: line.backgroundColor, width: line.width, others: ["margins", "trim", "bleed", "guide", "guide-moving"].map((name) => { const probe = document.createElement("i"); probe.style.color = marks.getPropertyValue("--mark-" + name); document.body.append(probe); const { color } = getComputedStyle(probe); probe.remove(); return color; }) }; })()`);
+    if (options.shots) await shot(`snap-${background.slice(1)}`);
+    await key("rawKeyDown", "Escape", "Escape");
+    await mouse("mouseReleased", to);
+  }
+  await edit({ op: "updateCanvas", background: "#ffffff", bleed: null });
+  const parts = (colour) => colour.match(/[\d.]+/g).slice(0, 3).map(Number);
+  const apart = (left, right) => Math.hypot(...parts(left).map((value, index) => value - parts(right)[index]));
+  check("theSnapLineHasItsOwnColour", Object.values(colours).every(({ snap, width, others }) => width === "2px" && others.every((one) => apart(snap, one) > 70)), colours);
+
+  // The hint is at the switch. A refusal goes with the next edit that is saved.
+  await reset();
+  await page.click("#view-menu");
+  await page.waitFor(`document.querySelector("#snap-hint")?.getBoundingClientRect().height > 0`, "the hint");
+  const hint = await page.evaluate(`document.querySelector("#snap-hint").textContent`);
+  await page.click("#view-menu");
+  await page.waitFor(`!document.querySelector("[data-overlay]")`, "the closed view menu");
+  await only(id.a);
+  await select(id.a);
+  await between([{ op: "rotate", id: id.a, degrees: 20 }]);
+  await edit({ op: "rename", id: id.b, name: "again" });
+  await follow("the refusal");
+  to = await pull(middle(await look()), 30, 0);
+  await mouse("mouseReleased", to);
+  await page.waitFor(`document.querySelector("#status").textContent.includes("not saved")`, "the refusal");
+  const sign = () => page.evaluate(`({ text: document.querySelector("#status").textContent, state: document.querySelector("#save-state").textContent })`);
+  const refusal = await sign();
+  await still("the refusal");
+  to = await pull(middle(await look()), 30, 0);
+  await mouse("mouseReleased", to);
+  await pause(300);
+  await still("the next edit");
+  const next = await sign();
+  check("theMessageGoesWithTheNextEdit", /Ctrl/.test(hint) && /current state/.test(refusal.text) && !/not saved/.test(next.text) && /saved/i.test(next.state) && refusal.state !== next.state, { hint, refusal, next });
+
   if (options.shots) {
     await reset();
     await only(id.a, id.b);

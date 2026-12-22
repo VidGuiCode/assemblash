@@ -167,7 +167,7 @@ try {
     await quiet();
     await page.evaluate("gate.said.length = 0; gate.sent = 0");
   };
-  const refused = /another change|Failed to fetch|refused by the check|not sent/i;
+  const refused = /not saved|Failed to fetch|refused by the check|not sent/i;
 
   /**
    * One case. \`saved\` is the number of gestures that the server has at the

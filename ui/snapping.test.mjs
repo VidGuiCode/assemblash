@@ -69,6 +69,24 @@ test("only what shows attracts", () => {
   assert.equal(has({ canvas: { guides: "grid", margins: { left: 900, right: 900 } } }, 500), true, "strange values of another program");
 });
 
+test("only layers in the window attract", () => {
+  const layers = [layer("seen", 100, 300, 60, 60), layer("below", 200, 700, 60, 60), layer("part", 300, 380, 60, 60), layer("beside", 1200, 300, 60, 60)];
+  const lines = snapLines({ ...page({ layers }), view: { x: 0, y: 0, width: 1500, height: 400 } });
+  assert.deepEqual([100, 200, 300, 1200].map((position) => hasLine(lines, { axis: "vertical", at: position })), [true, false, true, false]);
+  assert.equal(hasLine(lines, { axis: "horizontal", at: 800 }), true, "the page attracts outside the window too");
+});
+
+test("the edges of a layer attract edges, and its centre attracts centres", () => {
+  const lines = snapLines(page({ layers: [layer("a", 100, 0, 200, 40)] }));
+  const move = (x, width) => snapMove({ x: 0, y: 600, width, height: 30 }, x, 0, lines, 6);
+  assert.deepEqual([move(103, 40).dx, move(103, 40).marks.map(at)], [100, ["v100"]]);
+  assert.deepEqual([move(183, 40).dx, move(183, 40).marks.map(at)], [180, ["v200"]], "the centre");
+  assert.deepEqual([move(203, 40).dx, move(203, 40).marks], [203, []], "an edge near the centre stays free");
+  const guided = snapLines(page({ canvas: { guides: [v(200)] } }));
+  assert.equal(snapMove({ x: 0, y: 600, width: 40, height: 30 }, 203, 0, guided, 6).dx, 200, "a guide attracts edges and centres");
+  assert.equal(snapMove({ x: 0, y: 600, width: 40, height: 30 }, 183, 0, guided, 6).dx, 180);
+});
+
 test("a rotated layer snaps with the box that shows", () => {
   const lines = snapLines(page({ canvas: { guides: [v(120)] } }));
   const rect = { x: 300, y: 300, width: 100, height: 40, rotation: 30 };
@@ -123,7 +141,7 @@ test("a drag costs the same work on a full page", () => {
   const layers = Array.from({ length: 500 }, (_, index) => layer(`l${index}`, (index * 37) % 900, (index * 53) % 700, 40, 30));
   let reads = 0;
   const lines = snapLines(page({ layers, canvas: { guides: Array.from({ length: 200 }, (_, index) => v(index + 0.5)) } }));
-  for (const axis of ["x", "y"]) for (const name of ["lines", "starts", "ends"]) {
+  for (const axis of ["x", "y"]) for (const name of ["edges", "centres", "starts", "ends"]) {
     lines[axis][name] = new Proxy(lines[axis][name], { get(target, key) { if (typeof key === "string" && /^\d+$/.test(key)) reads += 1; return target[key]; } });
   }
   snapMove({ x: 0, y: 0, width: 50, height: 50 }, 333, 222, lines, 6);
