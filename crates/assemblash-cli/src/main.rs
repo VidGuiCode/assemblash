@@ -1454,7 +1454,8 @@ enum ProjectCommand {
         /// Also copy `exports/`.
         #[arg(long)]
         exports: bool,
-        /// Also copy `history/`, so the copy keeps its undo steps.
+        /// Also copy `history/`, so the copy keeps its undo steps. The copy
+        /// then holds every file in `assets/`, because an undo can need it.
         #[arg(long)]
         history: bool,
     },

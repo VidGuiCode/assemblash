@@ -132,7 +132,7 @@ assemblash new ./poster-2 --from ./poster --name "Poster, second run"
 
 A PNG export of the copy is the same PNG as an export of the source, apart from the document ID. Each PNG export records the document ID in a text chunk, and the copy has a new document ID.
 
-`assemblash project export <PROJECT> --to <FOLDER>` writes a plain copy of a project into a folder outside the workspace, for example a Git folder (1.16.0). The copy keeps the IDs: it is the same project in another place. It holds `document.json` and the asset files that the document lists. The engine checks each asset against its hash. `--exports` also copies `exports/`. `--history` also copies `history/`, so the copy keeps its undo steps. The lock file is never copied. The folder must not exist, or must be empty. The command prints each file that it writes.
+`assemblash project export <PROJECT> --to <FOLDER>` writes a plain copy of a project into a folder outside the workspace, for example a Git folder (1.16.0). The copy keeps the IDs: it is the same project in another place. It holds `document.json` and the asset files that the document lists. The engine checks each asset against its hash. `--exports` also copies `exports/`. `--history` also copies `history/`, so the copy keeps its undo steps. With `--history`, the copy holds every file in `assets/`, also files that no page lists. An undo or a redo can need them. The lock file is never copied. The folder must not exist, or must be empty. The command prints each file that it writes.
 
 ```sh
 assemblash project export ./poster --to ../brand-repo/poster
