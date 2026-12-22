@@ -1636,19 +1636,81 @@ fn a_copy_is_not_a_project_before_it_is_complete() {
     }
 }
 
-/// A project that another process made in the target during the copy stays.
+/// The copy owns its target from the start to the last file. No other writer
+/// gets in, so a failure takes back only files of the copy.
 #[test]
-fn a_copy_never_replaces_a_project_that_appears_in_the_target() {
+fn nobody_can_make_a_project_in_the_target_of_a_copy() {
     let dir = tempfile::tempdir().unwrap();
-    two_pages(dir.path());
-    let place = tempfile::tempdir().unwrap();
-    let target = place.path().join("copy");
-    let out = target.clone();
-    crate::copy::tests::during_copy(move || {
-        single_page(&out);
-    });
-    crate::copy::duplicate(dir.path(), &target, None, None, &mut UlidIdSource).unwrap_err();
-    assert_eq!(layers_in(&target), [0]);
-    assert!(!target.join(".assemblash-copy").exists());
-    assert!(!target.join(PAGES_DIR).exists());
+    let (_, second) = two_pages(dir.path());
+    let mut pages = ProjectPages::open(dir.path(), Some(3)).unwrap();
+    pages
+        .import_asset(&second, &photo("hero.png"), &mut UlidIdSource)
+        .unwrap();
+    drop(pages);
+    for duplicate in [false, true] {
+        for block in [None, Some(PAGE_INDEX_FILE)] {
+            let place = tempfile::tempdir().unwrap();
+            let target = place.path().join("copy");
+            let intrude = |out: PathBuf| {
+                let document = Document::new(&mut UlidIdSource, 10.0, 10.0);
+                assert!(Session::create(&out, document, None).is_err());
+                let other = tempfile::tempdir().unwrap();
+                single_page(other.path());
+                assert!(
+                    crate::copy::duplicate(other.path(), &out, None, None, &mut UlidIdSource)
+                        .is_err()
+                );
+            };
+            let out = target.clone();
+            crate::copy::tests::during_copy(move || intrude(out));
+            let out = target.clone();
+            let moves = std::rc::Rc::new(std::cell::Cell::new(0));
+            let seen = std::rc::Rc::clone(&moves);
+            crate::copy::tests::on_each_move(Some(Box::new(move |name| {
+                seen.set(seen.get() + 1);
+                let document = Document::new(&mut UlidIdSource, 10.0, 10.0);
+                assert!(Session::create(&out, document, None).is_err());
+                // A file of a person in the way stops the copy.
+                if block.is_some_and(|block| name == block) {
+                    std::fs::write(out.join(name), "mine").unwrap();
+                }
+            })));
+            let result = if duplicate {
+                crate::copy::duplicate(dir.path(), &target, None, None, &mut UlidIdSource)
+                    .map(drop)
+                    .is_ok()
+            } else {
+                crate::copy::export_copy(dir.path(), &target, Default::default()).is_ok()
+            };
+            crate::copy::tests::on_each_move(None);
+            assert!(moves.get() >= 3);
+            assert_eq!(result, block.is_none());
+            let mut left: Vec<_> = std::fs::read_dir(&target)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            left.sort();
+            if result {
+                assert_eq!(layers_in(&target), [0, 0]);
+                assert!(!left.iter().any(|name| name.starts_with('.')), "{left:?}");
+            } else {
+                assert_eq!(left, [PAGE_INDEX_FILE]);
+                let mine = std::fs::read_to_string(target.join(PAGE_INDEX_FILE)).unwrap();
+                assert_eq!(mine, "mine");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_new_project_never_replaces_a_project() {
+    let dir = tempfile::tempdir().unwrap();
+    single_page(dir.path());
+    let before = std::fs::read(dir.path().join(DOCUMENT_FILE)).unwrap();
+    let document = Document::new(&mut UlidIdSource, 10.0, 10.0);
+    assert!(Session::create(dir.path(), document, None).is_err());
+    assert_eq!(
+        std::fs::read(dir.path().join(DOCUMENT_FILE)).unwrap(),
+        before
+    );
 }

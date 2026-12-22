@@ -76,7 +76,7 @@ pub fn duplicate(
     now: Option<u64>,
     ids: &mut dyn IdSource,
 ) -> Result<Document, crate::SessionError> {
-    let staging = Staging::claim(target_dir)?;
+    let staging = Staging::claim(target_dir, now)?;
     let copy = unchanged_during(source_dir, || {
         staging.clear()?;
         duplicate_into(source_dir, &staging.dir, name.clone(), now, &mut *ids)
@@ -115,30 +115,43 @@ const STAGING_DIR: &str = ".assemblash-copy";
 /// The files are written into [`STAGING_DIR`] in the target and moved into
 /// the target when all of them are there, `document.json` last. Without
 /// `document.json` the target is not a project, so no other process can edit
-/// the copy before it is complete. A copy that starts again removes only
-/// this folder, never a file that someone can have changed.
+/// the copy before it is complete.
+///
+/// The project lock of the target is held from the claim to the last move, and
+/// while a failure is taken back. Creating a project and every edit need that
+/// lock, so all project files in the target are files of this copy.
 struct Staging {
+    lock: Option<crate::session::ProjectLock>,
     target: PathBuf,
     dir: PathBuf,
     existed: bool,
 }
 
 impl Staging {
-    /// Claims `target`. Creating the folder decides between two copies.
-    fn claim(target: &Path) -> Result<Self, StorageError> {
+    /// Claims `target`. The lock decides between two copies.
+    fn claim(target: &Path, now: Option<u64>) -> Result<Self, StorageError> {
         let existed = target.exists();
         std::fs::create_dir_all(target)
             .map_err(|error| StorageError::io("creating", target, error))?;
+        let lock =
+            crate::session::ProjectLock::acquire(target, now).map_err(|error| match error {
+                crate::SessionError::Storage(error) => error,
+                _ => occupied(
+                    &target.join(crate::session::LOCK_FILE),
+                    "another program uses this folder, or a copy into it was interrupted; \
+                     give another folder",
+                ),
+            })?;
         let dir = target.join(STAGING_DIR);
         std::fs::create_dir(&dir).map_err(|error| match error.kind() {
             std::io::ErrorKind::AlreadyExists => occupied(
                 &dir,
-                "another copy into this folder is running or was interrupted; \
-                 give another folder, or remove this one if no copy is running",
+                "a copy into this folder was interrupted; give another folder",
             ),
             _ => StorageError::io("creating", &dir, error),
         })?;
         let staging = Self {
+            lock: Some(lock),
             target: target.to_path_buf(),
             dir,
             existed,
@@ -182,7 +195,7 @@ impl Staging {
         let result = self.move_all(&mut moved);
         if result.is_err() {
             for name in moved {
-                let _ = std::fs::rename(self.target.join(&name), self.dir.join(&name));
+                let _ = move_entry(&self.target.join(&name), &self.dir.join(&name));
             }
         }
         result
@@ -195,6 +208,8 @@ impl Staging {
         let mut names: Vec<_> = entries.iter().map(std::fs::DirEntry::file_name).collect();
         names.sort_by_key(|name| (name == DOCUMENT_FILE, name.clone()));
         for name in names {
+            #[cfg(test)]
+            tests::before_move(&name);
             self.require_free(&name)?;
             let to = self.target.join(&name);
             move_entry(&self.dir.join(&name), &to)
@@ -208,6 +223,7 @@ impl Staging {
 impl Drop for Staging {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
+        drop(self.lock.take());
         if !self.existed {
             // Removes an empty folder only: the copy failed, and no one else
             // put a file there.
@@ -434,7 +450,7 @@ pub fn export_copy(
             ));
         }
     }
-    let staging = Staging::claim(target_dir)?;
+    let staging = Staging::claim(target_dir, None)?;
     let written = unchanged_during(source_dir, || {
         staging.clear()?;
         let document = committed_root(source_dir)?;
@@ -573,6 +589,24 @@ pub(crate) mod tests {
     /// Runs `change` once in the middle of the next copy.
     pub(crate) fn during_copy(change: impl FnOnce() + 'static) {
         BETWEEN.with(|cell| *cell.borrow_mut() = Some(Box::new(change)));
+    }
+
+    thread_local! {
+        static MOVES: std::cell::RefCell<Option<Box<dyn FnMut(&std::ffi::OsStr)>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Runs `check` before each file or folder that a copy moves into place.
+    pub(crate) fn on_each_move(check: Option<Box<dyn FnMut(&std::ffi::OsStr)>>) {
+        MOVES.with(|cell| *cell.borrow_mut() = check);
+    }
+
+    pub(super) fn before_move(name: &std::ffi::OsStr) {
+        MOVES.with(|cell| {
+            if let Some(check) = cell.borrow_mut().as_mut() {
+                check(name);
+            }
+        });
     }
 
     pub(super) fn between_root_and_pages() {

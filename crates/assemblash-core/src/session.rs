@@ -103,7 +103,7 @@ struct LockContents {
 
 /// Exclusive claim on a project directory, released when dropped.
 #[derive(Debug)]
-struct ProjectLock {
+pub(crate) struct ProjectLock {
     path: PathBuf,
     /// False when the session was opened without taking the lock, so dropping
     /// it must not delete someone else's file.
@@ -120,7 +120,7 @@ struct ProjectLock {
 }
 
 impl ProjectLock {
-    fn acquire(project_dir: &Path, now: Option<u64>) -> Result<Self, SessionError> {
+    pub(crate) fn acquire(project_dir: &Path, now: Option<u64>) -> Result<Self, SessionError> {
         let path = project_dir.join(LOCK_FILE);
         let contents = serde_json::to_string(&LockContents {
             pid: std::process::id(),
@@ -441,6 +441,19 @@ impl Session {
             })
         })?;
         let lock = ProjectLock::acquire(project_dir, now)?;
+        // Callers check first, but another process can create a project here
+        // between their check and the lock.
+        let file = project_dir.join(storage::DOCUMENT_FILE);
+        if file.symlink_metadata().is_ok() {
+            return Err(SessionError::Storage(StorageError::Io {
+                operation: "creating",
+                path: file,
+                source: std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "a project is already there",
+                ),
+            }));
+        }
 
         storage::save(&document, project_dir)?;
         let mut history = History::open(project_dir)?;

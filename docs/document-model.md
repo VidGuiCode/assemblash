@@ -182,7 +182,7 @@ A page change writes the new page files first. Then it adds one line to the proj
 - One edit, undo or redo can be in the page history but not in the project journal. Then the next open adds it to the project journal.
 - A read, a copy and an export use the project journal and the page history. They do not miss a page or an edit that `pages.json` or `document.json` does not have yet.
 - A duplicate or an export during a change starts again. If the project changes during each of five attempts, the copy stops with an error.
-- The engine builds a copy in the folder `.assemblash-copy` of the target. It moves the files into place when the copy is complete, `document.json` last. After an interrupted copy you can remove that folder.
+- The engine builds a copy in the folder `.assemblash-copy` of the target. It moves the files into place when the copy is complete, `document.json` last. It holds the lock of the target until then, so no other program can write there. If a copy is interrupted, for example by a power cut, use another target folder. The source does not change.
 
 No part of the engine deletes a page folder.
 
