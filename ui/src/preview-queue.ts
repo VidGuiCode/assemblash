@@ -97,16 +97,54 @@ export class PreviewQueue {
   }
 }
 
+/** The waits before a failed request is sent again. After the last one it is given up. */
+export const RETRY_DELAYS: readonly number[] = [500, 1000, 2000, 4000, 8000];
+
+interface Failure { page: string; count: number; at: number; final: boolean }
+
+/**
+ * The preview requests that failed, and when each one can be sent again.
+ *
+ * A request that got no answer, or that the server could not answer now, is
+ * sent again after a growing wait, a limited number of times. A page that
+ * comes into view again starts new. A refusal is final: the same request
+ * gets the same answer.
+ */
+export class RetryPlan {
+  private readonly failures = new Map<string, Failure>();
+
+  /** Records a failed request. Returns the time of the next try, or null for none. */
+  failed(job: string, page: string, now: number, final: boolean): number | null {
+    const count = (this.failures.get(job)?.count ?? 0) + 1;
+    this.failures.set(job, { page, count, at: now + (RETRY_DELAYS[count - 1] ?? 0), final });
+    return this.next(job);
+  }
+
+  /** When a request can be sent: 0 for one that has not failed, null for never. */
+  next(job: string): number | null {
+    const failure = this.failures.get(job);
+    if (!failure) return 0;
+    return failure.final || failure.count > RETRY_DELAYS.length ? null : failure.at;
+  }
+
+  /** The page came into view: its failed requests can be sent now. A refused one stays refused. */
+  seen(page: string): void {
+    for (const [job, failure] of this.failures) if (failure.page === page && !failure.final) this.failures.delete(job);
+  }
+
+  clear(): void {
+    this.failures.clear();
+  }
+}
+
 /** One encoded preview of a whole page. */
 export interface StoredPreview {
   page: string;
-  /** Counts the contents of the page; see `PreviewStore.note`. */
-  revision: number;
+  /** The content that the image shows; see `PreviewStore`. */
+  content: number;
   scale: number;
   url: string;
   bytes: number;
-  /** The check the image comes from; see `PreviewStore.doubt`. */
-  checked: number;
   /**
    * The element that loaded this image, for a page that shows again. A new
    * element has no pixels until the browser has loaded the URL again, so a
@@ -122,7 +160,13 @@ export interface PreviewStoreOptions {
   revokeUrl?: (url: string) => void;
 }
 
-interface PageState { version: number; revision: number }
+interface PageState {
+  version: number;
+  /** The content that the page has now. */
+  content: number;
+  /** The first content after the last change that is certain. An older image is wrong. */
+  since: number;
+}
 
 /** The most bytes of encoded page previews the studio keeps. */
 export const STORE_LIMIT = 64 * 1024 * 1024;
@@ -131,8 +175,16 @@ export const STORE_LIMIT = 64 * 1024 * 1024;
  * Encoded page previews, the least recently used one dropped first.
  *
  * A version number does not name the content of a page: an undo gives a
- * number back, and the next edit uses it again. So the store counts a
- * revision for each page, and drops the images of the older ones.
+ * number back, and the next edit uses it again. So each page has a content
+ * number, and each image and each sharp region has the number of the content
+ * it shows. The number changes each time the content can have changed:
+ *
+ * - `note` states a change that is certain. The older images are dropped.
+ * - `doubt` states that a change is possible. The older images stay, to show
+ *   until the engine has answered, but none of them is current.
+ *
+ * An image is current when its number is the number of its page. Two images
+ * belong together when they have the same number. Nothing else is compared.
  */
 export class PreviewStore {
   private readonly entries = new Map<string, StoredPreview>();
@@ -141,8 +193,7 @@ export class PreviewStore {
   private readonly createUrl: (blob: Blob) => string;
   private readonly revokeUrl: (url: string) => void;
   private total = 0;
-  private revisions = 0;
-  private check = 0;
+  private contents = 0;
 
   constructor(options: PreviewStoreOptions = {}) {
     this.limit = options.limit ?? STORE_LIMIT;
@@ -158,45 +209,43 @@ export class PreviewStore {
     return this.entries.size;
   }
 
-  /** The number of the check that runs now. An image from an older one can be old. */
-  get checking(): number {
-    return this.check;
-  }
-
   /**
-   * States the version that a page has now, and returns its revision. With
-   * `changed` the content is new although the number can be the same.
+   * States the version that a page has now, and returns its content. With
+   * `changed` the content is new although the version can be the same.
    */
   note(page: string, version: number, changed = false): number {
     const state = this.pages.get(page);
-    if (state && state.version === version && !changed) return state.revision;
-    const revision = ++this.revisions;
-    this.pages.set(page, { version, revision });
+    if (state && state.version === version && !changed) return state.content;
+    const content = ++this.contents;
+    this.pages.set(page, { version, content, since: content });
     this.drop((entry) => entry.page === page);
-    return revision;
+    return content;
   }
 
-  /** The revision of a page, or null for a page that was never noted. */
-  revision(page: string): number | null {
-    return this.pages.get(page)?.revision ?? null;
+  /** The content of a page now, or null for a page that was never noted. */
+  content(page: string): number | null {
+    return this.pages.get(page)?.content ?? null;
   }
 
-  /**
-   * Another client changed something: each stored image can be old, also when
-   * the version number of its page is the same. The images stay, for the time
-   * until the engine has answered again.
-   */
-  doubt(): void {
-    this.check += 1;
+  /** Whether an image of `content` can still show: no certain change came after it. */
+  usable(page: string, content: number): boolean {
+    const state = this.pages.get(page);
+    return state !== undefined && content >= state.since;
   }
 
-  /** Keeps an image, unless its page has other content now. Returns its URL, or null. */
-  put(page: string, revision: number, scale: number, blob: Blob, checked = this.check): string | null {
-    if (this.pages.get(page)?.revision !== revision) return null;
+  /** The content of each page that `matches` can have changed, also when its version is the same. */
+  doubt(matches: (page: string) => boolean = () => true): void {
+    for (const [page, state] of this.pages) if (matches(page)) state.content = ++this.contents;
+  }
+
+  /** Keeps an image, unless its page certainly has other content now. Returns its URL, or null. */
+  put(page: string, content: number, scale: number, blob: Blob): string | null {
+    if (!this.usable(page, content)) return null;
     const key = `${page}\n${scale}`;
     const before = this.entries.get(key);
+    if (before && before.content > content) return null;
     if (before) this.remove(key, before);
-    const entry: StoredPreview = { page, revision, scale, url: this.createUrl(blob), bytes: blob.size, checked, image: null };
+    const entry: StoredPreview = { page, content, scale, url: this.createUrl(blob), bytes: blob.size, image: null };
     this.entries.set(key, entry);
     this.total += entry.bytes;
     for (const [oldest, old] of this.entries) {
@@ -207,14 +256,15 @@ export class PreviewStore {
   }
 
   /**
-   * The best stored image of a page for `scale`: that scale, else the next
-   * larger one, else the largest one.
+   * The best stored image of a page for `scale`. The newest content comes
+   * first; then that scale, else the next larger one, else the largest one.
    */
   best(page: string, scale: number): StoredPreview | null {
     let best: StoredPreview | null = null;
     for (const entry of this.entries.values()) {
       if (entry.page !== page) continue;
-      if (!best) best = entry;
+      if (!best || entry.content > best.content) best = entry;
+      else if (entry.content < best.content) continue;
       else if (best.scale < scale ? entry.scale > best.scale : entry.scale >= scale && entry.scale < best.scale) best = entry;
     }
     if (best) {

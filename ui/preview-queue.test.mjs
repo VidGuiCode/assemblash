@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { PreviewQueue, PreviewStore } from "./.test-dist/preview-queue.js";
+import { PreviewQueue, PreviewStore, RETRY_DELAYS, RetryPlan } from "./.test-dist/preview-queue.js";
 
 const settle = () => new Promise((done) => setImmediate(done));
 
@@ -125,20 +125,78 @@ test("an image of older content is dropped and a late one is refused", () => {
   // Undo, then another edit: the number 5 again, with other content.
   kept.note("p", 4);
   assert.notEqual(kept.note("p", 5), second);
-  const third = kept.revision("p");
+  const third = kept.content("p");
   assert.notEqual(kept.note("p", 5, true), third, "changed content with the same number");
 });
 
-test("a doubt keeps the images and marks them as unchecked", () => {
-  const { kept } = store();
-  const revision = kept.note("p", 1);
-  kept.put("p", revision, 1, blob(10));
-  kept.doubt();
-  assert.notEqual(kept.best("p", 1).checked, kept.checking);
-  kept.put("p", revision, 1, blob(10));
-  assert.equal(kept.best("p", 1).checked, kept.checking);
-  assert.equal(kept.size, 1);
+test("a doubt keeps the images, and none of them is current", () => {
+  const { kept, revoked } = store();
+  const first = kept.note("p", 1);
+  kept.note("q", 1);
+  const other = kept.content("q");
+  kept.put("p", first, 1, blob(10));
+  kept.doubt((page) => page === "p");
+  assert.notEqual(kept.content("p"), first, "the content has a new number with the same version");
+  assert.equal(kept.content("q"), other, "another page is not in doubt");
+  assert.equal(kept.best("p", 1).content, first, "the old image can show until the answer");
+  assert.deepEqual(revoked, []);
+  assert.equal(kept.note("p", 1), kept.content("p"), "the page list does not take the doubt away");
+  // The answer to a request from before the doubt can be old too.
+  assert.notEqual(kept.put("p", first, 0.5, blob(10)), null);
+  assert.notEqual(kept.best("p", 0.5).content, kept.content("p"));
+  kept.put("p", kept.content("p"), 1, blob(10));
+  assert.equal(kept.best("p", 1).content, kept.content("p"));
+  assert.equal(kept.put("p", first, 1, blob(10)), null, "a late answer does not replace a newer one");
   kept.forget((page) => page === "p");
   assert.equal(kept.bytes, 0);
-  assert.equal(kept.revision("p"), null);
+  assert.equal(kept.content("p"), null);
+});
+
+test("newer content comes before a better scale", () => {
+  const { kept } = store();
+  const first = kept.note("p", 1);
+  kept.put("p", first, 1, blob(10));
+  kept.doubt();
+  kept.put("p", kept.content("p"), 0.5, blob(10));
+  assert.equal(kept.best("p", 1).scale, 0.5);
+});
+
+test("a certain change ends the use of each older image", () => {
+  const { kept } = store();
+  const first = kept.note("p", 1);
+  kept.doubt();
+  const second = kept.content("p");
+  assert.equal(kept.usable("p", first), true);
+  kept.note("p", 2);
+  assert.equal(kept.usable("p", first), false);
+  assert.equal(kept.usable("p", second), false);
+  assert.equal(kept.usable("p", kept.content("p")), true);
+  assert.equal(kept.usable("unknown", 1), false);
+});
+
+test("a failed request waits longer each time and is given up after the last wait", () => {
+  const plan = new RetryPlan();
+  assert.equal(plan.next("job"), 0);
+  let now = 1000;
+  for (const wait of RETRY_DELAYS) {
+    assert.equal(plan.failed("job", "p", now, false), now + wait);
+    now += wait;
+  }
+  assert.equal(plan.failed("job", "p", now, false), null);
+  assert.equal(plan.next("job"), null);
+  assert.equal(plan.next("other"), 0);
+  assert.ok(RETRY_DELAYS.every((wait, at) => at === 0 || wait > RETRY_DELAYS[at - 1]));
+});
+
+test("a page that comes into view starts new, but a refusal stays", () => {
+  const plan = new RetryPlan();
+  for (let time = 0; time <= RETRY_DELAYS.length; time += 1) plan.failed("lost", "p", 0, false);
+  plan.failed("gone", "p", 0, true);
+  plan.failed("far", "q", 0, false);
+  plan.seen("p");
+  assert.equal(plan.next("lost"), 0);
+  assert.equal(plan.next("gone"), null);
+  assert.equal(plan.next("far"), RETRY_DELAYS[0]);
+  plan.clear();
+  assert.equal(plan.next("gone"), 0);
 });

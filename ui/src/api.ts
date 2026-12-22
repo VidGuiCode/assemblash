@@ -1408,6 +1408,17 @@ export function isAbort(error: unknown): boolean {
 }
 
 /**
+ * Whether the same request would get the same refusal: a page that is gone, a
+ * render that the engine cannot make. No answer, a full or restarting server
+ * and a server error can pass, so such a request can be sent again.
+ */
+export function isRefusal(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return false;
+  if (error.status === null) return true;
+  return error.status < 500 && ![408, 425, 429].includes(error.status);
+}
+
+/**
  * The bytes behind a rendered file.
  *
  * Separate from `imageObjectUrl` because a download wants to say how big the

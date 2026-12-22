@@ -94,6 +94,7 @@ import {
   samePages, setPageActions, setPageView, stackLayout,
 } from "./pages.js";
 import { PageStackView } from "./page-stack.js";
+import { RETRY_DELAYS } from "./preview-queue.js";
 import {
   mountAgentIndicator,
   mountStatusChrome,
@@ -1241,31 +1242,64 @@ async function syncPages(project: string, wanted: string | null = null): Promise
   return page;
 }
 
-/** The page list of each open project at the last event, to see what an event changed. */
+/** The page list of each open project after the last event, to see what the next event changed. */
 const eventPages = new Map<string, api.PageList>();
+/** How many events each project had since that list. */
+const pageEvents = new Map<string, number>();
 
 /**
  * Reads the page list after a change that did not come with one. Undo and
  * Redo follow it. When the page on the screen left the list, another page
  * takes its place.
- *
- * After an `event` of the server, a version number that changed says which
- * page has new pixels. When none did, each page on the stack is asked for
- * again; the engine answers an unchanged page from its cache.
  */
-function followPages(project: string, event = false): void {
-  const before = eventPages.get(project);
+function followPages(project: string): void {
   void syncPages(project).then((page) => {
-    const list = pageLists.get(project);
-    if (event && list) {
-      eventPages.set(project, list);
-      if (before && samePages(before, list)) {
-        pageStack.doubt();
-        lookAtStack();
-      }
-    }
     if (project === state.project && state.document && page !== api.activePage(project)) void guard("follow pages", () => refresh());
   }).catch((error: unknown) => report("pages", error));
+}
+
+/**
+ * Reads the page list after one event of the server.
+ *
+ * The event of a page does not name it, and a version number can come back
+ * with other content: an undo and a new edit. Only one event with a list that
+ * changed is clear: the changed version names the page. In each other case any
+ * stored picture can be old, so all pages are asked for again. The engine
+ * answers an unchanged page from its cache.
+ */
+function followPageEvent(project: string): void {
+  pageEvents.set(project, (pageEvents.get(project) ?? 0) + 1);
+  void syncPages(project).then((page) => {
+    const list = pageLists.get(project);
+    const before = eventPages.get(project);
+    const events = pageEvents.get(project);
+    pageEvents.delete(project);
+    if (list) eventPages.set(project, list);
+    if (project !== state.project) return;
+    if (!list || !before || events !== 1 || samePages(before, list)) pageStack.doubt();
+    if (state.document && page !== api.activePage(project)) void guard("follow pages", () => refresh());
+  }).catch((error: unknown) => report("pages", error));
+}
+
+/** Events can have been missed: no stored picture is sure any more. */
+function doubtPages(): void {
+  pageStack.doubt();
+  if (state.project && pageLists.get(state.project)) followPages(state.project);
+}
+
+/**
+ * Releases what the page keeps about the pages of a project that is closed
+ * or gone: the pictures, the page list and the page on the screen. A read
+ * that is on its way does not bring the list back.
+ */
+function releasePages(project: string): void {
+  pageStack.forget(project);
+  eventPages.delete(project);
+  pageEvents.delete(project);
+  pageLists.delete(project);
+  pageListReads.set(project, pageListSequence);
+  api.setPageRoot(project, null);
+  api.setActivePage(project, null);
 }
 
 /** Puts the document of a page on the screen and makes it the active page, in one step. */
@@ -1383,7 +1417,7 @@ function keepStackInPlace(page: string): void {
 const pageStack = new PageStackView(dom.pageStack, {
   fetch: (project, page, scale, region, signal) => api.fetchBlob(
     api.pngUrl(project, page.version, scale, { pageId: page.pageId, encode: "fast", ...(region ? { region } : {}) }), signal),
-  refused: (error) => error instanceof api.ApiError,
+  refused: api.isRefusal,
   text: (label, index) => {
     switch (label) {
       case "name": return translate("pages.pageName", { index });
@@ -1752,6 +1786,8 @@ let regionRendering = false;
  * has. The same request is not sent again; the base image shows that view.
  */
 let regionRefused: string | null = null;
+/** The region request that failed last, and how many times one after the other. */
+let regionFailure: { key: string; count: number } | null = null;
 /** The document state the base image on the page depicts. */
 let baseShown: { project: string; revision: number; scale: number } | null = null;
 /** The sharp region on the page, and the document state it depicts. */
@@ -1810,7 +1846,7 @@ function setCanvasImage(url: string | null): void {
  * The interaction that caused the want is already finished — this is
  * display, and it must never hold the queue.
  */
-function requestPreview(): void {
+function requestPreview(attempt = 0): void {
   if (!state.project || !state.document) return;
   const project = state.project;
   const version = api.versionOf(state.document);
@@ -1819,9 +1855,10 @@ function requestPreview(): void {
   // In a project with several pages the stack keeps the image: it shows this
   // page when another page becomes the canvas.
   const page = stackPages().length > 1 ? PageStackView.key(project, state.document.id) : null;
-  const stored = page === null ? null : pageStack.store.revision(page);
+  const stored = page === null ? null : pageStack.store.content(page);
   lastRequestedPreviewScale = scale;
   previewSequence += 1;
+  const sequence = previewSequence;
   basePreviews.request(`${project}\n${version}\n${scale}\n${previewSequence}`, async (signal) => {
     let blob: Blob;
     try {
@@ -1834,7 +1871,17 @@ function requestPreview(): void {
       // A cancelled request is not a failure. Anything else is outside the
       // queue, so nothing else would say it: a render the engine refused (a
       // missing font, say) must reach the person, not the console.
-      if (!signal.aborted && !api.isAbort(error)) report("preview", error);
+      if (signal.aborted || api.isAbort(error)) return;
+      if (attempt === 0) report("preview", error);
+      const wait = api.isRefusal(error) ? undefined : RETRY_DELAYS[attempt];
+      if (wait === undefined) {
+        // Given up for now. The next change of the view asks again.
+        if (previewSequence === sequence && !api.isRefusal(error)) lastRequestedPreviewScale = null;
+        return;
+      }
+      window.setTimeout(() => {
+        if (previewSequence === sequence && state.project === project && documentRevision === revision) requestPreview(attempt + 1);
+      }, wait);
       return;
     }
     const current = state.document;
@@ -2031,7 +2078,8 @@ function refreshRegion(): void {
       // Not a failure of the document: this view has no sharp region. The
       // base image stays, and a region of another view can still be shown.
       if (error instanceof api.ApiError && error.code === "previewTooLarge") regionRefused = key;
-      else report("preview", error);
+      else if (api.isRefusal(error)) report("preview", error);
+      else retryRegion(key, error);
       return;
     }
     const image = document.createElement("img");
@@ -2060,6 +2108,7 @@ function refreshRegion(): void {
     image.dataset["region"] = [region.x, region.y, region.w, region.h].join(",");
     const previous = regionShown;
     regionShown = { project, revision, region, url, image };
+    regionFailure = null;
     syncRegionVisibility();
     dom.canvasImage.after(image);
     if (previous) {
@@ -2068,6 +2117,20 @@ function refreshRegion(): void {
     }
   });
   drawViewState();
+}
+
+/** Asks for a failed region again after a growing wait. The error is said one time. */
+function retryRegion(key: string, error: unknown): void {
+  const failure = { key, count: regionFailure?.key === key ? regionFailure.count + 1 : 1 };
+  if (failure.count === 1) report("preview", error);
+  const wait = RETRY_DELAYS[failure.count - 1];
+  // Given up for now. The next change of the view asks again.
+  regionFailure = wait === undefined ? null : failure;
+  if (wait === undefined) return;
+  window.setTimeout(() => {
+    // During a gesture the end of the gesture asks.
+    if (regionFailure === failure && viewIdleTimer === 0) refreshRegion();
+  }, wait);
 }
 
 /**
@@ -5775,8 +5838,7 @@ async function closeTab(id: string): Promise<void> {
   const thumbnails = releaseThumbnails(id);
   if (visible) await previewsIdle();
   await thumbnails;
-  pageStack.forget(id);
-  eventPages.delete(id);
+  releasePages(id);
   await api.closeProject(id);
   if (visible) {
     if (next) await showTab(next);
@@ -5800,6 +5862,8 @@ async function forgetTab(id: string): Promise<void> {
   tabImages.forget(id);
   // The project is gone: no thumbnail request starts for it.
   void releaseThumbnails(id);
+  releasePages(id);
+  rememberPage(id, null);
   if (visible) {
     if (next) await showTab(next);
     else {
@@ -6779,7 +6843,17 @@ dom.stageViewport.addEventListener("pointerdown", (event) => {
     }
   };
   const finishPointer = (next: PointerEvent): void => {
-    if (next.pointerId === event.pointerId) finish();
+    if (next.pointerId !== event.pointerId) return;
+    finish();
+    // Space and drag uses the main button, so a click follows the release. It
+    // belongs to the pan: it must not open the page under the pointer.
+    if (event.button !== 0 || next.type !== "pointerup") return;
+    const swallow = (click: MouseEvent): void => {
+      click.preventDefault();
+      click.stopPropagation();
+    };
+    window.addEventListener("click", swallow, { capture: true, once: true });
+    window.setTimeout(() => window.removeEventListener("click", swallow, { capture: true }), 0);
   };
   finishActivePan = finish;
   window.addEventListener("pointermove", move);
@@ -7184,6 +7258,8 @@ function renameProjectFlow(id: string, currentName: string | null): void {
       if (entry && tabs.rename(id, result.project)) {
         entry.record.state.project = result.project;
         carryPages(id, result.project);
+        releasePages(id);
+        rememberPage(id, null);
         if (homeReturn === id) homeReturn = result.project;
         allowThumbnails(result.project);
         saveOpenTabs();
@@ -7452,6 +7528,7 @@ function receiveEvent(event: ServerEvent): void {
       // A stale cursor or a new server requires a fresh read, even when
       // undo followed by an edit has left the version number unchanged.
       requestFollow(hasSnapshot);
+      if (hasSnapshot) doubtPages();
       hasSnapshot = true;
       break;
     case "project": {
@@ -7462,7 +7539,7 @@ function receiveEvent(event: ServerEvent): void {
       // The event names the root page. When another page is the canvas, the
       // root page is a preview on the stack, and the page list has its version.
       if (edit.project === state.project && state.document && edit.documentId !== state.document.id) {
-        followPages(edit.project, true);
+        followPageEvent(edit.project);
       }
       // The document read also requests its journal. Let that response
       // update the feed once instead of mounting the same rows twice before
@@ -7475,7 +7552,7 @@ function receiveEvent(event: ServerEvent): void {
       break;
     case "workspace":
       // Another client may have added, moved or removed a page.
-      if (state.project) followPages(state.project, true);
+      if (state.project) followPageEvent(state.project);
       void readActivity();
       // This also covers a project whose IDs exceed the event size limit.
       requestFollow(true);
@@ -7602,6 +7679,8 @@ document.addEventListener("visibilitychange", () => {
   // this server. Refresh Home when the person returns to the browser.
   if (!state.project && document.visibilityState === "visible") requestFollow(false);
   else scheduleFollow();
+  // The computer can have slept, or the browser can have stopped this page.
+  if (state.project && document.visibilityState === "visible") doubtPages();
 });
 
 /** Both the active canvas and a hidden tab consume the same invalidation.
@@ -7725,11 +7804,15 @@ const stopEvents = listenToEvents({
   polling(enabled) {
     polling = enabled;
     drawActivity();
+    // Between the two ways to follow, an edit can have no event.
+    doubtPages();
   },
   poll() {
     if (document.visibilityState !== "visible") return;
     void readActivity();
     requestFollow(false);
+    // Without events, only the page list says that another page changed.
+    if (state.project && pageLists.get(state.project)) followPages(state.project);
   },
 });
 

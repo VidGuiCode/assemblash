@@ -9,7 +9,7 @@
 
 import { planPreviews, pageWindow, visiblePart, type PlanPage } from "./page-window.js";
 import type { PageStack, StackSlot } from "./pages.js";
-import { PreviewQueue, PreviewStore, type QueueJob } from "./preview-queue.js";
+import { PreviewQueue, PreviewStore, RetryPlan, type QueueJob } from "./preview-queue.js";
 import { regionCovers, type PreviewRegion, type Rect } from "./viewport.js";
 
 export interface StackPageInfo { pageId: string; width: number; height: number; version: number }
@@ -39,7 +39,7 @@ export type StackLabel = "name" | "duplicate" | "addAfter" | "insert" | "show" |
 export interface PageStackHost {
   /** The pixels of one page, or of one region of it. */
   fetch(project: string, page: StackPageInfo, scale: number, region: PreviewRegion | null, signal: AbortSignal): Promise<Blob>;
-  /** Whether a failed request fails again: the engine refused it. */
+  /** Whether a failed request would fail again: the server refused it. */
   refused(error: unknown): boolean;
   text(label: StackLabel, index: number): string;
   show(page: string): void;
@@ -57,7 +57,8 @@ const PAGE_ACTIONS_MIN_WIDTH = 132;
 /** How far a sharp region reaches past the view, in CSS pixels. */
 const REGION_MARGIN = 96;
 
-interface ShownImage { image: HTMLImageElement; revision: number; checked: number; scale: number }
+/** An image on a page. `content` says which content it shows; see `PreviewStore`. */
+interface ShownImage { image: HTMLImageElement; content: number; scale: number }
 interface ShownRegion extends ShownImage { region: PreviewRegion; url: string }
 
 interface MountedPage {
@@ -73,6 +74,8 @@ interface MountedPage {
   /** The URL the next base image loads from, while the browser decodes it. */
   loading: string | null;
   slot: StackSlot;
+  /** Whether the page was in view at the last look. */
+  inView: boolean;
 }
 
 export function stackButton(className: string, iconName: string, run: () => void, text?: string): HTMLButtonElement {
@@ -111,8 +114,9 @@ export class PageStackView {
   private readonly add: HTMLButtonElement;
   private layoutNow: StackLayout | null = null;
   private viewNow: StackView | null = null;
-  /** The requests the engine refused. The same request is not sent again. */
-  private readonly refused = new Set<string>();
+  private readonly retries = new RetryPlan();
+  /** Looks again when a failed request can be sent again. */
+  private retryTimer: { id: number; at: number } | null = null;
 
   constructor(private readonly root: HTMLElement, private readonly host: PageStackHost) {
     this.queue = new PreviewQueue({
@@ -133,7 +137,10 @@ export class PageStackView {
     this.layoutNow = next;
     if (!next || before?.project !== next.project) {
       for (const page of [...this.mounted.values()]) this.unmount(page);
-      this.refused.clear();
+      this.clearRetries();
+      // A project that comes to the screen, from Home or from another tab:
+      // nobody followed its pages in the meantime.
+      if (next) this.store.doubt((page) => page.startsWith(`${next.project}\n`));
     }
     if (!next) {
       this.viewNow = null;
@@ -195,20 +202,28 @@ export class PageStackView {
       changed = true;
     }
     // The buttons of a page come back when it is wide enough again.
+    // A page that comes into view gets its failed requests again.
+    for (const page of this.mounted.values()) {
+      const inView = range.visible !== null && page.slot.index >= range.visible.first && page.slot.index <= range.visible.last;
+      if (inView && !page.inView) this.retries.seen(PageStackView.key(layout.project, page.pageId));
+      page.inView = inView;
+    }
     if (changed || [...this.mounted.values()].some((page) => this.hasActions(page) && !page.actions.parentElement)) this.order();
     this.request(layout, view, range);
   }
 
   /** The stored pixels of a page as it is now: the URL and the scale, or null. */
   held(project: string, page: string, scale: number): { url: string; scale: number } | null {
-    const entry = this.store.best(PageStackView.key(project, page), scale);
-    return entry && entry.checked === this.store.checking ? { url: entry.url, scale: entry.scale } : null;
+    const key = PageStackView.key(project, page);
+    const entry = this.store.best(key, scale);
+    return entry && entry.content === this.store.content(key) ? { url: entry.url, scale: entry.scale } : null;
   }
 
-  /** Another client changed something: the next `look` asks for the visible pages again. */
+  /** The content of any page can have changed. The visible pages are asked for again now, the others when they show. */
   doubt(): void {
     this.store.doubt();
-    this.refused.clear();
+    this.clearRetries();
+    if (this.viewNow) this.look(this.viewNow);
   }
 
   /** The previews of the active page can have ended: a prefetch can start. */
@@ -265,7 +280,7 @@ export class PageStackView {
         this.host.show(pageId);
       });
     }
-    const page: MountedPage = { pageId, name, actions, duplicate, addAfter, insert, ghost, base: null, region: null, loading: null, slot };
+    const page: MountedPage = { pageId, name, actions, duplicate, addAfter, insert, ghost, base: null, region: null, loading: null, slot, inView: false };
     this.mounted.set(pageId, page);
     this.position(page, slot);
   }
@@ -323,9 +338,8 @@ export class PageStackView {
       if (!page.ghost || !info) continue;
       const key = PageStackView.key(project, page.pageId);
       this.showStored(page, key, view);
-      const revision = this.store.revision(key);
-      const current = (shown: ShownImage | null): boolean =>
-        shown !== null && shown.revision === revision && shown.checked === this.store.checking;
+      const content = this.store.content(key);
+      const current = (shown: ShownImage | null): boolean => shown !== null && shown.content === content;
       plan.push({
         pageId: page.pageId,
         width: info.width,
@@ -347,15 +361,20 @@ export class PageStackView {
       moving: view.moving, regions: this.host.regions(), margin: REGION_MARGIN,
     });
     const jobs: QueueJob[] = [];
+    const now = Date.now();
     for (const preview of previews) {
       const info = infos.get(preview.pageId)!;
       const key = PageStackView.key(project, preview.pageId);
-      const revision = this.store.revision(key);
-      if (revision === null) continue;
-      const checked = this.store.checking;
+      const content = this.store.content(key);
+      if (content === null) continue;
       const { region, scale } = preview;
-      const job = [key, revision, checked, scale, ...(region ? [region.x, region.y, region.w, region.h] : [])].join("\n");
-      if (this.refused.has(job)) continue;
+      const job = [key, content, scale, ...(region ? [region.x, region.y, region.w, region.h] : [])].join("\n");
+      const next = this.retries.next(job);
+      if (next === null) continue;
+      if (next > now) {
+        this.lookAgain(next);
+        continue;
+      }
       jobs.push({
         key: job,
         idle: preview.idle,
@@ -364,18 +383,37 @@ export class PageStackView {
           try {
             blob = await this.host.fetch(project, info, scale, region, signal);
           } catch (error) {
-            // The page keeps what it shows. A refused render stays refused.
-            if (!signal.aborted && this.host.refused(error)) this.refused.add(job);
+            // The page keeps what it shows until a later try brings its pixels.
+            if (signal.aborted) return;
+            const again = this.retries.failed(job, key, Date.now(), this.host.refused(error));
+            if (again !== null) this.lookAgain(again);
             return;
           }
           if (signal.aborted) return;
-          if (region) await this.showRegion(preview.pageId, key, revision, checked, region, blob, signal);
-          else if (this.store.put(key, revision, scale, blob, checked) !== null) this.arrived(preview.pageId, key);
+          if (region) await this.showRegion(preview.pageId, key, content, region, blob, signal);
+          else if (this.store.put(key, content, scale, blob) !== null) this.arrived(preview.pageId, key);
         },
       });
     }
     this.queue.want(jobs, { keep: view.moving });
     this.drawState();
+  }
+
+  /** Looks at the same view again at a time, for the requests that failed. */
+  private lookAgain(at: number): void {
+    if (this.retryTimer && this.retryTimer.at <= at) return;
+    if (this.retryTimer) window.clearTimeout(this.retryTimer.id);
+    const id = window.setTimeout(() => {
+      this.retryTimer = null;
+      if (this.viewNow) this.look(this.viewNow);
+    }, Math.max(0, at - Date.now()) + 5);
+    this.retryTimer = { id, at };
+  }
+
+  private clearRetries(): void {
+    this.retries.clear();
+    if (this.retryTimer) window.clearTimeout(this.retryTimer.id);
+    this.retryTimer = null;
   }
 
   private arrived(pageId: string, key: string): void {
@@ -393,10 +431,9 @@ export class PageStackView {
     const entry = this.store.best(key, Math.min(1, wanted));
     if (!entry) return;
     const shown = page.base;
-    if (shown && shown.revision === entry.revision && shown.scale === entry.scale && shown.checked >= entry.checked) return;
-    if (shown && shown.revision === entry.revision && entry.checked < shown.checked) return;
+    if (shown && (shown.content > entry.content || (shown.content === entry.content && shown.scale === entry.scale))) return;
     // During a gesture an image that shows stays: a swap brings nothing then.
-    if (shown && shown.revision === entry.revision && view.moving && shown.scale > entry.scale) return;
+    if (shown && shown.content === entry.content && view.moving && shown.scale > entry.scale) return;
     if (page.loading === entry.url) return;
     page.loading = entry.url;
     const image = entry.image ?? document.createElement("img");
@@ -407,7 +444,7 @@ export class PageStackView {
       image.src = entry.url;
       entry.image = image;
     }
-    const next: ShownImage = { image, revision: entry.revision, checked: entry.checked, scale: entry.scale };
+    const next: ShownImage = { image, content: entry.content, scale: entry.scale };
     const show = (): void => {
       page.loading = null;
       page.base?.image.remove();
@@ -429,7 +466,7 @@ export class PageStackView {
   }
 
   private async showRegion(
-    pageId: string, key: string, revision: number, checked: number, region: PreviewRegion, blob: Blob, signal: AbortSignal,
+    pageId: string, key: string, content: number, region: PreviewRegion, blob: Blob, signal: AbortSignal,
   ): Promise<void> {
     const url = URL.createObjectURL(blob);
     const image = document.createElement("img");
@@ -440,7 +477,7 @@ export class PageStackView {
     const decoded = await image.decode().then(() => true, () => false);
     const page = this.mounted.get(pageId);
     const info = this.layoutNow?.pages.find((one) => one.pageId === pageId);
-    if (!decoded || signal.aborted || !page?.ghost || !info || this.store.revision(key) !== revision) {
+    if (!decoded || signal.aborted || !page?.ghost || !info || !this.store.usable(key, content)) {
       URL.revokeObjectURL(url);
       return;
     }
@@ -452,14 +489,14 @@ export class PageStackView {
     image.style.height = `${(region.h / info.height) * 100}%`;
     image.dataset["scale"] = String(region.scale);
     this.dropRegion(page);
-    page.region = { image, revision, checked, scale: region.scale, region, url };
+    page.region = { image, content, scale: region.scale, region, url };
     page.ghost.append(image);
     this.matchRegion(page);
   }
 
   /** A region shows only over an image of the same content. */
   private matchRegion(page: MountedPage): void {
-    if (page.region) page.region.image.hidden = page.base?.revision !== page.region.revision;
+    if (page.region) page.region.image.hidden = page.base?.content !== page.region.content;
   }
 
   private dropRegion(page: MountedPage): void {

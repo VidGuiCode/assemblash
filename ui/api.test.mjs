@@ -269,3 +269,11 @@ test("exportDocument sends pdfMode and pageSize only when supplied and returns w
     globalThis.fetch = original;
   }
 });
+
+test("only an answer that would be the same again is a refusal", async () => {
+  const { ApiError, isRefusal } = await import("./.test-dist/api.js");
+  for (const status of [400, 403, 404, 409, 422]) assert.equal(isRefusal(new ApiError("no", "no", null, status)), true, `${status}`);
+  for (const status of [408, 425, 429, 500, 502, 503, 504]) assert.equal(isRefusal(new ApiError("no", "no", null, status)), false, `${status}`);
+  assert.equal(isRefusal(new ApiError("unauthorized", "log in", null)), true);
+  assert.equal(isRefusal(new TypeError("Failed to fetch")), false);
+});
