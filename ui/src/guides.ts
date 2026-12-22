@@ -99,13 +99,6 @@ export function guidesOperation(edit: GuideEdit, canvas: Canvas) {
   return { op: "updateCanvas" as const, guides: editedGuides(edit, canvas) };
 }
 
-/** The number in a position field, or `null` for text that is no number. */
-export function typedPosition(text: string): number | null {
-  const plain = text.trim().replace(",", ".");
-  if (!/^[+-]?(\d+\.?\d*|\.\d+)$/.test(plain)) return null;
-  return Number(plain) + 0;
-}
-
 /** How far outside the page a drag still means the page edge, in CSS pixels. */
 export const EDGE_REACH = 8;
 

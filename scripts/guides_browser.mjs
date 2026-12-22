@@ -328,7 +328,7 @@ try {
   await page.waitFor(`document.querySelector("#guide-new-position")?.getClientRects().length`, "the list of guides");
   await still("the list");
   await page.evaluate(`document.querySelector("#guide-new-position").focus()`);
-  await type("33,25");
+  await type("33.25");
   await key("Enter", "Enter");
   await shown([h(40), v(33.25)], "the typed guide");
   await still("the typed guide");
@@ -366,6 +366,130 @@ try {
   await page.click("#undo");
   await shown([v(44.5)], "the clear undone");
   await still("the clear undone");
+
+  // A text with groups is the number that the rulers show, or it is refused.
+  const enter = async (text) => {
+    await page.evaluate(`(() => { const input = document.querySelector("#guide-new-position"); input.focus(); input.select(); })()`);
+    await type(text);
+    await key("Enter", "Enter");
+    await pause(120);
+    return page.evaluate(`document.querySelector(".guide-add").innerText`);
+  };
+  const speak = (language) => page.evaluate(`(() => { const select = document.querySelector("#setting-language"); select.value = "${language}"; select.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+  const texts = historySize("deck").entries;
+  const numbers = { grouped: await enter("1,500"), odd: await enter("1,50") };
+  await speak("de");
+  await pause(120);
+  numbers.germanRow = await page.evaluate(`document.querySelector(".guide-row input").value`);
+  numbers.germanGrouped = await enter("1.500");
+  numbers.germanOdd = await enter("44.5");
+  await speak("en");
+  await pause(120);
+  // Text that is no position does not stay in a row without the focus.
+  await page.evaluate(`(() => { const input = document.querySelector(".guide-row input"); input.focus(); input.select(); })()`);
+  await type("abc");
+  await page.evaluate(`document.querySelector("#guide-new-position").focus()`);
+  await pause(80);
+  const left = await page.evaluate(`({ value: document.querySelector(".guide-row input").value, text: document.querySelector(".guide-row").innerText })`);
+  check("aTypedNumberFollowsTheLanguage", numbers.grouped.includes("600") && numbers.odd.includes("Enter a number") && numbers.germanRow === "44,5" && numbers.germanGrouped.includes("600") &&
+    numbers.germanOdd.includes("Geben Sie eine Zahl ein") && historySize("deck").entries === texts, numbers);
+  check("aRowShowsItsPositionAfterBadText", left.value === "44.5" && left.text.includes("Enter a number"), left);
+  // The margin and bleed fields: the same text is never a small number.
+  const inset = await page.evaluate(`(() => { const input = document.querySelector("#canvas-bleed-top"); input.scrollIntoView({ block: "center" }); input.focus(); input.select(); return input.type; })()`);
+  for (const character of "1,500") await page.send("Input.dispatchKeyEvent", { type: "char", text: character });
+  await pause(80);
+  const bleed = await page.evaluate(`(() => { const input = document.querySelector("#canvas-bleed-top"); return { value: input.value, bad: input.validity.badInput }; })()`);
+  check("aBleedFieldDoesNotGuessANumber", inset === "number" && (bleed.value === "1500" || bleed.value === ""), bleed);
+  await page.evaluate(`document.querySelector("#canvas-reset").click()`);
+
+  // With the rulers off, the list has a button for them. The command search
+  // finds the field for a new guide.
+  const rulers = () => page.evaluate(`Boolean(document.querySelector(".ruler-top")?.getClientRects().length)`);
+  const offered = await page.evaluate(`Boolean(document.querySelector("#guides-show-rulers"))`);
+  await page.evaluate(`document.querySelector("#canvas").focus()`);
+  await key("R", "KeyR", 8);
+  await page.waitFor(`document.querySelector("#guides-show-rulers")`, "the button for the rulers");
+  const without = await rulers();
+  await page.click("#guides-show-rulers");
+  await pause(80);
+  check("theListCanShowTheRulers", !offered && !without && await rulers(), { offered, without });
+  await page.evaluate(`document.querySelector("#canvas").focus()`);
+  await key("k", "KeyK", 2);
+  await page.waitFor(`document.querySelector("#command-search")`, "the command search");
+  await type("Add guide");
+  await pause(120);
+  await key("Enter", "Enter");
+  await page.waitFor(`document.activeElement?.id === "guide-new-position"`, "the field from the command search");
+  check("theCommandSearchAddsAGuide", true);
+
+  // A locked layer over the full page, selected: the line has a grip beside
+  // the page. A click on the page still selects.
+  const cover = (await call("deck", "/operations", { actor, pageId: ids[0], operation: { op: "create", type: "shape", position: { at: "root" },
+    transform: { x: 0, y: 0, ...SIZE }, shape: { kind: "rect" }, fill: "#dfe7ee" } })).created[0];
+  await call("deck", "/operations", { actor, pageId: ids[0], operation: { op: "setLocked", id: cover, locked: true } });
+  await page.waitFor(`document.querySelector('.layer-hitbox[data-id="${cover}"]')`, "the layer over the page");
+  await still("the layer over the page");
+  seen = await look();
+  const covered = {};
+  const deselect = async () => {
+    // The first Escape can close the open side panel.
+    for (let tries = 0; tries < 3 && await page.evaluate(`Boolean(document.querySelector(".handle-box"))`); tries += 1) {
+      await page.evaluate(`document.querySelector("#canvas").focus()`);
+      await key("Escape", "Escape");
+      await pause(60);
+    }
+    await page.waitFor(`!document.querySelector(".handle-box")`, "no selection");
+    // A panel that closes moves the page.
+    await still("the page without a selection");
+    seen = await look();
+  };
+  await press(point(seen, 300, 700));
+  await release(point(seen, 300, 700));
+  await page.waitFor(`document.querySelector(".handle-box")`, "the selected full layer");
+  for (const [name, y] of [["below", SIZE.height + 14 / seen.scale], ["above", -14 / seen.scale]]) {
+    const at = 44.5 + (name === "below" ? 0 : 15.5);
+    await press(point(seen, at, y));
+    await move(point(seen, at, y), point(seen, at + (name === "below" ? 15.5 : 40), y));
+    await release(point(seen, at + (name === "below" ? 15.5 : 40), y));
+    await still(`the guide from ${name}`);
+    covered[name] = await guidesIn("deck", ids[0]);
+    covered.selected = await page.evaluate(`Boolean(document.querySelector(".handle-box"))`);
+  }
+  await deselect();
+  await press(point(seen, 100, 600));
+  await release(point(seen, 100, 600));
+  await page.waitFor(`document.querySelector(".handle-box")`, "a click on the line selects the layer");
+  await deselect();
+  // Without a selection, the line itself moves, also over the layer.
+  await press(point(seen, 100, 600));
+  await move(point(seen, 100, 600), point(seen, 120, 600));
+  await release(point(seen, 120, 600));
+  await still("the line over the layer");
+  covered.over = await guidesIn("deck", ids[0]);
+  check("aFullPageLayerLeavesAGrip", equal(covered.below, [v(60)]) && equal(covered.above, [v(100)]) && equal(covered.over, [v(120)]) && covered.selected, covered);
+
+  // The wheel moves the page below the pointer: the line and the number follow.
+  await page.click("#zoom-100");
+  await still("the page at 100 %");
+  seen = await look();
+  const wheel = {};
+  await press(point(seen, 120, 400));
+  await move(point(seen, 120, 400), point(seen, 200, 400));
+  wheel.before = (await look()).readout;
+  await mouse("mouseWheel", point(seen, 200, 400).x, point(seen, 200, 400).y, { deltaX: 90, deltaY: 0 });
+  await page.waitFor(`document.querySelector("#guide-readout").textContent !== "200 px"`, "the number after the wheel");
+  await still("the page after the wheel").catch(() => undefined);
+  wheel.after = await look();
+  await release(point(seen, 200, 400));
+  await still("the guide after the wheel");
+  wheel.stored = await guidesIn("deck", ids[0]);
+  check("theWheelUpdatesADrag", wheel.before === "200 px" && wheel.stored.length === 1 && `${wheel.stored[0].position} px` === wheel.after.readout && wheel.stored[0].position > 200, wheel);
+  await page.click("#zoom-fit");
+  await still("the page at Fit");
+  await call("deck", "/operations", { actor, pageId: ids[0], operation: { op: "setLocked", id: cover, locked: false } });
+  await call("deck", "/operations", { actor, pageId: ids[0], operation: { op: "delete", id: cover } });
+  await page.waitFor(`!document.querySelector('.layer-hitbox[data-id="${cover}"]')`, "no layer over the page");
+  await still("no layer over the page");
 
   // 6. A guide over a layer: a click selects the layer, with and without rulers.
   await call("deck", "/operations", { actor, pageId: ids[0], operation: { op: "updateCanvas", guides: [v(200), h(200)] } });

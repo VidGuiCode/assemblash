@@ -1483,6 +1483,7 @@ function lookAtStack(moving = cameraGesture !== null || viewIdleTimer !== 0): vo
     x: -rect.x * ratio, y: -rect.y * ratio, scale: layoutScale * ratio, width: rect.width * ratio, height: rect.height * ratio,
   });
   pageStack.look({ rect, zoom: layoutScale * ratio, density: window.devicePixelRatio || 1, moving });
+  guideGesture.viewChanged();
 }
 
 /** The rulers, the grid and the print lines. They are in this page only. */
@@ -1518,10 +1519,10 @@ function guideCanvas(doc: Document): Document["canvas"] {
     ? { ...doc.canvas, guides: guideEcho.list as Document["canvas"]["guides"] } : doc.canvas;
 }
 
-/** The layer or the page below a guide. */
+/** The layer, the page or the page button below a guide. */
 function belowGuides(x: number, y: number): HTMLElement | null {
   return document.elementsFromPoint(x, y)
-    .find((one): one is HTMLElement => one instanceof HTMLElement && one.matches(".layer-hitbox, #overlay")) ?? null;
+    .find((one): one is HTMLElement => one instanceof HTMLElement && one.matches(".layer-hitbox, #overlay, .page-stack-button")) ?? null;
 }
 
 const guideGesture = new GuideGesture<EditTarget>({
@@ -1559,6 +1560,8 @@ const guideGesture = new GuideGesture<EditTarget>({
     if (below?.matches(".layer-hitbox")) {
       const { clientX, clientY, shiftKey, ctrlKey, metaKey } = event;
       below.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, clientX, clientY, shiftKey, ctrlKey, metaKey }));
+    } else if (below?.matches(".page-stack-button")) {
+      below.click();
     } else if (state.selection.length && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
       state.selection = [];
       drawLayers();
@@ -1615,6 +1618,7 @@ function drawGuides(): void {
   // With the rulers off, a guide is a line only, and each press goes to the artwork.
   const { rulers, guides: shown } = overlaySwitches();
   if (rulers && shown) {
+    const handles = dom.overlay.querySelector(".handle-box");
     for (const guide of kept.filter((one) => onPage(canvas, one))) {
       const grip = document.createElement("div");
       grip.className = `guide-grip guide-grip-${guide.axis}`;
@@ -1630,7 +1634,7 @@ function drawGuides(): void {
           belowGuides(clientX, clientY)?.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX, clientY }));
         });
       }
-      dom.overlay.append(grip);
+      dom.overlay.insertBefore(grip, handles);
     }
   }
   showGuides({ page: `${target.project}:${target.document}`, canvas });
@@ -7116,7 +7120,7 @@ function stageWheel(event: WheelEvent): void {
   if (!(event.ctrlKey || event.metaKey)) return;
   event.preventDefault();
   // A layer drag and a marquee measure from where they began.
-  if (state.drag || dom.overlay.querySelector(".selection-marquee")) return;
+  if (state.drag || guideGesture.active || dom.overlay.querySelector(".selection-marquee")) return;
   const delta = event.deltaMode === WheelEvent.DOM_DELTA_LINE
     ? event.deltaY * 16
     : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
@@ -7371,6 +7375,12 @@ function showCommands(): void {
     if (!dom.redo.disabled) action("history.redo", "ph-arrow-clockwise", () => dom.redo.click());
     action("shortcuts.panelsToggle", "ph-sidebar", () => dom.panelsToggle.click());
     action("editor.canvasSizeBackground", "ph-frame-corners", () => dom.editCanvas.click());
+    action("guides.add", "ph-line-segments", () => {
+      dom.editCanvas.click();
+      const field = document.querySelector<HTMLInputElement>("#guide-new-position");
+      field?.focus();
+      field?.scrollIntoView({ block: "center" });
+    });
     for (const { name, label, icon } of OVERLAYS) action(label, icon, () => toggleOverlay(name), "view.menu");
     for (const [view, key] of [["properties", "properties.tab"], ["layers", "layers.tab"],
       ["history", "history.tab"], ["activity", "activity.tab"]] as const) {

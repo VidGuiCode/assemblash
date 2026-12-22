@@ -506,19 +506,29 @@ body.stopped .topbar-actions { opacity: 0.45; pointer-events: none; }
 .page-line { position: absolute; border: 1px solid; box-shadow: 0 0 0 1px var(--mark-halo); }
 .page-margins { border-style: dashed; border-color: var(--mark-margins); }
 .page-trim { border-color: var(--mark-trim); }
-.page-bleed { border-style: dotted; border-color: var(--mark-bleed); }
+/* The bleed line is outside the page, on the pasteboard: its colours go with the theme. */
+.page-bleed { --mark-halo: var(--color-canvas); border-style: dotted; border-color: #d3322b; }
+:root[data-mantine-color-scheme="dark"] .page-bleed { border-color: #ff8f88; }
 
 /* The saved guides (1.17.5). The lines take no pointer events. With the rulers
    on, each line has a grip in the overlay: over the layers and below the
-   handles of a selection. */
+   handles of a selection. A selected layer can cover the page, so the grip
+   goes on beside the page, up to the middle of the space to the next one. */
 .page-guides { position: absolute; inset: 0; }
 .page-guide { position: absolute; background: var(--mark-guide); }
 .page-guide-vertical { top: 0; bottom: 0; width: 1px; box-shadow: 1px 0 0 var(--mark-halo); }
 .page-guide-horizontal { right: 0; left: 0; height: 1px; box-shadow: 0 1px 0 var(--mark-halo); }
 .page-guide-moving { background: var(--mark-guide-moving); }
-.guide-grip { position: absolute; z-index: 1; touch-action: none; }
-.guide-grip-vertical { top: 0; bottom: 0; left: calc(var(--at) - 3px); width: 7px; cursor: ew-resize; }
-.guide-grip-horizontal { right: 0; left: 0; top: calc(var(--at) - 3px); height: 7px; cursor: ns-resize; }
+.guide-grip { --beside: 28px; position: absolute; z-index: 2; touch-action: none; }
+.guide-grip::before, .guide-grip::after { content: ""; position: absolute; border-radius: 2px; background: #12998c; }
+.guide-grip-vertical::before, .guide-grip-vertical::after { left: 2px; width: 3px; height: 18px; }
+.guide-grip-vertical::before { top: 0; }
+.guide-grip-vertical::after { bottom: 0; }
+.guide-grip-horizontal::before, .guide-grip-horizontal::after { top: 2px; width: 18px; height: 3px; }
+.guide-grip-horizontal::before { left: 0; }
+.guide-grip-horizontal::after { right: 0; }
+.guide-grip-vertical { top: calc(-1 * var(--beside)); bottom: calc(-1 * var(--beside)); left: calc(var(--at) - 3px); width: 7px; cursor: ew-resize; }
+.guide-grip-horizontal { right: calc(-1 * var(--beside)); left: calc(-1 * var(--beside)); top: calc(var(--at) - 3px); height: 7px; cursor: ns-resize; }
 .ruler { touch-action: none; }
 .ruler-top { cursor: ns-resize; }
 .ruler-left { cursor: ew-resize; }

@@ -3,9 +3,10 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ActionIcon, Button, Group, SegmentedControl, Stack, Text, TextInput } from "@mantine/core";
-import { guidesOf, onPage, typedPosition, unreadableGuides, GuideProblem, MAX_GUIDES, type Guide, type GuideAxis, type GuideEdit } from "./guides.js";
-import { formatNumber, t } from "./i18n.js";
+import { guidesOf, onPage, unreadableGuides, GuideProblem, MAX_GUIDES, type Guide, type GuideAxis, type GuideEdit } from "./guides.js";
+import { formatNumber, getLocale, numberText, readNumber, t } from "./i18n.js";
 import { mountMantinePortal, useLocaleRevision } from "./mantine-root.js";
+import { overlaySwitches, subscribeOverlays, toggleOverlay } from "./page-overlays.js";
 
 export interface GuideView {
   /** The page. Typed text never goes from one page to another. */
@@ -43,20 +44,28 @@ const axisName = (axis: GuideAxis): string => t(axis === "vertical" ? "guides.ve
 function GuideRow({ guide, outside, name, edit, after }: {
   guide: Guide; outside: boolean; name: string; edit: Edit; after: (next: Guide | null) => void;
 }) {
-  const [text, setText] = useState(String(guide.position));
+  const stored = numberText(guide.position);
+  const [text, setText] = useState(stored);
   const [error, setError] = useState<string | null>(null);
   // The row goes when its edit is made. The blur of that must not send it again.
   const done = useRef(false);
   const commit = (typed: string, enter: boolean): void => {
     if (done.current) return;
-    const position = typedPosition(typed);
-    if (position === null) return setError(t("guides.notANumber"));
+    // The old value again keeps the message that says why it came back.
+    if (typed === stored) return;
+    const position = readNumber(typed);
     if (position === guide.position) {
-      setText(String(guide.position));
+      setText(stored);
       return setError(null);
     }
-    const problem = edit({ kind: "move", guide, position });
-    if (problem) return setError(problem);
+    const problem = position === null ? t("guides.notANumber") : edit({ kind: "move", guide, position });
+    if (problem || position === null) {
+      setError(problem);
+      // Enter leaves the text to correct. Without the focus, the field shows
+      // where the guide is.
+      if (!enter) setText(stored);
+      return;
+    }
     done.current = true;
     if (enter) after({ ...guide, position });
   };
@@ -74,7 +83,7 @@ function GuideRow({ guide, outside, name, edit, after }: {
         } else if (event.key === "Escape") {
           event.preventDefault();
           event.stopPropagation();
-          setText(String(guide.position));
+          setText(stored);
           setError(null);
         }
       }} />
@@ -95,7 +104,7 @@ function AddGuide({ edit }: { edit: Edit }) {
   const [error, setError] = useState<string | null>(null);
   return <form className="guide-add" onSubmit={(event) => {
     event.preventDefault();
-    const position = typedPosition(text);
+    const position = readNumber(text);
     const problem = position === null ? t("guides.notANumber") : edit({ kind: "add", axis, position });
     setError(problem);
     if (!problem) setText("");
@@ -113,6 +122,7 @@ function AddGuide({ edit }: { edit: Edit }) {
 function GuidePanel({ edit }: { edit: Edit }) {
   useLocaleRevision();
   const now = useSyncExternalStore(subscribe, () => view);
+  const { rulers } = useSyncExternalStore(subscribeOverlays, overlaySwitches);
   const root = useRef<HTMLDivElement>(null);
   /** Where the focus goes after Enter or a removal: the row leaves the page then. */
   const focus = useRef<{ row: string } | { index: number } | null>(null);
@@ -140,11 +150,13 @@ function GuidePanel({ edit }: { edit: Edit }) {
   const unreadable = unreadableGuides(canvas);
   return <Stack ref={root} gap="xs" id="guides-panel" key={now.page}>
     <Text size="xs" c="dimmed">{t("guides.hint")}</Text>
+    {!rulers && <Button id="guides-show-rulers" type="button" size="xs" variant="subtle"
+      leftSection={<i className="ph ph-ruler" aria-hidden="true" />} onClick={() => toggleOverlay("rulers")}>{t("view.rulers")}</Button>}
     {unreadable
       ? <Text size="xs" role="status">{t("guides.unreadable")}</Text>
-      : <AddGuide edit={edit} />}
+      : <AddGuide key={getLocale()} edit={edit} />}
     {rows.length > 0 && <div role="group" aria-label={t("guides.section")} className="guide-list">
-      {rows.map(({ guide, name }, index) => <GuideRow key={name} name={name} guide={guide} outside={!onPage(canvas, guide)} edit={edit}
+      {rows.map(({ guide, name }, index) => <GuideRow key={`${getLocale()}:${name}`} name={name} guide={guide} outside={!onPage(canvas, guide)} edit={edit}
         after={(next) => { focus.current = next ? { row: `${next.axis}:${next.position}:0` } : { index }; }} />)}
     </div>}
     {(rows.length > 0 || unreadable) && <Button id="guides-clear" type="button" size="xs" variant="subtle"

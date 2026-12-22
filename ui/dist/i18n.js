@@ -3073,32 +3073,32 @@ const s = {
   "guides.tooMany": "Eine Seite kann {limit} Hilfslinien haben. Entfernen Sie zuerst eine.",
   "guides.gone": "Eine andere Änderung hat diese Hilfslinie verschoben oder entfernt. Ihre Änderung wurde nicht ausgeführt.",
   "guides.unreadable": "Ein anderes Programm hat auf dieser Seite Hilfslinien gespeichert, die Studio nicht lesen kann. Entfernen Sie zuerst alle Hilfslinien, um eine hinzuzufügen."
-}, f = "assemblash.language", k = {
+}, v = "assemblash.language", k = {
   en: s,
   fr: S,
   de: y
 };
-function v(e) {
+function b(e) {
   return e === "fr" || e === "de" || e === "pseudo" ? e : "en";
 }
 function x() {
   try {
-    return v(window.localStorage.getItem(f));
+    return b(window.localStorage.getItem(v));
   } catch {
     return "en";
   }
 }
-let a = typeof window > "u" ? "en" : x();
+let o = typeof window > "u" ? "en" : x();
 function A() {
-  return a;
+  return o;
 }
 function z(e) {
-  a = v(e);
+  o = b(e);
   try {
-    window.localStorage.setItem(f, a);
+    window.localStorage.setItem(v, o);
   } catch {
   }
-  document.documentElement.lang = a === "pseudo" ? "en" : a, g(), window.dispatchEvent(new Event("assemblash:localechange"));
+  document.documentElement.lang = o === "pseudo" ? "en" : o, m(), window.dispatchEvent(new Event("assemblash:localechange"));
 }
 function w(e) {
   return `⟦${e.replace(
@@ -3106,60 +3106,74 @@ function w(e) {
     (t) => t.startsWith("{") ? t : `${t}${"aeiouAEIOU".includes(t) ? t : ""}`
   )}⟧`;
 }
-function u(e, t = {}) {
-  const r = (a === "pseudo" ? s[e] : k[a][e]) ?? s[e] ?? `[${e}]`;
-  return (a === "pseudo" ? w(r) : r).replace(
+function g(e, t = {}) {
+  const a = (o === "pseudo" ? s[e] : k[o][e]) ?? s[e] ?? `[${e}]`;
+  return (o === "pseudo" ? w(a) : a).replace(
     /\{([a-zA-Z][a-zA-Z0-9]*)\}/g,
-    (i, o) => Object.hasOwn(t, o) ? String(t[o]) : i
+    (r, i) => Object.hasOwn(t, i) ? String(t[i]) : r
   );
 }
-let p;
-function b() {
-  const e = a === "pseudo" ? "en" : a;
-  return p?.language !== e && (p = { language: e, numbers: new Intl.NumberFormat(e), plurals: new Intl.PluralRules(e) }), p;
+let u;
+function p() {
+  const e = o === "pseudo" ? "en" : o;
+  if (u?.language !== e) {
+    const t = new Intl.NumberFormat(e), n = t.formatToParts(12345675e-1), a = (r) => n.find((i) => i.type === r).value;
+    u = { language: e, numbers: t, plurals: new Intl.PluralRules(e), group: a("group"), decimal: a("decimal") };
+  }
+  return u;
 }
 function P(e) {
-  return b().numbers.format(e);
+  return p().numbers.format(e);
+}
+function D(e) {
+  const t = String(e);
+  return (t.includes("e") ? e.toLocaleString("en-US", { useGrouping: !1, maximumFractionDigits: 20 }) : t).replace(".", p().decimal);
+}
+function L(e) {
+  const { group: t, decimal: n } = p(), r = (/\s/.test(t) ? e.trim().replace(/[ \u00a0\u2009\u202f]/g, t) : e.trim()).replace("−", "-"), i = (d) => d.replace(/[.\s]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`), l = `(?:\\d+|[1-9]\\d{0,2}(?:${i(t)}\\d{3})+)`;
+  return new RegExp(`^[+-]?(?:${l}(?:${i(n)}\\d*)?|${i(n)}\\d+)$`).test(r) ? Number(r.replaceAll(t, "").replace(n, ".")) + 0 : null;
 }
 function C(e, t, n = {}) {
-  const r = b().plurals.select(t), i = `${e}.${r}`, o = `${e}.other`, l = Object.hasOwn(s, i) ? i : o;
-  return u(l, { ...n, count: P(t) });
+  const a = p().plurals.select(t), r = `${e}.${a}`, i = `${e}.other`, l = Object.hasOwn(s, r) ? r : i;
+  return g(l, { ...n, count: P(t) });
 }
 const j = /* @__PURE__ */ new Set(["title", "placeholder", "aria-label", "aria-description", "alt"]);
-function g(e = document) {
+function m(e = document) {
   const t = [];
   e instanceof Element && t.push(e), t.push(...e.querySelectorAll("[data-i18n], [data-i18n-attr], [data-i18n-count]"));
   for (const n of t) {
-    const r = n.getAttribute("data-i18n");
-    r && Object.hasOwn(s, r) && (n.textContent = u(r));
-    const i = n.getAttribute("data-i18n-count"), o = Number(n.getAttribute("data-count"));
-    i && Number.isFinite(o) && Object.hasOwn(s, `${i}.other`) && (n.textContent = C(i, o));
+    const a = n.getAttribute("data-i18n");
+    a && Object.hasOwn(s, a) && (n.textContent = g(a));
+    const r = n.getAttribute("data-i18n-count"), i = Number(n.getAttribute("data-count"));
+    r && Number.isFinite(i) && Object.hasOwn(s, `${r}.other`) && (n.textContent = C(r, i));
     const l = n.getAttribute("data-i18n-attr");
     if (l)
       for (const d of l.split(";")) {
         const c = d.indexOf(":");
         if (c < 0) continue;
-        const m = d.slice(0, c).trim(), h = d.slice(c + 1).trim();
-        j.has(m) && Object.hasOwn(s, h) && n.setAttribute(m, u(h));
+        const h = d.slice(0, c).trim(), f = d.slice(c + 1).trim();
+        j.has(h) && Object.hasOwn(s, f) && n.setAttribute(h, g(f));
       }
   }
 }
 if (typeof document < "u") {
-  document.documentElement.lang = a === "pseudo" ? "en" : a;
+  document.documentElement.lang = o === "pseudo" ? "en" : o;
   const e = () => {
-    g(), new MutationObserver((t) => {
+    m(), new MutationObserver((t) => {
       for (const n of t)
-        for (const r of n.addedNodes)
-          r instanceof Element && g(r);
+        for (const a of n.addedNodes)
+          a instanceof Element && m(a);
     }).observe(document.body, { childList: !0, subtree: !0 });
   };
   document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", e, { once: !0 }) : e();
 }
 export {
-  g as bindTranslations,
+  m as bindTranslations,
   C as formatCount,
   P as formatNumber,
   A as getLocale,
+  D as numberText,
+  L as readNumber,
   z as setLocale,
-  u as t
+  g as t
 };

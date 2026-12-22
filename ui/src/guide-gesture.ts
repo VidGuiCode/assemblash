@@ -42,6 +42,8 @@ const DRAG_START = 3;
 export class GuideGesture<Target> {
   private drag: GuideDrag<Target> | null = null;
   private pointerId = -1;
+  /** The person saw that a release removes the guide. */
+  private saidRemoval = false;
   private start = { x: 0, y: 0 };
   private listeners: AbortController | null = null;
 
@@ -60,11 +62,12 @@ export class GuideGesture<Target> {
     event.stopPropagation();
     this.pointerId = event.pointerId;
     this.start = { x: event.clientX, y: event.clientY };
+    this.saidRemoval = false;
     this.drag = { target, axis, guide, position: guide?.position ?? null, moved: false, pointer: { ...this.start } };
     this.listeners = new AbortController();
     const options = { signal: this.listeners.signal };
     const mine = (run: (one: PointerEvent) => void) => (one: PointerEvent) => { if (one.pointerId === this.pointerId) run(one); };
-    window.addEventListener("pointermove", mine((one) => this.move(one)), options);
+    window.addEventListener("pointermove", mine((one) => this.place(one.clientX, one.clientY, true)), options);
     window.addEventListener("pointerup", mine((one) => this.release(one)), options);
     window.addEventListener("pointercancel", mine(() => this.cancel()), options);
     window.addEventListener("lostpointercapture", mine(() => this.cancel()), { ...options, capture: true });
@@ -82,6 +85,11 @@ export class GuideGesture<Target> {
     if (this.drag && !this.stage.isShown(this.drag.target)) this.cancel();
   }
 
+  /** The page moved below the pointer, or got another size. */
+  viewChanged(): void {
+    if (this.drag?.moved) this.place(this.drag.pointer.x, this.drag.pointer.y, true);
+  }
+
   private end(): GuideDrag<Target> | null {
     const drag = this.drag;
     this.drag = null;
@@ -91,11 +99,10 @@ export class GuideGesture<Target> {
     return drag;
   }
 
-  private move(event: PointerEvent): void {
+  private place(x: number, y: number, show: boolean): void {
     const drag = this.drag;
     if (!drag) return;
     if (!this.stage.isShown(drag.target)) return this.cancel();
-    const { clientX: x, clientY: y } = event;
     if (!drag.moved && Math.hypot(x - this.start.x, y - this.start.y) <= DRAG_START) return;
     const page = this.stage.page(drag.axis);
     // With no page to measure on, a release must not look like a removal.
@@ -104,11 +111,13 @@ export class GuideGesture<Target> {
     drag.pointer = { x, y };
     drag.position = this.stage.overRuler(drag.axis, x, y) ? null
       : draggedPosition(drag.axis === "vertical" ? x : y, page.from, page.scale, page.size);
+    if (!show) return;
+    this.saidRemoval = drag.position === null;
     this.stage.draw(drag);
   }
 
   private release(event: PointerEvent): void {
-    this.move(event);
+    this.place(event.clientX, event.clientY, false);
     const drag = this.end();
     if (!drag) return;
     if (!drag.moved) {
@@ -119,7 +128,7 @@ export class GuideGesture<Target> {
     const { guide, position } = drag;
     const edit: GuideEdit | null = !guide
       ? position === null ? null : { kind: "add", axis: drag.axis, position }
-      : position === null ? { kind: "remove", guide }
+      : position === null ? this.saidRemoval ? { kind: "remove", guide } : null
         : position === guide.position ? null : { kind: "move", guide, position };
     // The edit draws its own result first, so the line does not jump back.
     if (edit) this.stage.commit(edit, drag.target);

@@ -57,18 +57,46 @@ export function t(key: MessageKey, values: Record<string, string | number> = {})
 }
 
 // Reuse ICU formatters across all cards and rows in one locale.
-let cached: { language: string; numbers: Intl.NumberFormat; plurals: Intl.PluralRules } | undefined;
+let cached: { language: string; numbers: Intl.NumberFormat; plurals: Intl.PluralRules; group: string; decimal: string } | undefined;
 
 function formatters() {
   const language = locale === "pseudo" ? "en" : locale;
   if (cached?.language !== language) {
-    cached = { language, numbers: new Intl.NumberFormat(language), plurals: new Intl.PluralRules(language) };
+    const numbers = new Intl.NumberFormat(language);
+    const parts = numbers.formatToParts(1234567.5);
+    const mark = (type: "group" | "decimal") => parts.find((part) => part.type === type)!.value;
+    cached = { language, numbers, plurals: new Intl.PluralRules(language), group: mark("group"), decimal: mark("decimal") };
   }
   return cached;
 }
 
 export function formatNumber(value: number): string {
   return formatters().numbers.format(value);
+}
+
+/** A stored number as the text of a field: every digit, no groups, and the decimal mark of the language. */
+export function numberText(value: number): string {
+  const text = String(value);
+  return (text.includes("e") ? value.toLocaleString("en-US", { useGrouping: false, maximumFractionDigits: 20 }) : text)
+    .replace(".", formatters().decimal);
+}
+
+/**
+ * Reads a number as this language writes it: its decimal mark, and groups of
+ * three digits as `formatNumber` makes them. `null` for each other text. So
+ * `1,500` is 1500 in English and 1.5 in German, and `1.500` is no English
+ * number with a group. Text that a reader could take for another number, such
+ * as `0,500` in English, is `null` too.
+ */
+export function readNumber(text: string): number | null {
+  const { group, decimal } = formatters();
+  // French groups with a narrow space. A keyboard gives an ordinary one.
+  const spaced = /\s/.test(group);
+  const plain = (spaced ? text.trim().replace(/[ \u00a0\u2009\u202f]/g, group) : text.trim()).replace("\u2212", "-");
+  const literal = (mark: string): string => mark.replace(/[.\s]/g, (one) => `\\u${one.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  const whole = `(?:\\d+|[1-9]\\d{0,2}(?:${literal(group)}\\d{3})+)`;
+  if (!new RegExp(`^[+-]?(?:${whole}(?:${literal(decimal)}\\d*)?|${literal(decimal)}\\d+)$`).test(plain)) return null;
+  return Number(plain.replaceAll(group, "").replace(decimal, ".")) + 0;
 }
 
 export function formatCount(key: string, count: number, values: Record<string, string | number> = {}): string {

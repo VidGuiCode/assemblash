@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { draggedPosition, editedGuides, guidesOf, guidesOperation, GuideProblem, MAX_GUIDES, onPage, typedPosition } from "./.test-dist/guides.js";
+import { draggedPosition, editedGuides, guidesOf, guidesOperation, GuideProblem, MAX_GUIDES, onPage } from "./.test-dist/guides.js";
+import { formatNumber, numberText, readNumber, setLocale } from "./.test-dist/i18n.js";
 import { GuideGesture } from "./.test-dist/guide-gesture.js";
 
 const v = (position, more = {}) => ({ axis: "vertical", position, ...more });
@@ -57,11 +58,41 @@ test("a value of another program shows nothing and only a clear removes it", () 
   assert.equal(onPage(canvas(), v(601)), false);
 });
 
-test("a typed position is a number in each language", () => {
-  assert.equal(typedPosition(" 12,5 "), 12.5);
-  assert.equal(typedPosition("0"), 0);
-  assert.equal(typedPosition("-3"), -3);
-  for (const text of ["", "-", "1e3", "0x10", "12 px", "1,2,3", "Infinity"]) assert.equal(typedPosition(text), null, text);
+/** Runs `check` in one interface language. */
+function inLanguage(language, check) {
+  const before = { window: globalThis.window, document: globalThis.document, Element: globalThis.Element };
+  globalThis.window = Object.assign(new EventTarget(), { localStorage: { setItem() {} } });
+  globalThis.document = { documentElement: {}, querySelectorAll: () => [] };
+  globalThis.Element = class {};
+  try {
+    setLocale(language);
+    check();
+  } finally {
+    setLocale("en");
+    Object.assign(globalThis, before);
+  }
+}
+
+test("a typed number follows the interface language", () => {
+  const cases = {
+    en: { read: { "1,500": 1500, "1,500.25": 1500.25, "1234567.5": 1234567.5, "1,234,567": 1234567, " 33.25 ": 33.25, ".5": 0.5, "12.": 12, "-3": -3, "\u22123": -3, "+4": 4, "0": 0, "-0": 0 },
+      not: ["1.500,25", "12,5", "1,50", "1,5000", "15,00", "0,500", "01,500", "1234,567", "1,234567", "1 500", "1.500.000", "1,500,", ",500", "1.5,000"] },
+    de: { read: { "1.500": 1500, "1.500,25": 1500.25, "33,25": 33.25, ",5": 0.5, "1500": 1500, "1.234.567,5": 1234567.5 },
+      not: ["1,500.25", "12.5", "33.25", "0.500", "1.50", "1.5000", "1 500", "1,500,000", ".5"] },
+    fr: { read: { "1\u202f500": 1500, "1\u202f500,25": 1500.25, "1\u00a0500": 1500, "1 500": 1500, "33,25": 33.25, "1500": 1500 },
+      not: ["1.500", "33.25", "1 50", "1  500", "0 500", "1,500,25", "15 00"] },
+  };
+  for (const [language, { read, not }] of Object.entries(cases)) {
+    inLanguage(language, () => {
+      for (const [text, value] of Object.entries(read)) assert.ok(Object.is(readNumber(text), value), `${language}: ${text} gave ${readNumber(text)}`);
+      for (const text of [...not, "", "-", "1e3", "0x10", "12 px", "Infinity", "NaN", "--1"]) assert.equal(readNumber(text), null, `${language}: ${text}`);
+      // What a ruler shows and what a field shows reads back as the same number.
+      for (const value of [0, 7, 999, 1000, 1500, 12345, 1234567, -2500, 33.25, 1234.5]) assert.equal(readNumber(formatNumber(value)), value, `${language}: ${formatNumber(value)}`);
+      for (const value of [0, 0.1, 1 / 3, 1500, 1234.56789, 0.0000001234, -0.5, 5000]) assert.equal(readNumber(numberText(value)), value, `${language}: ${numberText(value)}`);
+    });
+  }
+  assert.equal(numberText(1500.5), "1500.5");
+  inLanguage("de", () => assert.equal(numberText(1500.5), "1500,5"));
 });
 
 test("a drag gives whole pixels, both edges, and nothing off the page", () => {
@@ -126,13 +157,43 @@ test("a press without a move is a click below the guide, and no move is no edit"
 test("a release off the page or on the ruler removes a guide and adds none", () => {
   const { log, state, send, begin } = stage();
   begin(v(100));
+  send("pointermove", 700);
   send("pointerup", 700);
   begin(null);
   send("pointerup", 700);
   state.ruler = true;
   begin(v(100));
+  send("pointermove", 10);
   send("pointerup", 10);
   assert.deepEqual(log.commits.map(([edit]) => edit), [{ kind: "remove", guide: v(100) }, { kind: "remove", guide: v(100) }]);
+});
+
+test("a drag follows the page when it moves below the pointer", () => {
+  const { gesture, log, state, send, begin } = stage();
+  begin(v(100));
+  gesture.viewChanged();
+  assert.equal(log.drawn.length, 0, "a press is no drag yet");
+  send("pointermove", 200);
+  state.page = { from: -150, scale: 1, size: 600 };
+  gesture.viewChanged();
+  assert.equal(log.drawn.at(-1).position, 350);
+  send("pointerup", 200);
+  assert.deepEqual(log.commits.at(-1)[0], { kind: "move", guide: v(100), position: 350 });
+  // The page went away below the pointer, and no text said so yet.
+  begin(v(100));
+  send("pointermove", 200);
+  state.page = { from: 900, scale: 1, size: 600 };
+  send("pointerup", 200);
+  assert.equal(log.commits.length, 1, "no removal without its text");
+  // The same with the text.
+  state.page = { from: 0, scale: 1, size: 600 };
+  begin(v(100));
+  send("pointermove", 200);
+  state.page = { from: 900, scale: 1, size: 600 };
+  gesture.viewChanged();
+  assert.equal(log.drawn.at(-1).position, null);
+  send("pointerup", 200);
+  assert.deepEqual(log.commits.at(-1)[0], { kind: "remove", guide: v(100) });
 });
 
 test("a cancel, a lost pointer, another page or no layout changes nothing", () => {
