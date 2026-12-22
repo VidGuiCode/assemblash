@@ -4746,6 +4746,10 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     await openProject(page);
     await waitForSaved(page);
     await selectLayer(page, "layer_text");
+    // A person types only in a field that shows and has the keyboard.
+    await page.click("#properties-tab");
+    await page.evaluate(`document.querySelector('#advanced-inspector [id$="-control-Typography"][aria-expanded="false"]')?.click()`);
+    await page.waitFor(`document.querySelector("#advanced-inspector #field-properties-fontSize").getClientRects().length`, "the font size field");
     const before = await page.evaluate(`document.querySelector("#version").textContent`);
     // Typing, not yet committed: an input event and no change event.
     await page.evaluate(`(() => {
@@ -4758,6 +4762,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
       window.__typedInto = input;
       return true;
     })()`);
+    assert.equal(await page.evaluate("document.activeElement === window.__typedInto"), true, "the field has the keyboard");
     const version = fixture.editAsAgent(5);
     await new Promise((resolve) => setTimeout(resolve, 3500));
     assert.equal(
