@@ -9,9 +9,10 @@ import {
   DEFAULT_JPEG_QUALITY,
   DEFAULT_PAGE_SIZE,
   DEFAULT_PDF_MODE,
-  dimensionsFor,
+  DEFAULT_RESOLUTION,
   downloadTargetFor,
   exportOptionsFor,
+  extensionFor,
   FORMATS,
   hasBleed,
   PDF_MODES,
@@ -22,8 +23,29 @@ import {
   roundMm,
 } from "./export.js";
 import type { ExportFormat, PdfFallbackWarning, PdfPageLayout } from "./export.js";
+import {
+  batchName,
+  chosenPages,
+  effectiveScope,
+  exportPagesFrom,
+  formatRange,
+  keepSelection,
+  mixedSizes,
+  numbersOf,
+  pageFieldsFor,
+  parseRange,
+  plannedFiles,
+  scaleFor,
+  sizeAt,
+  type ExportPage,
+  type ExportPages,
+  type PageScope,
+  type RangeProblem,
+} from "./export-pages.js";
+import { PageChoice, PageListFailure, type PageOption } from "./export-page-choice.js";
 import { formatCount, formatNumber, t } from "./i18n.js";
 import { refusalMessage } from "./refusals.js";
+import { zipOf } from "./zip.js";
 import type { Document } from "./api.js";
 
 /** Opacity of a choice that the chosen format cannot use. */
@@ -136,7 +158,21 @@ function handleRadioGroupKeyDown(event: KeyboardEvent<HTMLElement>) {
   next.click();
 }
 
-function PdfPagePreview({ layout, document }: { layout: PdfPageLayout; document: Document }) {
+/** The page list of the project, as the dialog knows it. */
+type PageListState =
+  | { status: "loading" }
+  | { status: "failed"; text: string }
+  /** `list` is `null` for a server without page lists. */
+  | { status: "ready"; list: ExportPages | null };
+
+/** The names of at most this many files show in the dialog. */
+const NAMES_SHOWN = 3;
+
+function PdfPagePreview({ layout, page, note }: {
+  layout: PdfPageLayout;
+  page: { width: number; height: number };
+  note: string | null;
+}) {
   const boxW = 52;
   const boxH = 44;
   const innerW = 44;
@@ -157,8 +193,8 @@ function PdfPagePreview({ layout, document }: { layout: PdfPageLayout; document:
     ? t("export.pagePreviewCanvasSize", {
       width: formatMm(layout.pageWidthMm),
       height: formatMm(layout.pageHeightMm),
-      ptWidth: formatNumber(document.canvas.width),
-      ptHeight: formatNumber(document.canvas.height),
+      ptWidth: formatNumber(page.width),
+      ptHeight: formatNumber(page.height),
     })
     : t("export.pagePreviewSize", {
       width: formatMm(layout.pageWidthMm),
@@ -192,6 +228,7 @@ function PdfPagePreview({ layout, document }: { layout: PdfPageLayout; document:
       <Stack gap={2} style={{ minWidth: 0 }}>
         <Text id="export-page-size-mm" size="sm" fw={600}>{sizeLine}</Text>
         <Text id="export-page-padding" size="xs">{fitLine}</Text>
+        {note ? <Text id="export-page-mixed" size="xs">{note}</Text> : null}
       </Stack>
     </Group>
   </Paper>;
@@ -199,10 +236,15 @@ function PdfPagePreview({ layout, document }: { layout: PdfPageLayout; document:
 
 function ExportView({ host, controller }: { host: ExportHost; controller: { current: (() => void) | null } }) {
   const [format, setFormat] = useState<ExportFormat>("png");
-  const [resolution, setResolution] = useState("8k");
+  const [resolution, setResolution] = useState(DEFAULT_RESOLUTION);
   const [quality, setQuality] = useState(DEFAULT_JPEG_QUALITY);
   const [print, setPrint] = useState(false);
-  const [wholeSet, setWholeSet] = useState(false);
+  const [scope, setScope] = useState<PageScope>("auto");
+  const [pageList, setPageList] = useState<PageListState>({ status: "loading" });
+  const [current, setCurrent] = useState<string | null>(null);
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const [range, setRange] = useState("");
+  const [rangeProblem, setRangeProblem] = useState<RangeProblem | null>(null);
   const [pdfMode, setPdfMode] = useState<api.PdfMode>(DEFAULT_PDF_MODE);
   const [pageSize, setPageSize] = useState<api.PdfPageSize>(DEFAULT_PAGE_SIZE);
   const [name, setName] = useState("assemblash-export");
@@ -211,17 +253,49 @@ function ExportView({ host, controller }: { host: ExportHost; controller: { curr
   const [done, setDone] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [opened, setOpened] = useState(false);
+  /** The project of the choice. The page list belongs to it. */
+  const [project, setProject] = useState<string | null>(null);
   const [download, setDownload] = useState<{ url: string; filename: string } | null>(null);
   const localeTick = useLocaleRevision();
   const heldUrl = useRef<string | null>(null);
+  /** Counts the choices. A result of an earlier choice does not show. */
+  const run = useRef(0);
+  /** Counts the readings of the page list. */
+  const reading = useRef(0);
 
   const currentDocument = host.document();
   const pageSet = host.pageSet();
-  const vector = format === "svg" || (format === "pdf" && pdfMode === "vector");
-  const bleed = currentDocument ? hasBleed(currentDocument) : false;
-  const setExport = format === "pdf" && wholeSet && pageSet !== null;
+  const pdf = format === "pdf";
+  const vector = format === "svg" || (pdf && pdfMode === "vector");
   const selectedResolution = RESOLUTIONS.find((one) => one.id === resolution) ?? RESOLUTIONS[0]!;
-  const pdfLayout = format === "pdf" && currentDocument ? pdfPageLayoutFor(currentDocument, pageSize) : null;
+  const list = pageList.status === "ready" ? pageList.list : null;
+  const several = list !== null && list.pages.length > 1;
+  const where = effectiveScope(scope, pdf, pageSet !== null);
+  const setExport = where === "set" && pageSet !== null;
+  // The pages of the choice. `null` when the list does not name them: the
+  // project of an older server, or a page set.
+  const chosen: ExportPage[] | null = setExport || !list
+    ? null
+    : several
+      ? chosenPages(list.pages, where === "set" ? "all" : where, current, selected)
+      : [...list.pages];
+  // The page whose size the dialog shows: the first one of the choice.
+  const sample = chosen?.[0] ?? (currentDocument
+    ? { width: currentDocument.canvas.width, height: currentDocument.canvas.height }
+    : null);
+  const sampleCanvas = sample ? { canvas: { width: sample.width, height: sample.height } } : null;
+  const mixed = chosen !== null && mixedSizes(chosen);
+  const bleed = chosen ? chosen.some((page) => page.bleed) || (!several && currentDocument !== null && hasBleed(currentDocument))
+    : currentDocument !== null && hasBleed(currentDocument);
+  const batch = !pdf && chosen !== null && chosen.length > 1;
+  const pdfLayout = pdf && sampleCanvas ? pdfPageLayoutFor(sampleCanvas, pageSize) : null;
+  const problem = several && where === "selected" ? rangeProblem ?? (selected.size === 0 ? { kind: "empty", value: "" } as const : null) : null;
+  const blocked = pageList.status !== "ready" || problem !== null || (chosen !== null && chosen.length === 0);
+
+  function outputScale(longEdge: number | null): number {
+    const pages = chosen?.length ? chosen : sample ? [sample] : [];
+    return vector ? 1 : scaleFor(pages, longEdge);
+  }
 
   function releaseDownload() {
     if (heldUrl.current) URL.revokeObjectURL(heldUrl.current);
@@ -232,30 +306,106 @@ function ExportView({ host, controller }: { host: ExportHost; controller: { curr
     setWarnings([]);
   }
 
+  /** The choice changed: what the dialog shows of an earlier export is not for it. */
+  function choiceChanged() {
+    run.current += 1;
+    setBusy(false);
+    releaseDownload();
+  }
+
+  /**
+   * Reads the page list. The choice keeps the pages that are still there.
+   * `shown` is the page on the screen when the dialog opened.
+   */
+  async function readPages(from: string, shown: string | null, keep: ReadonlySet<string>) {
+    reading.current += 1;
+    const token = reading.current;
+    setPageList({ status: "loading" });
+    try {
+      const next = exportPagesFrom(await api.listPages(from));
+      if (token !== reading.current) return;
+      const pages = next?.pages ?? [];
+      const onScreen = host.document()?.id;
+      const here = pages.find((page) => page.id === shown) ?? pages.find((page) => page.id === onScreen) ?? pages[0] ?? null;
+      const kept = keepSelection(pages, keep);
+      setCurrent(here?.id ?? null);
+      setSelected(kept);
+      setRange(formatRange(numbersOf(pages, kept)));
+      setRangeProblem(null);
+      setPageList({ status: "ready", list: next });
+    } catch (failure) {
+      if (token === reading.current) setPageList({ status: "failed", text: refusalText(failure) });
+    }
+  }
+
+  function chooseScope(next: Exclude<PageScope, "auto">) {
+    if (next === where) return;
+    choiceChanged();
+    setScope(next);
+    if (next === "selected" && list && selected.size === 0 && current) select(new Set([current]));
+  }
+
+  function select(ids: ReadonlySet<string>) {
+    setSelected(ids);
+    setRange(list ? formatRange(numbersOf(list.pages, ids)) : "");
+    setRangeProblem(null);
+  }
+
+  function togglePage(id: string, checked: boolean) {
+    choiceChanged();
+    const next = new Set(selected);
+    if (checked) next.add(id);
+    else next.delete(id);
+    select(next);
+  }
+
+  function typeRange(text: string) {
+    choiceChanged();
+    setRange(text);
+    if (!list) return;
+    const result = parseRange(text, list.pages.length);
+    setRangeProblem(result.ok ? null : result.problem);
+    if (result.ok) {
+      setSelected(new Set(result.numbers.map((number) => list.pages[number - 1]!.id)));
+    } else if (result.problem.kind === "empty") {
+      setSelected(new Set());
+    }
+  }
+
   /** What the dialog will make, before the export runs. */
   function plannedSummary(): string {
-    const document = host.document();
-    if (!document) return t("export.noProject");
+    if (!sample || !sampleCanvas) return t("export.noProject");
+    if (pageList.status === "loading") return t("export.pagesLoading");
+    if (pageList.status === "failed") return "";
     if (setExport && pageSet) {
       return pdfMode === "vector"
         ? t("export.pageSetVectorSummary", { count: formatNumber(pageSet.count), set: pageSet.set })
         : t("export.pageSetSummary", { count: formatNumber(pageSet.count), set: pageSet.set });
     }
-    const output = vector
-      ? { width: document.canvas.width, height: document.canvas.height }
-      : dimensionsFor(document, selectedResolution);
-    const size = `${formatNumber(output.width)} × ${formatNumber(output.height)}`;
-    if (format === "svg") return `${size} ${t("export.svgSummary")}`;
-    if (format === "png") return `${size} ${t("export.pngSummary")}`;
-    if (format === "pdf") {
-      const layout = pdfPageLayoutFor(document, pageSize);
-      const width = formatMm(layout.pageWidthMm);
-      const height = formatMm(layout.pageHeightMm);
-      return pdfMode === "vector"
-        ? t("export.vectorPdfSummary", { width, height })
-        : t("export.rasterPdfSummary", { pixels: size, width, height });
+    if (problem || (chosen && chosen.length === 0)) return t("export.noPages");
+    if (batch && chosen) {
+      const files = plannedFiles(safeName(name), chosen, extensionFor(format));
+      const names = files.length > NAMES_SHOWN
+        ? `${files.slice(0, NAMES_SHOWN - 1).join(", ")} … ${files.at(-1)!}`
+        : files.join(", ");
+      return `${formatCount("export.batchSummary", files.length, { format: labelOf(format), pages: formatRange(chosen.map((page) => page.number)) })} ${names}`;
     }
-    return `${size} ${t("export.rasterSummary", { format: labelOf(format) })}`;
+    const output = sizeAt(sample, outputScale(selectedResolution.longEdge));
+    const size = `${formatNumber(output.width)} × ${formatNumber(output.height)}`;
+    if (format === "svg") return `${size} · ${t("export.svgSummary")}`;
+    if (!pdf) return `${size} · ${t("export.imageSummary", { format: labelOf(format) })}`;
+    const layout = pdfPageLayoutFor(sampleCanvas, pageSize);
+    const width = formatMm(layout.pageWidthMm);
+    const height = formatMm(layout.pageHeightMm);
+    const kind = pdfMode === "vector"
+      ? t("export.vectorPdfSummary", { width, height })
+      : t("export.rasterPdfSummary", { pixels: size, width, height });
+    const pages = chosen ?? null;
+    if (!pages) return kind;
+    const count = several
+      ? formatCount("export.pdfPagesNumbered", pages.length, { pages: formatRange(pages.map((page) => page.number)) })
+      : formatCount("export.pdfPages", pages.length);
+    return `${count} · ${kind}`;
   }
 
   useEffect(() => {
@@ -266,16 +416,18 @@ function ExportView({ host, controller }: { host: ExportHost; controller: { curr
         host.say(t("export.projectRequired"), "error");
         return;
       }
-      releaseDownload();
+      choiceChanged();
       setName(safeName(document.name ?? project));
       setFormat("png");
-      setResolution("8k");
+      setResolution(DEFAULT_RESOLUTION);
       setQuality(DEFAULT_JPEG_QUALITY);
       setPrint(false);
-      setWholeSet(false);
+      setScope("auto");
       setPdfMode(DEFAULT_PDF_MODE);
       setPageSize(DEFAULT_PAGE_SIZE);
+      setProject(project);
       setOpened(true);
+      void readPages(project, document.id, new Set());
     };
     controller.current = requestOpen;
     window.addEventListener("assemblash:export-open", requestOpen);
@@ -289,7 +441,7 @@ function ExportView({ host, controller }: { host: ExportHost; controller: { curr
 
   function chooseFormat(next: ExportFormat) {
     if (next === format) return;
-    releaseDownload();
+    choiceChanged();
     setFormat(next);
     // A PDF page holds the image at the chosen resolution. Ten pages at 8K
     // are a very large file, so a PDF starts at the document size.
@@ -298,75 +450,138 @@ function ExportView({ host, controller }: { host: ExportHost; controller: { curr
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!event.currentTarget.reportValidity()) return;
-    const project = host.project();
+    if (busy || blocked || !event.currentTarget.reportValidity()) return;
     const document = host.document();
-    if (!project || !document) return;
-    const chosen = format;
-    const isVector = chosen === "svg" || (chosen === "pdf" && pdfMode === "vector");
-    const output = isVector
-      ? { width: document.canvas.width, height: document.canvas.height, scale: 1 }
-      : dimensionsFor(document, selectedResolution);
-    const cleanName = safeName(name);
-    setName(cleanName);
-    const target = downloadTargetFor(chosen, project, document, cleanName);
-    const options = exportOptionsFor({
-      format: chosen,
-      quality,
-      print,
-      pageSet: setExport && pageSet ? pageSet.set : null,
-      pdfMode,
-      pageSize,
-    }, document);
-    const label = labelOf(chosen);
+    if (!project || !document || !sample) return;
+    if (host.project() !== project) {
+      close();
+      return;
+    }
+    const scale = outputScale(selectedResolution.longEdge);
+    const size = sizeAt(sample, scale);
+    const label = labelOf(format);
+    const typedName = safeName(name);
+    setName(typedName);
+    const cleanName = batch && chosen ? batchName(typedName, chosen) : typedName;
+    const options: api.ExportOptions = {
+      ...exportOptionsFor({
+        format,
+        quality,
+        print: false,
+        pageSet: setExport && pageSet ? pageSet.set : null,
+        pdfMode,
+        pageSize,
+      }, document),
+      ...(pdf && print && bleed ? { print: true } : {}),
+      ...(list && chosen ? pageFieldsFor(list, chosen, pdf) : {}),
+    };
+    // The only page of a project is an SVG without a file in the project. A
+    // named page goes through the engine's export, which checks the list.
+    const direct = format === "svg" && !list?.named;
+    if (format === "svg") options.format = "svg";
+    const target = downloadTargetFor(format, project, document, cleanName, !direct);
 
+    choiceChanged();
+    const token = run.current;
+    const stale = () => token !== run.current;
+    setBusy(true);
     await host.guard(t("export.openButton"), async () => {
-      releaseDownload();
-      setBusy(true);
+      // The person changed the choice or closed the dialog while the export
+      // waited for its turn: nothing is written.
+      if (stale()) return;
       try {
-        const result = chosen === "svg"
-          ? { width: output.width, height: output.height, bytes: 0, pages: undefined, warnings: undefined }
-          : await api.exportDocument(project, cleanName, output.scale, options);
-        const blob = await api.fetchBlob(target.url);
-        heldUrl.current = URL.createObjectURL(blob);
-        setDownload({ url: heldUrl.current, filename: target.filename });
-        setWarnings(pdfFallbackWarningsFrom(result.warnings));
-        const bytes = chosen === "svg" ? blob.size : result.bytes;
-        if (result.pages !== undefined) {
-          setDone(t("export.readyPages", { format: label, pages: formatNumber(result.pages), size: humanBytes(bytes) }));
-          host.say(t("export.exportedPages", { pages: formatNumber(result.pages), format: label }));
+        const result: api.ExportResult = direct
+          ? { path: "", ...size, bytes: 0 }
+          : await api.exportDocument(project, cleanName, scale, options);
+        const files = result.files && result.files.length > 1 ? result.files : null;
+        const count = files ? files.length : pdf && result.pages !== undefined ? result.pages : null;
+        // The files are in the project now, also when the dialog is closed.
+        if (count !== null) {
+          host.say(formatCount("export.exportedCount", count, { format: label }));
+        } else if (!direct) {
+          host.say(t("export.exported", { width: formatNumber(result.width), height: formatNumber(result.height), format: label }));
+        }
+        if (stale()) return;
+        let blob: Blob;
+        let filename = target.filename;
+        if (files) {
+          const entries = [];
+          for (const file of files) {
+            const base = file.path.slice(file.path.lastIndexOf("/") + 1);
+            const dot = base.lastIndexOf(".");
+            entries.push({ name: base, data: await api.fetchBlob(api.exportUrl(project, base.slice(0, dot), base.slice(dot + 1))) });
+            if (stale()) return;
+          }
+          blob = await zipOf(entries);
+          filename = `${cleanName}.zip`;
         } else {
-          setDone(`${formatNumber(result.width)} × ${formatNumber(result.height)} ${t("export.ready", { format: label, size: humanBytes(bytes) })}`);
+          blob = await api.fetchBlob(target.url);
+        }
+        if (stale()) return;
+        heldUrl.current = URL.createObjectURL(blob);
+        setDownload({ url: heldUrl.current, filename });
+        setWarnings(pdfFallbackWarningsFrom(result.warnings).map((warning) =>
+          // Only a page set has pages of more than one project.
+          setExport || warning.project !== project ? warning : { ...warning, project: null }));
+        const bytes = humanBytes(direct || files ? blob.size : result.bytes);
+        if (files) {
+          setDone(formatCount("export.readyFiles", files.length, { format: label, size: bytes }));
+        } else if (count !== null) {
+          setDone(formatCount("export.readyCount", count, { format: label, size: bytes }));
+        } else {
+          setDone(`${formatNumber(result.width)} × ${formatNumber(result.height)} ${t("export.ready", { format: label, size: bytes })}`);
+        }
+        if (direct) {
           host.say(t("export.exported", { width: formatNumber(result.width), height: formatNumber(result.height), format: label }));
         }
       } catch (failure) {
         // The refusal shows in the dialog, where the person chose what was
         // refused, and in the status bar like every other refusal.
-        setError({ code: failure instanceof api.ApiError ? failure.code : "unexpected", text: refusalText(failure) });
+        if (!stale()) {
+          setError({ code: failure instanceof api.ApiError ? failure.code : "unexpected", text: refusalText(failure) });
+          // The pages are not the pages that the dialog shows. Show the pages
+          // as they are now, and let the person look before the next export.
+          if (failure instanceof api.ApiError && (failure.code === "pageListChanged" || failure.code === "noSuchPage")) {
+            await readPages(project, current, selected);
+          }
+        }
         throw failure;
-      } finally {
-        setBusy(false);
       }
     });
+    if (!stale()) setBusy(false);
   }
 
+  const pageCount = setExport && pageSet ? pageSet.count : chosen?.length ?? 1;
   const summary = busy
-    ? setExport && pageSet
-      ? pdfMode === "vector"
-        ? t("export.pageSetVectorSummary", { count: formatNumber(pageSet.count), set: pageSet.set })
-        : t("export.pageSetSummary", { count: formatNumber(pageSet.count), set: pageSet.set })
-      : t("export.renderingSize", {
-        width: formatNumber(vector || !currentDocument ? currentDocument?.canvas.width ?? 0 : dimensionsFor(currentDocument, selectedResolution).width),
-        height: formatNumber(vector || !currentDocument ? currentDocument?.canvas.height ?? 0 : dimensionsFor(currentDocument, selectedResolution).height),
-      })
-    : done ?? (error ? "" : plannedSummary());
+    ? pageCount > 1
+      ? t("export.renderingPages", { count: formatNumber(pageCount) })
+      : t("export.renderingSize", (() => {
+        const size = sample ? sizeAt(sample, outputScale(selectedResolution.longEdge)) : { width: 0, height: 0 };
+        return { width: formatNumber(size.width), height: formatNumber(size.height) };
+      })())
+    : done ?? plannedSummary();
 
-  const close = () => { setOpened(false); releaseDownload(); };
+  const pageOptions: PageOption[] = several && list
+    ? [
+      { id: "this", icon: "ph-file", label: t("export.pagesCurrent", { page: formatNumber(list.pages.find((page) => page.id === current)?.number ?? 1) }) },
+      { id: "selected", icon: "ph-check-square", label: t("export.pagesSelected") },
+      { id: "all", icon: "ph-files", label: formatCount("export.pagesAll", list.pages.length) },
+    ]
+    : [{ id: "this", icon: "ph-file", label: t("export.pagesThis") }];
+  if (pdf && pageSet) {
+    pageOptions.push({ id: "set", icon: "ph-stack", label: t("export.pagesSet", { count: formatNumber(pageSet.count), set: pageSet.set }) });
+  }
 
-  return <Modal id="export-dialog" data-state={opened ? "open" : "closed"} opened={opened} onClose={close} title={null} withCloseButton={false} centered size="lg" withinPortal={false} keepMounted>
+  const close = () => {
+    reading.current += 1;
+    setOpened(false);
+    choiceChanged();
+  };
+
+  return <Modal id="export-dialog" data-state={opened ? "open" : "closed"} opened={opened} onClose={close} title={null} withCloseButton={false} centered size="xl" withinPortal={false} keepMounted>
     <div className="export-mantine-root">
     <form id="export-form" onSubmit={(event) => void submit(event)}>
-      <Stack gap="md">
+      <Stack gap="sm">
         <Group justify="space-between" align="flex-start">
           <div><Text size="xs" c="dimmed">{t("export.eyebrow")}</Text><Text component="h2" fw={700} size="lg">{t("export.title")}</Text></div>
           <Button type="button" variant="subtle" aria-label={t("common.close")} onClick={close}>×</Button>
@@ -382,25 +597,35 @@ function ExportView({ host, controller }: { host: ExportHost; controller: { curr
                   setResolution(size);
                   setQuality(DEFAULT_JPEG_QUALITY);
                   setPrint(false);
-                  setWholeSet(false);
+                  // A page choice stays. A page set is for a PDF only.
+                  if (scope === "set") setScope("auto");
                   setPdfMode(DEFAULT_PDF_MODE);
                   setPageSize(DEFAULT_PAGE_SIZE);
-                  releaseDownload();
+                  choiceChanged();
                 }}>{labelOf(type)} · {label}</Button>)}
           </Group>
           <Text fw={600}>{t("export.format")}</Text>
-          <SimpleGrid id="export-formats" role="radiogroup" aria-label={t("export.format")} cols={{ base: 2, xs: 3 }} spacing="xs" onKeyDown={handleRadioGroupKeyDown}>
-            {FORMATS.map((one) => <Paper component="button" type="button" key={one.id} data-format={one.id} role="radio" aria-checked={format === one.id} withBorder p="sm" style={choiceStyle(format === one.id)} onClick={() => chooseFormat(one.id)}>
-              <Stack gap={4}><Group gap="xs"><i className={`ph ${one.icon}`} aria-hidden="true" /><b>{one.label}</b></Group><Text size="sm">{t(one.detail)}</Text></Stack>
+          <SimpleGrid id="export-formats" role="radiogroup" aria-label={t("export.format")} cols={{ base: 2, xs: 3, md: 5 }} spacing="xs" onKeyDown={handleRadioGroupKeyDown}>
+            {FORMATS.map((one) => <Paper component="button" type="button" key={one.id} data-format={one.id} role="radio" aria-checked={format === one.id} withBorder p="xs" style={choiceStyle(format === one.id)} onClick={() => chooseFormat(one.id)}>
+              <Stack gap={4}><Group gap="xs"><i className={`ph ${one.icon}`} aria-hidden="true" /><b>{one.label}</b></Group><Text size="xs">{t(one.detail)}</Text></Stack>
             </Paper>)}
           </SimpleGrid>
         </Stack>
+        {opened && pageList.status === "failed" && project
+          ? <PageListFailure text={pageList.text} retry={() => { choiceChanged(); void readPages(project, current ?? currentDocument?.id ?? null, selected); }} />
+          : null}
+        {opened && project && pageOptions.length > 1
+          ? <PageChoice project={project} pages={list?.pages ?? []} options={pageOptions}
+              scope={several || where === "set" ? where : "this"} selected={selected} range={range}
+              problem={problem} choiceStyle={choiceStyle} onKeyDown={handleRadioGroupKeyDown}
+              onScope={chooseScope} onToggle={togglePage} onRange={typeRange} />
+          : null}
         {format === "pdf"
           ? <Stack gap="xs">
               <Text fw={600}>{t("export.pdfMode")}</Text>
               <SimpleGrid id="export-pdf-mode" role="radiogroup" aria-label={t("export.pdfMode")} cols={2} spacing="xs" onKeyDown={handleRadioGroupKeyDown}>
-                {PDF_MODES.map((one) => <Paper component="button" type="button" key={one.id} data-pdf-mode={one.id} role="radio" aria-checked={pdfMode === one.id} withBorder p="sm" style={choiceStyle(pdfMode === one.id)} onClick={() => { releaseDownload(); setPdfMode(one.id); }}>
-                  <Stack gap={4}><Group gap="xs"><i className={`ph ${one.icon}`} aria-hidden="true" /><b>{t(one.label)}</b></Group><Text size="sm">{t(one.detail)}</Text></Stack>
+                {PDF_MODES.map((one) => <Paper component="button" type="button" key={one.id} data-pdf-mode={one.id} role="radio" aria-checked={pdfMode === one.id} withBorder p="xs" style={choiceStyle(pdfMode === one.id)} onClick={() => { choiceChanged(); setPdfMode(one.id); }}>
+                  <Stack gap={4}><Group gap="xs"><i className={`ph ${one.icon}`} aria-hidden="true" /><b>{t(one.label)}</b></Group><Text size="xs">{t(one.detail)}</Text></Stack>
                 </Paper>)}
               </SimpleGrid>
             </Stack>
@@ -410,8 +635,8 @@ function ExportView({ host, controller }: { host: ExportHost; controller: { curr
               <Text fw={600}>{t("export.pageSize")}</Text>
               <SimpleGrid id="export-page-size" role="radiogroup" aria-label={t("export.pageSize")} cols={{ base: 2, xs: 4 }} spacing="xs" onKeyDown={handleRadioGroupKeyDown}>
                 {PDF_PAGE_SIZES.map((one) => {
-                  const optionLayout = currentDocument ? pdfPageLayoutFor(currentDocument, one.id) : null;
-                  return <Paper component="button" type="button" key={one.id} data-page-size={one.id} role="radio" aria-checked={pageSize === one.id} withBorder p="sm" style={choiceStyle(pageSize === one.id)} onClick={() => { releaseDownload(); setPageSize(one.id); }}>
+                  const optionLayout = sampleCanvas ? pdfPageLayoutFor(sampleCanvas, one.id) : null;
+                  return <Paper component="button" type="button" key={one.id} data-page-size={one.id} role="radio" aria-checked={pageSize === one.id} withBorder p="xs" style={choiceStyle(pageSize === one.id)} onClick={() => { choiceChanged(); setPageSize(one.id); }}>
                     <Stack gap={4}>
                       <Group gap="xs" wrap="nowrap"><i className={`ph ${one.icon}`} aria-hidden="true" /><b>{t(one.label)}</b></Group>
                       <Text size="xs">{optionLayout ? t("export.pageSizeMm", { width: formatMm(optionLayout.pageWidthMm), height: formatMm(optionLayout.pageHeightMm) }) : ""}</Text>
@@ -419,28 +644,16 @@ function ExportView({ host, controller }: { host: ExportHost; controller: { curr
                   </Paper>;
                 })}
               </SimpleGrid>
-              {pdfLayout && currentDocument ? <PdfPagePreview layout={pdfLayout} document={currentDocument} /> : null}
-            </Stack>
-          : null}
-        {format === "pdf" && pageSet
-          ? <Stack gap="xs">
-              <Text fw={600}>{t("export.pages")}</Text>
-              <Group id="export-pages" role="radiogroup" aria-label={t("export.pages")} grow onKeyDown={handleRadioGroupKeyDown}>
-                {([["this", t("export.pagesThis")], ["set", t("export.pagesSet", { count: formatNumber(pageSet.count), set: pageSet.set })]] as const).map(([id, text]) => {
-                  const checked = (id === "set") === wholeSet;
-                  return <Paper component="button" type="button" key={id} data-pages={id} role="radio" aria-checked={checked} withBorder p="sm" style={choiceStyle(checked)} onClick={() => { releaseDownload(); setWholeSet(id === "set"); }}>
-                    <Group gap="xs"><i className={`ph ${id === "set" ? "ph-files" : "ph-file"}`} aria-hidden="true" /><b>{text}</b></Group>
-                  </Paper>;
-                })}
-              </Group>
+              {pdfLayout && sample ? <PdfPagePreview layout={pdfLayout} page={sample}
+                note={mixed && chosen ? t("export.pagesMixed", { page: formatNumber(chosen[0]!.number) }) : null} /> : null}
             </Stack>
           : null}
         <Stack id="export-resolution-row" aria-disabled={vector} gap="xs">
           <Text fw={600}>{t("export.resolution")}</Text>
           <Group id="export-options" role="radiogroup" aria-label={t("export.resolution")} aria-disabled={vector} grow onKeyDown={handleRadioGroupKeyDown}>
             {RESOLUTIONS.map((one) => {
-              const output = currentDocument ? dimensionsFor(currentDocument, one) : null;
-              return <Paper component="button" type="button" key={one.id} data-resolution={one.id} disabled={vector} role="radio" aria-checked={resolution === one.id && !vector} withBorder p="sm" style={choiceStyle(resolution === one.id && !vector, vector)} onClick={() => { setResolution(one.id); releaseDownload(); }}>
+              const output = sample ? sizeAt(sample, scaleFor(chosen?.length ? chosen : [sample], one.longEdge)) : null;
+              return <Paper component="button" type="button" key={one.id} data-resolution={one.id} disabled={vector} role="radio" aria-checked={resolution === one.id && !vector} withBorder p="xs" style={choiceStyle(resolution === one.id && !vector, vector)} onClick={() => { setResolution(one.id); choiceChanged(); }}>
                 <Stack gap={4}><Group gap="xs"><i className={`ph ${one.icon}`} aria-hidden="true" /><b>{one.id === "original" ? t("export.original") : one.id === "8k" ? t("export.resolution8k") : one.label}</b></Group>
                 <Text size="sm">{output ? `${formatNumber(output.width)} × ${formatNumber(output.height)}` : t(one.id === "original" ? "export.documentSize" : `export.longEdge${one.id}` as "export.longEdge2k" | "export.longEdge4k" | "export.longEdge8k")}</Text></Stack>
               </Paper>;
@@ -448,13 +661,12 @@ function ExportView({ host, controller }: { host: ExportHost; controller: { curr
           </Group>
         </Stack>
         {format === "jpeg"
-          ? <NumberInput id="export-quality" label={t("export.quality")} description={t("export.qualityHint")} value={quality} min={1} max={100} step={1} clampBehavior="strict" allowDecimal={false} required onChange={(value) => { releaseDownload(); setQuality(typeof value === "number" ? value : Number(value) || DEFAULT_JPEG_QUALITY); }} />
+          ? <NumberInput id="export-quality" label={t("export.quality")} description={t("export.qualityHint")} value={quality} min={1} max={100} step={1} clampBehavior="strict" allowDecimal={false} required onChange={(value) => { choiceChanged(); setQuality(typeof value === "number" ? value : Number(value) || DEFAULT_JPEG_QUALITY); }} />
           : null}
         {format === "pdf" && bleed
-          ? <Checkbox id="export-print" label={t("export.print")} description={t("export.printHint")} checked={print} onChange={(event) => { releaseDownload(); setPrint(event.currentTarget.checked); }} />
+          ? <Checkbox id="export-print" label={t("export.print")} description={t("export.printHint")} checked={print} onChange={(event) => { choiceChanged(); setPrint(event.currentTarget.checked); }} />
           : null}
-        <TextInput id="export-name" label={t("export.fileName")} value={name} onChange={(event) => setName(event.currentTarget.value)} pattern="[A-Za-z0-9_-]+" maxLength={60} required />
-        <Text id="export-summary" aria-live="polite" fw={500}>{summary}</Text>
+        <TextInput id="export-name" label={t("export.fileName")} value={name} onChange={(event) => { choiceChanged(); setName(event.currentTarget.value); }} pattern="[A-Za-z0-9_-]+" maxLength={60} required />
         {warnings.length > 0
           ? <Paper id="export-warnings" role="status" aria-label={t("export.warningsLabel")} withBorder p="sm" style={{
               backgroundColor: "var(--color-surface-subtle)",
@@ -482,11 +694,14 @@ function ExportView({ host, controller }: { host: ExportHost; controller: { curr
         {error
           ? <Text id="export-error" role="alert" c="red" fw={500} data-error-code={error.code}>{error.text}</Text>
           : null}
-        <Group justify="flex-end">
+        <div className="export-footer">
+        <Text id="export-summary" aria-live="polite" size="sm" fw={500}>{summary}</Text>
+        <Group justify="flex-end" gap="xs">
           <Button id="export-download" component="a" href={download?.url ?? "#"} download={download?.filename} hidden={!download} variant="default"><i className="ph ph-download-simple" aria-hidden="true" /> {t("common.download")}</Button>
           <Button id="export-cancel" type="button" variant="default" onClick={close}>{t("common.cancel")}</Button>
-          <Button id="export-confirm" type="submit" loading={busy} value="default"><i className={`ph ${busy ? "ph-circle-notch" : "ph-export"}`} aria-hidden="true" /> {busy ? t("export.rendering") : t("export.confirm", { format: labelOf(format) })}</Button>
+          <Button id="export-confirm" type="submit" loading={busy} disabled={blocked} value="default"><i className={`ph ${busy ? "ph-circle-notch" : "ph-export"}`} aria-hidden="true" /> {busy ? t("export.rendering") : t("export.confirm", { format: labelOf(format) })}</Button>
         </Group>
+        </div>
       </Stack>
     </form>
     </div></Modal>;
