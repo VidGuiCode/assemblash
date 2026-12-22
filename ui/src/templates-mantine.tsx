@@ -207,10 +207,11 @@ function TemplatesPanel({ host, projectController }: {
     const slot = uploadingFor;
     setUploadingFor(null);
     if (!file || !slot) return;
+    const project = host.project();
+    if (!project) return;
     await host.guard(t("templates.importImage"), async () => {
-      const project = host.project();
-      if (!project) return;
-      const uploaded = await api.uploadAsset(project, file);
+      // A template is the root page of its project, so the image goes there.
+      const uploaded = await api.uploadAsset(project, null, file);
       setSlotValue(slot, uploaded.asset.id);
       await host.refresh();
       setValues((previous) => new Map(previous));

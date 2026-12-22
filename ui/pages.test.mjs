@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  ADD_PAGE_SPACE, PAGE_GAP, activeIndex, chooseActivePage, isMultiPage, pageAfterRemoval, pageView, rememberPage, rememberedPage,
+  ADD_PAGE_SPACE, PAGE_GAP, activeIndex, chooseActivePage, isMultiPage, pageAfterRemoval, pageParameter, pageView, rememberPage, rememberedPage,
   stackLayout,
   runPageAction, setPageActions, setPageView, subscribePageView,
 } from "./.test-dist/pages.js";
@@ -17,6 +17,15 @@ test("a project with only its root page sends no page id", () => {
   // One page that is not the root page still needs its id.
   assert.equal(isMultiPage(list("doc_A", "doc_B")), true);
   assert.equal(chooseActivePage(list("doc_A", "doc_B"), null), "doc_B");
+});
+
+test("a request names the page it is for, except the only page of a project", () => {
+  assert.equal(pageParameter(list("doc_A", "doc_A"), "doc_A"), null);
+  assert.equal(pageParameter(list("doc_A", "doc_A", "doc_B"), "doc_A"), "doc_A");
+  assert.equal(pageParameter(list("doc_A", "doc_A", "doc_B"), "doc_B"), "doc_B");
+  assert.equal(pageParameter(list("doc_A", "doc_B"), "doc_B"), "doc_B");
+  // A page that left the list is named, so the server refuses the request.
+  assert.equal(pageParameter(list("doc_A", "doc_A"), "doc_B"), "doc_B");
 });
 
 test("the remembered page wins, then the root page, then the first page", () => {

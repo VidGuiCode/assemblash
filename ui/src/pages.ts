@@ -3,8 +3,7 @@
  *
  * The studio edits one page at a time: the active page. This module holds
  * the rules that choose it and the small store the page controls read. The
- * requests themselves go through `api.ts`, which sends each one to the
- * active page of its project.
+ * requests themselves go through `api.ts`. Each write names its page.
  */
 
 import type { PageList } from "./api.js";
@@ -29,6 +28,16 @@ export function chooseActivePage(list: PageList | null, remembered: string | nul
   if (remembered && ids.includes(remembered)) return remembered;
   if (ids.includes(list.root)) return list.root;
   return ids[0] ?? null;
+}
+
+/**
+ * How a request names the page `document`: its id, or `null` when it is the
+ * only page of the project, so that the request is the one before 1.17.1. A
+ * page that left the list is still named, so the server refuses the request
+ * instead of using the root page.
+ */
+export function pageParameter(list: PageList, document: string): string | null {
+  return isMultiPage(list) || list.root !== document ? document : null;
 }
 
 /** The 0-based position of the shown page. The root page for `null`. */
