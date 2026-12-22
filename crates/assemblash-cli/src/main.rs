@@ -2433,27 +2433,27 @@ fn export_selection(
     let sources = selection
         .read_from(project, &root, &project.display().to_string())
         .map_err(api_error)?;
-    let (written, noticed) = render::export_selected_pages(
+    let written = render::export_selected_pages(
         &output,
         &sources,
         |page| load_page_assets(fonts, page),
         scale,
         settings,
         selection.separate(),
-        |_| {
+        || {
             selection
                 .check_before_write(project, &root.id)
                 .map_err(api_error)
         },
     )?;
-    for file in &written {
+    for file in &written.files {
         println!(
             "{}\t{}",
             output.folder().path_of(&file.name).display(),
             file.hash
         );
     }
-    print_warnings(&noticed, warnings)
+    print_warnings(&written.warnings, warnings)
 }
 
 /// The root page of a project that is exported, read without the lock.

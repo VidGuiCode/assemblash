@@ -554,6 +554,17 @@ impl From<OutputError> for ApiError {
             OutputError::SpecialFile { .. } => {
                 Self::new(StatusCode::CONFLICT, "exportOverSpecialFile", message)
             }
+            // The name in the project, not the path of the server.
+            OutputError::Exists { path } => {
+                let file = path.file_name().unwrap_or_default().to_string_lossy();
+                let path = format!("{}/{file}", assemblash_core::copy::EXPORTS_DIR);
+                let message = OutputError::Exists {
+                    path: (&path).into(),
+                }
+                .to_string();
+                Self::new(StatusCode::CONFLICT, "exportExists", message)
+                    .with_details(json!({ "path": path }))
+            }
             OutputError::Io {
                 operation,
                 path,

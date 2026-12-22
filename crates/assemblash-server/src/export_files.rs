@@ -30,8 +30,13 @@
 //!    fails. It never writes into the old file instead.
 //! 3. The files of one export with several files are all new, or none is
 //!    ([`FileSet`]).
-//! 4. Only a pipe or a device takes the bytes directly.
-//! 5. On the command line, an export without a page selection writes into the
+//! 4. The last check and the renames of one export are one step for other
+//!    exports to the same folder ([`crate::export_lock`]).
+//! 5. An export that must not replace a file ([`ExportFolder::keep_existing`])
+//!    puts its file in place with a step that fails when the name exists. It
+//!    does not ask first and write later.
+//! 6. Only a pipe or a device takes the bytes directly.
+//! 7. On the command line, an export without a page selection writes into the
 //!    file that is there ([`write_in_place`]), as each version before 1.17.3
 //!    does. Its hard links and its folder stay as they are.
 //!
@@ -50,6 +55,7 @@ use std::sync::{Mutex, PoisonError};
 
 use assemblash_core::copy::{move_entry, EXPORTS_DIR};
 
+use crate::export_lock::FolderLock;
 use crate::export_target::{first_of_a_project, names_folder, Folder, Target, There};
 
 /// Why an export did not write, or read, a file.
@@ -71,6 +77,15 @@ pub enum OutputError {
     /// Rule 3.
     #[error("{} is not a normal file, for example a pipe or a device", path.display())]
     SpecialFile {
+        /// The output as the caller named it.
+        path: PathBuf,
+    },
+    /// The export must keep the file that is there.
+    #[error(
+        "{} is already there. Choose another name, or pass overwrite to replace it",
+        path.display()
+    )]
+    Exists {
         /// The output as the caller named it.
         path: PathBuf,
     },
@@ -110,6 +125,8 @@ enum Owner {
 pub struct ExportFolder {
     path: PathBuf,
     owner: Owner,
+    /// Never replace a file that is there.
+    keep: bool,
 }
 
 impl ExportFolder {
@@ -118,7 +135,17 @@ impl ExportFolder {
         Self {
             path: project_dir.join(EXPORTS_DIR),
             owner: Owner::Project(project_dir.to_path_buf()),
+            keep: false,
         }
+    }
+
+    /// With `true`, an export never replaces a file that is there: the export
+    /// is refused with [`OutputError::Exists`]. This also holds for a file
+    /// that another program makes while the export runs.
+    #[must_use]
+    pub fn keep_existing(mut self, keep: bool) -> Self {
+        self.keep = keep;
+        self
     }
 
     /// The folder and the file name of an output that a person gave.
@@ -133,6 +160,7 @@ impl ExportFolder {
                     owner: Owner::Person {
                         projects: projects.to_vec(),
                     },
+                    keep: false,
                 },
                 name,
             )),
@@ -145,20 +173,26 @@ impl ExportFolder {
         self.path.join(name.as_ref())
     }
 
-    /// Whether something has this name already. A link that leads nowhere
-    /// counts.
-    pub fn has(&self, name: impl AsRef<OsStr>) -> bool {
-        self.path_of(name).symlink_metadata().is_ok()
-    }
-
     /// May each of these files be written here? See the rules of this module.
     /// `names` are the files of one export. Nothing is written.
     pub fn check<N: AsRef<OsStr>>(&self, names: &[N]) -> Result<()> {
-        let folder = self.folder()?;
-        for (name, target) in names.iter().zip(self.targets(&folder, names)?) {
+        self.check_in(&self.folder()?, names)
+    }
+
+    fn check_in<N: AsRef<OsStr>>(&self, folder: &Folder, names: &[N]) -> Result<()> {
+        for (name, target) in names.iter().zip(self.targets(folder, names)?) {
             self.replaceable(name.as_ref(), &target)?;
         }
-        Ok(())
+        let real = folder.path();
+        match names
+            .iter()
+            .find(|name| is_there(&real.join(name.as_ref())))
+        {
+            Some(name) if self.keep => Err(OutputError::Exists {
+                path: self.path_of(name),
+            }),
+            _ => Ok(()),
+        }
     }
 
     fn outside(&self, path: PathBuf) -> OutputError {
@@ -222,33 +256,63 @@ impl ExportFolder {
         }
     }
 
-    /// Writes the one file of an export.
-    pub fn write(&self, name: impl AsRef<OsStr>, bytes: &[u8]) -> Result<()> {
+    /// Writes the one file of an export. Says whether it replaced a file.
+    pub fn write(&self, name: impl AsRef<OsStr>, bytes: &[u8]) -> Result<bool> {
         let name = name.as_ref();
-        let path = self.path_of(name);
-        let failed = |error| io("writing", &path, error);
         if let Owner::Person { projects } = &self.owner {
-            let target = Target::resolve(&path).map_err(failed)?;
-            if first_of_a_project(std::slice::from_ref(&target), projects).is_some() {
-                return Err(OutputError::ProjectFile { path });
-            }
-            if target.there == There::Special {
-                return write_to_special(&path, bytes).map_err(failed);
-            }
-            self.replaceable(name, &target)?;
-            // The file behind the links of the person. The links stay.
-            let end = target.end().unwrap_or_else(|| path.clone());
-            if let Some(folder) = end.parent() {
-                std::fs::create_dir_all(folder).map_err(|error| io("creating", folder, error))?;
-            }
-            return Staged::new(end, bytes, &[])
-                .and_then(|staged| move_entry(&staged.temporary, &staged.target))
-                .map_err(failed);
+            return self.write_given(name, bytes, projects);
         }
         self.check(&[name])?;
         let set = self.start_set(&[name])?;
         set.stage(name, bytes)?;
         set.publish()
+    }
+
+    /// The one output of a person can be a pipe, and it can be a link. The
+    /// file behind the link changes and the link stays.
+    fn write_given(&self, name: &OsStr, bytes: &[u8], projects: &[PathBuf]) -> Result<bool> {
+        let path = self.path_of(name);
+        let failed = |error| io("writing", &path, error);
+        let resolve = || {
+            let target = Target::resolve(&path).map_err(failed)?;
+            match first_of_a_project(std::slice::from_ref(&target), projects) {
+                Some(_) => Err(OutputError::ProjectFile { path: path.clone() }),
+                None => Ok(target),
+            }
+        };
+        let target = resolve()?;
+        if target.there == There::Special {
+            write_to_special(&path, bytes).map_err(failed)?;
+            return Ok(false);
+        }
+        self.replaceable(name, &target)?;
+        let end = target.end().unwrap_or_else(|| path.clone());
+        let folder = end.parent().unwrap_or(&end);
+        std::fs::create_dir_all(folder).map_err(|error| io("creating", folder, error))?;
+        let staged = Staged::new(end.clone(), bytes, &[]).map_err(failed)?;
+        assemblash_core::meeting_point("export-ready");
+        let _lock = FolderLock::take(folder).map_err(failed)?;
+        // The wait for another export took time.
+        let now = resolve()?;
+        self.replaceable(name, &now)?;
+        if now.end().as_ref() != Some(&end) {
+            return Err(failed(changed()));
+        }
+        let replaced = is_there(&end);
+        staged
+            .put(self.keep)
+            .map_err(|error| self.not_put(&path, error))?;
+        Ok(replaced)
+    }
+
+    /// The error for a file that did not get its name.
+    fn not_put(&self, path: &Path, error: Error) -> OutputError {
+        if self.keep && error.kind() == ErrorKind::AlreadyExists {
+            return OutputError::Exists {
+                path: path.to_path_buf(),
+            };
+        }
+        io("writing", path, error)
     }
 
     /// Starts an export with the files `names`. They must pass
@@ -314,10 +378,19 @@ pub fn write_in_place(output: &Path, bytes: &[u8], projects: &[PathBuf]) -> Resu
 fn write_to_special(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut open = std::fs::OpenOptions::new().write(true).open(path)?;
     if open.metadata().is_ok_and(|found| found.is_file()) {
-        return Err(Error::other("the output changed during the export"));
+        return Err(changed());
     }
     open.write_all(bytes)?;
     open.flush()
+}
+
+fn changed() -> Error {
+    Error::other("the output changed during the export")
+}
+
+/// Whether something has this name. A link that leads nowhere counts.
+fn is_there(path: &Path) -> bool {
+    path.symlink_metadata().is_ok()
 }
 
 /// One written file that is not in place yet. Dropped, it is gone.
@@ -350,14 +423,49 @@ impl Staged {
                 "the file is read-only",
             ));
         }
-        let (temporary, mut file) = create_beside(&target, names)?;
+        let (temporary, mut file) = create_beside(&target, names, old.is_some())?;
         let staged = Self { temporary, target };
         file.write_all(bytes)?;
         drop(file);
+        assemblash_core::meeting_point("export-written");
         if let Some(old) = old {
             std::fs::set_permissions(&staged.temporary, old.permissions())?;
         }
         Ok(staged)
+    }
+
+    /// Gives the file its name. With `keep`, this fails with `AlreadyExists`
+    /// when something has the name.
+    fn put(&self, keep: bool) -> std::io::Result<()> {
+        if keep {
+            put_new(&self.temporary, &self.target, |from, to| {
+                std::fs::hard_link(from, to)
+            })
+        } else {
+            move_entry(&self.temporary, &self.target)
+        }
+    }
+}
+
+/// Gives the file `from` the name `to` if nothing has it. The question and the
+/// answer are one step of the file system. `from` can stay as a second name.
+///
+/// `link` makes a second name for a file. It fails when the name exists. A
+/// file system without second names gets an empty file with the new name
+/// first, which also fails when the name exists, and then the rename.
+fn put_new(
+    from: &Path,
+    to: &Path,
+    link: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    match link(from, to) {
+        Err(error) if error.kind() != ErrorKind::AlreadyExists => {
+            drop(std::fs::File::create_new(to)?);
+            move_entry(from, to).inspect_err(|_| {
+                let _ = std::fs::remove_file(to);
+            })
+        }
+        result => result,
     }
 }
 
@@ -389,42 +497,43 @@ impl FileSet<'_> {
     }
 
     /// Puts every file in place. When one cannot be put there, the files
-    /// before it go back to what they were.
-    pub fn publish(self) -> Result<()> {
+    /// before it go back to what they were. Says whether it replaced a file.
+    pub fn publish(self) -> Result<bool> {
+        assemblash_core::meeting_point("export-ready");
         let staged = self
             .staged
             .into_inner()
             .unwrap_or_else(PoisonError::into_inner);
-        let failed = |file: &Staged, error| {
+        let shown = |file: &Staged| {
             let name = file.target.file_name().unwrap_or_default();
-            io("writing", &self.folder.path_of(name), error)
+            self.folder.path_of(name)
         };
+        let locked = FolderLock::take(&self.real);
+        let _lock = locked.map_err(|error| io("writing", &self.folder.path, error))?;
         // The render took time. A name can be something else now.
         let real =
             Folder::resolve(&self.real).map_err(|error| io("finding", &self.folder.path, error))?;
-        for (name, target) in self
-            .names
-            .iter()
-            .zip(self.folder.targets(&real, &self.names)?)
-        {
-            self.folder.replaceable(name, &target)?;
-        }
+        self.folder.check_in(&real, &self.names)?;
+        let replaced = staged.iter().any(|file| is_there(&file.target));
         let mut kept = Kept::default();
         // One rename is complete or did not happen, so one file needs no way
         // back.
         if staged.len() > 1 {
             for file in &staged {
                 kept.keep(&file.target, &self.names)
-                    .map_err(|error| failed(file, error))?;
+                    .map_err(|error| io("writing", &shown(file), error))?;
             }
         }
         for (index, file) in staged.iter().enumerate() {
-            if let Err(error) = move_entry(&file.temporary, &file.target) {
+            if let Err(error) = file.put(self.folder.keep) {
                 kept.restore(index);
-                return Err(failed(file, error));
+                return Err(self.folder.not_put(&shown(file), error));
+            }
+            if index == 0 && staged.len() > 1 {
+                assemblash_core::meeting_point("export-half");
             }
         }
-        Ok(())
+        Ok(replaced)
     }
 }
 
@@ -482,7 +591,7 @@ fn second_name(target: &Path, names: &[OsString]) -> std::io::Result<PathBuf> {
             Ok(()) => return Ok(path),
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
             Err(_) => {
-                let (path, file) = create_beside(target, names)?;
+                let (path, file) = create_beside(target, names, true)?;
                 drop(file);
                 if let Err(error) = std::fs::copy(target, &path) {
                     let _ = std::fs::remove_file(&path);
@@ -494,14 +603,27 @@ fn second_name(target: &Path, names: &[OsString]) -> std::io::Result<PathBuf> {
     }
 }
 
-fn create_beside(target: &Path, names: &[OsString]) -> std::io::Result<(PathBuf, std::fs::File)> {
+/// Makes the file for new bytes. A `private` one is only for its owner until
+/// it gets the permissions of an old file, so a process that is killed leaves
+/// nothing that is more open than the old file.
+fn create_beside(
+    target: &Path,
+    names: &[OsString],
+    private: bool,
+) -> std::io::Result<(PathBuf, std::fs::File)> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    // Elsewhere, a new file has the permissions of its folder.
+    #[cfg(not(unix))]
+    let _ = private;
     loop {
         let path = beside(target, names);
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
+        match options.open(&path) {
             Ok(file) => return Ok((path, file)),
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),
@@ -682,6 +804,68 @@ mod tests {
         let (given, name) = ExportFolder::of_output(null, &[]).unwrap();
         given.write(name, b"new").unwrap();
         assert!(!null.metadata().unwrap().is_file());
+    }
+
+    /// What the callers do: check, render, write. Both checks are done before
+    /// one of the two writes.
+    #[test]
+    fn one_of_two_exports_gets_a_free_name() {
+        for files in [&["b.png"][..], &["b.png", "c.png", "d.png"]] {
+            let (_directory, folder) = project();
+            let folder = folder.keep_existing(true);
+            let meet = std::sync::Barrier::new(2);
+            let export = |bytes: &'static [u8]| {
+                folder.check(files).unwrap();
+                let set = folder.start_set(files).unwrap();
+                for name in files {
+                    set.stage(name, bytes).unwrap();
+                }
+                meet.wait();
+                set.publish().map(|replaced| (replaced, bytes))
+            };
+            let done = std::thread::scope(|scope| {
+                let one = scope.spawn(|| export(b"one"));
+                let two = scope.spawn(|| export(b"two"));
+                [one.join().unwrap(), two.join().unwrap()]
+            });
+            let refused = done
+                .iter()
+                .filter(|done| matches!(done, Err(OutputError::Exists { .. })));
+            assert_eq!(refused.count(), 1, "{done:?}");
+            let (replaced, bytes) = done.iter().find_map(|done| done.as_ref().ok()).unwrap();
+            assert!(!replaced);
+            for name in files {
+                assert_eq!(read(&folder, name), *bytes, "{name}");
+            }
+            assert_eq!(names(&folder).len(), files.len() + 1);
+        }
+    }
+
+    /// Also on a file system that has no second names for a file.
+    #[test]
+    fn a_name_that_is_taken_is_never_replaced() {
+        let (_directory, folder) = project();
+        let no_links = |_: &Path, _: &Path| Err(ErrorKind::Unsupported.into());
+        let links = |from: &Path, to: &Path| std::fs::hard_link(from, to);
+        let put = |to: &str, with_links: bool| {
+            let from = folder.path_of("new");
+            std::fs::write(&from, b"new").unwrap();
+            let to = folder.path_of(to);
+            let done = match with_links {
+                true => put_new(&from, &to, links),
+                false => put_new(&from, &to, no_links),
+            };
+            let _ = std::fs::remove_file(from);
+            done.map_err(|error| error.kind())
+        };
+        for with_links in [true, false] {
+            assert_eq!(put("a.png", with_links), Err(ErrorKind::AlreadyExists));
+            assert_eq!(read(&folder, "a.png"), b"old");
+            assert_eq!(put("b.png", with_links), Ok(()));
+            assert_eq!(read(&folder, "b.png"), b"new");
+            assert_eq!(names(&folder), ["a.png", "b.png"]);
+            std::fs::remove_file(folder.path_of("b.png")).unwrap();
+        }
     }
 
     /// Two links that lead to each other are an error, not an endless loop.

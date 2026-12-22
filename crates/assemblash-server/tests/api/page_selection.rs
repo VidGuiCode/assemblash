@@ -601,12 +601,12 @@ fn a_page_list_that_changes_during_the_render_writes_nothing() {
             1.0,
             settings,
             true,
-            |_| {
+            || {
                 during();
                 selection.check_before_write(&project, &root)
             },
         )
-        .map(|(written, _)| written.len())
+        .map(|written| written.files.len())
         .map_err(|error| error.code().to_owned())
     };
     assert_eq!(run(&|| ()), Ok(2));

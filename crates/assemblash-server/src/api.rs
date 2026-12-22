@@ -3292,16 +3292,16 @@ async fn export_selection(
                 &sources,
                 selection.separate(),
             )?;
-            let (written, warnings) = render::export_selected_pages(
+            let written = render::export_selected_pages(
                 &output,
                 &sources,
                 |page| loader.page_assets(page),
                 scale,
                 settings,
                 selection.separate(),
-                |_| selection.check_before_write(&directory, &root),
+                || selection.check_before_write(&directory, &root),
             )?;
-            Ok(render::exported_selection(&sources, written, warnings))
+            Ok(render::exported_selection(&sources, written))
         })
         .await
         .map_err(join_error)??;

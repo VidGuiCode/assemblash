@@ -1504,6 +1504,13 @@ impl ExportOutput {
         })
     }
 
+    /// See [`ExportFolder::keep_existing`].
+    #[must_use]
+    pub fn keep_existing(mut self, keep: bool) -> Self {
+        self.folder = self.folder.keep_existing(keep);
+        self
+    }
+
     /// The folder of the files.
     pub fn folder(&self) -> &ExportFolder {
         &self.folder
@@ -1555,6 +1562,17 @@ pub struct WrittenFile {
     pub height: u32,
 }
 
+/// What [`export_selected_pages`] did.
+#[derive(Debug, Clone)]
+pub struct WrittenPages {
+    /// The files, in page order.
+    pub files: Vec<WrittenFile>,
+    /// The warnings, in page order.
+    pub warnings: Vec<ExportWarning>,
+    /// Whether one of the files was there before.
+    pub replaced: bool,
+}
+
 /// Renders selected pages of one project and writes them: one file, or with
 /// `separate` one numbered file for each page.
 ///
@@ -1569,8 +1587,8 @@ pub fn export_selected_pages<L, E>(
     scale: f32,
     settings: ExportSettings,
     separate: bool,
-    before_write: impl FnOnce(&[String]) -> Result<(), E>,
-) -> Result<(Vec<WrittenFile>, Vec<ExportWarning>), E>
+    before_write: impl FnOnce() -> Result<(), E>,
+) -> Result<WrittenPages, E>
 where
     L: Fn(&PageSource) -> Result<PageAssets, E> + Sync,
     E: From<ApiError> + From<OutputError> + Send,
@@ -1585,8 +1603,8 @@ where
             Err(error) => return Err(error.into()),
         }
         let rendered = render_page_sources(pages, load, scale, settings)?;
-        before_write(&names)?;
-        folder.write(&output.file, &rendered.rendered.bytes)?;
+        before_write()?;
+        let replaced = folder.write(&output.file, &rendered.rendered.bytes)?;
         let file = WrittenFile {
             name: output.file.clone(),
             page: None,
@@ -1595,7 +1613,11 @@ where
             width: rendered.rendered.width,
             height: rendered.rendered.height,
         };
-        return Ok((vec![file], rendered.warnings));
+        return Ok(WrittenPages {
+            files: vec![file],
+            warnings: rendered.warnings,
+            replaced,
+        });
     }
 
     if settings.format() != ExportFormat::Svg {
@@ -1640,23 +1662,28 @@ where
         let warnings = page_warnings(page, &assets, settings.warning_scale(scale));
         Ok((written, warnings))
     })?;
-    before_write(&names)?;
-    files.publish()?;
+    before_write()?;
+    let replaced = files.publish()?;
     let mut written = Vec::with_capacity(done.len());
     let mut warnings = Vec::new();
     for (file, found) in done {
         written.push(file);
         warnings.extend(found);
     }
-    Ok((written, warnings))
+    Ok(WrittenPages {
+        files: written,
+        warnings,
+        replaced,
+    })
 }
 
 /// The answer of a project export for what [`export_selected_pages`] wrote.
-pub fn exported_selection(
-    pages: &[PageSource],
-    written: Vec<WrittenFile>,
-    warnings: Vec<ExportWarning>,
-) -> Exported {
+pub fn exported_selection(pages: &[PageSource], written: WrittenPages) -> Exported {
+    let WrittenPages {
+        files: written,
+        warnings,
+        ..
+    } = written;
     let path = |file: &WrittenFile| format!("{EXPORTS_DIR}/{}", file.name);
     let first = written.first();
     Exported {

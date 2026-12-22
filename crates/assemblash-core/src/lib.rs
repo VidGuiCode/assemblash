@@ -91,6 +91,43 @@ pub fn crash_point(name: &str) {
     }
 }
 
+/// Stops here until a test lets go, if this build has fault injection enabled.
+///
+/// Two exports at the same time go wrong only between two exact steps. A test
+/// names a folder in `ASSEMBLASH_MEET_IN`. The arrival number `n` at a point
+/// makes the file `<name>-<n>` there and waits for `<name>-<n>.go`, or for
+/// `<name>.go`, which lets everyone through. This works for threads and for
+/// processes. After 30 seconds it goes on, so a test cannot stay forever.
+///
+/// Compiled out like [`crash_point`].
+#[inline]
+pub fn meeting_point(name: &str) {
+    #[cfg(feature = "fault-injection")]
+    if let Some(folder) = std::env::var_os("ASSEMBLASH_MEET_IN").map(std::path::PathBuf::from) {
+        let arrived = (1..1000).find(|number| {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(folder.join(format!("{name}-{number}")))
+                .is_ok()
+        });
+        let go = [
+            folder.join(format!("{name}.go")),
+            folder.join(format!("{name}-{}.go", arrived.unwrap_or_default())),
+        ];
+        for _ in 0..6000 {
+            if go.iter().any(|file| file.exists()) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    #[cfg(not(feature = "fault-injection"))]
+    {
+        let _ = name;
+    }
+}
+
 /// The document schema version this build reads and writes.
 ///
 /// Independent of the release version. A breaking schema change bumps this

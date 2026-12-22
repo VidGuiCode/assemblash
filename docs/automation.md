@@ -502,7 +502,7 @@ An error has one envelope. The common codes are:
 - `409` for a project name that is not free: `projectExists` when a project has it, or `projectNameNotFree` when its folder has other files. `details` has the `id` and the `reason`: `leftovers`, `unfinishedCopy`, `claimed`, or `notEmpty`. Choose another name.
 - `404` for `pageSetNotFound` or `noSuchPage`.
 - A page refusal, such as `pageListChanged`. See [Page errors](document-model.md#page-errors).
-- `409` for an export that cannot write to its place: `exportOutsideProject`, `exportOverProjectFile`, or `exportOverSpecialFile`. See [Output files](paint-and-rendering.md#output-files).
+- `409` for an export that cannot write to its place: `exportOutsideProject`, `exportOverProjectFile`, or `exportOverSpecialFile`. MCP also gives `exportExists`. See [Output files](paint-and-rendering.md#output-files).
 - `422` for `operationRefused`, `renderFailed`, `colorSpaceNotSupported`, an export refusal such as `lossyWebpNotSupported`, or a page-set refusal such as `pageSetLoop`. See [Refusals](paint-and-rendering.md#refusals).
 
 An error about a file that the engine cannot read or write names the project, not a path of the server. From 1.17.3, `details` can have `project`, `pageId`, and `path`. `path` is relative to the project folder. This also applies to MCP. The CLI shows the full path.

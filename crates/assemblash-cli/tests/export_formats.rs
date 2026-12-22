@@ -1304,3 +1304,6 @@ fn a_refused_page_selection_leaves_the_output_file_as_it_was() {
 
 #[path = "export_formats/writes.rs"]
 mod writes;
+
+#[path = "export_formats/together.rs"]
+mod together;

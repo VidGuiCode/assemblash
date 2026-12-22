@@ -983,14 +983,10 @@ impl Backend {
         if self.cancel_token().is_cancelled() {
             return Err(crate::backend::cancelled());
         }
-        let folder = ExportFolder::in_project(&project_dir);
         let file = assemblash_server::render::export_file_name(&stem, settings.format());
-        folder.check(&[&file])?;
-        let existed = folder.has(&file);
-        if existed && !overwrite {
-            return Err(export_exists(&file));
-        }
-        folder.write(&file, &bytes)?;
+        let replaced = ExportFolder::in_project(&project_dir)
+            .keep_existing(!overwrite)
+            .write(&file, &bytes)?;
 
         Ok(ExportResult {
             path: format!("{EXPORTS_DIR}/{file}"),
@@ -998,7 +994,7 @@ impl Backend {
             hash: assemblash_core::storage::hash_bytes(&bytes),
             width,
             height,
-            replaced: existed,
+            replaced,
             // The same list whether it is read before or after the file is
             // written: a warning never changes the outcome.
             warnings,
@@ -1044,47 +1040,42 @@ impl Backend {
             settings.format(),
             &sources,
             separate,
-        )?;
-        let taken = move |names: &[String], folder: &ExportFolder| -> Result<bool, ApiError> {
-            let found = names.iter().find(|name| folder.has(name));
-            match found {
-                Some(file) if !overwrite => Err(export_exists(file)),
-                found => Ok(found.is_some()),
-            }
-        };
+        )?
+        .keep_existing(!overwrite);
         // Asked before the render too: a long render for a refusal helps no
         // one.
-        let names = output.file_names(&sources, separate);
-        output.folder().check(&names)?;
-        let replaced = taken(&names, output.folder())?;
+        output
+            .folder()
+            .check(&output.file_names(&sources, separate))?;
         let backend = self.clone();
         let cancel = self.cancel_token().clone();
-        let exported = crate::backend::run_cancellable(self.cancel_token(), move || {
-            let (written, warnings) = render::export_selected_pages(
-                &output,
-                &sources,
-                |source| -> Result<render::PageAssets, ApiError> {
-                    Ok(render::PageAssets {
-                        fonts: backend.fonts_for(&source.document)?,
-                        hrefs: std::sync::Arc::new(assemblash_renderer::data_uris(
-                            &source.document,
-                            &source.directory,
-                        )?),
-                    })
-                },
-                scale,
-                settings,
-                separate,
-                |names| {
-                    if cancel.is_cancelled() {
-                        return Err(crate::backend::cancelled());
-                    }
-                    selection.check_before_write(&directory, &root)?;
-                    taken(names, output.folder()).map(|_| ())
-                },
-            )?;
-            Ok(render::exported_selection(&sources, written, warnings))
-        })?;
+        let (exported, replaced) =
+            crate::backend::run_cancellable(self.cancel_token(), move || {
+                let written = render::export_selected_pages(
+                    &output,
+                    &sources,
+                    |source| -> Result<render::PageAssets, ApiError> {
+                        Ok(render::PageAssets {
+                            fonts: backend.fonts_for(&source.document)?,
+                            hrefs: std::sync::Arc::new(assemblash_renderer::data_uris(
+                                &source.document,
+                                &source.directory,
+                            )?),
+                        })
+                    },
+                    scale,
+                    settings,
+                    separate,
+                    || {
+                        if cancel.is_cancelled() {
+                            return Err(crate::backend::cancelled());
+                        }
+                        selection.check_before_write(&directory, &root)
+                    },
+                )?;
+                let replaced = written.replaced;
+                Ok((render::exported_selection(&sources, written), replaced))
+            })?;
         Ok(ExportResult {
             path: exported.path,
             bytes: exported.bytes,
@@ -1113,18 +1104,6 @@ impl Backend {
             note,
         })
     }
-}
-
-fn export_exists(file: &str) -> ApiError {
-    ApiError::new(
-        assemblash_server::StatusCode::CONFLICT,
-        "exportExists",
-        format!(
-            "{EXPORTS_DIR}/{file} is already there. Choose another name, or pass \
-             overwrite to replace it"
-        ),
-    )
-    .with_details(serde_json::json!({ "path": format!("{EXPORTS_DIR}/{file}") }))
 }
 
 /// A document's version, as the engine numbers it.
