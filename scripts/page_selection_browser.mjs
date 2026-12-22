@@ -125,7 +125,11 @@ async function choose(attribute, id) {
 }
 async function openExport() {
   await page.click("#export");
-  await page.waitFor(`document.querySelector('#export-dialog[data-state="open"]') !== null && !document.querySelector("#export-confirm").disabled`, "the export dialog");
+  // The closed dialog stays in the page, hidden. Its buttons are from the last
+  // time until it is visible.
+  await page.waitFor(`document.querySelector('#export-dialog[data-state="open"]') !== null
+    && document.querySelector("#export-dialog [role='dialog']")?.getClientRects().length > 0
+    && !document.querySelector("#export-confirm").disabled`, "the export dialog");
 }
 async function closeExport() {
   await page.click("#export-cancel");
