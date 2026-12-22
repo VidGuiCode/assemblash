@@ -252,6 +252,16 @@ pub enum PagesError {
     /// The page id cannot name a folder.
     #[error("{0} is not a valid page id")]
     InvalidPageId(String),
+    /// The folder of a page holds the document of another page. A person or a
+    /// program copied or renamed files by hand: each page is made in a folder
+    /// with its own id, and no change gives a page another id.
+    #[error("the folder of page {page} holds the document of page {found}")]
+    WrongDocument {
+        /// The page asked for, which is the name of the folder.
+        page: DocumentId,
+        /// The id in the document there.
+        found: DocumentId,
+    },
     /// The page id is already in the project.
     #[error("page {0} is already in this project")]
     DuplicatePage(DocumentId),

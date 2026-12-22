@@ -401,6 +401,24 @@ pub struct Session {
     recovered: bool,
 }
 
+/// Refuses a page folder that holds the document of another page.
+///
+/// The folder of a page has the id of the page as its name, from the moment
+/// it is made. No operation, undo or copy gives a document another id in the
+/// same folder. So each difference is a change by hand, and to go on would
+/// show, export or overwrite another page than the one asked for.
+fn require_page_document(page_dir: &Path, document: &Document) -> Result<(), SessionError> {
+    let page = page_dir.file_name().unwrap_or_default();
+    if page == document.id.as_str() {
+        return Ok(());
+    }
+    Err(StorageError::from(crate::pages::PagesError::WrongDocument {
+        page: crate::DocumentId::new(page.to_string_lossy().into_owned()),
+        found: document.id.clone(),
+    })
+    .into())
+}
+
 /// Whether the file is exactly the state that the newest entry, an undo,
 /// left behind.
 ///
@@ -585,6 +603,11 @@ impl Session {
         lock: ProjectLock,
     ) -> Result<Self, SessionError> {
         let mut document = storage::load_with_assets(project_dir, assets_root)?;
+        if page {
+            // Before the history of the folder is used, and before a repair
+            // can write the wrong document back.
+            require_page_document(project_dir, &document)?;
+        }
         let mut history = History::open(project_dir)?;
         let mut recovered = false;
 
@@ -599,6 +622,9 @@ impl Session {
         let position = history.position();
         if document.version < position {
             document = history.rebuild(position)?;
+            if page {
+                require_page_document(project_dir, &document)?;
+            }
             if lock.owned {
                 if page {
                     storage::save_page(&document, project_dir)?;
@@ -611,6 +637,9 @@ impl Session {
             // The undo is in the journal, and the save after it did not
             // finish: the file still shows the step that was undone.
             document = history.rebuild(position)?;
+            if page {
+                require_page_document(project_dir, &document)?;
+            }
             if lock.owned {
                 if page {
                     storage::save_page(&document, project_dir)?;

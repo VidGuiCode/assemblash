@@ -1729,6 +1729,98 @@ fn a_new_project_refuses_the_leftovers_of_a_copy() {
     }
 }
 
+// --- a page folder with the document of another page -------------------------
+
+/// Each file under `dir`, but not the lock, with its content.
+fn files_in(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = std::collections::BTreeMap::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(files_in(&path));
+        } else if path.file_name().unwrap() != crate::session::LOCK_FILE {
+            found.insert(path.clone(), std::fs::read(&path).unwrap());
+        }
+    }
+    found
+}
+
+/// Each read and each edit of `asked` refuses, and no file changes.
+fn refuses_the_document_of(dir: &Path, root: &DocumentId, asked: &DocumentId, other: &DocumentId) {
+    let is_refused = |error: PagesError, what: &str| {
+        let inner = match error {
+            PagesError::Session(SessionError::Storage(StorageError::Pages(inner)))
+            | PagesError::Storage(StorageError::Pages(inner)) => *inner,
+            direct => direct,
+        };
+        assert!(
+            matches!(&inner, PagesError::WrongDocument { page, found } if page == asked && found == other),
+            "{what}: {inner:?}"
+        );
+    };
+    let before = files_in(dir);
+    let mut pages = ProjectPages::open(dir, None).unwrap();
+    is_refused(pages.page_document(asked).unwrap_err(), "read");
+    is_refused(pages.page_at_revision(asked).unwrap_err(), "revision");
+    is_refused(
+        pages
+            .apply(asked, &rect(1.0), &human(), None, None, &mut UlidIdSource)
+            .unwrap_err(),
+        "edit",
+    );
+    drop(pages);
+    let root_document = Session::open_read_only(dir).unwrap().document().clone();
+    assert_eq!(&root_document.id, root);
+    is_refused(
+        read_page_document(dir, &root_document, asked).unwrap_err(),
+        "read without the lock",
+    );
+    let after = files_in(dir);
+    let changed: Vec<&PathBuf> = (after.keys().chain(before.keys()))
+        .filter(|path| after.get(*path) != before.get(*path))
+        .collect();
+    assert!(changed.is_empty(), "a refusal wrote {changed:?}");
+}
+
+#[test]
+fn a_page_folder_with_the_document_of_another_page_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (root, asked, other) = three_page_project(dir.path());
+    let [to, from] = [&asked, &other].map(|page| page_dir(dir.path(), page));
+    let kept = std::fs::read(to.join(DOCUMENT_FILE)).unwrap();
+    std::fs::copy(from.join(DOCUMENT_FILE), to.join(DOCUMENT_FILE)).unwrap();
+    refuses_the_document_of(dir.path(), &root, &asked, &other);
+
+    // The page is as before when its document is back.
+    std::fs::write(to.join(DOCUMENT_FILE), kept).unwrap();
+    let mut pages = ProjectPages::open(dir.path(), None).unwrap();
+    add_rect(&mut pages, &asked, 1.0);
+    assert_eq!(pages.page_document(&asked).unwrap().id, asked);
+}
+
+#[test]
+fn a_page_with_the_history_of_another_page_is_not_rebuilt_from_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (root, asked, other) = three_page_project(dir.path());
+    let mut pages = ProjectPages::open(dir.path(), None).unwrap();
+    for x in [1.0, 2.0, 3.0] {
+        add_rect(&mut pages, &other, x);
+    }
+    drop(pages);
+    // An open writes the position of the last edits in `pages.json`.
+    drop(ProjectPages::open(dir.path(), None).unwrap());
+    // The history is newer than the document of the page, so a read rebuilds.
+    let [to, from] =
+        [&asked, &other].map(|page| page_dir(dir.path(), page).join(crate::history::HISTORY_DIR));
+    std::fs::remove_dir_all(&to).unwrap();
+    for (path, bytes) in files_in(&from) {
+        let copy = to.join(path.strip_prefix(&from).unwrap());
+        std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        std::fs::write(copy, bytes).unwrap();
+    }
+    refuses_the_document_of(dir.path(), &root, &asked, &other);
+}
+
 // --- the revision of a page ----------------------------------------------
 
 /// The revisions that a page had, for a test that none of them comes back.

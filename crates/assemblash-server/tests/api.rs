@@ -4881,6 +4881,75 @@ fn previews_and_exports_reach_one_page_and_a_pdf_holds_every_page() {
     assert_eq!(refused.status, 400);
 }
 
+/// The folder of page 2 holds the document of page 3. Each way to read or to
+/// change page 2 refuses, and no page changes.
+#[test]
+fn a_page_folder_with_the_document_of_another_page_is_refused() {
+    let harness = Harness::start();
+    let ids = paged_project(&harness, "deck");
+    let page = |id: &str| {
+        harness
+            .root()
+            .join(PROJECTS_DIR)
+            .join("deck/pages")
+            .join(id)
+            .join("document.json")
+    };
+    let get = |path: &str| http::get(&harness.url(&format!("/api/projects/deck/{path}")));
+    let post = |path: &str, body: &Value| {
+        http::post_json(&harness.url(&format!("/api/projects/deck/{path}")), body)
+    };
+    let asked = &ids[1];
+    let width = |page: &str, width: u32| json!({ "pageId": page, "operation": { "op": "updateCanvas", "width": width } });
+    // The project is open, and its page list was read before.
+    assert_eq!(get("pages").status, 200);
+    let kept = std::fs::read(page(asked)).unwrap();
+    let other = std::fs::read(page(&ids[2])).unwrap();
+    std::fs::copy(page(&ids[2]), page(asked)).unwrap();
+    for (what, response) in [
+        ("list", get("pages")),
+        ("document", get(&format!("document?pageId={asked}"))),
+        ("preview", get(&format!("preview.png?pageId={asked}"))),
+        ("svg", get(&format!("preview.svg?pageId={asked}"))),
+        ("export", post("export", &json!({ "pageId": asked }))),
+        ("pdf", post("export", &json!({ "format": "pdf" }))),
+        ("edit", post("operations", &width(asked, 50))),
+        (
+            "batch",
+            post(
+                "operation-batches",
+                &json!({ "label": "width", "pageId": asked, "expectedVersion": 0,
+                    "commands": [{ "op": "updateCanvas", "width": 50 }] }),
+            ),
+        ),
+        (
+            "duplicate page",
+            post("pages", &json!({ "action": "duplicate", "pageId": asked })),
+        ),
+        ("duplicate", post("duplicate", &json!({ "id": "copy" }))),
+    ] {
+        let body = response.json();
+        let error = &body["error"];
+        assert_eq!(response.status, 422, "{what}: {body}");
+        assert_eq!(error["code"], "pageDocumentMismatch", "{what}: {body}");
+        assert_eq!(error["details"]["pageId"], json!(asked), "{what}: {body}");
+        assert_eq!(
+            error["details"]["foundPageId"],
+            json!(ids[2]),
+            "{what}: {body}"
+        );
+        for id in [asked, &ids[2]] {
+            assert_eq!(std::fs::read(page(id)).unwrap(), other, "{what}: {id}");
+        }
+    }
+    // The other pages are as good as before, and so is the page with its document.
+    assert_eq!(post("operations", &width(&ids[2], 420)).status, 200);
+    std::fs::write(page(asked), kept).unwrap();
+    assert_eq!(get("pages").status, 200);
+    assert_eq!(post("operations", &width(asked, 50)).status, 200);
+    assert_eq!(get("pages").json()["pages"][1]["width"], 50.0);
+}
+
 #[test]
 fn both_previews_accept_the_version_that_studio_adds() {
     let harness = Harness::start();

@@ -20,6 +20,7 @@ use assemblash_core::pages::PagesError;
 use assemblash_core::session::SessionError;
 use assemblash_core::storage::StorageError;
 use assemblash_core::workspace::WorkspaceError;
+use assemblash_core::DocumentId;
 use assemblash_renderer::install::InstallError;
 use assemblash_renderer::store::FontStoreError;
 use assemblash_renderer::RenderError;
@@ -361,6 +362,7 @@ impl From<PagesError> for ApiError {
                 "invalidPageIndex",
                 message,
             ),
+            PagesError::WrongDocument { page, found } => wrong_document(&page, &found),
             PagesError::DuplicatePage(page) => {
                 Self::new(StatusCode::CONFLICT, "duplicatePage", message)
                     .with_details(json!({ "pageId": page.as_str() }))
@@ -405,6 +407,19 @@ impl From<PagesError> for ApiError {
     }
 }
 
+/// The refusal of a page folder with the document of another page.
+fn wrong_document(page: &DocumentId, found: &DocumentId) -> ApiError {
+    ApiError::new(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "pageDocumentMismatch",
+        format!(
+            "the folder of page {page} holds the document of page {found}, so this page \
+             cannot be read; put the document of page {page} back"
+        ),
+    )
+    .with_details(json!({ "pageId": page.as_str(), "foundPageId": found.as_str() }))
+}
+
 /// What `projectLocked` says on the HTTP and MCP transports.
 ///
 /// No path and no advice to remove anything: the usual holder is the person's
@@ -437,6 +452,7 @@ impl From<StorageError> for ApiError {
                 Self::new(StatusCode::UNPROCESSABLE_ENTITY, "assetChanged", message)
             }
             StorageError::Pages(pages) => match *pages {
+                PagesError::WrongDocument { page, found } => wrong_document(&page, &found),
                 PagesError::CorruptIndex { .. }
                 | PagesError::CorruptJournal { .. }
                 | PagesError::NewerIndex { .. }

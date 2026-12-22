@@ -426,6 +426,8 @@ prints the whole array as JSON on stdout instead and leaves stderr quiet.
 - A PDF export without `pageId` holds every page in order. PNG, SVG, JPEG
   and WebP without `pageId` hold the root page. `pageId` selects one page.
   Do not combine `pageId` with `pages` (page sets).
+- `pageDocumentMismatch` means that a page folder holds the document of
+  another page. Tell the person; do not edit the files.
 - Charts, tables and QR codes go on the root page only (`pageNotSupported`).
   `get_history`, `validate_document`, slots, presets lists and variants read
   the root page.
