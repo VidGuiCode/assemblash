@@ -290,7 +290,7 @@ These rules apply from 1.17.3.
 - HTTP, MCP, and a CLI export of selected pages write a new file and then put it in the place of the old one. If this is not possible, the export gives an error and the old file does not change.
 - MCP does not replace a file without `overwrite`. If two exports use the same free name at the same time, one gets the name and the other gets `exportExists`. This also applies when another program makes the file. `replaced` in the answer is correct for each export.
 - Exports to the same directory put their files in place one after the other. Thus the files of two exports with separate files do not mix. The last complete export stays. A process that stops does not block a later export. Some network file systems have no lock for this, and a directory that you cannot read has none. There, the files of two such exports can mix, but each file is complete.
-- A cancelled MCP export changes no file, also when it waited for another export. After the first file is in place, the export is completed.
+- An MCP cancel message stops an export that waits for another export. The export then changes no file. The message can come too late, for example when the first file is in place. Then the export is completed.
 - If an export of separate files stops in the middle, the old files come back. If this is also not possible, the error is `exportIncomplete`. The message and `details.newFiles` give the files that are new.
 - A new file that replaces an old one gets the permissions of the old file. Before that, only the owner can read it.
 - If the output of a CLI export of selected pages is a link, the link stays and the file behind it is replaced. In a set of separate files, and in `exports/` over HTTP and MCP, the new file replaces the link.
