@@ -25,7 +25,7 @@ An export request without the new fields gives the same files as in 1.17.1. The 
 - Studio: if another program changes the page list while the dialog is open, the export stops. The dialog shows the new list and keeps your pages.
 - The page list has `bleed: true` for a page with bleed.
 - The answer of an export has the `hash` of each file. `GET .../exports/{file}` sends the hash of its bytes in the `x-assemblash-hash` header.
-- `scripts/page_selection_browser.mjs`: a browser journey for the export of selected pages.
+- `scripts/page_selection_browser.mjs`: a browser journey for the page choice of the export dialog. `scripts/export_formats_browser.mjs` now also exports all pages and selected pages in each format.
 
 ### Changed
 
@@ -34,11 +34,10 @@ An export request without the new fields gives the same files as in 1.17.1. The 
 
 ### Fixed
 
-- Studio: the SVG export of a project works again. In 1.17.1 it failed with `400`.
 - Studio: the export dialog showed a text about a render before the export started.
 - Studio: the summary and the buttons of the export dialog stay in view in a low window.
 - Studio: the result of an earlier choice does not show after you change the choice or close the dialog.
-- Exports stay inside the project folder.
+- Exports stay inside the project folder. 1.17.1 and older wrote through a linked `exports` folder to a place outside the project.
 - An export never replaces a file of a project. The CLI refuses such an output (`exportOverProjectFile`).
 - An export over HTTP or MCP, or of selected pages, that fails while it writes keeps the file that was there before.
 - Studio: if another program replaces the file of an export before the download, Studio shows an error.
