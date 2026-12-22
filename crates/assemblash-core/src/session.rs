@@ -881,6 +881,7 @@ impl Session {
     /// mechanism a hand edit uses, for the same reason: history has to be able
     /// to see every change to the document, even the ones it cannot reverse.
     pub fn register_asset(&mut self, asset: crate::Asset) -> Result<(), SessionError> {
+        self.history.settle()?;
         self.document.assets.push(asset);
         self.persist(&self.document)?;
         self.history.ensure_base(&self.document)?;
@@ -939,6 +940,7 @@ impl Session {
         if current == value {
             return Ok(());
         }
+        self.history.settle()?;
         match value {
             Some(value) => {
                 self.document.extra.insert(key.to_owned(), value);
@@ -959,6 +961,11 @@ impl Session {
         &self.assets_root
     }
 
+    /// Completes a write of the journal that did not work before.
+    pub(crate) fn settle(&mut self) -> Result<(), SessionError> {
+        Ok(self.history.settle()?)
+    }
+
     /// Saves the document of the entry that the journal just got.
     ///
     /// When that fails, the edit is refused, and its entry goes out of the
@@ -967,9 +974,7 @@ impl Session {
     fn save_recorded(&mut self, document: Document) -> Result<(), SessionError> {
         crate::crash_point("journal-appended");
         if let Err(error) = self.persist(&document) {
-            if self.history.take_back() {
-                return Err(error);
-            }
+            self.history.take_back(error)?;
         }
         self.document = document;
         Ok(())

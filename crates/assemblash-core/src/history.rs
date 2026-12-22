@@ -35,6 +35,7 @@ use sha2::{Digest, Sha256};
 
 use crate::document::Document;
 use crate::ids::{DocumentId, IdSource, TransactionId};
+use crate::journal_file::{faults, AppendError, Fate, JournalFile};
 use crate::ops::{OpError, OpOutcome, Operation};
 
 /// Directory holding history, inside a project.
@@ -249,6 +250,16 @@ pub enum HistoryError {
         /// Exact marker supplied by the writer.
         marker: serde_json::Value,
     },
+    /// The disk did not confirm a write, and the entry of the edit could not
+    /// be taken out of the journal: it is not known whether the edit stays.
+    #[error(
+        "the disk did not confirm the write, and the edit may have been saved: \
+         open the project again to see its state"
+    )]
+    Uncertain {
+        /// What did not work.
+        source: std::io::Error,
+    },
     /// A history file could not be read or written.
     #[error("{operation} {}: {source}", crate::storage::shown(.path))]
     Io {
@@ -373,12 +384,7 @@ pub struct History {
     max_applied_position: u64,
     /// The document of this history, when it is a page of a project.
     document: Option<DocumentId>,
-    /// The length of the journal before its newest entry, while that entry can
-    /// still be taken back.
-    before_last: Option<u64>,
-    /// A length that the journal file must be cut back to before the next
-    /// entry: an earlier cut did not work.
-    unsettled: Option<u64>,
+    file: JournalFile,
 }
 
 /// A snapshot that is written and flushed beside its place.
@@ -408,8 +414,7 @@ impl History {
             entries,
             max_applied_position,
             document: None,
-            before_last: None,
-            unsettled: None,
+            file: JournalFile::default(),
         })
     }
 
@@ -542,8 +547,8 @@ impl History {
     ///
     /// A failure is a refusal: the journal is cut back to its old length. The
     /// caller saves the document next, and calls [`History::take_back`] when
-    /// that fails. When the journal cannot be cut back, the entry stands, so
-    /// the edit is not refused.
+    /// that fails. When the journal cannot be cut back, the answer is as
+    /// [`crate::journal_file`] says.
     fn commit(
         &mut self,
         entry: JournalEntry,
@@ -571,27 +576,24 @@ impl History {
         crate::crash_point("before-snapshot");
         if let Err(error) = self.install_snapshot(&prepared) {
             discard(Some(&prepared));
-            if self.take_back() {
-                return Err(error);
-            }
+            self.take_back(error)?;
         }
         crate::crash_point("snapshot-installed");
         Ok(())
     }
 
-    /// Takes the newest entry out of the journal, because the edit is refused
-    /// after all. Answers `false` when the entry had to stay: then the edit
-    /// stands, and the caller must not refuse it.
+    /// Takes the newest entry out of the journal, because a later step failed
+    /// with `error`. Answers the refusal, or `Ok` when the entry had to stay:
+    /// then the edit stands.
     ///
     /// A snapshot of the entry can stay in its place. No rebuild uses it,
     /// because it names a transaction that the journal does not have.
-    pub(crate) fn take_back(&mut self) -> bool {
-        let Some(length) = self.before_last.take() else {
-            return false;
+    pub(crate) fn take_back<E: From<HistoryError>>(&mut self, error: E) -> Result<(), E> {
+        let error = match self.file.take_back(&self.dir.join(JOURNAL_FILE)) {
+            Fate::Stays => return Ok(()),
+            Fate::Gone => error,
+            Fate::Unknown(source) => HistoryError::Uncertain { source }.into(),
         };
-        if !self.cut(length) {
-            return false;
-        }
         self.entries.pop();
         self.max_applied_position = self
             .entries
@@ -600,34 +602,15 @@ impl History {
             .map(|entry| entry.position)
             .max()
             .unwrap_or(0);
-        true
-    }
-
-    /// Cuts the journal file. `true` when the file has that length now. When
-    /// the cut is not flushed to the disk, the next entry does it again.
-    fn cut(&mut self, length: u64) -> bool {
-        let path = self.dir.join(JOURNAL_FILE);
-        let cut = cut_file(&path, length);
-        if cut.is_err() {
-            self.unsettled = Some(length);
-        }
-        let shorter =
-            cut.is_ok() || std::fs::metadata(&path).is_ok_and(|metadata| metadata.len() == length);
-        if !shorter {
-            self.unsettled = None;
-        }
-        shorter
+        Err(error)
     }
 
     /// Completes a cut of the journal that did not work before.
-    fn settle(&mut self) -> Result<(), HistoryError> {
-        if let Some(length) = self.unsettled {
-            let path = self.dir.join(JOURNAL_FILE);
-            cut_file(&path, length)
-                .map_err(|source| HistoryError::io("repairing", &path, source))?;
-            self.unsettled = None;
-        }
-        Ok(())
+    pub(crate) fn settle(&mut self) -> Result<(), HistoryError> {
+        let path = self.dir.join(JOURNAL_FILE);
+        self.file
+            .settle(&path)
+            .map_err(|source| HistoryError::io("repairing", &path, source))
     }
 
     /// Whether the entry of a position sets the canvas guides.
@@ -796,39 +779,16 @@ impl History {
 
     fn append(&mut self, entry: JournalEntry) -> Result<(), HistoryError> {
         let path = self.dir.join(JOURNAL_FILE);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|source| HistoryError::io("creating", parent, source))?;
-        }
         let mut line = serde_json::to_string(&entry).unwrap_or_default();
         line.push('\n');
 
-        self.before_last = None;
         end_last_line(&path).map_err(|source| HistoryError::io("repairing", &path, source))?;
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .map_err(|source| HistoryError::io("opening", &path, source))?;
-        let length = file
-            .metadata()
-            .map_err(|source| HistoryError::io("reading", &path, source))?
-            .len();
-        // Flushed to disk before the caller is told it happened: a journal
-        // that lives only in the page cache is not an audit trail.
-        let written = write_line(&mut file, line.as_bytes())
-            .and_then(|()| file.sync_all())
-            .map_err(|source| HistoryError::io("appending to", &path, source));
-        drop(file);
-        if let Err(error) = written {
-            // The line can be there in part, or in full but not flushed. If
-            // it cannot go now, it goes before the next entry.
-            if cut_file(&path, length).is_err() {
-                self.unsettled = Some(length);
-            }
-            return Err(error);
-        }
-        self.before_last = Some(length);
+        self.file
+            .append(&path, &line)
+            .map_err(|error| match error {
+                AppendError::Refused(what, source) => HistoryError::io(what, &path, source),
+                AppendError::Uncertain(source) => HistoryError::Uncertain { source },
+            })?;
 
         if entry.is_applied() {
             self.max_applied_position = self.max_applied_position.max(entry.position);
@@ -1031,10 +991,8 @@ impl History {
     /// Moves a prepared snapshot to its place.
     fn install_snapshot(&self, prepared: &PreparedSnapshot) -> Result<(), HistoryError> {
         let path = &prepared.path;
-        #[cfg(test)]
-        if tests::fails(tests::Fault::Install) {
-            let source = std::io::Error::other("a test stopped the rename");
-            return Err(HistoryError::io("replacing", path, source));
+        if faults::fails(faults::Fault::Install, path) {
+            return Err(HistoryError::io("replacing", path, faults::error()));
         }
         std::fs::rename(&prepared.temporary, path)
             .map_err(|source| HistoryError::io("replacing", path, source))?;
@@ -1137,28 +1095,6 @@ fn discard(prepared: Option<&PreparedSnapshot>) {
     if let Some(prepared) = prepared {
         let _ = std::fs::remove_file(&prepared.temporary);
     }
-}
-
-fn write_line(file: &mut std::fs::File, line: &[u8]) -> std::io::Result<()> {
-    #[cfg(test)]
-    if tests::fails(tests::Fault::HalfALine) {
-        file.write_all(&line[..line.len() / 2])?;
-        return Err(std::io::Error::other("a test stopped the write"));
-    }
-    file.write_all(line)
-}
-
-/// Cuts a file back to a length that it had, and flushes that.
-fn cut_file(path: &Path, length: u64) -> std::io::Result<()> {
-    #[cfg(test)]
-    if tests::fails(tests::Fault::Cut) {
-        return Err(std::io::Error::other("a test stopped the cut"));
-    }
-    let file = std::fs::OpenOptions::new().write(true).open(path)?;
-    if file.metadata()?.len() > length {
-        file.set_len(length)?;
-    }
-    file.sync_all()
 }
 
 fn write_and_flush(path: &Path, bytes: &[u8]) -> Result<(), HistoryError> {
@@ -1352,137 +1288,6 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use super::*;
-    use std::cell::Cell;
-
-    /// A failure that no file on the disk can cause on each platform.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub(super) enum Fault {
-        /// Half of a journal line is written.
-        HalfALine,
-        /// The snapshot does not get to its place.
-        Install,
-        /// The journal cannot be cut back.
-        Cut,
-    }
-
-    thread_local! {
-        static FAULTS: Cell<[Option<Fault>; 2]> = const { Cell::new([None; 2]) };
-    }
-
-    pub(super) fn fails(fault: Fault) -> bool {
-        FAULTS.get().contains(&Some(fault))
-    }
-
-    fn canvas(fields: serde_json::Value) -> Operation {
-        Operation::UpdateCanvas(serde_json::from_value(fields).unwrap())
-    }
-
-    fn guide(position: f64) -> Operation {
-        canvas(serde_json::json!({ "guides": [{ "axis": "vertical", "position": position }] }))
-    }
-
-    fn apply(
-        session: &mut crate::Session,
-        operation: &Operation,
-        ids: &mut crate::ids::SequentialIdSource,
-    ) -> Result<(), crate::SessionError> {
-        let actor = Actor::new(ActorKind::Human);
-        session
-            .apply(operation, &actor, None, None, ids)
-            .map(|_| ())
-    }
-
-    fn with_one_guide() -> (
-        tempfile::TempDir,
-        crate::Session,
-        crate::ids::SequentialIdSource,
-    ) {
-        let dir = tempfile::tempdir().unwrap();
-        let mut ids = crate::ids::SequentialIdSource::new();
-        let document = Document::new(&mut ids, 600.0, 800.0);
-        let mut session = crate::Session::create(&dir.path().join("p"), document, None).unwrap();
-        apply(&mut session, &guide(20.0), &mut ids).unwrap();
-        (dir, session, ids)
-    }
-
-    /// Half a line in the journal: refused, and gone before the next entry,
-    /// also when it could not be cut away at once.
-    #[test]
-    fn half_a_journal_line_goes_before_the_next_entry() {
-        for faults in [
-            [Some(Fault::HalfALine), None],
-            [Some(Fault::HalfALine), Some(Fault::Cut)],
-        ] {
-            let (dir, mut session, mut ids) = with_one_guide();
-            let path = dir.path().join("p");
-            let journal = path.join(HISTORY_DIR).join(JOURNAL_FILE);
-            let before = (std::fs::read(&journal).unwrap(), session.document().clone());
-            FAULTS.set(faults);
-            assert!(apply(&mut session, &guide(35.0), &mut ids).is_err());
-            // It is still not possible to write: refused again.
-            assert!(apply(&mut session, &guide(36.0), &mut ids).is_err());
-            FAULTS.set([None; 2]);
-            assert_eq!(session.document(), &before.1);
-            assert_eq!(session.history().entries().len(), 1);
-            let opened = crate::Session::open_read_only(&path).unwrap();
-            assert_eq!(opened.document(), &before.1, "another reader");
-            if faults[1].is_none() {
-                assert_eq!(std::fs::read(&journal).unwrap(), before.0);
-            }
-            apply(
-                &mut session,
-                &canvas(serde_json::json!({ "height": 700 })),
-                &mut ids,
-            )
-            .unwrap();
-            let last = session.document().clone();
-            drop(session);
-            let session = crate::Session::open(&path, None).unwrap();
-            assert_eq!(session.document(), &last);
-            assert_eq!(session.history().entries().len(), 2);
-        }
-    }
-
-    /// The document cannot be saved, and the journal cannot be cut back. The
-    /// entry stands, so the edit is not refused, and the next open completes it.
-    #[test]
-    fn an_entry_that_cannot_be_taken_back_is_an_edit_that_was_made() {
-        for fault in [None, Some(Fault::Install)] {
-            let (dir, mut session, mut ids) = with_one_guide();
-            let path = dir.path().join("p");
-            let block = path.join("document.json.tmp");
-            std::fs::create_dir_all(&block).unwrap();
-            FAULTS.set([fault, Some(Fault::Cut)]);
-            apply(&mut session, &guide(35.0), &mut ids).unwrap();
-            FAULTS.set([None; 2]);
-            std::fs::remove_dir_all(&block).unwrap();
-            let after = session.document().clone();
-            assert_eq!(after.version, 2);
-            assert_eq!(session.history().entries().len(), 2);
-            drop(session);
-            let mut session = crate::Session::open(&path, None).unwrap();
-            assert_eq!(session.document(), &after);
-            let actor = Actor::new(ActorKind::Human);
-            session.undo(&actor, None, &mut ids).unwrap();
-            session.redo(&actor, None, &mut ids).unwrap();
-            assert_eq!(session.document(), &after);
-        }
-    }
-
-    #[test]
-    fn a_snapshot_that_does_not_get_to_its_place_refuses_the_edit() {
-        let (dir, mut session, mut ids) = with_one_guide();
-        let journal = dir.path().join("p").join(HISTORY_DIR).join(JOURNAL_FILE);
-        let before = (std::fs::read(&journal).unwrap(), session.document().clone());
-        FAULTS.set([Some(Fault::Install), None]);
-        assert!(apply(&mut session, &guide(35.0), &mut ids).is_err());
-        FAULTS.set([None; 2]);
-        assert_eq!(std::fs::read(&journal).unwrap(), before.0);
-        assert_eq!(session.document(), &before.1);
-        assert_eq!(session.history().head(), 1);
-        apply(&mut session, &guide(40.0), &mut ids).unwrap();
-        assert_eq!(session.document().version, 2);
-    }
 
     #[test]
     fn a_missing_journal_reads_as_empty() {

@@ -20,6 +20,7 @@ pub mod ids;
 pub mod image_size;
 pub mod index;
 pub mod inventory;
+mod journal_file;
 pub mod layout;
 pub mod ops;
 pub mod page_sets;

@@ -56,8 +56,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::document::{Document, Extras};
-use crate::history::Actor;
+use crate::history::{Actor, HistoryError};
 use crate::ids::{DocumentId, IdSource, LayerId, TransactionId};
+use crate::journal_file::{AppendError, Fate, JournalFile};
 use crate::ops::{OpOutcome, Operation};
 use crate::session::{Session, SessionError};
 use crate::storage::{self, StorageError, DOCUMENT_FILE};
@@ -589,16 +590,9 @@ fn read_journal(path: &Path) -> Result<(Vec<PageJournalEntry>, JournalEnd), Page
     Ok((entries, if cut { JournalEnd::Torn } else { end }))
 }
 
-/// Cuts the journal back to a length that it had.
-fn cut_journal(path: &Path, length: u64) -> std::io::Result<()> {
-    let file = std::fs::OpenOptions::new().write(true).open(path)?;
-    file.set_len(length)?;
-    file.sync_all()
-}
-
 /// Replaces the journal in one step: all of `entries`, or the old file. The
-/// next append starts on a line of its own.
-fn rewrite_journal(path: &Path, entries: &[PageJournalEntry]) -> Result<(), PagesError> {
+/// next append starts on a line of its own. Answers the new length.
+fn rewrite_journal(path: &Path, entries: &[PageJournalEntry]) -> Result<u64, PagesError> {
     let mut text = String::new();
     for entry in entries {
         text.push_str(&serde_json::to_string(entry).unwrap_or_default());
@@ -617,7 +611,19 @@ fn rewrite_journal(path: &Path, entries: &[PageJournalEntry]) -> Result<(), Page
     drop(file);
     step("page-journal-tmp-written")?;
     std::fs::rename(&temporary, path).map_err(|e| PagesError::io("replacing", path, e))?;
-    Ok(())
+    Ok(text.len() as u64)
+}
+
+/// The answer to an edit whose entry may be in a journal.
+fn uncertain(source: std::io::Error) -> PagesError {
+    PagesError::Session(SessionError::History(HistoryError::Uncertain { source }))
+}
+
+pub(crate) fn is_uncertain(error: &PagesError) -> bool {
+    matches!(
+        error,
+        PagesError::Session(SessionError::History(HistoryError::Uncertain { .. }))
+    )
 }
 
 fn marker_of(document: &Document) -> Option<PageMarker> {
@@ -744,8 +750,9 @@ pub struct ProjectPages<R = Session> {
     /// `None` while the project has never had a second page.
     index: Option<PageIndex>,
     journal: Vec<PageJournalEntry>,
-    /// A step stands without its entry, or the journal file has a part that
-    /// did not go. [`ProjectPages::settle`] corrects both.
+    file: JournalFile,
+    /// The history of a page can have a step that the journal does not have.
+    /// [`ProjectPages::settle`] adopts it.
     unsettled: bool,
     report: OpenReport,
 }
@@ -765,8 +772,11 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
     /// Reads the page index and the project journal again, repairs them if
     /// needed, and adopts one trailing page edit. Cheap for a project
     /// without pages: it reads two absent files.
-    pub fn attach(root: R, project_dir: &Path, now: Option<u64>) -> Result<Self, PagesError> {
+    pub fn attach(mut root: R, project_dir: &Path, now: Option<u64>) -> Result<Self, PagesError> {
         let mut report = OpenReport::default();
+        // The project is read again: if the disk works again, its state is
+        // certain again. If not, the next step tries it once more.
+        let _ = root.borrow_mut().settle();
         let root_id = root.borrow().document().id.clone();
 
         let journal_path = project_dir.join(PAGES_DIR).join(PAGE_JOURNAL_FILE);
@@ -802,6 +812,7 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
             layer_pages: None,
             index,
             journal,
+            file: JournalFile::default(),
             unsettled: false,
             report,
         };
@@ -812,7 +823,7 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
                 if pages.journal.is_empty() {
                     // An index without a journal: a copy without history.
                     // Start the journal from the index as it is.
-                    pages.append(PageJournalEntry {
+                    let base = PageJournalEntry {
                         transaction: TransactionId::new(format!("txn_base_{}", index.position)),
                         position: index.position,
                         pages: index.pages.clone(),
@@ -820,7 +831,8 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
                         recorded_at: now,
                         kind: PageEntryKind::Base,
                         page_state: None,
-                    })?;
+                    };
+                    pages.append(base).map_err(|e| pages.append_error(e))?;
                 }
                 for page in &index.pages {
                     if !pages.page_document_path(page).is_file() {
@@ -1376,10 +1388,10 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         ) -> Result<(OpOutcome, TransactionId), SessionError>,
     ) -> Result<(OpOutcome, TransactionId), PagesError> {
         self.require_current(page)?;
+        self.settle()?;
         if self.index.is_none() {
             return Ok(edit(self.root.borrow_mut(), ids)?);
         }
-        self.settle()?;
         let (outcome, transaction, state) = self.with_page_session(page, |session| {
             let (outcome, transaction) = edit(session, ids)?;
             Ok((outcome, transaction, state_of(page, session.history())))
@@ -1445,10 +1457,10 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         now: Option<u64>,
         ids: &mut dyn IdSource,
     ) -> Result<TransactionId, PagesError> {
+        self.settle()?;
         if self.index.is_none() {
             return Ok(self.root.borrow_mut().undo(actor, now, ids)?);
         }
-        self.settle()?;
         if !self.can_undo() {
             return Err(PagesError::NothingToUndo);
         }
@@ -1512,10 +1524,10 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         now: Option<u64>,
         ids: &mut dyn IdSource,
     ) -> Result<TransactionId, PagesError> {
+        self.settle()?;
         if self.index.is_none() {
             return Ok(self.root.borrow_mut().redo(actor, now, ids)?);
         }
-        self.settle()?;
         if !self.can_redo() {
             return Err(PagesError::NothingToRedo);
         }
@@ -1719,7 +1731,7 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
             ) {
                 continue;
             }
-            self.append(entry)?;
+            self.append(entry).map_err(|e| self.append_error(e))?;
             self.report.adopted.push(page);
         }
         Ok(())
@@ -1753,7 +1765,10 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         } else {
             let mut session =
                 Session::open_held(&page_dir(&self.project_dir, page), &self.project_dir)?;
-            f(&mut session)
+            let result = f(&mut session);
+            // The next step reads this history again, and adopts what it has.
+            self.unsettled |= result.as_ref().is_err_and(is_uncertain);
+            result
         }
     }
 
@@ -1846,17 +1861,20 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
             let mut entries = start;
             let pages = entry.pages.clone();
             entries.push(entry);
-            let path = self.project_dir.join(PAGES_DIR).join(PAGE_JOURNAL_FILE);
-            rewrite_journal(&path, &entries)?;
+            let path = self.journal_path();
+            self.file = JournalFile::made(rewrite_journal(&path, &entries)?);
             self.layer_pages = None;
             step("page-journal-appended")?;
             if let Err(error) = self.write_index_of(&pages, position) {
-                // The project had no journal: without it, it is as before.
-                if matches!(error, PagesError::Interrupted(_))
-                    || std::fs::remove_file(&path).is_ok()
-                {
+                if matches!(error, PagesError::Interrupted(_)) {
                     return Err(error);
                 }
+                self.take_back(error).inspect_err(|error| {
+                    // The project had no journal. An empty one is the same.
+                    if !is_uncertain(error) {
+                        let _ = std::fs::remove_file(&path);
+                    }
+                })?;
             }
             self.journal = entries;
             self.publish(pages, position)?;
@@ -1877,15 +1895,18 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
             // The page list did not change.
             return self.publish(pages, position);
         }
-        let length = self.append(entry)?;
+        self.append(entry).map_err(|error| match error {
+            AppendError::Uncertain(source) => uncertain(source),
+            refused => self.append_error(refused),
+        })?;
         step("page-journal-appended")?;
         if let Err(error) = self.write_index_of(&pages, position) {
             if matches!(error, PagesError::Interrupted(_)) {
                 return Err(error);
             }
-            // If the entry cannot go, the step stands. The next open writes
-            // the index from the journal.
-            if cut_journal(&self.journal_path(), length).is_ok() {
+            // If the entry stays, the step stands. The next open writes the
+            // index from the journal.
+            if let Err(error) = self.take_back(error) {
                 self.journal.pop();
                 return Err(error);
             }
@@ -1903,10 +1924,24 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         }
     }
 
-    /// Completes the journal after an append that did not work.
+    /// [`JournalFile::take_back`], as an answer: `Ok` when the entry stays.
+    fn take_back(&mut self, error: PagesError) -> Result<(), PagesError> {
+        match self.file.take_back(&self.journal_path()) {
+            Fate::Stays => Ok(()),
+            Fate::Gone => Err(error),
+            Fate::Unknown(source) => Err(uncertain(source)),
+        }
+    }
+
+    /// Completes both journals after a write that did not work. Without it,
+    /// no step is made.
     fn settle(&mut self) -> Result<(), PagesError> {
+        self.root.borrow_mut().settle()?;
+        let path = self.journal_path();
+        self.file
+            .settle(&path)
+            .map_err(|e| PagesError::io("repairing", &path, e))?;
         if self.unsettled {
-            rewrite_journal(&self.journal_path(), &self.journal)?;
             self.adopt_trailing_edits()?;
             self.unsettled = false;
         }
@@ -1963,40 +1998,23 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         Ok(())
     }
 
-    /// Appends an entry, and answers the length of the journal before it.
-    /// When that fails, the journal is cut back to that length.
-    fn append(&mut self, entry: PageJournalEntry) -> Result<u64, PagesError> {
+    fn append(&mut self, entry: PageJournalEntry) -> Result<(), AppendError> {
         self.layer_pages = None;
-        let path = self.journal_path();
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| PagesError::io("creating", parent, e))?;
-        }
         let mut line = serde_json::to_string(&entry).unwrap_or_default();
         line.push('\n');
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .map_err(|e| PagesError::io("opening", &path, e))?;
-        let length = file
-            .metadata()
-            .map_err(|e| PagesError::io("reading", &path, e))?
-            .len();
-        let written = file
-            .write_all(line.as_bytes())
-            .map_err(|e| PagesError::io("appending to", &path, e))
-            .and_then(|()| {
-                file.sync_all()
-                    .map_err(|e| PagesError::io("flushing", &path, e))
-            });
-        drop(file);
-        if let Err(error) = written {
-            // A part that stays is corrected before the next step.
-            self.unsettled |= cut_journal(&path, length).is_err();
-            return Err(error);
-        }
+        self.file.append(&self.journal_path(), &line)?;
         self.journal.push(entry);
-        Ok(length)
+        Ok(())
+    }
+
+    /// The error of an entry that no person asked for: a step that this
+    /// project already has. No edit is uncertain then.
+    fn append_error(&self, error: AppendError) -> PagesError {
+        let (what, source) = match error {
+            AppendError::Refused(what, source) => (what, source),
+            AppendError::Uncertain(source) => ("flushing", source),
+        };
+        PagesError::io(what, self.journal_path(), source)
     }
 
     fn find_orphans(&self) -> Result<Vec<PathBuf>, PagesError> {
