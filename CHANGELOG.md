@@ -62,7 +62,7 @@ The checks ran in a headless browser, on Linux. They did not run on a real scree
 - Two quick steps of **Bring forward** or **Send backward** move the layer two places. Before, they moved it one place. This was also in earlier releases.
 - When the connection is cut during an edit, Studio says so and shows the saved page. It does not send later edits that build on the lost one. Before, the message was a technical text of the browser.
 - A double click on a text layer on the canvas opens the text editor. This did not work in 1.17.5.
-- The context menu of a layer stays in the window and scrolls when it is too high. This was also in earlier releases.
+- The context menu of a layer stays in the window and scrolls when it is too high. It is as wide as its longest label, so no label is cut. This was also in earlier releases.
 - A field that lost the keyboard focus without a report of the browser no longer stops the page from showing the changes of other clients. This was also in earlier releases.
 
 ### Known limits
