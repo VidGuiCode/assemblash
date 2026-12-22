@@ -132,7 +132,15 @@ test("restart state is private to the tab, checked before use and retained on th
   assert.equal(await returnedView(), null);
   assert.equal(memory.size, 1);
   current = access;
-  assert.deepEqual(await returnedView(), { view, rolledBack: false });
+  assert.deepEqual(await returnedView(), { view, rolledBack: false, canvasDropped: false });
+  // A release before 1.17.4 saved all canvas values, so nothing says what the person changed.
+  const earlier = { width: "1300", height: "800", anchor: "top-left", transparent: false, background: "#ffffff" };
+  const draft = { texts: { width: { text: "1300", base: "1000" } } };
+  const tab = { id: "deck", document: "doc_a", selection: [], zoom: null, pan: null, group: null, changed: false, layerQuery: "", activeDock: "properties" };
+  saveView({ ...view, tabs: [{ ...tab, canvas: earlier, pageCanvases: [["doc_b", earlier], ["doc_c", draft]] }, { ...tab, canvas: draft }] });
+  const back = await returnedView();
+  assert.equal(back.canvasDropped, true);
+  assert.deepEqual(back.view.tabs, [{ ...tab, pageCanvases: [["doc_c", draft]] }, { ...tab, canvas: draft }]);
   saveView({ ...view, tabs: [{ selection: 42 }] });
   assert.equal(await returnedView(), null);
   forgetView();

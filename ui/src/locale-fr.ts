@@ -995,4 +995,6 @@ export const fr: Record<keyof typeof en, string> = {
   "canvas.noSafeHeight": "Ces marges ne laissent aucune place sur la page. En haut et en bas, elles font {total} px au total, et la page a une hauteur de {size} px. Saisissez des marges plus petites.",
   "canvas.reset": "Réinitialiser",
   "canvas.resetHint": "Afficher de nouveau les valeurs enregistrées",
+  "canvas.invalidColor": "Saisissez une couleur, par exemple #1a2b3c.",
+  "updates.canvasDropped": "Les valeurs du canevas non appliquées avant la mise à jour n’ont pas été conservées.",
 };

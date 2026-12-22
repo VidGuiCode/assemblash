@@ -117,6 +117,8 @@ async function startPageServer() {
     return { dryRun: false, transaction: "tx", pageIds: made, pages: pages.map((page) => page.id) };
   }
 
+  /** The answers after an update of Studio, with the deck as the open project. */
+  let restarted = null;
   const server = createServer((request, response) => {
     const url = new URL(request.url, "http://localhost");
     const send = (status, body) => {
@@ -139,7 +141,9 @@ async function startPageServer() {
         return send(200, { families: ["Noto Sans"], faces: [{ family: "Noto Sans", style: "normal", weight: 400, file: "a.ttf", hash: "sha256:a", faceIndex: 0 }] });
       }
       if (collection === "open-tabs" && !get) return body((raw) => send(200, JSON.parse(raw)));
-      if (collection === "open-tabs") return send(200, { projects: [], active: null });
+      if (collection === "open-tabs") return send(200, restarted ? { projects: ["deck"], active: "deck" } : { projects: [], active: null });
+      if (collection === "agent-access" && restarted) return send(200, restarted.access);
+      if (collection === "update-status" && restarted) return send(200, restarted.status);
       if (collection === "agent-sessions") return send(200, { count: 0 });
       if (collection === "update-status") return send(200, { current: "ui-test", newer: false, consent: "off" });
       if (collection !== "projects") return send(404, { error: { code: "notFound", message: url.pathname } });
@@ -239,6 +243,7 @@ async function startPageServer() {
       Object.assign(page.canvas, canvas);
       page.version += 1;
     },
+    restarted(answers) { restarted = answers; },
     /** Keeps the document of a page back until the returned function runs. */
     hold(id) {
       let open;
@@ -631,6 +636,87 @@ test("the page on the screen, the page controls and the target of an edit agree"
     assert.deepEqual(sent(), [[{ op: "updateCanvas", margins: { ...uniform(3), top: 6 } }]]);
     assert.deepEqual(fixture.page(ONE).canvas.bleed, uniform(9));
     assert.equal(await page.evaluate(`document.querySelector("#canvas-overtaken").hidden`), true);
+  });
+
+  await t.test("text that is no colour blocks Apply, stays with its page, and Reset takes it away", async () => {
+    await openDeck();
+    fixture.change(ONE, { background: "#ffffff" });
+    await page.waitFor(`document.querySelector("#canvas-background-solid").value === "#ffffff" && !document.querySelector("#canvas-transparent").checked`, "the background of another client", 15000);
+    const colour = async (text) => { await typeKeys("canvas-background-solid", text); await page.evaluate(`document.activeElement.blur()`); };
+    const field = () => page.evaluate(`(() => { const input = document.querySelector("#canvas-background-solid"); return [input.value, input.validationMessage, document.querySelector("#canvas-apply").disabled]; })()`);
+    await colour("#112233");
+    assert.deepEqual(await field(), ["#112233", "", false]);
+    await colour("#12");
+    const blocked = ["#12", "Enter a colour such as #1a2b3c.", false];
+    assert.deepEqual(await field(), blocked);
+    await page.click("#canvas-apply");
+    await settled();
+    assert.deepEqual(fixture.writes, []);
+    await goTo("#page-next", "2 / 2", 800);
+    await goTo("#page-previous", "1 / 2", 1000);
+    assert.deepEqual(await field(), blocked);
+
+    // Another client changes the background: the form names the stored one.
+    for (const [background, name] of [["#00ff00", "#00ff00"], [null, "Transparent background"], [{ kind: "linear", angle: 0, stops: [] }, "Gradient"]]) {
+      fixture.change(ONE, { background });
+      await page.waitFor(`document.querySelector("#canvas-overtaken").textContent.includes(${JSON.stringify(`Background: ${name}.`)})`, `the stored background ${name}`, 15000);
+    }
+    fixture.change(ONE, { background: "#00ff00" });
+    await page.waitFor(`document.querySelector("#canvas-overtaken").textContent.includes("#00ff00")`, "the stored colour", 15000);
+    assert.equal((await field())[0], "#12");
+    await page.click("#canvas-reset");
+    await page.waitFor(`document.querySelector("#canvas-background-solid").value === "#00ff00"`, "the stored colour in the field");
+    assert.deepEqual(await field(), ["#00ff00", "", true]);
+    await colour("#445566");
+    await page.click("#canvas-apply");
+    await until(() => fixture.writes.length === 1, "the background");
+    await settled();
+    assert.deepEqual(sent(), [[{ op: "updateCanvas", background: "#445566" }]]);
+    assert.deepEqual(await field(), ["#445566", "", true]);
+  });
+
+  await t.test("after an update, canvas values that an older release saved are dropped with a message", async () => {
+    await openDeck();
+    const identity = { current: "1.17.2", target: "1.17.4", requestId: "a".repeat(32), workspace: "/w", executable: "/x" };
+    const tab = { id: "deck", document: ONE, selection: [], zoom: null, pan: null, group: null, changed: false, layerQuery: "", activeDock: "properties" };
+    const all = { width: "1300", height: "800", anchor: "top-left", transparent: false, background: "#ffffff" };
+    const status = () => page.evaluate(`document.querySelector("#status").textContent`);
+    fixture.restarted({
+      status: { current: "1.17.4", newer: false, consent: "off", studio: { restart: { requestId: identity.requestId, rolledBack: false } } },
+      access: { mcpUrl: "", workspace: "/w", executable: "/x", tokenRequired: false },
+    });
+    try {
+      for (const [canvas, width, off, dropped] of [[all, "1000", true, true], [{ texts: { width: { text: "1300", base: "1000" } } }, "1300", false, false]]) {
+        const view = { identity, home: false, active: "deck", runs: [], tabs: [{ ...tab, canvas }] };
+        await page.evaluate(`sessionStorage.setItem("assemblash-restart-v1", ${JSON.stringify(JSON.stringify(view))})`);
+        await page.send("Page.navigate", { url: new URL(`?run=${Math.random()}`, fixture.url).href });
+        await page.waitFor(`document.querySelector("#status")?.textContent.includes("Studio updated to version") && document.querySelector("#canvas-width")`, "the view after the update");
+        assert.equal((await status()).includes("were not kept"), dropped);
+        assert.deepEqual(await values("canvas-width"), [width]);
+        assert.equal(await page.evaluate(`document.querySelector("#canvas-apply").disabled`), off);
+      }
+    } finally {
+      fixture.restarted(null);
+    }
+    assert.deepEqual(fixture.writes, []);
+  });
+
+  await t.test("linking the sides gives all four the value of the last edited side", async () => {
+    await openDeck();
+    await page.click("#edit-canvas");
+    fixture.change(ONE, { margins: { top: 22, right: 24, bottom: 23, left: 22 }, bleed: { top: 5, right: 6, bottom: 7, left: 8 } });
+    await page.waitFor(`document.querySelector("#canvas-margins-right").value === "24"`, "the margins of another client", 15000);
+    const four = (name) => values(...["top", "right", "bottom", "left"].map((side) => `canvas-${name}-${side}`));
+    await typeKeys("canvas-margins-right", "30");
+    await page.click("#canvas-margins-linked");
+    assert.deepEqual(await four("margins"), ["30", "30", "30", "30"]);
+    // Nobody edited a bleed side: the top side counts.
+    await page.click("#canvas-bleed-linked");
+    assert.deepEqual(await four("bleed"), ["5", "5", "5", "5"]);
+    await page.click("#canvas-apply");
+    await until(() => fixture.writes.length === 1, "the linked sides");
+    await settled();
+    assert.deepEqual(sent(), [[{ op: "updateCanvas", margins: uniform(30), bleed: uniform(5) }]]);
   });
 
   await t.test("an unapplied canvas draft stays with its page", async () => {

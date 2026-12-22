@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  canvasOperation, changeBackground, changeField, draftIsEmpty, emptyDraft, fieldProblem, fieldText, mergeDrafts, noSafeArea,
+  canvasOperation, changeBackground, changeField, draftIsEmpty, emptyDraft, fieldProblem, fieldText, mergeDrafts, namesItsChanges, noSafeArea,
   overtakenFields, pruneDraft, readDraft, sidesLinked,
 } from "./.test-dist/canvas-draft.js";
 
@@ -104,9 +104,11 @@ test("a changed field that another client changed too is named", () => {
   assert.ok(draftIsEmpty(draft));
 });
 
-test("a refused draft joins later changes, and a view of an older release opens", () => {
+test("a refused draft joins later changes, and a draft with all values is not used", () => {
   const merged = mergeDrafts(typed(CANVAS, { width: "1", height: "2" }), typed(CANVAS, { height: "3" }));
   assert.deepEqual([merged.texts.width.text, merged.texts.height.text], ["1", "3"]);
-  const old = readDraft({ width: "317", height: "800", anchor: "center", transparent: false, background: "#ffffff" }, CANVAS);
-  assert.deepEqual(canvasOperation(old, CANVAS), { op: "updateCanvas", width: 317, anchor: "center" });
+  assert.equal(namesItsChanges({ width: "317", height: "800", anchor: "center", transparent: false, background: "#ffffff" }), false);
+  assert.equal(namesItsChanges(merged), true);
+  for (const wrong of [null, undefined, "x", { texts: null }]) assert.equal(namesItsChanges(wrong), false);
+  assert.equal(draftIsEmpty({ texts: {}, badColor: "#12" }), false, "text that is no colour must block Apply");
 });

@@ -999,4 +999,6 @@ export const de: Record<keyof typeof en, string> = {
   "canvas.noSafeHeight": "Diese Ränder lassen keinen Platz auf der Seite. Oben und unten sind zusammen {total} px, und die Seite ist {size} px hoch. Geben Sie kleinere Ränder ein.",
   "canvas.reset": "Zurücksetzen",
   "canvas.resetHint": "Die gespeicherten Werte wieder anzeigen",
+  "canvas.invalidColor": "Geben Sie eine Farbe wie #1a2b3c ein.",
+  "updates.canvasDropped": "Leinwandwerte, die Sie vor der Aktualisierung nicht angewendet haben, wurden nicht behalten.",
 } as const;

@@ -139,8 +139,12 @@ try {
   await page.click('[data-tab-id="other"]');
   await active("other");
   await page.click("#edit-canvas");
-  await page.waitFor(`document.querySelector("#canvas-width")?.value === "317" && !document.querySelector("#canvas-apply").disabled`,
-    "hidden draft restored");
+  // A release before 1.17.4 saved all canvas values. This one does not use them.
+  const [major, minor, patch] = installed.split(".").map(Number);
+  const older = major < 1 || (major === 1 && (minor < 17 || (minor === 17 && patch < 4)));
+  const kept = outcome === "restored" || !older;
+  await page.waitFor(`document.querySelector("#canvas-width")?.value === "${kept ? 317 : 300}" && document.querySelector("#canvas-apply").disabled === ${!kept}`,
+    kept ? "hidden draft restored" : "hidden draft of an older release dropped");
   await open("lettering");
   await page.waitFor(`document.querySelector("textarea[data-run-text]")?.value === "Draft"`, "unapplied styled text");
   await page.waitFor(`document.querySelector('input[data-slot="headline"]')?.value === "Second heading"

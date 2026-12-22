@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ActionIcon, Button, ColorInput, ColorSwatch, Group, Popover, ScrollArea, SegmentedControl, Stack, Text, Textarea } from "@mantine/core";
 import type { Color, Document } from "./api.js";
 import { documentSwatches, recentSwatches } from "./swatches.js";
@@ -35,8 +35,14 @@ export interface PaintInputProps {
   compact?: boolean;
   disabled?: boolean;
   onCommit(value: Color): void;
+  /** Text to start with that is no colour. */
+  badText?: string;
+  /** Tells the text of the colour field while it is no colour, else `undefined`. */
+  onBadText?(text: string | undefined): void;
   clear?: { label: string; className?: string; title?: string; disabled?: boolean; onClear(): void };
 }
+
+const SOLID = /^#[\da-f]{6}(?:[\da-f]{2})?$/i;
 
 function paintText(value: Color): string {
   return typeof value === "string" ? value : JSON.stringify(value, null, 2);
@@ -63,22 +69,23 @@ function samePaint(left: Color, right: Color): boolean {
   return canonicalJson(left) === canonicalJson(right);
 }
 
-export function PaintInput({ id, label, value, className, compact = false, disabled = false, onCommit, clear }: PaintInputProps) {
+export function PaintInput({ id, label, value, className, compact = false, disabled = false, onCommit, badText, onBadText, clear }: PaintInputProps) {
   const localeRevision = useLocaleRevision();
   const initialSolid = typeof value === "string" ? value : "#000000";
-  const [mode, setMode] = useState<"solid" | "json">(typeof value === "string" ? "solid" : "json");
-  const [solid, setSolid] = useState(initialSolid);
+  const [mode, setMode] = useState<"solid" | "json">(typeof value === "string" || badText !== undefined ? "solid" : "json");
+  const [solid, setSolid] = useState(badText ?? initialSolid);
   const [json, setJson] = useState(paintText(value));
-  const [unapplied, setUnapplied] = useState(false);
+  const [unapplied, setUnapplied] = useState(badText !== undefined);
   const [error, setError] = useState("");
   const [opened, setOpened] = useState(false);
   const [swatches, setSwatches] = useState(false);
   const lastCommitted = useRef<Color>(value);
   void localeRevision;
+  useEffect(() => { onBadText?.(mode === "solid" && !SOLID.test(solid.trim()) ? solid : undefined); }, [mode, solid]);
 
   function commitSolid(raw: string): void {
     let next = raw.trim();
-    if (!/^#[\da-f]{6}(?:[\da-f]{2})?$/i.test(next)) {
+    if (!SOLID.test(next)) {
       setUnapplied(true);
       return;
     }

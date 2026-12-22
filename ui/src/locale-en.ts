@@ -993,4 +993,6 @@ export const en = {
   "canvas.noSafeHeight": "These margins leave no room on the page. Top and bottom are {total} px together, and the page is {size} px high. Enter smaller margins.",
   "canvas.reset": "Reset",
   "canvas.resetHint": "Show the saved values again",
+  "canvas.invalidColor": "Enter a colour such as #1a2b3c.",
+  "updates.canvasDropped": "Canvas values that you did not apply before the update were not kept.",
 } as const;

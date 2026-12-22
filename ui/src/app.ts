@@ -2493,10 +2493,21 @@ function drawCanvasInspector(target: HTMLElement): void {
 
   // --- linked sides
   const linked = { margins: sidesLinked(draft, canvas, "margins"), bleed: sidesLinked(draft, canvas, "bleed") };
+  const lastSide: Partial<Record<InsetName, Side>> = {};
   const drawLinked = Object.fromEntries(INSET_NAMES.map((name) => [name, redrawable(() =>
     mountInspectorCheckbox(part(`canvas-${name}-linked-mount`), {
       id: `canvas-${name}-linked`, label: () => translate("canvas.sidesLinked"), checked: linked[name],
-      onChange(checked) { linked[name] = checked; },
+      onChange(checked) {
+        linked[name] = checked;
+        if (!checked || sidesLinked(draft, canvas, name)) return;
+        // One value for all: the side that the person edited last, or the top side.
+        const readable = SIDES.filter((side) => !draft.texts[`${name}.${side}`]?.bad);
+        const from = [lastSide[name], ...readable].find((side) => side && readable.includes(side));
+        if (!from) return;
+        const text = fieldText(draft, canvas, `${name}.${from}`);
+        for (const side of SIDES) setSide(`${name}.${side}`, text);
+        edited();
+      },
     }))])) as Record<InsetName, () => void>;
   for (const name of INSET_NAMES) {
     mountedInspectorWidgets.push(mountInspectorButton(part(`canvas-${name}-clear-mount`), {
@@ -2522,7 +2533,12 @@ function drawCanvasInspector(target: HTMLElement): void {
   };
   readBackground();
   const drawPaint = redrawable(() => mountPaintInput(part("canvas-background-paint"), {
-    id: "canvas-background", label: translate("common.background"), value: color, disabled: false,
+    id: "canvas-background", label: translate("common.background"), value: color, disabled: false, badText: draft.badColor,
+    onBadText(text) {
+      if (text === undefined) delete draft.badColor;
+      else draft.badColor = text;
+      update();
+    },
     onCommit(value) {
       color = value;
       if (transparent) { transparent = false; drawTransparency(); }
@@ -2534,6 +2550,8 @@ function drawCanvasInspector(target: HTMLElement): void {
     id: "canvas-transparent", label: () => translate("canvas.transparentBackground"), checked: transparent,
     onChange(checked) {
       transparent = checked;
+      // A transparent page needs no colour.
+      if (checked && draft.badColor !== undefined) { delete draft.badColor; drawPaint(); }
       changeBackground(draft, canvas, color, transparent);
       update();
     },
@@ -2593,10 +2611,17 @@ function drawCanvasInspector(target: HTMLElement): void {
       const problem = fieldProblem(draft, canvas, field);
       input.setCustomValidity(problem ? translate(PROBLEMS[problem]) : "");
     }
+    form.querySelector<HTMLInputElement>("input[data-paint-solid]")
+      ?.setCustomValidity(draft.badColor === undefined ? "" : translate("canvas.invalidColor"));
     anchorFieldset.disabled = !draftResizes(draft);
     anchorPicker.setState(draft.anchor ?? "top-left", !draftResizes(draft));
     const changed = overtakenFields(draft, canvas).map((field) => {
-      if (field === "background") return translate("common.background");
+      if (field === "background") {
+        const stored = canvas.background ?? null;
+        const value = stored === null ? translate("canvas.transparentBackground")
+          : typeof stored === "string" ? stored : translate("paint.gradient");
+        return `${translate("common.background")}: ${value}`;
+      }
       const name = field.includes(".") ? `${translate(INSETS[field.split(".")[0] as InsetName].label)} ` : "";
       return `${name}${fieldLabel(field)}: ${storedText(canvas, field) || "–"}`;
     });
@@ -2619,6 +2644,7 @@ function drawCanvasInspector(target: HTMLElement): void {
         changeField(draft, canvas, field, input.value, input.validity.badInput);
       }
       const name = INSET_NAMES.find((one) => field.startsWith(`${one}.`));
+      if (name && event.type === "input") lastSide[name] = field.split(".")[1] as Side;
       // Text that is no number, such as the start of `-5`, stays in its own field.
       if (name && linked[name] && event.type === "input" && !input.validity.badInput) {
         for (const side of SIDES) if (`${name}.${side}` !== field) setSide(`${name}.${side}`, input.value);
@@ -2631,8 +2657,10 @@ function drawCanvasInspector(target: HTMLElement): void {
   form.addEventListener("reset", (event) => {
     // The browser would show the values from when the form was drawn.
     event.preventDefault();
+    const badColor = draft.badColor !== undefined;
     draft = emptyDraft();
     refusal.hidden = true;
+    if (badColor) drawPaint();
     if (state.document?.id === pageTarget.document) follow(state.document);
     // The button is off now, and the focus stays in the form.
     inputs.get("width")?.focus();
@@ -8084,11 +8112,12 @@ void guard("start", async () => {
   }
   await Promise.all([sets, initialFonts]);
   if (returned) {
+    const dropped = returned.canvasDropped ? ` ${translate("updates.canvasDropped")}` : "";
     if (returned.view.tabs.some((item) => tabs.find(item.id)?.record.state.document?.id !== item.document)) {
-      say(translate("updates.partial"), "error");
+      say(`${translate("updates.partial")}${dropped}`, "error");
     } else {
       forgetView();
-      say(translate(returned.rolledBack ? "updates.restored" : "updates.completed", { version: info.version }),
+      say(`${translate(returned.rolledBack ? "updates.restored" : "updates.completed", { version: info.version })}${dropped}`,
         returned.rolledBack ? "error" : "info");
     }
   } else say(translate("status.ready", { version: info.version }));

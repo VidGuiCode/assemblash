@@ -33,12 +33,11 @@ export interface FieldDraft {
 export interface CanvasDraft {
   texts: Partial<Record<CanvasField, FieldDraft>>;
   background?: { color: Color; transparent: boolean; base: Color | null };
+  /** The text of the colour field when it is no colour. */
+  badColor?: string;
   /** Used with a new size only. */
   anchor?: CanvasAnchor;
 }
-
-/** The draft of a release before 1.17.4: the values of all fields, changed or not. */
-interface OldDraft { width: string; height: string; anchor: CanvasAnchor; transparent: boolean; background: Color }
 
 export const emptyDraft = (): CanvasDraft => ({ texts: {} });
 const same = (left: unknown, right: unknown): boolean => JSON.stringify(left) === JSON.stringify(right);
@@ -85,7 +84,7 @@ export function pruneDraft(draft: CanvasDraft, canvas: Canvas): void {
 
 /** Whether there is nothing to apply. An anchor alone changes nothing. */
 export function draftIsEmpty(draft: CanvasDraft): boolean {
-  return !draft.background && Object.keys(draft.texts).length === 0;
+  return !draft.background && draft.badColor === undefined && Object.keys(draft.texts).length === 0;
 }
 
 export function draftResizes(draft: CanvasDraft): boolean {
@@ -186,17 +185,19 @@ export function mergeDrafts(refused: CanvasDraft, later: CanvasDraft | undefined
   return structuredClone({ ...refused, ...later, texts: { ...refused.texts, ...later?.texts } });
 }
 
-/** A kept draft, also one from the view that an older release saved before an update. */
-export function readDraft(kept: CanvasDraft | OldDraft | undefined, canvas: Canvas): CanvasDraft {
-  if (!kept) return emptyDraft();
-  if ("texts" in kept) {
-    const draft = structuredClone(kept);
-    pruneDraft(draft, canvas);
-    return draft;
-  }
-  const draft: CanvasDraft = { texts: {}, anchor: kept.anchor };
-  changeField(draft, canvas, "width", kept.width, false);
-  changeField(draft, canvas, "height", kept.height, false);
-  changeBackground(draft, canvas, kept.background, kept.transparent);
+/** A kept draft, without what the document has now. */
+export function readDraft(kept: CanvasDraft | undefined, canvas: Canvas): CanvasDraft {
+  const draft = kept ? structuredClone(kept) : emptyDraft();
+  pruneDraft(draft, canvas);
   return draft;
+}
+
+/**
+ * Whether a saved draft names what the person changed. A release before
+ * 1.17.4 saved the values of all fields, without the version of the document.
+ * Nothing says which of them the person changed, so such a draft is not used.
+ */
+export function namesItsChanges(saved: unknown): saved is CanvasDraft {
+  const texts = saved && typeof saved === "object" ? (saved as { texts?: unknown }).texts : null;
+  return typeof texts === "object" && texts !== null;
 }
