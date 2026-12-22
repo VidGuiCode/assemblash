@@ -3,21 +3,23 @@ import { t, type MessageKey } from "./i18n.js";
 import { mountMantinePortal, useLocaleRevision } from "./mantine-root.js";
 import type { ContextMenuItem } from "./context-menu-mantine.js";
 
+/** What can start a press: the main button of a pointer, or Space. */
+export type PressEvent = PointerEvent | KeyboardEvent;
 type Action = Extract<ContextMenuItem, { kind: "item" }>;
 const order: MessageKey[] = ["context.duplicate", "context.lock", "context.unlock", "context.bringForward", "context.sendBackward", "context.delete"];
 
-function SelectionTools({ commands, protectedLayer, press, release }: { commands: Action[]; protectedLayer: boolean; press(): void; release(): void }) {
+function SelectionTools({ commands, protectedLayer, press, clicked }: { commands: Action[]; protectedLayer: boolean; press(event: PressEvent): void; clicked(event: MouseEvent): void }) {
   useLocaleRevision();
   return <div role="group" aria-label={t("editor.selectionTools")} className="selection-tools float-surface"
     // Here and not on the buttons: a tooltip replaces the pointer handler of its button.
-    onPointerDown={(event) => { if (event.button === 0) press(); }} onKeyDown={(event) => { if (event.key === " ") press(); }}>
+    onPointerDown={(event) => press(event.nativeEvent)} onKeyDown={(event) => press(event.nativeEvent)}>
     {commands.map((command) => {
       const shield = protectedLayer && (command.key === "context.lock" || command.key === "context.unlock");
       const label = t(shield ? "layers.protectedMark" : command.key);
       return <Tooltip key={command.key} label={label} openDelay={350} withArrow>
         <ActionIcon size={30} variant="subtle" color={command.key === "context.delete" ? "red" : "gray"}
           aria-label={label} data-selection-action={command.key} disabled={command.disabled}
-          onClick={() => { command.run(); release(); }}>
+          onClick={(event) => { command.run(); clicked(event.nativeEvent); }}>
           <i className={`ph ${shield ? "ph-shield-check" : command.icon}`} aria-hidden="true" />
         </ActionIcon>
       </Tooltip>;
@@ -33,25 +35,43 @@ export function selectionTools(target: HTMLElement, viewport: HTMLElement, inset
   let frame = 0;
   // From the press to the click the strip keeps its place and its commands, so
   // the command is for the layers that the person pressed it for.
-  let pressed = false;
+  // Only the pointer or the key that started the press ends it.
+  let holder: PressEvent | null = null;
   let ending = 0;
   const release = () => {
     window.clearTimeout(ending);
-    if (!pressed) return;
-    pressed = false;
+    ending = 0;
+    if (!holder) return;
+    holder = null;
     onRelease();
     reposition();
   };
-  const press = () => { window.clearTimeout(ending); pressed = true; };
+  const press = (event: PressEvent) => {
+    if (event instanceof KeyboardEvent ? event.key !== " " : event.button !== 0) return;
+    // A second pointer or key changes nothing, until the first one is up.
+    if (holder && !ending) return;
+    window.clearTimeout(ending);
+    ending = 0;
+    holder = event;
+  };
+  const isHolder = (event: Event) => {
+    if (holder instanceof KeyboardEvent) return event instanceof KeyboardEvent && (event.key === holder.key || (event.code !== "" && event.code === holder.code));
+    return holder !== null && event instanceof PointerEvent && event.pointerId === holder.pointerId;
+  };
   // The click comes after the release; for a finger it can come a little later.
   const ends = (event: Event) => {
-    if (!pressed) return;
+    if (!isHolder(event)) return;
     window.clearTimeout(ending);
     ending = window.setTimeout(release, event instanceof PointerEvent && event.pointerType !== "mouse" ? 350 : 0);
   };
   for (const type of ["pointerup", "pointercancel", "keyup"]) window.addEventListener(type, ends, true);
   // Not in the capture phase: there it is also the blur of each element.
-  window.addEventListener("blur", ends);
+  window.addEventListener("blur", release);
+  window.addEventListener("pagehide", release);
+  /** A click ends the press that made it. The keyboard makes a click without a count. */
+  const clicked = (event: MouseEvent) => {
+    if (holder instanceof KeyboardEvent ? event.detail === 0 : event instanceof PointerEvent ? isHolder(event) : event.detail > 0) release();
+  };
   const place = () => {
     frame = 0;
     target.style.pointerEvents = "";
@@ -79,7 +99,7 @@ export function selectionTools(target: HTMLElement, viewport: HTMLElement, inset
     target.style.top = `${Math.round(y - view.top)}px`;
   };
   const reposition = () => {
-    if (pressed || frame || !target.firstElementChild) return;
+    if (holder || frame || !target.firstElementChild) return;
     // Until the next frame the strip is at its old place, and the layer can be
     // below it already. A quick press there is for the layer.
     target.style.pointerEvents = "none";
@@ -92,8 +112,8 @@ export function selectionTools(target: HTMLElement, viewport: HTMLElement, inset
     reposition,
     // Other buttons for the same selection share the press.
     press,
-    release,
-    pressed: () => pressed,
+    clicked,
+    pressed: () => holder !== null,
     set(items: ContextMenuItem[], protectedLayer: boolean) {
       if (!items.length) {
         target.hidden = true;
@@ -103,7 +123,7 @@ export function selectionTools(target: HTMLElement, viewport: HTMLElement, inset
       }
       const actions = items.filter((item): item is Action => item.kind === "item" && order.includes(item.key));
       actions.sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key));
-      destroy = mountMantinePortal("selection-tools", target, <SelectionTools commands={actions} protectedLayer={protectedLayer} press={press} release={release} />);
+      destroy = mountMantinePortal("selection-tools", target, <SelectionTools commands={actions} protectedLayer={protectedLayer} press={press} clicked={clicked} />);
       reposition();
     },
   };

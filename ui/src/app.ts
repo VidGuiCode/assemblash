@@ -566,13 +566,13 @@ const structurePanel = mountStructurePanel(el<HTMLElement>("structure-panel"), {
       : { at: "in" as const, parent: position.parent, index: position.index };
     void send("reorder layer", { op: "reorder", id: draggedId, to } as Operation);
   },
-  groupSelection() {
+  groupSelection(click) {
     actOnSelection(() => {
       if (chosenIds().length > 1) void send("group", { op: "group", ids: [...chosenIds()] } as Operation);
-    });
+    }, click);
   },
-  deleteSelection() { actOnSelection(() => deleteSelection()); },
-  pressSelection() { floatingTools.press(); },
+  deleteSelection(click) { actOnSelection(() => deleteSelection(), click); },
+  pressSelection(event) { floatingTools.press(event); },
   undo() { dom.undo.click(); },
   redo() { dom.redo.click(); },
   showDock(view) { showDock(view); },
@@ -670,7 +670,7 @@ const dom = {
   canvasHints: el<HTMLParagraphElement>("canvas-hints"),
 };
 
-const floatingTools = selectionTools(el<HTMLElement>("selection-tools-root"), dom.stageViewport, stageInsets, () => drawSelectionTools());
+const floatingTools = selectionTools(el<HTMLElement>("selection-tools-root"), dom.stageViewport, stageInsets, () => { drawSelectionTools(); drawLayers(); });
 mountStatusChrome(
   dom.statusChromeRoot,
   (consent) => { void recordConsent(consent); },
@@ -2474,6 +2474,7 @@ function drawLayers(): void {
   structurePanel.setSnapshot({
     document: state.document,
     selectedIds: state.selection,
+    pressed: floatingTools.pressed(),
     query: layerQuery,
     history: historySnapshot,
     dock: activeDock,
@@ -3139,8 +3140,6 @@ function drawInspectorContent(): void {
     shapeControlErrors.clear();
     shapeControlErrorsSelection = selectionKey;
   }
-  dom.deleteLayer.disabled = layers.length === 0 || layers.some((one) => !editableLayer(one));
-  dom.groupLayers.disabled = layers.length < 2 || layers.some((one) => !editableLayer(one));
   renderPositionFields(layers);
   // The contextual pill shows only while a layer is selected.
   dom.inspector.hidden = layers.length === 0;
@@ -4607,6 +4606,8 @@ function renew(opened: Basis): void {
 function drawSelectionTools(): void {
   if (floatingTools.pressed()) return;
   const layers = selectedLayers();
+  dom.deleteLayer.disabled = layers.length === 0 || layers.some((one) => !editableLayer(one));
+  dom.groupLayers.disabled = layers.length < 2 || layers.some((one) => !editableLayer(one));
   const old = openedFor.get("tools");
   if (!layers.length) {
     if (old) heldBases.delete(old);
@@ -4619,9 +4620,9 @@ function drawSelectionTools(): void {
 }
 
 /** A button for the selection in another panel. It has the press and the basis of the tools above the selection. */
-function actOnSelection(run: () => void): void {
+function actOnSelection(run: () => void, click: MouseEvent): void {
   actOn(openedFor.get("tools") ?? null, run);
-  floatingTools.release();
+  floatingTools.clicked(click);
 }
 
 /** The own step whose document reaches the page next. Another version is not only that step. */
@@ -7385,7 +7386,7 @@ function editForDialog(what: string, target: EditTarget, opened: Basis | null, w
     // It shows what it opened with, so after another change only a new dialog helps.
     const outdated = (): boolean => Boolean(opened && state.document && targetIsShown(target) && !basisHolds(opened, answerOf(state.document)));
     let edit = opened ? null : startEdit(target, []);
-    if (opened && !actOn(opened, () => { edit = startEdit(target, []); })) return reject(new Error(translate(outdated() ? "status.dialogOld" : "status.editNotSentPage")));
+    if (opened && !actOn(opened, () => { edit = startEdit(target, []); })) return reject(new Error(translate(outdated() ? "status.dialogOld" : state.project === target.project ? "status.editNotSentPage" : "status.editNotSent")));
     void queueEdit(what, edit!, write, {
       done,
       silent: true,

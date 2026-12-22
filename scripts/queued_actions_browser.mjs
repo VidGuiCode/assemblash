@@ -890,6 +890,100 @@ try {
       check(made(await read()), "the next press after the message was refused too");
     });
   }
+  // Only the pointer or the key that started a press ends it.
+  const rawKey = (type, key, code, modifiers = 0) => page.send("Input.dispatchKeyEvent", { type, key, code, modifiers, windowsVirtualKeyCode: { Control: 17, Shift: 16, " ": 32 }[key], ...(key === " " && type === "keyDown" ? { text: " " } : {}) });
+  // A swipe and not a tap: after a tap the browser presses its own mouse, and
+  // then it makes no click for the first press.
+  const finger = async () => {
+    await run(`window.touched = 0; for (const type of ["pointerup", "pointercancel"]) window.addEventListener(type, (event) => { if (event.pointerType === "touch") window.touched = 1; }, { capture: true });`);
+    await page.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 700, y: 10 }] });
+    for (const x of [720, 750, 790]) await page.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: 10 }] });
+    await page.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    assert.equal(await page.evaluate("window.touched"), 1, "the page got the second pointer");
+    // Longer than the wait for the click of a finger.
+    await pause(450);
+  };
+  const PRESSED = {
+    "the tools": [["b"], '#selection-tools-root [data-selection-action="context.delete"]', ...PANEL_BUTTONS["#delete-layer"].slice(1)],
+    "Delete of the Layers panel": [["b"], "#delete-layer", ...PANEL_BUTTONS["#delete-layer"].slice(1)],
+    "Group of the Layers panel": [["b", "c"], "#group-layers", ...PANEL_BUTTONS["#group-layers"].slice(1)],
+  };
+  for (const [name, [names, button, made, copies]] of Object.entries(PRESSED)) {
+    const start = async () => {
+      await page.click("#layers-tab");
+      if (names.length === 1) await clickOn(names[0]); else await select(...names);
+      await wait(`document.querySelector(${JSON.stringify(button)})?.getClientRects().length`, "the button");
+      await quietFrames();
+    };
+    const down = async (how) => {
+      if (how === "Space") { await mouse("mouseMoved", { x: 700, y: 10 }); await run(`document.querySelector(${JSON.stringify(button)}).focus();`); await rawKey("keyDown", " ", "Space"); return null; }
+      const point = await spot(button);
+      await mouse("mouseMoved", point);
+      await mouse("mousePressed", point);
+      return point;
+    };
+    const up = (point) => point ? mouse("mouseReleased", point) : rawKey("keyUp", " ", "Space");
+    for (const how of ["mouse", "Space"]) for (const second of ["key", "pointer"]) await testCase(`press on ${name}, ${how}, a second ${second} during it`, async (check) => {
+      await start();
+      await run("gate.hold = true;");
+      await press("d", ", ctrlKey: true");
+      await wait("gate.held.length", "the copy on its way");
+      await quietFrames();
+      if (second === "key" && how === "mouse") await rawKey("rawKeyDown", "Control", "ControlLeft", 2);
+      const point = await down(how);
+      if (second === "pointer") await finger();
+      else if (how === "mouse") await rawKey("keyUp", "Control", "ControlLeft");
+      else { await rawKey("rawKeyDown", "Shift", "ShiftLeft", 8); await rawKey("keyUp", "Shift", "ShiftLeft"); }
+      await pause(50);
+      await release("pass", false);
+      await wait(`document.querySelectorAll(".layer[data-id]").length >= 5`, "the copy");
+      await pause(150);
+      await up(point);
+      await quiet();
+      const after = await read();
+      check(made(after) && copies(after), "the command was not for the layers of the press");
+      check((await spoken()).length === 0, "a refusal without a reason");
+      await select("a");
+      await run(`document.querySelector("#delete-layer").click();`);
+      await quiet();
+      check(at(await read(), "a") === -1, "the press did not end");
+    });
+    for (const [change, operation] of [["locks", { op: "setLocked", locked: true }], ["removes", { op: "delete" }]]) for (const how of ["mouse", "Space"]) await testCase(`press on ${name}, ${how}, another client ${change} the layer`, async (check) => {
+      await start();
+      const point = await down(how);
+      await edit({ ...operation, id: id.b });
+      await wait(change === "locks" ? `document.querySelector('.layer[data-id="${id.b}"]')?.classList.contains("guarded") || document.querySelector('.layer[data-id="${id.b}"] .layer-lock')` : `!document.querySelector('.layer[data-id="${id.b}"]')`, "the change");
+      await pause(300);
+      const before = content(await read());
+      await up(point);
+      await quiet();
+      check(content(await read()) === before, "the command changed something");
+      check((await spoken()).length > 0, "no message");
+      check(await page.evaluate(`(() => { const one = document.querySelector("${button.startsWith("#group") ? button : "#delete-layer"}"); return one.disabled || !one.getClientRects().length; })()`), "the buttons stayed after the press");
+    });
+  }
+  await testCase("the dialog of a chart, another project shows", async (check) => {
+    const spec = { kind: "chart", type: "bar", categories: ["A"], series: [{ name: "One", values: [1] }] };
+    const made = await call("/generated-layers", { pageId: root, actor, spec, expectedVersion: (await read()).version });
+    const chart = made.layer ?? made.created?.[0];
+    await wait(`document.querySelector('.layer[data-id="${chart}"]')`, "the chart");
+    await run("gate.hold = true;");
+    await moveB();
+    await run(`document.querySelector('.layer[data-id="${chart}"]').click();`);
+    await wait(`document.querySelector("#generated-layer-replace-spec")`, "the button of the chart");
+    await run(`document.querySelector('[role=tab][data-tab-id="other"]').click(); document.querySelector("#generated-layer-replace-spec").click();`);
+    await wait(`document.querySelector("#generated-spec")?.getClientRects().length`, "the dialog");
+    await run(`type(document.querySelector("#generated-spec"), ${JSON.stringify(JSON.stringify({ ...spec, series: [{ name: "Mine", values: [2] }] }))});`);
+    await release("pass", false);
+    await wait(`document.querySelector('[role=tab][data-tab-id="other"][aria-selected=true]')`, "the other project");
+    await quiet();
+    const calm = await elsewhere();
+    await run(`document.querySelector("#generated-confirm").click();`);
+    await wait(`document.querySelector("#generated-error")?.textContent`, "the message");
+    const said = await page.evaluate(`document.querySelector("#generated-error").textContent`);
+    check(/another project/.test(said), `the message is ${said}`);
+    check(await elsewhere() === calm && !JSON.stringify(await read()).includes("Mine"), "it changed a project");
+  });
   const PAGES = { "Duplicate page": (pages, [one, two]) => pages.length === 3 && pages[0] === one && pages[2] === two, "Move page down": (pages, [one, two]) => pages.join() === [two, one].join(), "Remove page": (pages, [, two]) => pages.join() === two };
   for (const [label, made] of Object.entries(PAGES)) await testCase(`the page menu keeps its page: ${label}`, async (check) => {
     const before = await pagesOf();

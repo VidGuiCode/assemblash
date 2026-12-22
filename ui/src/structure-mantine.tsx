@@ -4,6 +4,7 @@ import * as api from "./api.js";
 import { ActivityView, actorLabel, dateFormats, operationLabel } from "./activity-view.js";
 import { getLocale, t, type MessageKey } from "./i18n.js";
 import { mountMantinePortal, useLocaleRevision } from "./mantine-root.js";
+import type { PressEvent } from "./selection-tools.js";
 import { cachedThumbnail, hasThumbnail, requestThumbnail, thumbnailKey, thumbnailUrl, type ThumbnailOffset, type ThumbnailSource } from "./layer-thumbnails.js";
 
 export type DockView = "properties" | "layers" | "history" | "activity";
@@ -11,6 +12,8 @@ export type ReorderPosition = { at: "root"; index?: number } | { at: "in"; paren
 export interface StructureSnapshot {
   document: api.Document | null;
   selectedIds: readonly string[];
+  /** A button for the selection is down. */
+  pressed?: boolean;
   query: string;
   history: { entries: readonly api.HistoryEntry[]; position: number; head: number } | null;
   dock?: DockView;
@@ -26,10 +29,10 @@ export interface StructureCommands {
   renameStarts?(id: string): void;
   rename(id: string, name: string): void;
   /** A button for the selection is down. Until its click the selection stays. */
-  pressSelection(): void;
+  pressSelection(event: PressEvent): void;
   reorder(draggedId: string, targetId: string, position: ReorderPosition): void;
-  groupSelection(): void;
-  deleteSelection(): void;
+  groupSelection(click: MouseEvent): void;
+  deleteSelection(click: MouseEvent): void;
   undo(): void;
   redo(): void;
   showDock(view: DockView): void;
@@ -322,7 +325,7 @@ export function StructurePanel({ snapshot, commands }: { snapshot: StructureSnap
   useEffect(() => { if (snapshot.dock) setDock(snapshot.dock); }, [snapshot.dock]);
   const flat = snapshot.document ? api.flatten(api.layersOf(snapshot.document)) : [];
   const selected = flat.filter((row) => snapshot.selectedIds.includes(row.layer.id));
-  const editable = selected.length > 0 && selected.every((row) => {
+  const canEdit = selected.length > 0 && selected.every((row) => {
     if (!api.isEditable(row.layer)) return false;
     let parent = row.parent;
     while (parent) {
@@ -332,7 +335,11 @@ export function StructurePanel({ snapshot, commands }: { snapshot: StructureSnap
     }
     return true;
   });
-  const canGroup = editable && selected.length > 1;
+  // During a press the buttons stay, also when another client locks or removes
+  // the layer. The click is then refused with a message.
+  const buttons = useRef({ editable: false, canGroup: false });
+  if (!snapshot.pressed) buttons.current = { editable: canEdit, canGroup: canEdit && selected.length > 1 };
+  const { editable, canGroup } = buttons.current;
   const open = (value: string | null) => {
     if (value === "properties" || value === "layers" || value === "history" || value === "activity") {
       setDock(value);
@@ -357,12 +364,12 @@ export function StructurePanel({ snapshot, commands }: { snapshot: StructureSnap
         {/* The actions show only when they can act. The buttons stay in the
             document, because the controller holds them by id. */}
         <Group className="structure-actions" gap="xs" wrap="nowrap" hidden={!editable}
-          onPointerDown={(event) => { if (event.button === 0) commands.pressSelection(); }}
-          onKeyDown={(event) => { if (event.key === " ") commands.pressSelection(); }}>
+          onPointerDown={(event) => commands.pressSelection(event.nativeEvent)}
+          onKeyDown={(event) => commands.pressSelection(event.nativeEvent)}>
           <Button id="group-layers" variant="default" size="xs" hidden={!canGroup} disabled={!canGroup}
-            leftSection={icon("ph-stack")} onClick={commands.groupSelection}>{t("layers.groupButton")}</Button>
+            leftSection={icon("ph-stack")} onClick={(event) => commands.groupSelection(event.nativeEvent)}>{t("layers.groupButton")}</Button>
           <Button id="delete-layer" variant="subtle" color="red" size="xs" hidden={!editable} disabled={!editable}
-            leftSection={icon("ph-trash")} onClick={commands.deleteSelection}>{t("layers.deleteButton")}</Button>
+            leftSection={icon("ph-trash")} onClick={(event) => commands.deleteSelection(event.nativeEvent)}>{t("layers.deleteButton")}</Button>
         </Group>
       </Stack>
     </Tabs.Panel>
