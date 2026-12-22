@@ -586,7 +586,8 @@ try {
   let seenThen = await look();
   check("threeWaitingDragsAreThreeSteps", (await steps()) === before + 3 && near(one.x, queued.left, 0.05) && near(one.y, queued.top, 0.05) && near(seenThen.box.left, one.x, 0.05), { one, queued, steps: (await steps()) - before, message: seenThen.message });
 
-  // The server refuses the first of two waiting edits. The second one stays.
+  // The server refuses the first of two waiting edits. The second one builds
+  // on it, so nothing is saved and the layer goes back.
   await reset();
   await only(id.a);
   await select(id.a);
@@ -601,10 +602,10 @@ try {
   }
   const both = (await look()).box;
   await pause(400);
-  await arrive(before, 1, "a refused edit");
+  await arrive(before, 0, "a refused edit");
   one = (await places())[id.a];
   seenThen = await look();
-  check("aRefusedEditTakesOnlyItselfBack", (await steps()) === before + 1 && both.left === 101 && both.top === 101 && one.x === 100 && one.y === 101 && near(seenThen.box.left, 100, 0.05) && near(seenThen.box.top, 101, 0.05), { one, both, shown: seenThen.box, steps: (await steps()) - before });
+  check("aRefusedEditTakesTheNextWithIt", (await steps()) === before && both.left === 101 && both.top === 101 && one.x === 100 && one.y === 100 && near(seenThen.box.left, 100, 0.05) && near(seenThen.box.top, 100, 0.05), { one, both, shown: seenThen.box, steps: (await steps()) - before });
 
   if (options.shots) {
     await reset();
