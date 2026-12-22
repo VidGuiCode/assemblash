@@ -41,6 +41,7 @@ The checks ran in a headless browser, on Linux. They did not run on a real scree
 - A group does not snap to its own children.
 - When a group and a layer in it are both selected, a move and the arrow keys move the layer one time. Before, it moved two times.
 - The equal-gap line does not move a layer off a line that shows.
+- With several quick edits, a layer stays where you put it until all of them are saved. Before, it went back for a moment, and a drag that started then began at the old position.
 
 ### Known limits
 
