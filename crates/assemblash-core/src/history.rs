@@ -1050,21 +1050,22 @@ fn read_journal(path: &Path) -> Result<Vec<JournalEntry>, HistoryError> {
         if line.trim().is_empty() {
             continue;
         }
-        // Validate explicit semantics before a future operation can fail typed parsing.
-        // A complete unknown-marker tail is not a partial append.
-        if let Ok(raw) = serde_json::from_str::<serde_json::Value>(line) {
-            let transaction = raw
-                .get("transaction")
-                .and_then(serde_json::Value::as_str)
-                .map(TransactionId::new);
-            operation_semantics(raw.get("operationSemantics"), transaction)?;
-        }
         match serde_json::from_str::<JournalEntry>(line) {
             Ok(entry) => {
                 entry.semantics()?;
                 entries.push(entry);
             }
             Err(source) => {
+                // A future operation fails the typed parse. Its explicit
+                // semantics give the clearer error. A complete unknown-marker
+                // tail is not a partial append.
+                if let Ok(raw) = serde_json::from_str::<serde_json::Value>(line) {
+                    let transaction = raw
+                        .get("transaction")
+                        .and_then(serde_json::Value::as_str)
+                        .map(TransactionId::new);
+                    operation_semantics(raw.get("operationSemantics"), transaction)?;
+                }
                 let is_last = index + 1 == lines.len();
                 // A half-written last line is what a crash mid-append looks
                 // like. Dropping it takes the project back to the state

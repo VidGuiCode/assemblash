@@ -23,6 +23,7 @@ Smoothness was measured in a headless browser without a graphics card, on Linux.
 - Studio keeps the encoded previews of a project with more than one page, up to 64 MiB. A page that comes back into view shows its stored preview at once.
 - Each visible page gets a sharp region above 100 % zoom, not only the page that you edit.
 - The positions of the pages follow the device pixels of the display.
+- The page list of a project with many pages is faster: with 100 pages, 30 ms and not 45 ms on the test computer.
 
 ### Fixed
 

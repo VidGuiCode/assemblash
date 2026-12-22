@@ -49,6 +49,7 @@
 //! someone else's work.
 
 use std::borrow::BorrowMut;
+use std::collections::HashSet;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -906,8 +907,11 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
     }
 
     fn require_known(&self, page: &DocumentId) -> Result<(), PagesError> {
-        let known =
-            page == self.root_id() || self.journal.iter().any(|entry| entry.pages.contains(page));
+        // The page list first: the usual page is there, and the journal is long.
+        let listed = |index: &PageIndex| index.pages.contains(page);
+        let known = page == self.root_id()
+            || self.index.as_ref().is_some_and(listed)
+            || self.journal.iter().any(|entry| entry.pages.contains(page));
         if known {
             Ok(())
         } else {
@@ -1531,26 +1535,22 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
     /// alone, and undo stops at that page with
     /// [`PagesError::PageHistoryChanged`].
     fn adopt_trailing_edits(&mut self) -> Result<(), PagesError> {
+        let mut seen: HashSet<&DocumentId> = HashSet::new();
         let mut recorded: Vec<PageState> = Vec::new();
-        for state in self
-            .journal
-            .iter()
-            .rev()
-            .filter_map(|e| e.page_state.as_ref())
-        {
-            if !recorded.iter().any(|known| known.page == state.page) {
+        let states = self.journal.iter().rev();
+        for state in states.filter_map(|entry| entry.page_state.as_ref()) {
+            if seen.insert(&state.page) {
                 recorded.push(state.clone());
             }
         }
         recorded.reverse();
         // A page without a recorded state had an empty history when the
         // journal first named it. Its first edit can be interrupted too.
-        let mut unrecorded: Vec<DocumentId> = vec![self.root_id().clone()];
-        unrecorded.extend(self.journal.iter().flat_map(|e| e.pages.iter().cloned()));
-        for page in unrecorded {
-            if !recorded.iter().any(|known| known.page == page) {
+        let root = std::iter::once(self.root_id());
+        for page in root.chain(self.journal.iter().flat_map(|entry| &entry.pages)) {
+            if seen.insert(page) {
                 recorded.push(PageState {
-                    page,
+                    page: page.clone(),
                     position: 0,
                     journal_len: 0,
                 });
@@ -1835,17 +1835,18 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             return Ok(Vec::new());
         };
+        let named: HashSet<&str> = self
+            .journal
+            .iter()
+            .flat_map(|entry| entry.pages.iter().map(DocumentId::as_str))
+            .collect();
         let mut orphans = Vec::new();
         for entry in entries.filter_map(Result::ok) {
             if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                 continue;
             }
             let name = entry.file_name().to_string_lossy().into_owned();
-            let named = self
-                .journal
-                .iter()
-                .any(|e| e.pages.iter().any(|p| p.as_str() == name));
-            if !named {
+            if !named.contains(name.as_str()) {
                 orphans.push(entry.path());
             }
         }
