@@ -496,10 +496,14 @@ body.stopped .topbar-actions { opacity: 0.45; pointer-events: none; }
 .ruler text { fill: var(--color-ink-soft); font: 500 9px / 1 var(--font-ui); font-variant-numeric: tabular-nums; }
 /* The lines on the page (1.17.4). They take no pointer events. Each line has
    a contrast line beside it, so it shows on each artwork colour. */
-#page-marks { position: absolute; z-index: 2; inset: 0; pointer-events: none; }
+/* The colours go with the page and not with the theme: a white page is white in both. */
+#page-marks { position: absolute; z-index: 2; inset: 0; pointer-events: none;
+  --mark-grid: rgb(30 95 205 / 45%); --mark-margins: #a226c9; --mark-trim: #1f6fd6; --mark-bleed: #d3322b; --mark-halo: rgb(255 255 255 / 82%); }
+#page-marks[data-paper="dark"] {
+  --mark-grid: rgb(130 180 255 / 50%); --mark-margins: #dc8cf5; --mark-trim: #7db4ff; --mark-bleed: #ff8f88; --mark-halo: rgb(20 23 28 / 82%); }
 .page-grid { position: absolute; display: block; }
 .page-grid path { stroke: var(--mark-grid); fill: none; shape-rendering: crispEdges; }
-.page-line { position: absolute; border: 1px solid; box-shadow: 0 0 0 1px var(--selection-contrast); }
+.page-line { position: absolute; border: 1px solid; box-shadow: 0 0 0 1px var(--mark-halo); }
 .page-margins { border-style: dashed; border-color: var(--mark-margins); }
 .page-trim { border-color: var(--mark-trim); }
 .page-bleed { border-style: dotted; border-color: var(--mark-bleed); }
@@ -595,9 +599,10 @@ body.stopped .topbar-actions { opacity: 0.45; pointer-events: none; }
 .canvas-insets { display: grid; min-width: 0; margin: var(--space-2) 0 0; padding: 0; border: 0; gap: var(--space-2); }
 .canvas-insets legend { margin-bottom: var(--space-1); color: var(--color-ink-soft); font-size: var(--text-xs); }
 .canvas-insets .hint { margin: 0; line-height: 1.5; }
-.canvas-insets-row { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: var(--space-2); flex-wrap: wrap; }
 #canvas-error { margin: 0; overflow-wrap: anywhere; }
-#canvas-apply { width: 100%; margin-top: var(--space-1); }
+.canvas-actions { display: flex; min-width: 0; margin-top: var(--space-1); flex-wrap: wrap; gap: var(--space-2); }
+.canvas-actions > :last-child { min-width: 0; flex: 1 1 auto; }
+#canvas-apply { width: 100%; }
 
 .position-popover { position: fixed; z-index: 80; width: 20rem; max-height: min(32rem, calc(100vh - 2rem)); padding: var(--space-3); overflow-y: auto; }
 .context-menu { width: 14rem; max-height: calc(100vh - 1rem); overflow-y: auto; outline: 0; }
@@ -850,10 +855,6 @@ body.stopped .topbar-actions { opacity: 0.45; pointer-events: none; }
   --artboard-shadow: 0 1px 2px rgb(24 24 22 / 7%), 0 0.5rem 1.25rem rgb(24 24 22 / 7%), 0 1.75rem 3.5rem rgb(24 24 22 / 9%);
   --scroll-thumb: rgb(24 24 22 / 20%);
   --scroll-thumb-hover: rgb(24 24 22 / 40%);
-  --mark-grid: rgb(40 110 220 / 34%);
-  --mark-margins: #a226c9;
-  --mark-trim: #1f6fd6;
-  --mark-bleed: #d3322b;
   /* The line that keeps a selection mark visible on artwork of the accent colour. */
   --selection-contrast: color-mix(in srgb, var(--color-surface) 82%, transparent);
 }
@@ -863,10 +864,6 @@ body.stopped .topbar-actions { opacity: 0.45; pointer-events: none; }
   --artboard-shadow: 0 1px 2px rgb(0 0 0 / 32%), 0 0.5rem 1.25rem rgb(0 0 0 / 26%), 0 1.75rem 3.5rem rgb(0 0 0 / 30%);
   --scroll-thumb: rgb(237 240 244 / 16%);
   --scroll-thumb-hover: rgb(237 240 244 / 34%);
-  --mark-grid: rgb(110 165 255 / 40%);
-  --mark-margins: #dc8cf5;
-  --mark-trim: #7db4ff;
-  --mark-bleed: #ff8f88;
 }
 /* The desk: a matte surface with a quiet dot grid. */
 .stage-viewport {

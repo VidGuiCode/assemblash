@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  gridLines, gridSpan, rulerLines, rulerScale, safeMargins, sameSides, shownBleed, sidesChanged, sideTexts, typedSides,
+  darkPaper, gridLines, gridSpan, rulerLines, rulerScale, safeMargins, shownBleed, sideTexts, typedSides,
 } from "./.test-dist/measure.js";
 
 test("the ruler steps are whole canvas pixels with room for the numbers", () => {
@@ -69,6 +69,11 @@ test("the grid covers the view and never a layer much larger than the view", () 
   assert.equal(gridSpan(0, 800, 0, 100, null), null);
 });
 
+test("the lines are light on a dark page only", () => {
+  for (const paper of [null, undefined, "#ffffff", "#ffd400", "#00000000", { kind: "linear" }]) assert.equal(darkPaper(paper), false, JSON.stringify(paper));
+  for (const paper of ["#000000", "#102030", "#1d3557ff"]) assert.equal(darkPaper(paper), true, paper);
+});
+
 test("only margins that leave a safe area have lines", () => {
   const page = { width: 100, height: 200 };
   assert.deepEqual(safeMargins({ ...page, margins: { top: 1, right: 2, bottom: 3, left: 4 } }), { top: 1, right: 2, bottom: 3, left: 4 });
@@ -84,15 +89,8 @@ test("only margins that leave a safe area have lines", () => {
 test("four fields give distances, or clear them", () => {
   const stored = { top: 1.5, right: 0, bottom: 3, left: 4 };
   assert.deepEqual(typedSides(sideTexts(stored)), stored);
-  assert.equal(sidesChanged(stored, typedSides(sideTexts(stored))), false);
   const empty = { top: "", right: "", bottom: " ", left: "" };
   assert.deepEqual(sideTexts(null), { top: "", right: "", bottom: "", left: "" });
   assert.equal(typedSides(empty), null);
-  assert.equal(sidesChanged(null, null), false);
-  assert.equal(sidesChanged(stored, null), true);
-  assert.equal(sidesChanged(null, { top: 0, right: 0, bottom: 0, left: 0 }), true);
   assert.deepEqual(typedSides({ ...empty, left: "12.25" }), { top: 0, right: 0, bottom: 0, left: 12.25 });
-  assert.equal(sidesChanged({ left: 12.25 }, typedSides({ ...empty, left: "12.25" })), false);
-  assert.equal(sameSides(empty), true);
-  assert.equal(sameSides(sideTexts(stored)), false);
 });

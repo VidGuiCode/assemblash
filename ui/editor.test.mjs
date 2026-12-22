@@ -3085,13 +3085,18 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     // Not linked: a refusal keeps the typed numbers and the stored margins.
     await page.click("#canvas-margins-linked");
     await type("canvas-margins-left", "5000");
-    assert.equal(await typed("margins"), "12.5,12.5,12.5,5000");
+    await page.click("#canvas-apply");
+    assert.match(await page.evaluate(`document.querySelector("#canvas-error").textContent`), /^These margins leave no room on the page\. Left and right are 5,012\.5 px together/);
+    assert.equal(fixture.writes.length, 0, "Studio finds it before a request");
+    await type("canvas-margins-left", "50");
+    assert.equal(await page.evaluate(`document.querySelector("#canvas-error").hidden`), true);
+    assert.equal(await typed("margins"), "12.5,12.5,12.5,50");
     const line = await page.evaluate(`document.querySelector(".page-margins").style.inset`);
-    fixture.armWriteRefusal("operationRefused", "canvas margins left and right add up to 5012.5");
+    fixture.armWriteRefusal("operationRefused", "the engine says no");
     await page.click("#canvas-apply");
     await page.waitFor(`!document.querySelector("#canvas-error").hidden`, "the refusal beside the fields");
-    assert.match(await page.evaluate(`document.querySelector("#canvas-error").textContent`), /add up to 5012\.5/);
-    assert.equal(await typed("margins"), "12.5,12.5,12.5,5000");
+    assert.match(await page.evaluate(`document.querySelector("#canvas-error").textContent`), /the engine says no/);
+    assert.equal(await typed("margins"), "12.5,12.5,12.5,50");
     assert.equal(await page.evaluate(`document.querySelector(".page-margins").style.inset`), line);
     assert.equal(JSON.parse(fixture.documentJson()).canvas.margins.left, 12.5);
     assert.equal(await page.evaluate(`document.querySelector("#canvas-apply").disabled`), false);
@@ -3103,6 +3108,18 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     await page.click("#canvas-apply");
     assert.equal(await page.evaluate(`document.querySelector("#canvas-margins-left").validity.valid`), false);
     assert.equal(fixture.writes.length, 0);
+    // One empty side is not zero.
+    await type("canvas-margins-left", "");
+    await page.click("#canvas-apply");
+    assert.equal(await page.evaluate(`document.querySelector("#canvas-margins-left").validationMessage`), "Enter a number for this side, or empty all four sides.");
+    assert.equal(fixture.writes.length, 0);
+    // Reset shows the stored values, and the buttons look as they work.
+    const buttons = () => page.evaluate(`["#canvas-apply", "#canvas-reset"].map((id) => { const node = document.querySelector(id); return [node.disabled, node.hasAttribute("data-disabled"), getComputedStyle(node).cursor === "not-allowed"].join(); })`);
+    assert.deepEqual(await buttons(), ["false,false,false", "false,false,false"]);
+    await page.click("#canvas-reset");
+    assert.equal(await typed("margins"), "12.5,12.5,12.5,12.5");
+    assert.equal(await page.evaluate(`document.querySelector("#canvas-margins-left").validity.valid`), true);
+    assert.deepEqual(await buttons(), ["true,true,true", "true,true,true"]);
     await page.click("#canvas-margins-clear");
     await applied({ margins: null });
     assert.equal(await page.evaluate(`document.querySelector(".page-margins").hidden`), true);

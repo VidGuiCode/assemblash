@@ -73,7 +73,7 @@ async function startPageServer() {
   function apply(page, command, created) {
     const layer = page.layers.find((one) => one.id === command.id);
     if (command.op === "updateCanvas") {
-      for (const key of ["width", "height", "background", "backgroundImage"]) {
+      for (const key of ["width", "height", "background", "backgroundImage", "margins", "bleed"]) {
         if (Object.hasOwn(command, key)) page.canvas[key] = command[key];
       }
     } else if (command.op === "create") {
@@ -233,6 +233,12 @@ async function startPageServer() {
     writes,
     reset,
     page: (id) => structuredClone(pages.find((page) => page.id === id)),
+    /** Another client changes the canvas of a page. Studio learns it from its next poll. */
+    change(id, canvas) {
+      const page = pages.find((one) => one.id === id);
+      Object.assign(page.canvas, canvas);
+      page.version += 1;
+    },
     /** Keeps the document of a page back until the returned function runs. */
     hold(id) {
       let open;
@@ -539,6 +545,92 @@ test("the page on the screen, the page controls and the target of an edit agree"
     await settled();
     assert.deepEqual(fixture.writes.map((write) => write.page), [ONE]);
     untouched("an edit went to the page that did not load");
+  });
+
+  const uniform = (value) => ({ top: value, right: value, bottom: value, left: value });
+  /** Types with the keyboard, so the browser sees text that is no number too. The focus stays. */
+  const typeKeys = async (id, text) => {
+    if (!(await page.evaluate(`document.getElementById(${JSON.stringify(id)}).getClientRects().length > 0`))) await page.click("#edit-canvas");
+    await page.evaluate(`(() => { const input = document.getElementById(${JSON.stringify(id)}); input.focus(); input.select(); })()`);
+    assert.equal(await page.evaluate(`document.activeElement.id`), id);
+    await page.send("Input.insertText", { text });
+  };
+  const values = (...ids) => page.evaluate(`${JSON.stringify(ids)}.map((id) => document.getElementById(id).value)`);
+  const sent = () => fixture.writes.map((write) => write.commands);
+  const goTo = async (id, text, width) => { await page.click(id); await shows(text, width); await settled(); };
+
+  await t.test("an unapplied margin does not take back what another client changed on its page", async () => {
+    await openDeck();
+    await typeKeys("canvas-margins-top", "21");
+    await goTo("#page-next", "2 / 2", 800);
+    fixture.change(ONE, { bleed: uniform(9), height: 1234, background: "#123456" });
+    await goTo("#page-previous", "1 / 2", 1000);
+    assert.deepEqual(await values("canvas-margins-left", "canvas-bleed-left", "canvas-height"), ["21", "9", "1234"]);
+    await page.click("#canvas-apply");
+    await until(() => fixture.writes.length === 1, "the margins");
+    await settled();
+    assert.deepEqual(sent(), [[{ op: "updateCanvas", margins: uniform(21) }]]);
+    const { canvas } = fixture.page(ONE);
+    assert.deepEqual([canvas.bleed, canvas.height, canvas.background], [uniform(9), 1234, "#123456"]);
+    assert.equal(await page.evaluate(`document.querySelector("#canvas-apply").disabled`), true);
+  });
+
+  await t.test("a field with an incomplete number stays invalid after a page change and blocks Apply", async () => {
+    await openDeck();
+    fixture.change(ONE, { margins: uniform(21) });
+    await page.waitFor(`document.querySelector("#canvas-margins-top").value === "21"`, "the margins of another client", 15000);
+    await typeKeys("canvas-margins-top", "-");
+    const state = () => page.evaluate(`(() => { const input = document.querySelector("#canvas-margins-top");
+      return [input.validity.valid, input.validationMessage, document.querySelector("#canvas-apply").disabled]; })()`);
+    const blocked = [false, "Enter a number of zero or more.", false];
+    assert.deepEqual(await state(), blocked);
+    assert.deepEqual(await values("canvas-margins-right", "canvas-margins-left"), ["21", "21"], "the linked sides wait for a number");
+    await goTo("#page-next", "2 / 2", 800);
+    await goTo("#page-previous", "1 / 2", 1000);
+    assert.deepEqual(await state(), blocked);
+    await page.click("#canvas-apply");
+    await settled();
+    assert.deepEqual(fixture.writes, []);
+    assert.deepEqual(fixture.page(ONE).canvas.margins, uniform(21));
+    await typeKeys("canvas-margins-top", "8");
+    await page.click("#canvas-apply");
+    await until(() => fixture.writes.length === 1, "the corrected margins");
+    await settled();
+    assert.deepEqual(sent(), [[{ op: "updateCanvas", margins: uniform(8) }]]);
+  });
+
+  await t.test("text in a canvas field stays, with the focus, when another client changes the page", async () => {
+    await openDeck();
+    await page.click("#edit-canvas");
+    await page.click("#canvas-margins-linked");
+    fixture.change(ONE, { height: 1300 });
+    await page.waitFor(`document.querySelector("#canvas-height").value === "1300"`, "the height of another client", 15000);
+    assert.equal(await page.evaluate(`document.querySelector("#canvas-margins-linked").checked`), false, "an unrelated change links the sides again");
+    await typeKeys("canvas-margins-top", "6");
+    fixture.change(ONE, { bleed: uniform(9) });
+    await page.waitFor(`document.querySelector("#canvas-bleed-top").value === "9"`, "the bleed of another client", 15000);
+    assert.deepEqual(await values("canvas-margins-top", "canvas-margins-left"), ["6", ""]);
+    assert.equal(await page.evaluate(`document.activeElement.id`), "canvas-margins-top");
+    assert.equal(await page.evaluate(`document.querySelector("#canvas-overtaken").hidden`), true);
+
+    // The same field: the text stays, and the form says what is stored now.
+    fixture.change(ONE, { margins: { ...uniform(3), top: 15 } });
+    await page.waitFor(`!document.querySelector("#canvas-overtaken").hidden`, "the note about the stored value", 15000);
+    assert.match(await page.evaluate(`document.querySelector("#canvas-overtaken").textContent`), /Margins \(px\) Top: 15\./);
+    assert.deepEqual(await values("canvas-margins-top", "canvas-margins-left"), ["6", "3"]);
+
+    // A selection and the way back keep it too.
+    const at = await page.evaluate(`(() => { const box = document.querySelector('.layer-hitbox[data-id="layer_one"]').getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()`);
+    for (const type of ["mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, ...at, button: "left", buttons: type === "mousePressed" ? 1 : 0, clickCount: 1 });
+    await page.waitFor(`!document.querySelector("#canvas-width")`, "the layer properties");
+    await page.click("#edit-canvas");
+    await page.waitFor(`document.querySelector("#canvas-margins-top")?.value === "6"`, "the text again");
+    await page.click("#canvas-apply");
+    await until(() => fixture.writes.length === 1, "the margins");
+    await settled();
+    assert.deepEqual(sent(), [[{ op: "updateCanvas", margins: { ...uniform(3), top: 6 } }]]);
+    assert.deepEqual(fixture.page(ONE).canvas.bleed, uniform(9));
+    assert.equal(await page.evaluate(`document.querySelector("#canvas-overtaken").hidden`), true);
   });
 
   await t.test("an unapplied canvas draft stays with its page", async () => {

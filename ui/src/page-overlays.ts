@@ -12,7 +12,7 @@
  */
 
 import { formatNumber } from "./i18n.js";
-import { gridLines, gridSpan, rulerLines, rulerScale, safeMargins, shownBleed, type Sides, type Span } from "./measure.js";
+import { darkPaper, gridLines, gridSpan, rulerLines, rulerScale, safeMargins, shownBleed, type Sides, type Span } from "./measure.js";
 import { pagePreference, savePagePreference } from "./preferences.js";
 
 export interface OverlaySwitches {
@@ -61,6 +61,8 @@ export function subscribeOverlays(listener: () => void): () => void {
 
 /** The width of a ruler. `--ruler-size` in the style sheet is the same number. */
 export const RULER_SIZE = 20;
+/** The most that one digit of a ruler number takes, in CSS pixels. */
+const DIGIT_WIDTH = 6;
 const SVG = "http://www.w3.org/2000/svg";
 
 /** Where the camera has the page, in CSS pixels from the corner of the stage viewport. */
@@ -104,9 +106,11 @@ class Ruler {
       const start = major ? 0 : RULER_SIZE - 6;
       path += this.vertical ? `M${start} ${place}H${RULER_SIZE}` : `M${place} ${start}V${RULER_SIZE}`;
       if (!major) continue;
+      const text = formatNumber(value);
+      // A number that the corner or the end of the ruler cuts has only its line.
+      if (place + 3 < RULER_SIZE || place + 3 + text.length * DIGIT_WIDTH > length) continue;
       const number = this.numbers[count] ?? this.addNumber();
       count += 1;
-      const text = formatNumber(value);
       if (number.textContent !== text) number.textContent = text;
       number.dataset["value"] = String(value);
       number.setAttribute("transform", this.vertical
@@ -127,7 +131,7 @@ class Ruler {
   }
 }
 
-interface PageCanvas { width: number; height: number; margins?: Partial<Sides> | null; bleed?: Partial<Sides> | null }
+interface PageCanvas { width: number; height: number; background?: unknown; margins?: Partial<Sides> | null; bleed?: Partial<Sides> | null }
 
 /** Draws the overlays. The controller says where the page is, for each frame. */
 export class PageOverlays {
@@ -142,7 +146,7 @@ export class PageOverlays {
   private gridShown: { canvas: PageCanvas; major: number; x: Span; y: Span } | null = null;
 
   /** `rulers` lies over the stage viewport. `marks` is a child of the canvas element. */
-  constructor(private readonly rulers: HTMLElement, marks: HTMLElement) {
+  constructor(private readonly rulers: HTMLElement, private readonly marks: HTMLElement) {
     this.top = new Ruler(rulers, false);
     this.left = new Ruler(rulers, true);
     this.grid.setAttribute("class", "page-grid");
@@ -167,6 +171,7 @@ export class PageOverlays {
     // the canvas element.
     if (this.shown?.canvas === canvas && this.shown.switches === now) return;
     this.shown = { canvas, switches: now };
+    this.marks.dataset["paper"] = darkPaper(canvas.background) ? "dark" : "light";
     const margins = now.margins ? safeMargins(canvas) : null;
     const bleed = now.bleed ? shownBleed(canvas) : null;
     this.place(this.margins, canvas, margins, 1);

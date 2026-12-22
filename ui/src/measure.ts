@@ -119,6 +119,14 @@ export function shownBleed(canvas: { bleed?: Partial<Sides> | null }): Sides | n
   return drawable(canvas.bleed) ? all(canvas.bleed) : null;
 }
 
+/** Whether the page has a dark solid background, so that its lines need light colours. */
+export function darkPaper(background: unknown): boolean {
+  const match = typeof background === "string" ? /^#([\da-f]{2})([\da-f]{2})([\da-f]{2})([\da-f]{2})?$/i.exec(background) : null;
+  if (!match) return false;
+  const [red, green, blue, alpha] = match.slice(1).map((part) => parseInt(part ?? "ff", 16)) as [number, number, number, number];
+  return alpha > 127 && 0.299 * red + 0.587 * green + 0.114 * blue < 110;
+}
+
 /** What the four fields of an inset form hold, as typed. */
 export type SideTexts = Record<Side, string>;
 
@@ -128,24 +136,13 @@ export function sideTexts(stored: Partial<Sides> | null | undefined): SideTexts 
   return { top: text("top"), right: text("right"), bottom: text("bottom"), left: text("left") };
 }
 
-/** Whether the four fields show one value. */
-export function sameSides(texts: SideTexts): boolean {
-  return SIDES.every((side) => texts[side].trim() === texts.top.trim());
-}
-
 /**
  * The distances that the four fields ask for. `null` clears the stored value:
- * all four fields are empty. One empty field beside a number is zero.
+ * all four fields are empty. One empty field beside a number is zero, but the
+ * form does not send it: see `fieldProblem`.
  */
 export function typedSides(texts: SideTexts): Sides | null {
   if (SIDES.every((side) => texts[side].trim() === "")) return null;
   const number = (side: Side): number => Number(texts[side].trim() || "0");
   return { top: number("top"), right: number("right"), bottom: number("bottom"), left: number("left") };
-}
-
-/** Whether the typed distances differ from the stored ones. */
-export function sidesChanged(stored: Partial<Sides> | null | undefined, typed: Sides | null): boolean {
-  if (!stored || !typed) return Boolean(stored) !== Boolean(typed);
-  const before = all(stored);
-  return SIDES.some((side) => before[side] !== typed[side]);
 }

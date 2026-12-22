@@ -155,7 +155,7 @@ try {
       if (numbers.length < 3) errors.push([name, "numbers", Infinity]);
       for (const { value, at } of numbers) errors.push([name, value, Math.abs(at - (start - from + value * scale))]);
       // Zero has its number when the page origin is in the view.
-      if (start >= from && start < from + length - 20 && !numbers.some((one) => one.value === 0)) errors.push([name, "no zero", Infinity]);
+      if (start >= from + 20 && start < from + length - 20 && !numbers.some((one) => one.value === 0)) errors.push([name, "no zero", Infinity]);
       const band = ruler.querySelector(".ruler-page").getBoundingClientRect();
       const box = ruler.getBoundingClientRect();
       const end = name === "top" ? [box.left, box.right] : [box.top, box.bottom];
@@ -254,20 +254,26 @@ try {
   await type("margins", wrong);
   await page.click("#canvas-apply");
   await page.waitFor(`!document.querySelector("#canvas-error").hidden`, "the refusal beside the fields");
+  // Studio says it first. The engine has the same rule for each other client.
+  const engine = await fetch(`${server.base}/api/projects/deck/operations`, { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ actor, pageId: ids[0], operation: { op: "updateCanvas", margins: wrong } }) });
   const refused = {
+    engine: (await engine.json()).error,
     message: await page.evaluate(`document.querySelector("#canvas-error").textContent`),
-    kind: await page.evaluate(`document.querySelector("#status").dataset.kind`),
     fields: await typed("margins"),
     seen: await measure(await canvasOf(ids[0])),
     same: { canvas: before.canvas === JSON.stringify(await canvasOf(ids[0])), files: before.files === projectFiles("deck"), steps: before.steps === await history() },
   };
-  check("marginsWithoutASafeAreaAreRefused", refused.message.includes("left and right add up to 1240") && refused.kind === "error" &&
+  check("marginsWithoutASafeAreaAreRefused", refused.message.includes("Left and right are 1,240 px together, and the page is 1,240 px wide.") && engine.status === 422 &&
     JSON.stringify(refused.fields) === JSON.stringify(texts(wrong)) && right(refused.seen) && Object.values(refused.same).every(Boolean), refused);
   const sent = writes.length;
   await type("margins", { ...wrong, right: -4 });
   await page.click("#canvas-apply");
   await pause(150);
   check("aNegativeSideIsNotSent", writes.length === sent && !(await page.evaluate(`document.querySelector("#canvas-margins-right").validity.valid`)), writes.slice(sent));
+
+  // The typed numbers would stay as unapplied changes. The stored ones are no change.
+  await type("margins", MARGINS[0]);
 
   // 3. Undo one time, then redo. Linked fields, and an empty form clears the value.
   await page.click("#undo");
@@ -288,6 +294,30 @@ try {
   await still("the bleed cleared");
   const cleared = await canvasOf(ids[0]);
   check("clearRemovesTheBleedAndKeepsTheMargins", !cleared.bleed && JSON.stringify(sides(cleared.margins)) === JSON.stringify(MARGINS[0]), cleared);
+
+  // An unapplied change stays with its page, and the edit names only that
+  // change. The engine keeps a bleed that the operation does not name, and
+  // clears one that is null.
+  await type("margins", { top: 21 });
+  await page.click("#page-next");
+  await indicator("2 / 2");
+  await still("page 2 with a draft on page 1");
+  await call("deck", "/operations", { actor, pageId: ids[0], operation: { op: "updateCanvas", bleed: { top: 7, right: 7, bottom: 7, left: 7 }, background: "#eef2ff" } });
+  await page.click("#page-previous");
+  await indicator("1 / 2");
+  await still("page 1 with its draft");
+  const draftFields = { margins: await typed("margins"), bleed: await typed("bleed") };
+  await page.click("#canvas-apply");
+  await page.waitFor(`document.querySelector("#canvas-apply").disabled`, "the draft applied");
+  await still("the draft applied");
+  const kept = await canvasOf(ids[0]);
+  check("anUnappliedChangeKeepsTheEditsOfOthers", draftFields.margins.top === "21" && draftFields.bleed.top === "7" &&
+    JSON.stringify(sides(kept.margins)) === JSON.stringify({ ...MARGINS[0], top: 21 }) && kept.bleed?.top === 7 && kept.background === "#eef2ff", { draftFields, kept });
+  await call("deck", "/operations", { actor, pageId: ids[0], operation: { op: "updateCanvas", margins: MARGINS[0], bleed: null, background: "#ffffff" } });
+  await page.waitFor(`document.querySelector("#canvas-margins-top").value === "40" && document.querySelector("#canvas-bleed-top").value === ""`, "the values of the API", 10000);
+  const nulled = await canvasOf(ids[0]);
+  check("nullClearsAnInset", !nulled.bleed && nulled.margins.top === 40, nulled);
+  await still("the values of the API");
 
   // 4. The lines stay on the page through zoom, pan and panel changes.
   const own = { ...A4, margins: MARGINS[0] };

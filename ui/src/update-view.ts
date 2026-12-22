@@ -1,23 +1,11 @@
 import * as api from "./api.js";
-import type { CanvasAnchor } from "./canvas-anchor-mantine.js";
-import type { SideTexts } from "./measure.js";
+import type { CanvasDraft } from "./canvas-draft.js";
 import type { DockView } from "./structure-mantine.js";
 import { matchesRestart, type RestartIdentity } from "./studio-update.js";
 import type { TabGroup } from "./tabs.js";
 import type { RunsDraft } from "./text-runs.js";
 
 const KEY = "assemblash-restart-v1";
-
-export interface CanvasDraft {
-  width: string;
-  height: string;
-  anchor: CanvasAnchor;
-  transparent: boolean;
-  background: api.Color;
-  /** A view that a release before 1.17.4 saved has none. */
-  margins?: SideTexts;
-  bleed?: SideTexts;
-}
 
 export interface SavedView {
   identity: RestartIdentity;
