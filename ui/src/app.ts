@@ -80,7 +80,10 @@ import { mountProjectTabs } from "./project-tabs-mantine.js";
 import { SHORTCUTS, shortcutHint, shortcutScopes, type ShortcutId } from "./shortcuts.js";
 import { pagePreference, savePagePreference, panelPreference, savePanelPreference } from "./preferences.js";
 import { shownBleed, SIDES, type Side } from "./measure.js";
-import { overlaySwitches, PageOverlays, subscribeOverlays, toggleOverlay } from "./page-overlays.js";
+import { GuideGesture, type GuideDrag } from "./guide-gesture.js";
+import { guideProblemMessage, mountGuidePanel, showGuides } from "./guides-mantine.js";
+import { editedGuides, GuideProblem, guidesOf, guidesOperation, onPage, type GuideEdit } from "./guides.js";
+import { guidePlace, overlaySwitches, PageOverlays, RULER_SIZE, subscribeOverlays, toggleOverlay } from "./page-overlays.js";
 import { mountCommandPalette, type StudioCommand } from "./command-palette.js";
 import { mountStructurePanel, type DockView, type ReorderPosition, type StructureSnapshot } from "./structure-mantine.js";
 import { mountPaintInput, setPaintDocument } from "./paint-input.js";
@@ -802,6 +805,8 @@ function report(_what: string, error: unknown): void {
   setSaveState("ph-warning-circle", "save.needsAttention");
   if (error instanceof api.ApiError) {
     say(apiErrorMessage(error), "error");
+  } else if (error instanceof GuideProblem) {
+    say(guideProblemMessage(error), "error");
   } else {
     say(translate("errors.unexpected", { message: String(error) }), "error");
   }
@@ -1492,6 +1497,148 @@ subscribeOverlays(() => {
   showRulerSpace();
   if (canvasSize) drawPageStack(canvasSize);
   lookAtStack();
+  drawGuides();
+});
+
+// --- the saved guides ---------------------------------------------------------
+
+/** The line of the drag in work. */
+let guideDrag: GuideDrag<EditTarget> | null = null;
+/** What an edit in the queue makes of the guides, until the engine answers. */
+let guideEcho: { target: EditTarget; list: unknown[] } | null = null;
+const guideReadout = document.createElement("div");
+guideReadout.id = "guide-readout";
+guideReadout.setAttribute("aria-hidden", "true");
+guideReadout.hidden = true;
+document.body.append(guideReadout);
+
+/** The canvas with the guides that the page shows now. */
+function guideCanvas(doc: Document): Document["canvas"] {
+  return guideEcho && targetIsShown(guideEcho.target)
+    ? { ...doc.canvas, guides: guideEcho.list as Document["canvas"]["guides"] } : doc.canvas;
+}
+
+/** The layer or the page below a guide. */
+function belowGuides(x: number, y: number): HTMLElement | null {
+  return document.elementsFromPoint(x, y)
+    .find((one): one is HTMLElement => one instanceof HTMLElement && one.matches(".layer-hitbox, #overlay")) ?? null;
+}
+
+const guideGesture = new GuideGesture<EditTarget>({
+  target: shownTarget,
+  isShown: (target) => targetIsShown(target) && !dom.canvas.hidden,
+  page(axis) {
+    const rect = dom.canvas.getBoundingClientRect();
+    if (!state.document || rect.width === 0) return null;
+    const { width, height } = state.document.canvas;
+    return axis === "vertical"
+      ? { from: rect.left, scale: rect.width / width, size: width }
+      : { from: rect.top, scale: rect.height / height, size: height };
+  },
+  overRuler(axis, x, y) {
+    if (!overlaySwitches().rulers) return false;
+    const box = el("rulers").getBoundingClientRect();
+    return axis === "vertical" ? x < box.left + RULER_SIZE : y < box.top + RULER_SIZE;
+  },
+  capture(pointerId, on) {
+    try {
+      if (on) dom.canvas.setPointerCapture(pointerId);
+      else if (dom.canvas.hasPointerCapture(pointerId)) dom.canvas.releasePointerCapture(pointerId);
+    } catch { /* The pointer went before the capture. The window listeners end the drag. */ }
+  },
+  draw(drag) {
+    guideDrag = drag;
+    drawGuides();
+  },
+  commit(edit, target) {
+    const problem = editGuides(edit, target);
+    if (problem) report("edit guides", problem);
+  },
+  click(event) {
+    const below = belowGuides(event.clientX, event.clientY);
+    if (below?.matches(".layer-hitbox")) {
+      const { clientX, clientY, shiftKey, ctrlKey, metaKey } = event;
+      below.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, clientX, clientY, shiftKey, ctrlKey, metaKey }));
+    } else if (state.selection.length && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+      state.selection = [];
+      drawLayers();
+      drawInspector();
+      drawOverlay();
+    }
+  },
+});
+
+/**
+ * Makes one edit of the guides: one operation and one undo step. The list is
+ * made again when the edit is sent, on top of the document of that moment.
+ */
+function editGuides(edit: GuideEdit, target: EditTarget): GuideProblem | null {
+  if (state.document && targetIsShown(target)) {
+    try {
+      const list = editedGuides(edit, guideCanvas(state.document));
+      guideEcho = { target, list };
+    } catch (error) {
+      if (error instanceof GuideProblem) return error;
+      throw error;
+    }
+  }
+  const echo = guideEcho;
+  // A new guide that does not show would look like a fault.
+  if (edit.kind === "add" && !overlaySwitches().guides) toggleOverlay("guides");
+  drawGuides();
+  void send("edit guides", (doc) => guidesOperation(edit, doc.canvas) as Operation, undefined, target).finally(() => {
+    if (guideEcho !== echo) return;
+    guideEcho = null;
+    drawGuides();
+  });
+  return null;
+}
+
+/** Draws the guide lines, the strips that take the pointer, and the list. */
+function drawGuides(): void {
+  dom.overlay.querySelectorAll(".guide-grip").forEach((grip) => grip.remove());
+  const doc = state.document;
+  const target = shownTarget();
+  guideReadout.hidden = !guideDrag;
+  if (!doc || !target) return showGuides(null);
+  const canvas = guideCanvas(doc);
+  const guides = guidesOf(canvas);
+  const drag = guideDrag;
+  const kept = drag?.guide ? guides.filter((guide) => JSON.stringify(guide) !== JSON.stringify(drag.guide)) : guides;
+  pageOverlays.drawGuides(canvas, kept, drag && drag.position !== null ? { axis: drag.axis, position: drag.position } : null);
+  if (drag) {
+    guideReadout.textContent = drag.position !== null ? translate("guides.readout", { position: formatNumber(drag.position) })
+      : translate(drag.guide ? "guides.releaseRemoves" : "guides.releaseCancels");
+    guideReadout.style.left = `${drag.pointer.x + 14}px`;
+    guideReadout.style.top = `${drag.pointer.y + 14}px`;
+  }
+  // With the rulers off, a guide is a line only, and each press goes to the artwork.
+  const { rulers, guides: shown } = overlaySwitches();
+  if (rulers && shown) {
+    for (const guide of kept.filter((one) => onPage(canvas, one))) {
+      const grip = document.createElement("div");
+      grip.className = `guide-grip guide-grip-${guide.axis}`;
+      grip.dataset["position"] = String(guide.position);
+      grip.style.setProperty("--at", guidePlace(canvas, guide));
+      grip.addEventListener("pointerdown", (event) => guideGesture.begin(event, guide.axis, guide));
+      for (const type of ["dblclick", "contextmenu"]) {
+        grip.addEventListener(type, (event) => {
+          if (!(event instanceof MouseEvent)) return;
+          event.preventDefault();
+          event.stopPropagation();
+          const { clientX, clientY } = event;
+          belowGuides(clientX, clientY)?.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX, clientY }));
+        });
+      }
+      dom.overlay.append(grip);
+    }
+  }
+  showGuides({ page: `${target.project}:${target.document}`, canvas });
+}
+
+el("rulers").addEventListener("pointerdown", (event) => {
+  const ruler = event.target instanceof Element ? event.target.closest(".ruler") : null;
+  if (ruler) guideGesture.begin(event, ruler.classList.contains("ruler-top") ? "horizontal" : "vertical", null);
 });
 
 /** Adds a blank page at a position and shows it. */
@@ -1632,6 +1779,7 @@ function applyDocument(doc: Document, pagesRead = false): void {
   }
   const previous = state.document;
   state.document = doc;
+  guideGesture.pageChanged();
   setPaintDocument(doc);
   const changed = previous !== doc && (!previous || api.versionOf(previous) !== api.versionOf(doc) ||
     JSON.stringify(previous) !== JSON.stringify(doc));
@@ -2257,6 +2405,7 @@ function canvasAncestorOffset(
 function drawOverlay(): void {
   floatingTools.reposition();
   dom.overlay.replaceChildren();
+  drawGuides();
   if (!state.document) return;
 
   const { width, height } = state.document.canvas;
@@ -2849,6 +2998,13 @@ function drawInspectorContent(): void {
     if (state.document) {
       const canvasPane = dockSection(dom.advancedInspector, "Canvas");
       drawCanvasInspector(canvasPane);
+      const target = shownTarget();
+      if (target) {
+        mountedInspectorWidgets.push(mountGuidePanel(dockSection(dom.advancedInspector, "Guides"), (edit) => {
+          const problem = editGuides(edit, target);
+          return problem && guideProblemMessage(problem);
+        }));
+      }
     }
     return;
   }
@@ -5899,6 +6055,7 @@ function stashVisibleTab(): void {
   if (!entry) return;
   const record = entry.record;
   cancelResizeGesture();
+  guideGesture.cancel();
   settleCamera();
   notePan();
   forgetCanvasLayout();
@@ -7101,7 +7258,7 @@ dom.stageViewport.addEventListener("pointerdown", (event) => {
 }, { capture: true });
 
 const cancelStageSelection = trackStageSelection(dom.stage, dom.overlay,
-  () => Boolean(state.document && !state.drag && !pendingResize && !state.editingText &&
+  () => Boolean(state.document && !state.drag && !pendingResize && !guideGesture.active && !state.editingText &&
     !spacePressed && !finishActivePan && !contextMenuController.isOpen() && !positionPopoverIsOpen()),
   (ids, additive) => {
     if (!ids.length && !state.selection.length) return;
@@ -7246,6 +7403,12 @@ function showCommands(): void {
 el("command-palette").addEventListener("click", showCommands);
 window.addEventListener("keydown", (event) => {
   if (palette.isOpen() || updates.busy() || event.isComposing || event.defaultPrevented) return;
+  if (guideGesture.active) {
+    // Escape ends the drag. No other key acts on a page with a drag in work.
+    event.preventDefault();
+    if (event.key === "Escape") guideGesture.cancel();
+    return;
+  }
   const matches = (id: ShortcutId) => shortcutScopes(id, event).length > 0;
   const inDialog = event.target instanceof Element && event.target.closest(KEYBOARD_OWNERS);
   if (!inDialog && !settings.isOpen() && !state.editingText && !state.drag && !pendingResize &&
@@ -7866,6 +8029,8 @@ function stillTyping(): boolean {
   if (typingIn instanceof Node && !typingIn.isConnected) typingIn = null;
   // The number fields of the canvas form keep their text and the focus.
   if (typingIn instanceof HTMLInputElement && typingIn.type === "number" && canvasForm?.form.contains(typingIn)) return false;
+  // The list of guides follows in place too.
+  if (typingIn instanceof Element && typingIn.closest("#guides-panel")) return false;
   return typingIn !== null;
 }
 

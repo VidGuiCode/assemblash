@@ -1,0 +1,170 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { draggedPosition, editedGuides, guidesOf, guidesOperation, GuideProblem, MAX_GUIDES, onPage, typedPosition } from "./.test-dist/guides.js";
+import { GuideGesture } from "./.test-dist/guide-gesture.js";
+
+const v = (position, more = {}) => ({ axis: "vertical", position, ...more });
+const h = (position) => ({ axis: "horizontal", position });
+const canvas = (guides) => ({ width: 600, height: 800, ...(guides === undefined ? {} : { guides }) });
+const fault = (edit, on) => {
+  try { editedGuides(edit, on); } catch (error) {
+    assert.ok(error instanceof GuideProblem);
+    return error.fault;
+  }
+  return null;
+};
+
+test("an edit changes one guide and keeps what others changed", () => {
+  const seen = v(120, { label: "column" });
+  const now = canvas([h(5), { axis: "diagonal", angle: 45 }, seen, v(300)]);
+  assert.deepEqual(editedGuides({ kind: "move", guide: seen, position: 130.5 }, now),
+    [h(5), { axis: "diagonal", angle: 45 }, v(130.5, { label: "column" }), v(300)]);
+  assert.deepEqual(editedGuides({ kind: "add", axis: "horizontal", position: 0 }, now).at(-1), h(0));
+  assert.deepEqual(editedGuides({ kind: "remove", guide: h(5) }, now).length, 3);
+  // Clear removes the guides that the person saw, and no other.
+  assert.deepEqual(editedGuides({ kind: "clear", guides: [h(5), seen] }, now), [{ axis: "diagonal", angle: 45 }, v(300)]);
+  assert.equal(now.guides.length, 4, "the document stays");
+  assert.deepEqual(guidesOperation({ kind: "add", axis: "vertical", position: 1 }, canvas()), { op: "updateCanvas", guides: [v(1)] });
+});
+
+test("an edit of a guide that another client changed is refused", () => {
+  assert.equal(fault({ kind: "move", guide: v(120), position: 1 }, canvas([v(121)])), "gone");
+  assert.equal(fault({ kind: "remove", guide: v(120) }, canvas()), "gone");
+  assert.equal(fault({ kind: "move", guide: v(120), position: 1 }, canvas([v(120, { label: "new" })])), "gone");
+});
+
+test("positions, duplicates and limits follow the engine", () => {
+  for (const position of [0, 600, 33.25]) assert.equal(fault({ kind: "add", axis: "vertical", position }, canvas()), null);
+  for (const position of [-0.1, 600.1, NaN, Infinity]) assert.equal(fault({ kind: "add", axis: "vertical", position }, canvas()), "outside");
+  assert.equal(fault({ kind: "add", axis: "horizontal", position: 800 }, canvas()), null);
+  assert.equal(fault({ kind: "add", axis: "vertical", position: 5 }, canvas([v(5)])), "duplicate");
+  assert.equal(fault({ kind: "add", axis: "horizontal", position: 5 }, canvas([v(5)])), null);
+  assert.equal(fault({ kind: "move", guide: v(5), position: 9 }, canvas([v(5), v(9)])), "duplicate");
+  const full = Array.from({ length: MAX_GUIDES }, (_, at) => v(at));
+  assert.equal(fault({ kind: "add", axis: "vertical", position: 599 }, canvas(full)), "tooMany");
+  assert.equal(fault({ kind: "move", guide: v(5), position: 599 }, canvas(full)), null);
+  assert.ok(Object.is(editedGuides({ kind: "add", axis: "vertical", position: -0 }, canvas())[0].position, 0));
+});
+
+test("a value of another program shows nothing and only a clear removes it", () => {
+  for (const guides of ["grid", 7, { columns: 3 }]) {
+    assert.deepEqual(guidesOf(canvas(guides)), []);
+    assert.equal(fault({ kind: "add", axis: "vertical", position: 1 }, canvas(guides)), "unreadable");
+    assert.deepEqual(editedGuides({ kind: "clear", guides: [] }, canvas(guides)), []);
+  }
+  assert.deepEqual(guidesOf(canvas([null, 3, { axis: "vertical" }, { axis: "vertical", position: "1" }, v(2)])), [v(2)]);
+  assert.equal(onPage(canvas(), v(600)), true);
+  assert.equal(onPage(canvas(), v(601)), false);
+});
+
+test("a typed position is a number in each language", () => {
+  assert.equal(typedPosition(" 12,5 "), 12.5);
+  assert.equal(typedPosition("0"), 0);
+  assert.equal(typedPosition("-3"), -3);
+  for (const text of ["", "-", "1e3", "0x10", "12 px", "1,2,3", "Infinity"]) assert.equal(typedPosition(text), null, text);
+});
+
+test("a drag gives whole pixels, both edges, and nothing off the page", () => {
+  assert.equal(draggedPosition(110.4, 100, 1, 600), 10);
+  assert.equal(draggedPosition(100, 100, 2, 600), 0);
+  assert.equal(draggedPosition(93, 100, 2, 600), 0);
+  assert.equal(draggedPosition(91, 100, 2, 600), null);
+  assert.equal(draggedPosition(1306, 100, 2, 600), 600);
+  assert.equal(draggedPosition(1309, 100, 2, 600), null);
+  assert.equal(draggedPosition(100 + 601, 100, 2, 300.5), 300.5);
+  assert.equal(draggedPosition(10, 0, 0, 600), null);
+});
+
+// --- the drag ------------------------------------------------------------------
+
+function stage() {
+  const events = new EventTarget();
+  globalThis.window = events;
+  const log = { commits: [], clicks: 0, drawn: [], captured: false };
+  const state = { target: "page-1", page: { from: 0, scale: 1, size: 600 } };
+  const gesture = new GuideGesture({
+    target: () => state.target,
+    isShown: (target) => target === state.target,
+    page: () => state.page,
+    overRuler: (_axis, x) => x < 20 && state.ruler === true,
+    capture: (_id, on) => { log.captured = on; },
+    draw: (drag) => log.drawn.push(drag && { ...drag }),
+    commit: (edit, target) => log.commits.push([edit, target]),
+    click: () => { log.clicks += 1; },
+  });
+  const event = (type, x, more = {}) => Object.assign(new Event(type), { pointerId: 1, clientX: x, clientY: 50, button: 0, isPrimary: true, ...more });
+  const send = (type, x, more) => events.dispatchEvent(event(type, x, more));
+  return { gesture, log, state, send, begin: (guide, x = 100) => gesture.begin(event("pointerdown", x), "vertical", guide) };
+}
+
+test("one drag makes one edit for the page where it began", () => {
+  const { gesture, log, send, begin } = stage();
+  begin(null);
+  for (const x of [120, 140, 160]) send("pointermove", x);
+  send("pointerup", 180);
+  send("pointerup", 180);
+  assert.deepEqual(log.commits, [[{ kind: "add", axis: "vertical", position: 180 }, "page-1"]]);
+  assert.equal(gesture.active, false);
+  assert.equal(log.captured, false);
+  assert.equal(log.drawn.at(-1), null);
+});
+
+test("a press without a move is a click below the guide, and no move is no edit", () => {
+  const { log, send, begin } = stage();
+  begin(v(100));
+  send("pointerup", 102);
+  assert.equal(log.clicks, 1);
+  begin(null);
+  send("pointerup", 100);
+  begin(v(100));
+  send("pointermove", 130);
+  send("pointerup", 100);
+  assert.equal(log.clicks, 1);
+  assert.deepEqual(log.commits, []);
+});
+
+test("a release off the page or on the ruler removes a guide and adds none", () => {
+  const { log, state, send, begin } = stage();
+  begin(v(100));
+  send("pointerup", 700);
+  begin(null);
+  send("pointerup", 700);
+  state.ruler = true;
+  begin(v(100));
+  send("pointerup", 10);
+  assert.deepEqual(log.commits.map(([edit]) => edit), [{ kind: "remove", guide: v(100) }, { kind: "remove", guide: v(100) }]);
+});
+
+test("a cancel, a lost pointer, another page or no layout changes nothing", () => {
+  const ways = [
+    ({ gesture }) => gesture.cancel(),
+    ({ send }) => send("pointercancel", 130),
+    ({ send }) => send("lostpointercapture", 130),
+    () => globalThis.window.dispatchEvent(new Event("blur")),
+    ({ gesture, state }) => { state.target = "page-2"; gesture.pageChanged(); },
+    ({ state }) => { state.target = "page-2"; },
+    ({ state }) => { state.page = null; },
+  ];
+  for (const [index, way] of ways.entries()) {
+    const one = stage();
+    one.begin(v(100));
+    one.send("pointermove", 130);
+    way(one);
+    one.send("pointerup", 300);
+    assert.deepEqual(one.log.commits, [], `way ${index}`);
+    assert.equal(one.gesture.active, false, `way ${index}`);
+    assert.equal(one.log.drawn.at(-1), null, `way ${index}`);
+  }
+});
+
+test("another pointer does not move or end the drag", () => {
+  const { gesture, log, send, begin } = stage();
+  begin(null);
+  send("pointermove", 200, { pointerId: 2 });
+  send("pointerup", 200, { pointerId: 2 });
+  assert.equal(gesture.active, true);
+  gesture.pageChanged();
+  assert.equal(gesture.active, true, "a new document of the same page keeps the drag");
+  send("pointerup", 210);
+  assert.equal(log.commits.length, 1);
+});

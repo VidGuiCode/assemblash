@@ -998,7 +998,31 @@ const s = {
   "canvas.reset": "Reset",
   "canvas.resetHint": "Show the saved values again",
   "canvas.invalidColor": "Enter a colour such as #1a2b3c.",
-  "updates.canvasDropped": "Canvas values that you did not apply before the update were not kept."
+  "updates.canvasDropped": "Canvas values that you did not apply before the update were not kept.",
+  "view.guides": "Show guides",
+  "guides.section": "Guides",
+  "guides.hint": "Drag a line from a ruler to the page, or enter a position. An export does not show guides.",
+  "guides.vertical": "Vertical",
+  "guides.horizontal": "Horizontal",
+  "guides.direction": "Direction of the new guide",
+  "guides.newPosition": "Position of the new guide in pixels",
+  "guides.fromLeft": "Pixels from the left",
+  "guides.fromTop": "Pixels from the top",
+  "guides.position": "Position of the guide in pixels: {axis}",
+  "guides.add": "Add guide",
+  "guides.remove": "Remove guide",
+  "guides.removeOne": "Remove guide: {axis}, {position} px",
+  "guides.clear": "Remove all guides",
+  "guides.outsidePage": "Outside the page",
+  "guides.readout": "{position} px",
+  "guides.releaseRemoves": "Release to remove the guide",
+  "guides.releaseCancels": "Release to add no guide",
+  "guides.notANumber": "Enter a number.",
+  "guides.duplicate": "There is a guide at this position already.",
+  "guides.outside": "This position is outside the page. Enter a number from 0 to {size}.",
+  "guides.tooMany": "A page can have {limit} guides. Remove one first.",
+  "guides.gone": "This guide was moved or removed by another change. Your change was not made.",
+  "guides.unreadable": "Another program stored guides on this page that Studio cannot read. To add a guide, remove all guides first."
 }, S = {
   "updates.title": "Mises à jour",
   "updates.installed": "Version installée",
@@ -1999,7 +2023,31 @@ const s = {
   "canvas.reset": "Réinitialiser",
   "canvas.resetHint": "Afficher de nouveau les valeurs enregistrées",
   "canvas.invalidColor": "Saisissez une couleur, par exemple #1a2b3c.",
-  "updates.canvasDropped": "Les valeurs du canevas non appliquées avant la mise à jour n’ont pas été conservées."
+  "updates.canvasDropped": "Les valeurs du canevas non appliquées avant la mise à jour n’ont pas été conservées.",
+  "view.guides": "Afficher les repères",
+  "guides.section": "Repères",
+  "guides.hint": "Faites glisser une ligne d’une règle vers la page, ou saisissez une position. Un export n’affiche pas les repères.",
+  "guides.vertical": "Vertical",
+  "guides.horizontal": "Horizontal",
+  "guides.direction": "Sens du nouveau repère",
+  "guides.newPosition": "Position du nouveau repère en pixels",
+  "guides.fromLeft": "Pixels depuis la gauche",
+  "guides.fromTop": "Pixels depuis le haut",
+  "guides.position": "Position du repère en pixels : {axis}",
+  "guides.add": "Ajouter un repère",
+  "guides.remove": "Supprimer le repère",
+  "guides.removeOne": "Supprimer le repère : {axis}, {position} px",
+  "guides.clear": "Supprimer tous les repères",
+  "guides.outsidePage": "Hors de la page",
+  "guides.readout": "{position} px",
+  "guides.releaseRemoves": "Relâchez pour supprimer le repère",
+  "guides.releaseCancels": "Relâchez pour ne pas ajouter de repère",
+  "guides.notANumber": "Saisissez un nombre.",
+  "guides.duplicate": "Il y a déjà un repère à cette position.",
+  "guides.outside": "Cette position est hors de la page. Saisissez un nombre de 0 à {size}.",
+  "guides.tooMany": "Une page peut avoir {limit} repères. Supprimez-en un d’abord.",
+  "guides.gone": "Une autre modification a déplacé ou supprimé ce repère. Votre modification n’a pas été faite.",
+  "guides.unreadable": "Un autre programme a enregistré sur cette page des repères que Studio ne peut pas lire. Pour ajouter un repère, supprimez d’abord tous les repères."
 }, y = {
   "updates.title": "Updates",
   "updates.installed": "Installiert",
@@ -3000,7 +3048,31 @@ const s = {
   "canvas.reset": "Zurücksetzen",
   "canvas.resetHint": "Die gespeicherten Werte wieder anzeigen",
   "canvas.invalidColor": "Geben Sie eine Farbe wie #1a2b3c ein.",
-  "updates.canvasDropped": "Leinwandwerte, die Sie vor der Aktualisierung nicht angewendet haben, wurden nicht behalten."
+  "updates.canvasDropped": "Leinwandwerte, die Sie vor der Aktualisierung nicht angewendet haben, wurden nicht behalten.",
+  "view.guides": "Hilfslinien anzeigen",
+  "guides.section": "Hilfslinien",
+  "guides.hint": "Ziehen Sie eine Linie aus einem Lineal auf die Seite, oder geben Sie eine Position ein. Ein Export zeigt keine Hilfslinien.",
+  "guides.vertical": "Vertikal",
+  "guides.horizontal": "Horizontal",
+  "guides.direction": "Richtung der neuen Hilfslinie",
+  "guides.newPosition": "Position der neuen Hilfslinie in Pixeln",
+  "guides.fromLeft": "Pixel von links",
+  "guides.fromTop": "Pixel von oben",
+  "guides.position": "Position der Hilfslinie in Pixeln: {axis}",
+  "guides.add": "Hilfslinie hinzufügen",
+  "guides.remove": "Hilfslinie entfernen",
+  "guides.removeOne": "Hilfslinie entfernen: {axis}, {position} px",
+  "guides.clear": "Alle Hilfslinien entfernen",
+  "guides.outsidePage": "Außerhalb der Seite",
+  "guides.readout": "{position} px",
+  "guides.releaseRemoves": "Loslassen, um die Hilfslinie zu entfernen",
+  "guides.releaseCancels": "Loslassen, um keine Hilfslinie hinzuzufügen",
+  "guides.notANumber": "Geben Sie eine Zahl ein.",
+  "guides.duplicate": "An dieser Position gibt es schon eine Hilfslinie.",
+  "guides.outside": "Diese Position liegt außerhalb der Seite. Geben Sie eine Zahl von 0 bis {size} ein.",
+  "guides.tooMany": "Eine Seite kann {limit} Hilfslinien haben. Entfernen Sie zuerst eine.",
+  "guides.gone": "Eine andere Änderung hat diese Hilfslinie verschoben oder entfernt. Ihre Änderung wurde nicht ausgeführt.",
+  "guides.unreadable": "Ein anderes Programm hat auf dieser Seite Hilfslinien gespeichert, die Studio nicht lesen kann. Entfernen Sie zuerst alle Hilfslinien, um eine hinzuzufügen."
 }, f = "assemblash.language", k = {
   en: s,
   fr: S,
@@ -3038,7 +3110,7 @@ function u(e, t = {}) {
   const r = (a === "pseudo" ? s[e] : k[a][e]) ?? s[e] ?? `[${e}]`;
   return (a === "pseudo" ? w(r) : r).replace(
     /\{([a-zA-Z][a-zA-Z0-9]*)\}/g,
-    (o, i) => Object.hasOwn(t, i) ? String(t[i]) : o
+    (i, o) => Object.hasOwn(t, o) ? String(t[o]) : i
   );
 }
 let p;
@@ -3050,7 +3122,7 @@ function P(e) {
   return b().numbers.format(e);
 }
 function C(e, t, n = {}) {
-  const r = b().plurals.select(t), o = `${e}.${r}`, i = `${e}.other`, l = Object.hasOwn(s, o) ? o : i;
+  const r = b().plurals.select(t), i = `${e}.${r}`, o = `${e}.other`, l = Object.hasOwn(s, i) ? i : o;
   return u(l, { ...n, count: P(t) });
 }
 const j = /* @__PURE__ */ new Set(["title", "placeholder", "aria-label", "aria-description", "alt"]);
@@ -3060,8 +3132,8 @@ function g(e = document) {
   for (const n of t) {
     const r = n.getAttribute("data-i18n");
     r && Object.hasOwn(s, r) && (n.textContent = u(r));
-    const o = n.getAttribute("data-i18n-count"), i = Number(n.getAttribute("data-count"));
-    o && Number.isFinite(i) && Object.hasOwn(s, `${o}.other`) && (n.textContent = C(o, i));
+    const i = n.getAttribute("data-i18n-count"), o = Number(n.getAttribute("data-count"));
+    i && Number.isFinite(o) && Object.hasOwn(s, `${i}.other`) && (n.textContent = C(i, o));
     const l = n.getAttribute("data-i18n-attr");
     if (l)
       for (const d of l.split(";")) {

@@ -1,8 +1,8 @@
 /**
- * The lines that Studio draws over a page: rulers, grid, margins, trim and
- * bleed.
+ * The lines that Studio draws over a page: rulers, grid, margins, trim, bleed
+ * and guides.
  *
- * They exist in this page only. No switch here reaches the document, its
+ * The lines exist in this page only. No switch here reaches the document, its
  * history, a preview or an export. The switches are a preference of this
  * browser, like the open panels.
  *
@@ -12,6 +12,7 @@
  */
 
 import { formatNumber } from "./i18n.js";
+import { guideSpace, onPage, type Guide, type GuideAxis } from "./guides.js";
 import { darkPaper, gridLines, gridSpan, rulerLines, rulerScale, safeMargins, shownBleed, type Sides, type Span } from "./measure.js";
 import { pagePreference, savePagePreference } from "./preferences.js";
 
@@ -21,19 +22,21 @@ export interface OverlaySwitches {
   margins: boolean;
   /** The trim line and the bleed line of a page with bleed. */
   bleed: boolean;
+  /** The saved guides of the page. */
+  guides: boolean;
 }
 export type OverlayName = keyof OverlaySwitches;
 
 const KEY = "assemblash-overlays-v1";
 /** The page looks as before 1.17.4 until it has margins or bleed. */
-const DEFAULTS: OverlaySwitches = { rulers: false, grid: false, margins: true, bleed: true };
+const DEFAULTS: OverlaySwitches = { rulers: false, grid: false, margins: true, bleed: true, guides: true };
 
 function stored(): OverlaySwitches {
   try {
     const value: unknown = JSON.parse(pagePreference(KEY) ?? "{}");
     const kept = value && typeof value === "object" ? value as Record<string, unknown> : {};
     const read = (name: OverlayName): boolean => typeof kept[name] === "boolean" ? kept[name] : DEFAULTS[name];
-    return { rulers: read("rulers"), grid: read("grid"), margins: read("margins"), bleed: read("bleed") };
+    return { rulers: read("rulers"), grid: read("grid"), margins: read("margins"), bleed: read("bleed"), guides: read("guides") };
   } catch {
     return DEFAULTS;
   }
@@ -131,6 +134,11 @@ class Ruler {
   }
 }
 
+/** Where a guide is, as a part of the page side. */
+export function guidePlace(canvas: { width: number; height: number }, guide: { axis: GuideAxis; position: number }): string {
+  return `${(guide.position / guideSpace(canvas, guide.axis)) * 100}%`;
+}
+
 interface PageCanvas { width: number; height: number; background?: unknown; margins?: Partial<Sides> | null; bleed?: Partial<Sides> | null }
 
 /** Draws the overlays. The controller says where the page is, for each frame. */
@@ -140,6 +148,7 @@ export class PageOverlays {
   private readonly margins = document.createElement("div");
   private readonly trim = document.createElement("div");
   private readonly bleed = document.createElement("div");
+  private readonly guides = document.createElement("div");
   private readonly grid = document.createElementNS(SVG, "svg");
   private readonly gridPath = document.createElementNS(SVG, "path");
   private shown: { canvas: PageCanvas; switches: OverlaySwitches } | null = null;
@@ -156,7 +165,23 @@ export class PageOverlays {
     this.margins.className = "page-line page-margins";
     this.trim.className = "page-line page-trim";
     this.bleed.className = "page-line page-bleed";
-    marks.append(this.grid, this.bleed, this.trim, this.margins);
+    this.guides.className = "page-guides";
+    marks.append(this.grid, this.bleed, this.trim, this.margins, this.guides);
+  }
+
+  /** Draws the guides. `moving` is the line of a drag, in place of its guide. */
+  drawGuides(canvas: PageCanvas, guides: readonly Guide[], moving: { axis: GuideAxis; position: number } | null): void {
+    const line = (guide: { axis: GuideAxis; position: number }, active: boolean): HTMLElement => {
+      const element = document.createElement("div");
+      element.className = `page-guide page-guide-${guide.axis}${active ? " page-guide-moving" : ""}`;
+      element.dataset["position"] = String(guide.position);
+      element.style[guide.axis === "vertical" ? "left" : "top"] = guidePlace(canvas, guide);
+      return element;
+    };
+    this.guides.hidden = !overlaySwitches().guides && !moving;
+    this.guides.replaceChildren(
+      ...(overlaySwitches().guides ? guides.filter((guide) => onPage(canvas, guide)).map((guide) => line(guide, false)) : []),
+      ...(moving ? [line(moving, true)] : []));
   }
 
   draw(canvas: PageCanvas, camera: PageCamera): void {

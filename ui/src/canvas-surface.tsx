@@ -91,6 +91,7 @@ export const OVERLAYS = [
   { name: "grid", label: "view.grid", icon: "ph-grid-four" },
   { name: "margins", label: "view.margins", icon: "ph-selection" },
   { name: "bleed", label: "view.bleed", icon: "ph-crop" },
+  { name: "guides", label: "view.guides", icon: "ph-line-segments" },
 ] as const satisfies readonly { name: OverlayName; label: MessageKey; icon: string }[];
 
 /** One switch for each overlay. The menu stays open, so more than one can change. */

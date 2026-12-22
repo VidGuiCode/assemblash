@@ -6,6 +6,7 @@ import { panelPreference, savePanelPreference } from "./preferences.js";
 
 const sectionKeys: Record<string, MessageKey> = {
   Canvas: "canvas.section",
+  Guides: "guides.section",
   Transform: "properties.transform",
   Typography: "properties.typography",
   Image: "properties.image",
@@ -20,6 +21,7 @@ const sectionKeys: Record<string, MessageKey> = {
 
 const sectionIcons: Record<string, string> = {
   Canvas: "ph-frame-corners",
+  Guides: "ph-line-segments",
   Transform: "ph-arrows-out-cardinal",
   Typography: "ph-text-aa",
   Image: "ph-image",
