@@ -35,6 +35,7 @@ The checks ran in a headless browser, on Linux. They did not run on a real scree
 ### Fixed
 
 - **Apply changes** in the canvas properties could take back the edits of a different client. After you went to a different tab or page and came back, it sent the old width, height and background together with your change. Now it sends only the fields that you edited. This problem is in 1.17.1 too.
+- A colour text that is not complete, such as `#12`, stops **Apply changes** in the canvas properties. Before, Studio applied the colour that you entered before it.
 - Text that you entered in a canvas field and did not apply was lost when a different client changed the same page.
 - **Apply changes** in the canvas properties looked switched off when it was not.
 - The message of the engine about margins that are too large had extra spaces.
@@ -44,6 +45,7 @@ The checks ran in a headless browser, on Linux. They did not run on a real scree
 - The lines show only on the page that you edit.
 - The canvas does not show artwork in the bleed area.
 - A new page does not take over the margins and the bleed of the page before it.
+- An update from a release before 1.17.4 does not keep canvas values that you did not apply. Studio says so after the update.
 - The browser does not give Studio the text of an incomplete number, such as `-`. After a change of page, the field is empty and stays invalid until you enter a number.
 - A different message of the engine about refused canvas values is in English in each language.
 - In a window of about 900 x 700 pixels, the properties cover the bar with the zoom controls.
