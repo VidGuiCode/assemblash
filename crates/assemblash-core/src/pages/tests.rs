@@ -1320,11 +1320,15 @@ fn an_undo_whose_save_was_interrupted_is_completed() {
         } else {
             page_dir(dir.path(), page)
         };
-        let block = folder.join("document.json.tmp");
-        std::fs::create_dir(&block).unwrap();
+        // A stop after the journal entry of the undo and before the save: the
+        // file still has the state before the undo.
+        let file = folder.join(DOCUMENT_FILE);
+        let before = std::fs::read(&file).unwrap();
+        stop_at(Some("page-history-moved"));
         pages.undo(&human(), None, &mut UlidIdSource).unwrap_err();
+        stop_at(None);
         drop(pages);
-        std::fs::remove_dir(&block).unwrap();
+        std::fs::write(&file, before).unwrap();
 
         let mut pages = ProjectPages::open(dir.path(), Some(4)).unwrap();
         assert_eq!(layer_count(&pages, page), 0);
@@ -2324,6 +2328,100 @@ fn a_folder_that_is_not_free_says_why_without_an_internal_file_name() {
         }
         for name in &found {
             assert_eq!(std::fs::read_to_string(target.join(name)).unwrap(), other);
+        }
+    }
+}
+
+/// Removes the block that a failure test put in the place of a file.
+struct Block(PathBuf);
+
+impl Block {
+    fn at(path: PathBuf) -> Self {
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    fn instead_of(path: &Path) -> (Self, Vec<u8>) {
+        let bytes = std::fs::read(path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        (Self::at(path.to_path_buf()), bytes)
+    }
+}
+
+impl Drop for Block {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir(&self.0);
+    }
+}
+
+#[test]
+fn a_page_change_whose_index_cannot_be_written_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    single_page(dir.path());
+    let mut one = ProjectPages::open(dir.path(), None).unwrap();
+    let before = one.pages();
+    let block = Block::at(dir.path().join("pages.json.tmp"));
+    one.insert_blank(1, 40.0, 30.0, &human(), None, &mut UlidIdSource)
+        .unwrap_err();
+    assert!(one.index.is_none() && one.pages() == before);
+    drop(block);
+    drop(one);
+    let mut one = ProjectPages::open(dir.path(), None).unwrap();
+    assert_eq!(one.pages(), before);
+    one.insert_blank(1, 40.0, 30.0, &human(), None, &mut UlidIdSource)
+        .unwrap();
+
+    // The same with a project that has a journal, for a page and its undo.
+    let two = one.pages();
+    let block = Block::at(dir.path().join("pages.json.tmp"));
+    one.insert_blank(2, 40.0, 30.0, &human(), None, &mut UlidIdSource)
+        .unwrap_err();
+    one.undo(&human(), None, &mut UlidIdSource).unwrap_err();
+    assert_eq!(one.pages(), two);
+    drop(block);
+    drop(one);
+    let mut one = ProjectPages::open(dir.path(), None).unwrap();
+    assert_eq!(one.pages(), two);
+    one.undo(&human(), None, &mut UlidIdSource).unwrap();
+    assert_eq!(one.pages(), before);
+}
+
+#[test]
+fn a_page_step_without_its_project_entry_stands_and_can_be_undone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (root, second) = two_pages(dir.path());
+    let journal = dir.path().join(PAGES_DIR).join(PAGE_JOURNAL_FILE);
+    for page in [&root, &second] {
+        for reopen in [false, true] {
+            let mut pages = ProjectPages::open(dir.path(), None).unwrap();
+            let (block, bytes) = Block::instead_of(&journal);
+            add_rect(&mut pages, page, 1.0);
+            assert_eq!(layer_count(&pages, page), 1);
+            // Not one more step before the journal is correct again.
+            pages.undo(&human(), None, &mut UlidIdSource).unwrap_err();
+            assert_eq!(layer_count(&pages, page), 1);
+            drop(block);
+            std::fs::write(&journal, bytes).unwrap();
+            if reopen {
+                drop(pages);
+                pages = ProjectPages::open(dir.path(), None).unwrap();
+            }
+            add_rect(&mut pages, page, 2.0);
+            let (block, bytes) = Block::instead_of(&journal);
+            pages.undo(&human(), None, &mut UlidIdSource).unwrap();
+            assert_eq!(layer_count(&pages, page), 1);
+            drop(block);
+            std::fs::write(&journal, bytes).unwrap();
+            if reopen {
+                drop(pages);
+                pages = ProjectPages::open(dir.path(), None).unwrap();
+            }
+            pages.redo(&human(), None, &mut UlidIdSource).unwrap();
+            assert_eq!(layer_count(&pages, page), 2);
+            for left in [1, 0] {
+                pages.undo(&human(), None, &mut UlidIdSource).unwrap();
+                assert_eq!(layer_count(&pages, page), left);
+            }
         }
     }
 }
