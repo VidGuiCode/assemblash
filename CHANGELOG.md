@@ -8,6 +8,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 The document schema version is tracked separately from the release version; a
 schema change is always noted explicitly.
 
+## [1.17.5] — 2026-12-22
+
+**Guides**
+
+`schemaVersion` stays 1. The document has one new optional field, `canvas.guides`. The `updateCanvas` operation has one new optional field, `guides`. A project without guides keeps its bytes.
+
+Releases 1.0 to 1.17.4 open a project with guides and keep them. They do not show them and cannot change them. Studio, the CLI, HTTP and MCP need 1.17.5 to change guides.
+
+The checks ran in a headless browser, on Linux. They did not run on a real screen, on Windows or on macOS.
+
+### Added
+
+- A page can have guides: horizontal and vertical lines that help you to position layers. The project keeps them. No export, preview or thumbnail shows them.
+- Studio: drag a guide from a ruler, drag it to a different place, or drag it onto its ruler or off the page to remove it. **Escape** stops the drag, and nothing changes. One drag is one undo step.
+- Studio: **Guides** in the canvas properties lists the guides of the page. Enter a position with the keyboard, also with a fraction, remove one guide, or select **Remove all guides**.
+- Studio: **Show guides** in **View options** shows or hides the guides. It changes only the view.
+- CLI: `canvas set --guides v:120,h:337.5` sets the guides, and `--no-guides` removes them.
+- HTTP and MCP: `updateCanvas` and `update_canvas` have `guides`. Omit it to keep the guides. An empty list removes them. A list with a new guide outside the canvas, or with the same guide two times, is refused. A canvas can have 200 guides. See [Guides](docs/document-model.md#guides).
+- `scripts/guides_browser.mjs`: a browser check for guides. It also compares each export format with zero and with twelve guides.
+
+### Changed
+
+- Each change of the guides writes a history snapshot. With it, releases 1.4.0 to 1.17.4 keep the guides when they undo or redo.
+
+### Known limits
+
+- If Assemblash stops during a change of the guides, after the journal entry and before the snapshot, open the project with 1.17.5 or newer first. It writes the missing snapshot. An older release that opens the project first can lose the guides on an undo.
+- MCP and the CLI refuse a change of the guides when the running editor is older than 1.17.5. The message says so. An MCP server of 1.17.4 or earlier ignores `guides` in `update_canvas` and reports success.
+- A change of the canvas size does not move the guides. A guide that is then outside the page does not show on it. It stays in the list of guides.
+- Studio shows only the guides of the page that you edit.
+- A drag stops at whole pixels. Enter a fraction in the list of guides.
+- Layers do not snap to guides.
+
 ## [1.17.4] — 2026-12-22
 
 **Rulers, margins and bleed in Studio**

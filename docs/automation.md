@@ -61,7 +61,7 @@ cargo install --locked --path crates/assemblash-cli
 After publication, you can install the tagged version directly.
 
 ```sh
-cargo install --git https://github.com/VidGuiCode/assemblash --tag v1.17.4 assemblash-cli
+cargo install --git https://github.com/VidGuiCode/assemblash --tag v1.17.5 assemblash-cli
 ```
 
 The main commands:
