@@ -369,6 +369,45 @@ try {
   await shows("2 / 2", 777);
   assert.equal((await talk(talkTwo)).canvas.width, 420, "a draft is not an edit");
   result.checks.draftStaysWithPage = true;
+
+  // Undo and Redo of a page list change show the page that came back, or the neighbour.
+  const shown = (text) => page.waitFor(`document.querySelector("#page-indicator").textContent.trim() === "${text}"`, text);
+  const stepSays = async (pattern) => {
+    await quiet();
+    const text = await page.evaluate(`document.querySelector("#status").textContent`);
+    assert.match(text, pattern);
+    assert.doesNotMatch(text, /version/i, "a page list change shows no version");
+  };
+  await page.click("#page-add");
+  await shown("3 / 3");
+  await quiet();
+  await page.click("#undo");
+  await shown("2 / 2");
+  await stepSays(/page change undone/i);
+  await page.click("#redo");
+  await shown("3 / 3");
+  await stepSays(/page change redone/i);
+  await page.click("#page-previous");
+  await shows("2 / 3", 777);
+  await quiet();
+  await page.evaluate(`window.confirm = () => true`);
+  await page.click('[aria-label="More page options"]');
+  const removeItem = `[...document.querySelectorAll('[role="menuitem"]')].find((node) => node.textContent.trim() === "Remove page")`;
+  await page.waitFor(`${removeItem}?.getBoundingClientRect().height > 0`, "Remove page in the menu");
+  await page.evaluate(`${removeItem}.click()`);
+  await shown("2 / 2");
+  await quiet();
+  await page.click("#page-previous");
+  await shown("1 / 2");
+  await quiet();
+  await page.click("#undo");
+  await shown("2 / 3");
+  await stepSays(/page change undone/i);
+  assert.equal((await pages("talk"))[1], talkTwo, "the same page came back at its place");
+  await page.click(`.shape-preset[data-shape="rect"]`);
+  await until(async () => (await talk(talkTwo)).layers.length === 1, "the next edit goes to the page that came back");
+  assert.equal((await talk(talkOne)).layers.length, 0, "page 1 is unchanged after the undo of Remove page");
+  result.checks.pageStepShowsItsPage = true;
   result.ok = true;
 } catch (error) {
   result.error = String(error.stack ?? error);

@@ -654,6 +654,8 @@ export const fr: Record<keyof typeof en, string> = {
   "canvas.settingsLabel": "Paramètres du canevas",  "status.editDone": "Modification terminée (version {version}).",
   "status.editNotSent": "Modification non envoyée : un autre projet est ouvert.",
   "status.editNotSentPage": "Modification non envoyée : une autre page est ouverte.",
+  "status.undoPagesDone": "Modification des pages annulée.",
+  "status.redoPagesDone": "Modification des pages rétablie.",
   "status.undoDone": "Modification annulée (version {version}).",
   "status.redoDone": "Modification rétablie (version {version}).",  "canvas.previewAlt": "Aperçu du canevas : {name}",
   "canvas.cropAvailableHint": "Cette image peut être recadrée.",

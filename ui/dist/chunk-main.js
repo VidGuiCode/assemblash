@@ -6876,6 +6876,17 @@ function vp(e, t) {
   const n = e.pages.map((r) => r.pageId), o = n.indexOf(t);
   return o < 0 ? null : n[o + 1] ?? n[o - 1] ?? null;
 }
+function xp(e, t, n, o, r) {
+  const i = (r === null || r === e) && t.join(`
+`) !== n.join(`
+`);
+  if (!i && r !== null && n.includes(r)) return { page: r, list: i };
+  const s = i ? n.find((u) => !t.includes(u)) : void 0;
+  if (s !== void 0) return { page: s, list: i };
+  if (n.includes(o)) return { page: o, list: i };
+  const a = t.indexOf(o);
+  return { page: t.slice(a + 1).find((u) => n.includes(u)) ?? t.slice(0, Math.max(0, a)).reverse().find((u) => n.includes(u)) ?? e, list: i };
+}
 const bi = "assemblash-active-page-v1";
 function vi() {
   try {
@@ -6888,10 +6899,10 @@ function vi() {
   }
   return {};
 }
-function xp(e) {
+function wp(e) {
   return vi()[e] ?? null;
 }
-function wp(e, t) {
+function Ep(e, t) {
   const n = vi();
   t === null ? delete n[e] : n[e] = t, hi(bi, JSON.stringify(n));
 }
@@ -6901,7 +6912,7 @@ let xi = null;
 function nd() {
   return Et;
 }
-function Ep(e) {
+function Rp(e) {
   if (!(e.index === Et.index && e.count === Et.count && e.busy === Et.busy && e.open === Et.open)) {
     Et = e;
     for (const t of po) t();
@@ -6912,14 +6923,14 @@ function od(e) {
     po.delete(e);
   };
 }
-function Rp(e) {
+function Cp(e) {
   xi = e;
 }
 function et(e) {
   xi?.[e]();
 }
 const Hr = 72, rd = 76;
-function Cp(e, t, n, o) {
+function Sp(e, t, n, o) {
   const r = Math.max(0, e.findIndex((u) => u.pageId === t)), i = (u) => u === r ? n : { width: e[u].width * o, height: e[u].height * o }, s = e.map((u, p) => ({ pageId: u.pageId, index: p, x: 0, y: 0, ...i(p) }));
   for (let u = r + 1; u < s.length; u += 1) {
     const p = s[u - 1];
@@ -6949,7 +6960,7 @@ function sd() {
 }
 let wi = !1;
 const mo = /* @__PURE__ */ new Set();
-function Sp(e) {
+function jp(e) {
   wi = e;
   for (const t of mo) t();
 }
@@ -7141,10 +7152,10 @@ const dd = [
   ["align-bottom", "position.bottom"]
 ];
 let ln = !1, ho = null;
-function jp(e) {
+function Pp(e) {
   ln = e, ho?.(e);
 }
-function Pp() {
+function Dp() {
   return ln;
 }
 function pd() {
@@ -7262,7 +7273,7 @@ export {
   tp as aC,
   np as aD,
   hi as aE,
-  Pp as aF,
+  Dp as aF,
   Yf as aG,
   Jf as aH,
   pp as aI,
@@ -7271,7 +7282,7 @@ export {
   Pd as aL,
   op as aM,
   Ud as aN,
-  Sp as aO,
+  jp as aO,
   ui as aP,
   Hd as aQ,
   mi as aR,
@@ -7321,15 +7332,15 @@ export {
   Bd as b7,
   Id as b8,
   Od as b9,
-  jp as bA,
+  Pp as bA,
   Zd as bB,
-  qd as bC,
-  Yd as bD,
-  Xf as bE,
-  qf as bF,
-  Kd as bG,
-  kd as bH,
-  Yu as bI,
+  xp as bC,
+  Xf as bD,
+  qf as bE,
+  Kd as bF,
+  kd as bG,
+  Yu as bH,
+  qd as bI,
   Qf as bJ,
   of as bK,
   nf as bL,
@@ -7340,10 +7351,11 @@ export {
   Zf as bQ,
   vp as bR,
   Wd as bS,
-  Pu as bT,
-  Td as bU,
+  Yd as bT,
+  Pu as bU,
+  Td as bV,
   gp as ba,
-  xp as bb,
+  wp as bb,
   Md as bc,
   Fd as bd,
   Sd as be,
@@ -7353,15 +7365,15 @@ export {
   gf as bi,
   Kf as bj,
   zd as bk,
-  Ep as bl,
+  Rp as bl,
   bp as bm,
-  Cp as bn,
+  Sp as bn,
   Nd as bo,
   _f as bp,
   zf as bq,
   Ld as br,
-  wp as bs,
-  Rp as bt,
+  Ep as bs,
+  Cp as bt,
   Hf as bu,
   Vf as bv,
   Ff as bw,

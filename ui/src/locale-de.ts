@@ -655,6 +655,8 @@ export const de: Record<keyof typeof en, string> = {
   "status.editDone": "Bearbeitung abgeschlossen (Version {version}).",
   "status.editNotSent": "Änderungen konnten nicht gesendet werden.",
   "status.editNotSentPage": "Änderung nicht gesendet: Eine andere Seite ist geöffnet.",
+  "status.undoPagesDone": "Seitenänderung rückgängig gemacht.",
+  "status.redoPagesDone": "Seitenänderung wiederholt.",
   "status.undoDone": "Rückgängig gemacht (Version {version}).",
   "status.redoDone": "Wiederholt (Version {version}).",
   "canvas.previewAlt": "Leinwandvorschau: {name}",

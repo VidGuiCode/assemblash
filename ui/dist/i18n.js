@@ -653,6 +653,8 @@ const s = {
   "status.editDone": "Edit complete (version {version}).",
   "status.editNotSent": "Edit not sent because another project is open.",
   "status.editNotSentPage": "Edit not sent because another page is open.",
+  "status.undoPagesDone": "Page change undone.",
+  "status.redoPagesDone": "Page change redone.",
   "status.undoDone": "Undone (version {version}).",
   "status.redoDone": "Redone (version {version}).",
   "canvas.previewAlt": "Canvas preview: {name}",
@@ -1589,6 +1591,8 @@ const s = {
   "status.editDone": "Modification terminée (version {version}).",
   "status.editNotSent": "Modification non envoyée : un autre projet est ouvert.",
   "status.editNotSentPage": "Modification non envoyée : une autre page est ouverte.",
+  "status.undoPagesDone": "Modification des pages annulée.",
+  "status.redoPagesDone": "Modification des pages rétablie.",
   "status.undoDone": "Modification annulée (version {version}).",
   "status.redoDone": "Modification rétablie (version {version}).",
   "canvas.previewAlt": "Aperçu du canevas : {name}",
@@ -2525,6 +2529,8 @@ const s = {
   "status.editDone": "Bearbeitung abgeschlossen (Version {version}).",
   "status.editNotSent": "Änderungen konnten nicht gesendet werden.",
   "status.editNotSentPage": "Änderung nicht gesendet: Eine andere Seite ist geöffnet.",
+  "status.undoPagesDone": "Seitenänderung rückgängig gemacht.",
+  "status.redoPagesDone": "Seitenänderung wiederholt.",
   "status.undoDone": "Rückgängig gemacht (Version {version}).",
   "status.redoDone": "Wiederholt (Version {version}).",
   "canvas.previewAlt": "Leinwandvorschau: {name}",
@@ -2821,17 +2827,17 @@ function x() {
     return "en";
   }
 }
-let r = typeof window > "u" ? "en" : x();
+let a = typeof window > "u" ? "en" : x();
 function A() {
-  return r;
+  return a;
 }
 function z(e) {
-  r = v(e);
+  a = v(e);
   try {
-    window.localStorage.setItem(f, r);
+    window.localStorage.setItem(f, a);
   } catch {
   }
-  document.documentElement.lang = r === "pseudo" ? "en" : r, m(), window.dispatchEvent(new Event("assemblash:localechange"));
+  document.documentElement.lang = a === "pseudo" ? "en" : a, m(), window.dispatchEvent(new Event("assemblash:localechange"));
 }
 function w(e) {
   return `⟦${e.replace(
@@ -2840,22 +2846,22 @@ function w(e) {
   )}⟧`;
 }
 function u(e, t = {}) {
-  const a = (r === "pseudo" ? s[e] : k[r][e]) ?? s[e] ?? `[${e}]`;
-  return (r === "pseudo" ? w(a) : a).replace(
+  const r = (a === "pseudo" ? s[e] : k[a][e]) ?? s[e] ?? `[${e}]`;
+  return (a === "pseudo" ? w(r) : r).replace(
     /\{([a-zA-Z][a-zA-Z0-9]*)\}/g,
     (o, i) => Object.hasOwn(t, i) ? String(t[i]) : o
   );
 }
 let p;
 function b() {
-  const e = r === "pseudo" ? "en" : r;
+  const e = a === "pseudo" ? "en" : a;
   return p?.language !== e && (p = { language: e, numbers: new Intl.NumberFormat(e), plurals: new Intl.PluralRules(e) }), p;
 }
 function P(e) {
   return b().numbers.format(e);
 }
 function j(e, t, n = {}) {
-  const a = b().plurals.select(t), o = `${e}.${a}`, i = `${e}.other`, l = Object.hasOwn(s, o) ? o : i;
+  const r = b().plurals.select(t), o = `${e}.${r}`, i = `${e}.other`, l = Object.hasOwn(s, o) ? o : i;
   return u(l, { ...n, count: P(t) });
 }
 const C = /* @__PURE__ */ new Set(["title", "placeholder", "aria-label", "aria-description", "alt"]);
@@ -2863,8 +2869,8 @@ function m(e = document) {
   const t = [];
   e instanceof Element && t.push(e), t.push(...e.querySelectorAll("[data-i18n], [data-i18n-attr], [data-i18n-count]"));
   for (const n of t) {
-    const a = n.getAttribute("data-i18n");
-    a && Object.hasOwn(s, a) && (n.textContent = u(a));
+    const r = n.getAttribute("data-i18n");
+    r && Object.hasOwn(s, r) && (n.textContent = u(r));
     const o = n.getAttribute("data-i18n-count"), i = Number(n.getAttribute("data-count"));
     o && Number.isFinite(i) && Object.hasOwn(s, `${o}.other`) && (n.textContent = j(o, i));
     const l = n.getAttribute("data-i18n-attr");
@@ -2878,12 +2884,12 @@ function m(e = document) {
   }
 }
 if (typeof document < "u") {
-  document.documentElement.lang = r === "pseudo" ? "en" : r;
+  document.documentElement.lang = a === "pseudo" ? "en" : a;
   const e = () => {
     m(), new MutationObserver((t) => {
       for (const n of t)
-        for (const a of n.addedNodes)
-          a instanceof Element && m(a);
+        for (const r of n.addedNodes)
+          r instanceof Element && m(r);
     }).observe(document.body, { childList: !0, subtree: !0 });
   };
   document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", e, { once: !0 }) : e();

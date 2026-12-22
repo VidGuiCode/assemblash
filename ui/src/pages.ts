@@ -55,6 +55,41 @@ export function pageAfterRemoval(list: PageList, removed: string): string | null
   return ids[index + 1] ?? ids[index - 1] ?? null;
 }
 
+/**
+ * What an undo or a redo changed. The server names the changed page. For a
+ * step of the page list it names the root page, so the lists before and after
+ * the step tell the two apart.
+ */
+export interface PageStep {
+  /** The page to show. */
+  page: string;
+  /** The step changed the page list, not the content of a page. */
+  list: boolean;
+}
+
+/**
+ * The page to show after an undo or a redo: the page the step edited, or the
+ * page it added back. When the step removed the shown page, its neighbour: the
+ * next page that is still there, else the previous one.
+ */
+export function pageAfterStep(
+  root: string,
+  before: readonly string[],
+  after: readonly string[],
+  shown: string,
+  changed: string | null,
+): PageStep {
+  const list = (changed === null || changed === root) && before.join("\n") !== after.join("\n");
+  if (!list && changed !== null && after.includes(changed)) return { page: changed, list };
+  const added = list ? after.find((page) => !before.includes(page)) : undefined;
+  if (added !== undefined) return { page: added, list };
+  if (after.includes(shown)) return { page: shown, list };
+  const at = before.indexOf(shown);
+  const page = before.slice(at + 1).find((one) => after.includes(one)) ??
+    before.slice(0, Math.max(0, at)).reverse().find((one) => after.includes(one)) ?? root;
+  return { page, list };
+}
+
 const ACTIVE_PAGE_KEY = "assemblash-active-page-v1";
 
 function rememberedPages(): Record<string, string> {

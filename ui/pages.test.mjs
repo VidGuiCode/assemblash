@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  ADD_PAGE_SPACE, PAGE_GAP, activeIndex, chooseActivePage, isMultiPage, pageAfterRemoval, pageParameter, pageView, rememberPage, rememberedPage,
+  ADD_PAGE_SPACE, PAGE_GAP, activeIndex, chooseActivePage, isMultiPage, pageAfterRemoval, pageAfterStep, pageParameter, pageView, rememberPage, rememberedPage,
   stackLayout,
   runPageAction, setPageActions, setPageView, subscribePageView,
 } from "./.test-dist/pages.js";
@@ -47,6 +47,25 @@ test("after a removal the next page shows, else the previous one", () => {
   assert.equal(pageAfterRemoval(pages, "doc_B"), "doc_C");
   assert.equal(pageAfterRemoval(pages, "doc_C"), "doc_B");
   assert.equal(pageAfterRemoval(pages, "doc_X"), null);
+});
+
+test("a step shows the page it edited, the page it added back, or the neighbour", () => {
+  const step = (before, after, shown, changed) => pageAfterStep("A", before.split(""), after.split(""), shown, changed);
+  // An edit: the server names its page. The list stays the same.
+  assert.deepEqual(step("ABC", "ABC", "A", "C"), { page: "C", list: false });
+  assert.deepEqual(step("ABC", "ABC", "C", "A"), { page: "A", list: false });
+  // An edit of another page counts as an edit, also when someone else changed the list.
+  assert.deepEqual(step("AB", "ABC", "A", "B"), { page: "B", list: false });
+  // The page list: the server names the root page.
+  assert.deepEqual(step("AC", "ABC", "A", "A"), { page: "B", list: true });
+  assert.deepEqual(step("A", "ABC", "A", "A"), { page: "B", list: true }, "the first of several new pages");
+  assert.deepEqual(step("ABC", "AC", "B", "A"), { page: "C", list: true }, "the next page");
+  assert.deepEqual(step("ABC", "AB", "C", "A"), { page: "B", list: true }, "the previous page");
+  assert.deepEqual(step("ABCD", "AD", "B", "A"), { page: "D", list: true });
+  assert.deepEqual(step("ABC", "AB", "A", "A"), { page: "A", list: true }, "the shown page stays");
+  assert.deepEqual(step("ABC", "BAC", "B", "A"), { page: "B", list: true }, "a new order keeps the page");
+  // The root page itself can come back.
+  assert.deepEqual(step("BC", "ABC", "C", "A"), { page: "A", list: true });
 });
 
 test("the shown page of each project is remembered", () => {

@@ -90,7 +90,7 @@ import { HomeThumbnails } from "./home-thumbnails.js";
 import { mountStudioHome } from "./studio-home.js";
 import { setPanelsHidden as setCanvasPanelsHidden } from "./canvas-surface.js";
 import {
-  activeIndex, chooseActivePage, pageAfterRemoval, pageParameter, rememberPage, rememberedPage,
+  activeIndex, chooseActivePage, pageAfterRemoval, pageAfterStep, pageParameter, rememberPage, rememberedPage,
   setPageActions, setPageView, stackLayout,
 } from "./pages.js";
 import {
@@ -6276,35 +6276,39 @@ dom.addPanel.addEventListener("click", (event) => {
 });
 
 dom.undo.addEventListener("click", () => {
-  void guard("undo", async () => {
-    if (!state.project) return;
-    const result = await api.undo(state.project);
-    say(translate("status.undoDone", { version: result.version }));
-    await showStepPage(result);
-  });
+  void guard("undo", () => takeStep("undo", api.undo));
 });
 
 dom.redo.addEventListener("click", () => {
-  void guard("redo", async () => {
-    if (!state.project) return;
-    const result = await api.redo(state.project);
-    say(translate("status.redoDone", { version: result.version }));
-    await showStepPage(result);
-  });
+  void guard("redo", () => takeStep("redo", api.redo));
 });
 
 /**
- * After an undo or a redo: the page the step changed, so the person sees
- * what changed. A page list change names the root page and keeps the page.
+ * Undoes or redoes one step of the project and shows the page it changed, so
+ * the person sees what changed. A step of the page list has no version of its
+ * own: the server answers with the version of the root page.
  */
-async function showStepPage(result: api.OperationResult): Promise<void> {
+async function takeStep(
+  direction: "undo" | "redo",
+  request: (project: string) => Promise<api.OperationResult>,
+): Promise<void> {
   const project = state.project;
   if (!project) return;
-  const before = visiblePageIds().join("\n");
+  // Read before the request: the event of the step can bring the new list first.
+  const before = visiblePageIds();
+  const shown = shownPage();
+  const result = await request(project);
   await syncPages(project);
-  const listChanged = visiblePageIds().join("\n") !== before;
-  const page = result.pageId;
-  if (!listChanged && page && visiblePageIds().includes(page) && page !== shownPage()) await showPage(page);
+  if (state.project !== project) return;
+  const root = pageLists.get(project)?.root;
+  const step = root && shown ? pageAfterStep(root, before, visiblePageIds(), shown, result.pageId ?? null) : null;
+  if (step?.list) {
+    await refresh(step.page);
+    say(translate(direction === "undo" ? "status.undoPagesDone" : "status.redoPagesDone"));
+    return;
+  }
+  say(translate(direction === "undo" ? "status.undoDone" : "status.redoDone", { version: result.version }));
+  if (step && step.page !== shown) await showPage(step.page);
   else await refresh();
 }
 

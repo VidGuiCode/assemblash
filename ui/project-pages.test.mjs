@@ -89,13 +89,32 @@ async function startPageServer() {
       Object.assign(layer, rest);
     }
   }
+  /** The answer to a step of the page list names the root page and its version, as the engine does. */
   function step(from, to, side) {
     const entry = from.pop();
+    if (entry.pages) {
+      to.push({ pages: structuredClone(pages) });
+      pages = entry.pages;
+      return { version: pages[0].version, dryRun: false, pageId: ONE };
+    }
     const index = pages.findIndex((page) => page.id === entry.id);
     to.push({ id: entry.id, document: structuredClone(pages[index]) });
     pages[index] = entry.document;
     if (entry.id === ONE) rootHistory.position += side;
     return { version: entry.document.version, dryRun: false, pageId: entry.id };
+  }
+
+  function changeList(change) {
+    done.push({ pages: structuredClone(pages) });
+    undone.length = 0;
+    const index = pages.findIndex((page) => page.id === change.pageId);
+    const made = [];
+    if (change.action === "insert") {
+      made.push(`doc_NEW_${pages.length}`);
+      pages.splice(change.at, 0, pageDocument(made[0], 600));
+    } else if (change.action === "remove") pages.splice(index, 1);
+    else if (change.action === "move") pages.splice(change.to, 0, ...pages.splice(index, 1));
+    return { dryRun: false, transaction: "tx", pageIds: made, pages: pages.map((page) => page.id) };
   }
 
   const server = createServer((request, response) => {
@@ -146,6 +165,7 @@ async function startPageServer() {
         }
       }
       if (route === "history") return send(200, { ...rootHistory, entries: [] });
+      if (route === "pages" && !get) return body((raw) => send(200, changeList(JSON.parse(raw))));
       if (route === "pages") {
         return send(200, {
           root: ONE,
@@ -288,6 +308,13 @@ test("the page on the screen, the page controls and the target of an edit agree"
     await page.click("#project-picker-toggle");
     await page.waitFor(`document.querySelector('#project-options [data-project-id="${project}"]')`, `${project} in the picker`);
     await page.click(`#project-options [data-project-id="${project}"]`);
+  };
+  const runPageMenu = async (item) => {
+    await settled();
+    await page.click('[aria-label="More page options"]');
+    const find = `[...document.querySelectorAll('[role="menuitem"]')].find((node) => node.textContent.trim() === ${JSON.stringify(item)})`;
+    await page.waitFor(`(() => { const node = ${find}; return node && node.getBoundingClientRect().height > 0 && !node.disabled; })()`, `${item} in the page menu`);
+    await page.evaluate(`${find}.click()`);
   };
   /** A new editor with page 1 of the deck on the screen and no layer selected. */
   const openDeck = async () => {
@@ -444,6 +471,74 @@ test("the page on the screen, the page controls and the target of an edit agree"
     await page.click("#redo");
     await shows("2 / 2", 900);
     await page.waitFor(`${enabled("undo")} && document.querySelector("#redo").disabled`, "Undo again, and no more Redo");
+  });
+
+  await t.test("Undo and Redo of a page list change show the page that came back, or the neighbour", async () => {
+    await openDeck();
+    await page.evaluate(`window.confirm = () => true`);
+    const stepMessage = async (pattern) => {
+      await settled();
+      const text = await statusText();
+      assert.match(text, pattern);
+      assert.doesNotMatch(text, /version/i, "a page list change has no version of its own");
+    };
+    await page.click("#page-next");
+    await shows("2 / 2", 800);
+    await page.click("#page-add");
+    await shows("3 / 3", 600);
+    await settled();
+
+    // Undo takes the shown page away: its neighbour shows, not the root page.
+    await page.click("#undo");
+    await shows("2 / 2", 800);
+    await stepMessage(/page change undone/i);
+    await page.click("#redo");
+    await shows("3 / 3", 600);
+    await stepMessage(/page change redone/i);
+
+    // Undo of Remove page shows the page again, wherever the person is.
+    await page.click("#page-previous");
+    await shows("2 / 3", 800);
+    await runPageMenu("Remove page");
+    await shows("2 / 2", 600);
+    await page.click("#page-previous");
+    await shows("1 / 2", 1000);
+    await settled();
+    await page.click("#undo");
+    await shows("2 / 3", 800);
+    await stepMessage(/page change undone/i);
+    await applyWidth(850);
+    await shows("2 / 3", 850);
+    await settled();
+    assert.deepEqual(fixture.writes.map((write) => write.page), [TWO], "the next edit goes to the page that came back");
+
+    // A new order keeps the page on the screen.
+    await runPageMenu("Move page up");
+    await shows("1 / 3", 850);
+    await settled();
+    await page.click("#undo");
+    await shows("2 / 3", 850);
+    await stepMessage(/page change undone/i);
+  });
+
+  await t.test("a page that comes back but does not load leaves the shown page as the target", async () => {
+    await openDeck();
+    await page.evaluate(`window.confirm = () => true`);
+    await page.click("#page-next");
+    await shows("2 / 2", 800);
+    await runPageMenu("Remove page");
+    await shows("1 / 1", 1000);
+    await settled();
+    fixture.fail(TWO, true);
+    await page.click("#undo");
+    await page.waitFor(`document.querySelector("#status").dataset.kind === "error"`, "the failed page is reported");
+    await settled();
+    await shows("1 / 2", 1000);
+    await applyWidth(1200);
+    await shows("1 / 2", 1200);
+    await settled();
+    assert.deepEqual(fixture.writes.map((write) => write.page), [ONE]);
+    untouched("an edit went to the page that did not load");
   });
 
   await t.test("an unapplied canvas draft stays with its page", async () => {
