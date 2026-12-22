@@ -17,7 +17,9 @@ function ContextMenuView({ state, onClose }: { state: MenuState; onClose(): void
   const menu = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const node = menu.current;
-    if (node) node.style.top = `${Math.max(8, Math.min(state.y, window.innerHeight - node.offsetHeight - 8))}px`;
+    if (!node) return;
+    node.style.top = `${Math.max(8, Math.min(state.y, window.innerHeight - node.offsetHeight - 8))}px`;
+    node.style.left = `${Math.max(8, Math.min(state.x, window.innerWidth - node.offsetWidth - 8))}px`;
   }, [state]);
   return <Paper ref={menu} id="context-menu" className="context-menu" role="menu" tabIndex={-1}
     hidden={!state.open} shadow="md" p="xs" style={{ position: "fixed", left: state.x, top: state.y, zIndex: 500 }}
@@ -58,7 +60,7 @@ export function mountContextMenu(target: HTMLElement) {
   const destroy = mountMantinePortal("context-menu", target, <Connected />);
   return {
     open(items: readonly ContextMenuItem[], x: number, y: number) {
-      const next = { open: true, items, x: Math.min(window.innerWidth - 240, Math.max(8, x)), y: Math.max(8, y) };
+      const next = { open: true, items, x, y };
       current = next;
       setState(next);
     },

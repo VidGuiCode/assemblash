@@ -642,7 +642,7 @@ body.stopped .topbar-actions { opacity: 0.45; pointer-events: none; }
 #canvas-apply { width: 100%; }
 
 .position-popover { position: fixed; z-index: 80; width: 20rem; max-height: min(32rem, calc(100vh - 2rem)); padding: var(--space-3); overflow-y: auto; }
-.context-menu { width: 14rem; max-height: calc(100vh - 1rem); overflow-y: auto; outline: 0; }
+.context-menu { width: max-content; min-width: 14rem; max-width: calc(100vw - 1rem); max-height: calc(100vh - 1rem); overflow-y: auto; outline: 0; }
 .popover-heading { display: flex; align-items: center; justify-content: space-between; }
 .position-popover section { padding-top: var(--space-3); }
 .position-popover h3 { margin: 0 0 var(--space-2); color: var(--color-ink-soft); font-size: var(--text-xs); letter-spacing: 0.06em; text-transform: uppercase; }

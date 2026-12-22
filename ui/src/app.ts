@@ -7104,11 +7104,13 @@ async function createTextPreset(preset: TextPreset): Promise<void> {
   const target = shownTarget();
   if (!target) return;
   await queueEdit(`add ${preset}`, startEdit(target, []), (on, doc) => writeTextPreset(preset, on, doc), {
-    done: () => {
+    done: ({ created }) => {
       const presetKey = { plain: "text.plain", heading: "text.heading", subheading: "text.subheading", body: "text.body", caption: "text.caption" }[preset] as MessageKey;
       say(translate("editor.addedText", { preset: translate(presetKey) }));
-      const layer = selectedLayer();
-      if (layer?.type === "text") beginInlineTextEdit(layer.id);
+      // The editor opens only for the new text. The person can have selected
+      // another layer while the new text was on its way.
+      const [added] = created ?? [];
+      if (added && state.selection.join() === added) beginInlineTextEdit(added);
     },
     // Text needs a font, and this is a browser: sending somebody to a command
     // line for the one thing the page just refused to do is the defect, not

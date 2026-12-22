@@ -472,12 +472,14 @@ try {
   });
   await testCase("the whole context menu is in the window", async (check) => {
     await select("t");
-    for (const y of [120, 700]) {
-      await run(`document.querySelector(".layer.selected").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 300, clientY: ${y} }));`);
+    for (const [x, y] of [[300, 120], [300, 700], [await page.evaluate("innerWidth") - 4, 120]]) {
+      await run(`document.querySelector(".layer.selected").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: ${x}, clientY: ${y} }));`);
       await wait(`document.querySelector("#context-menu [role=menuitem]")`, "the context menu");
       await pause(60);
-      const box = await page.evaluate(`(() => { const box = document.querySelector("#context-menu").getBoundingClientRect(); return { top: box.top, bottom: box.bottom, window: innerHeight }; })()`);
-      check(box.top >= 0 && box.bottom <= box.window, `the menu is at ${JSON.stringify(box)}`);
+      const box = await page.evaluate(`(() => { const box = document.querySelector("#context-menu").getBoundingClientRect(); return { top: box.top, bottom: box.bottom, left: box.left, right: box.right, width: innerWidth, height: innerHeight }; })()`);
+      check(box.top >= 0 && box.bottom <= box.height && box.left >= 0 && box.right <= box.width, `the menu is at ${JSON.stringify(box)}`);
+      const cut = `[...document.querySelectorAll("#context-menu [role=menuitem], #context-menu [role=menuitem] *")].filter((one) => one.scrollWidth > one.clientWidth + 1 && one.clientWidth).map((one) => one.textContent).join()`;
+      check(await page.evaluate(cut) === "", `a label is cut: ${await page.evaluate(cut)}`);
       await run(`document.querySelector("#context-menu").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));`);
     }
   });
@@ -595,6 +597,18 @@ try {
       if (there) check((await spoken()).length > 0, "no message");
     });
   }
+  for (const other of [null, "t", "b"]) await testCase(`a slow new text, ${other ? `then ${other} is selected` : "and nothing else"}`, async (check) => {
+    await run("gate.hold = true;");
+    await run(`document.querySelector('[data-text-preset="heading"]').click();`);
+    if (other) await select(other);
+    await release("pass", false);
+    await quiet();
+    const added = (await read()).layers.find((one) => one.text === "Add a heading");
+    check(added, "the text was not added");
+    const selected = await page.evaluate(`[...document.querySelectorAll(".layer.selected")].map((one) => one.dataset.id).join()`);
+    check(selected === (other ? id[other] : added?.id), "the selection is not the one of the person");
+    check(await editorText() === (other ? null : "Add a heading"), `the editor has the text ${await editorText()}`);
+  });
   await testCase("the menu does not refuse a layer when another layer changed", async (check) => {
     await select("b");
     await openMenu();
