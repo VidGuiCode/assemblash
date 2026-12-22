@@ -88,16 +88,18 @@ try {
   assert.ok(browser, "Chrome or Chromium is required");
   const { page } = browser;
   const requests = [];
+  let listReads = 0;
   page.socket.addEventListener("message", (event) => {
     const message = JSON.parse(event.data);
     if (message.method !== "Network.requestWillBeSent") return;
     const url = new URL(message.params.request.url);
     if (url.pathname.endsWith("/preview.png")) requests.push(url.searchParams.get("pageId"));
+    if (url.pathname.endsWith("/deck/pages")) listReads += 1;
   });
   await page.send("Network.enable");
 
   // The colour near the right edge of an image names its page.
-  await page.evaluate(`(() => {
+  const probe = `(() => {
     const w = window.__pages = { colours: ${JSON.stringify(ids.map((_, index) => colour(index)))}, ids: ${JSON.stringify(ids)}, wrong: [], empty: 0, frames: 0, on: false };
     const canvas = new OffscreenCanvas(1, 1), context = canvas.getContext("2d", { willReadFrequently: true });
     w.colour = (image) => {
@@ -135,7 +137,8 @@ try {
     };
     requestAnimationFrame(tick);
     return true;
-  })()`);
+  })()`;
+  await page.evaluate(probe);
   const read = () => page.evaluate(`window.__pages.read()`);
   const watch = async (run) => {
     await page.evaluate(`(() => { Object.assign(window.__pages, { wrong: [], empty: 0, frames: 0, on: true }); return true; })()`);
@@ -296,8 +299,8 @@ try {
   }
   await wheel(8, 120, 2);
   await still("pages 1 to 3 in view");
-  const shows = async (index, wanted) => {
-    const end = Date.now() + 4000;
+  const shows = async (index, wanted, ms = 4000) => {
+    const end = Date.now() + ms;
     let seen = null;
     while (Date.now() < end) {
       seen = (await read()).find((one) => one.index === index)?.colour ?? null;
@@ -334,6 +337,35 @@ try {
   writeFileSync(join(dirname(output), "page-view.png"), Buffer.from(picture.data, "base64"));
   const errors = page.events.filter((entry) => /error|exception|failed/i.test(entry));
   check("noConsoleErrors", errors.length === 0, errors);
+
+  // 7. Without the event connection the studio polls. The same version number
+  // with other content shows then too, on another page and on the canvas.
+  await page.send("Network.setBlockedURLs", { urls: ["*/api/events*"] });
+  await page.send("Page.reload");
+  await pause(300);
+  await page.waitFor(`document.querySelector("#canvas-image")?.naturalWidth > 0 && document.querySelector("#page-indicator").textContent.trim().startsWith("2 ")`, "page 2 after the reload", 15000);
+  await page.evaluate(probe);
+  await page.click("#zoom-fit");
+  await mouse("mouseMoved", centre.x, centre.y);
+  await wheel(8, 120, 2);
+  const nextPoll = async () => {
+    const before = listReads;
+    for (const end = Date.now() + 15000; listReads === before && Date.now() < end;) await pause(20);
+    await pause(150);
+  };
+  const polled = {};
+  for (const index of [2, 1]) {
+    await outside(paint(index, "#0000ff"), ids[index]);
+    const edit = await shows(index, "#0000ff", 12000);
+    const { version } = (await call("/pages")).pages[index];
+    await nextPoll();
+    await call("/undo", { actor });
+    await outside(paint(index, "#ff00ff"), ids[index]);
+    const sameVersion = (await call("/pages")).pages[index].version === version;
+    polled[`page ${index + 1}`] = { edit, sameVersion, reused: await shows(index, "#ff00ff", 12000) };
+  }
+  check("reusedVersionNumberShowsWhilePolling",
+    Object.values(polled).every((one) => one.edit.passed && one.sameVersion && one.reused.passed), polled);
   result.ok = failures.length === 0;
 } catch (error) {
   failures.push(String(error.stack ?? error));

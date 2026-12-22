@@ -46,7 +46,12 @@ function pageDocument(id, width) {
 
 async function startPictureServer() {
   const streams = new Set();
-  let pages, paints, faults, previews, projects, holdRegions, eventsOn;
+  let pages, paints, faults, previews, projects, holdRegions, holdPage, eventsOn;
+  // A server from 1.17.2 names the content of each page. An older one does not.
+  let named = true;
+  const changes = new Map();
+  const change = (page) => changes.set(page, (changes.get(page) ?? 0) + 1);
+  const revision = (page) => `${changes.get(page) ?? 0}-${page}`;
   let serial = 0;
   const reset = () => {
     pages = [pageDocument(ONE, 1000), pageDocument(TWO, 800)];
@@ -55,6 +60,7 @@ async function startPictureServer() {
     previews = [];
     projects = new Map([["deck", "deck"], ["plain", "plain"]]);
     holdRegions = null;
+    holdPage = null;
     eventsOn = true;
     for (const stream of streams) stream.destroy();
     streams.clear();
@@ -131,11 +137,13 @@ async function startPictureServer() {
         if (fault) return refuse(fault, fault === 404 ? "noSuchPage" : "busy");
         const [w, h, scale] = ["w", "h", "scale"].map((name) => Number(url.searchParams.get(name)));
         const bytes = picture(paints.get(id) ?? BLUE, ...(region ? [Math.round(w * scale), Math.round(h * scale)] : []));
+        const headers = { "content-type": "image/png", ...(named ? { "x-assemblash-revision": revision(id) } : {}) };
         const answer = () => {
           if (response.destroyed) return;
-          response.writeHead(200, { "content-type": "image/png" });
+          response.writeHead(200, headers);
           response.end(bytes);
         };
+        if (holdPage?.page === id) return void holdPage.promise.then(answer);
         if (region && holdRegions) return void holdRegions.promise.then(answer);
         return answer();
       }
@@ -146,7 +154,7 @@ async function startPictureServer() {
       if (route === "pages") {
         return send(200, {
           root: own[0].id,
-          pages: own.map((one) => ({ pageId: one.id, width: one.canvas.width, height: one.canvas.height, version: one.version, layers: 0 })),
+          pages: own.map((one) => ({ pageId: one.id, width: one.canvas.width, height: one.canvas.height, version: one.version, layers: 0, ...(named ? { revision: revision(one.id) } : {}) })),
           canUndo: false, canRedo: false,
         });
       }
@@ -165,8 +173,10 @@ async function startPictureServer() {
     url: `http://127.0.0.1:${server.address().port}`,
     reset,
     /** Other content for a page. An undo and a new edit keep its version number. */
-    paint: (page, colour) => paints.set(page, colour),
-    edit: (page) => { pages.find((one) => one.id === page).version += 1; },
+    paint: (page, colour) => { paints.set(page, colour); change(page); },
+    edit: (page) => { pages.find((one) => one.id === page).version += 1; change(page); },
+    /** Whether the server sends the revision of each page. */
+    names: (on) => { named = on; },
     /** The answers to the next previews of a page (or of its regions: `<page> region`): a status, or `cut` for no answer. */
     fault: (page, list) => faults.set(page, list),
     previews: (page) => previews.filter((one) => one.page === page),
@@ -180,6 +190,13 @@ async function startPictureServer() {
       if (!on) for (const stream of streams) stream.destroy();
     },
     following: () => streams.size > 0,
+    /** Renders the next previews of a page now, and sends them on release. */
+    holdPage(page) {
+      let open;
+      const promise = new Promise((ready) => { open = ready; });
+      holdPage = { page, promise };
+      return () => { holdPage = null; open(); };
+    },
     holdRegions() {
       let open;
       const promise = new Promise((ready) => { open = ready; });
@@ -350,13 +367,65 @@ test("a page beside the canvas shows its content as it is now", { timeout: 12000
       for (let edits = 0; edits < 3; edits += 1) fixture.event({ type: "workspace" });
     },
   };
-  for (const [name, change] of Object.entries(missed)) {
-    await t.test(`content that changed ${name} shows, with the same version`, async () => {
-      await openRed();
-      await change();
-      await showsTwo(GREEN, `the new content of page 2, changed ${name}`, 9000);
-    });
+  for (const named of [true, false]) {
+    const server = named ? "" : ", from a server without revisions";
+    for (const [name, change] of Object.entries(missed)) {
+      await t.test(`content that changed ${name} shows, with the same version${server}`, async () => {
+        fixture.names(named);
+        try {
+          await openRed();
+          await change();
+          await showsTwo(GREEN, `the new content of page 2, changed ${name}`, 9000);
+        } finally {
+          fixture.names(true);
+        }
+      });
+    }
   }
+
+  await t.test("content that changed while the studio polls shows, with the same version", async () => {
+    await openRed();
+    fixture.events(false);
+    // The studio polls now: an edit comes without an event.
+    fixture.paint(TWO, BLUE);
+    fixture.edit(TWO);
+    await showsTwo(BLUE, "an edit of page 2 while polling", 9000);
+    // An undo and another edit between two polls: the version is the same.
+    fixture.paint(TWO, GREEN);
+    await showsTwo(GREEN, "other content of page 2 with the same version", 9000);
+  });
+
+  await t.test("a late picture of older content is not current", async () => {
+    let release;
+    await openDeck(() => { release = fixture.holdPage(TWO); });
+    try {
+      await until(() => fixture.previews(TWO).length > 0, "the request for page 2 in red");
+      const late = release;
+      fixture.paint(TWO, GREEN);
+      release = fixture.holdPage(TWO);
+      fixture.event({ type: "workspace" });
+      await until(() => fixture.previews(TWO).length > 1, "the request for page 2 in green");
+      late();
+    } finally {
+      release();
+    }
+    await showsTwo(GREEN, "the new content of page 2");
+    await pause(300);
+    assert.equal((await page.evaluate("window.__two()")).base, GREEN.join());
+  });
+
+  await t.test("a picture that is newer than the page list shows and brings the new list", async () => {
+    await openDeck(() => fixture.fault(TWO, [503]));
+    await until(() => fixture.previews(TWO).length === 1, "the first request");
+    // No event: only the picture says that the page changed.
+    fixture.paint(TWO, GREEN);
+    await showsTwo(GREEN, "the new content of page 2");
+    await pause(500);
+    const sent = fixture.previews(TWO).length;
+    fixture.event({ type: "workspace" });
+    await pause(500);
+    assert.equal(fixture.previews(TWO).length, sent, "the studio knows the content, so it asks for nothing");
+  });
 
   await t.test("a sharp region never stays over a newer picture", async () => {
     await openRed();

@@ -4880,3 +4880,66 @@ fn previews_and_exports_reach_one_page_and_a_pdf_holds_every_page() {
     );
     assert_eq!(refused.status, 400);
 }
+
+#[test]
+fn a_page_revision_names_the_content_in_the_list_and_on_the_preview() {
+    let harness = Harness::start();
+    let pages = paged_project(&harness, "deck");
+    let actor = json!({ "kind": "agent", "name": "test" });
+    let listed = |page: &str| {
+        let list = http::get(&harness.url("/api/projects/deck/pages")).json();
+        let found = list["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|one| one["pageId"] == page)
+            .cloned()
+            .unwrap();
+        (
+            found["version"].as_u64().unwrap(),
+            found["revision"].as_str().unwrap().to_owned(),
+        )
+    };
+    let shown = |page: &str| {
+        let url = format!("/api/projects/deck/preview.png?scale=0.1&pageId={page}");
+        let preview = http::get(&harness.url(&url));
+        assert_eq!(preview.status, 200);
+        preview.header("x-assemblash-revision").unwrap()
+    };
+    let edit = |page: &str, fill: &str| {
+        let answer = http::post_json(
+            &harness.url("/api/projects/deck/operations"),
+            &json!({ "pageId": page, "actor": actor, "operation": {
+                "op": "create", "position": { "at": "root" },
+                "transform": { "x": 0, "y": 0, "width": 60, "height": 50 },
+                "type": "shape", "shape": { "kind": "rect" }, "fill": fill
+            }}),
+        );
+        assert_eq!(answer.status, 200, "{}", answer.json());
+    };
+    // The root page is in the open session, the other one is read from its files.
+    for page in [&pages[0], &pages[1]] {
+        let other = &pages[2];
+        let quiet = listed(other);
+        let start = listed(page);
+        edit(page, "#0000ff");
+        let blue = listed(page);
+        let undo = http::post_json(
+            &harness.url("/api/projects/deck/undo"),
+            &json!({ "actor": actor }),
+        );
+        assert_eq!(undo.status, 200, "{}", undo.json());
+        let undone = listed(page);
+        edit(page, "#ff00ff");
+        let magenta = listed(page);
+        assert_eq!(blue.0, magenta.0, "the version comes back");
+        assert_eq!(start.0, undone.0, "the version comes back");
+        let names = [&start.1, &blue.1, &undone.1, &magenta.1];
+        for (at, name) in names.iter().enumerate() {
+            assert!(!names[..at].contains(name), "{names:?}");
+        }
+        assert_eq!(shown(page), magenta.1, "the preview says what it shows");
+        assert_eq!(listed(page), magenta, "a read changes nothing");
+        assert_eq!(listed(other), quiet, "the other page did not change");
+    }
+}

@@ -91,17 +91,40 @@ export function pageAfterStep(
 }
 
 /**
- * Whether two page lists name the same pages in the same versions.
- *
- * An event that says "something changed" and leaves the list the same is one
- * of two things: a change elsewhere, or an undo and a new edit that used the
- * version number again. Then the pixels of each page can be old.
+ * The reads of the page lists. A late answer never replaces a newer one, and
+ * the answer to a read from before its project was released is not used.
  */
-export function samePages(before: PageList, after: PageList): boolean {
-  return before.pages.length === after.pages.length && before.pages.every((page, index) => {
-    const other = after.pages[index]!;
-    return page.pageId === other.pageId && page.version === other.version;
-  });
+export class PageListReads {
+  private sequence = 0;
+  private readonly projects = new Map<string, { running: number; last: number }>();
+
+  /** A read starts. Call the result one time, when it ended: with an answer, whether to use it. */
+  start(project: string): (answered: boolean) => boolean {
+    const sequence = ++this.sequence;
+    const reads = this.projects.get(project) ?? { running: 0, last: 0 };
+    this.projects.set(project, reads);
+    reads.running += 1;
+    return (answered) => {
+      reads.running -= 1;
+      if (this.projects.get(project) !== reads) return false;
+      if (answered && sequence > reads.last) {
+        reads.last = sequence;
+        return true;
+      }
+      // A project that never gave a list.
+      if (reads.last === 0 && reads.running === 0) this.projects.delete(project);
+      return false;
+    };
+  }
+
+  /** The project is closed or gone. */
+  release(project: string): void {
+    this.projects.delete(project);
+  }
+
+  get size(): number {
+    return this.projects.size;
+  }
 }
 
 const ACTIVE_PAGE_KEY = "assemblash-active-page-v1";

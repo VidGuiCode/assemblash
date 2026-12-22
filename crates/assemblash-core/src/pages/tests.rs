@@ -1728,3 +1728,169 @@ fn a_new_project_refuses_the_leftovers_of_a_copy() {
         assert!(!dir.path().join(crate::session::LOCK_FILE).exists());
     }
 }
+
+// --- the revision of a page ----------------------------------------------
+
+/// The revisions that a page had, for a test that none of them comes back.
+struct Revisions {
+    page: DocumentId,
+    seen: Vec<(String, Document)>,
+}
+
+impl Revisions {
+    fn of(page: &DocumentId) -> Self {
+        Self {
+            page: page.clone(),
+            seen: Vec::new(),
+        }
+    }
+
+    /// The page has a revision that it never had before.
+    fn is_new<R: BorrowMut<Session>>(&mut self, pages: &ProjectPages<R>, what: &str) {
+        let (document, revision) = pages.page_at_revision(&self.page).unwrap();
+        assert!(
+            self.seen.iter().all(|(old, _)| *old != revision),
+            "{what}: {revision} came back"
+        );
+        self.seen.push((revision, document));
+    }
+
+    /// The page has its last revision, and the content of that revision.
+    fn is_same<R: BorrowMut<Session>>(&self, pages: &ProjectPages<R>, what: &str) {
+        let now = pages.page_at_revision(&self.page).unwrap();
+        let (last, document) = self.seen.last().unwrap();
+        assert_eq!(now.0.layers, document.layers, "{what}: the content");
+        assert_eq!(now.1, *last, "{what}: the revision");
+    }
+}
+
+#[test]
+fn a_page_revision_never_comes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (root, second) = two_pages(dir.path());
+    for page in [&root, &second] {
+        let mut pages = ProjectPages::open(dir.path(), None).unwrap();
+        let mut revisions = Revisions::of(page);
+        // The second page has no entry in its history yet.
+        revisions.is_new(&pages, "the first state");
+        for x in [1.0, 2.0] {
+            add_rect(&mut pages, page, x);
+            revisions.is_new(&pages, "an edit");
+        }
+        pages.undo(&human(), None, &mut UlidIdSource).unwrap();
+        revisions.is_new(&pages, "an undo");
+        pages.redo(&human(), None, &mut UlidIdSource).unwrap();
+        revisions.is_new(&pages, "a redo");
+        for x in [3.0, 4.0] {
+            pages.undo(&human(), None, &mut UlidIdSource).unwrap();
+            revisions.is_new(&pages, "an undo before other content");
+            add_rect(&mut pages, page, x);
+            revisions.is_new(&pages, "other content at the same version");
+        }
+        let versions: Vec<u64> = revisions.seen.iter().map(|(_, doc)| doc.version).collect();
+        assert_eq!(
+            versions[2..],
+            [2, 1, 2, 1, 2, 1, 2],
+            "the versions do come back"
+        );
+
+        pages
+            .import_asset(page, &photo("hero.png"), &mut UlidIdSource)
+            .unwrap();
+        revisions.is_new(&pages, "a registered asset");
+        drop(pages);
+        let pages = ProjectPages::open(dir.path(), None).unwrap();
+        revisions.is_same(&pages, "a new open");
+    }
+}
+
+#[test]
+fn an_edit_of_another_page_keeps_the_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let (root, second) = two_pages(dir.path());
+    let mut pages = ProjectPages::open(dir.path(), None).unwrap();
+    for (page, other) in [(&root, &second), (&second, &root)] {
+        let mut revisions = Revisions::of(page);
+        revisions.is_new(&pages, "the first state");
+        add_rect(&mut pages, other, 5.0);
+        revisions.is_same(&pages, "an edit of the other page");
+    }
+    // The page list is in the file of the root page, but it is not content.
+    let mut revisions = Revisions::of(&root);
+    revisions.is_new(&pages, "before a new page");
+    pages
+        .insert_blank(2, 100.0, 100.0, &human(), None, &mut UlidIdSource)
+        .unwrap();
+    revisions.is_same(&pages, "a new page");
+}
+
+#[test]
+fn an_interrupted_write_has_the_revision_of_the_completed_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let (root, second) = two_pages(dir.path());
+    let mut pages = ProjectPages::open(dir.path(), None).unwrap();
+    add_rect(&mut pages, &root, 1.0);
+    add_rect(&mut pages, &second, 1.0);
+    for (page, folder) in [
+        (&second, page_dir(dir.path(), &second)),
+        (&root, dir.path().to_path_buf()),
+    ] {
+        for undo in [false, true] {
+            let mut revisions = Revisions::of(page);
+            revisions.is_new(&pages, "before the write");
+            let file = folder.join(DOCUMENT_FILE);
+            let before = std::fs::read(&file).unwrap();
+            if undo {
+                pages.undo(&human(), None, &mut UlidIdSource).unwrap();
+            } else {
+                add_rect(&mut pages, page, 2.0);
+            }
+            revisions.is_new(&pages, "the write");
+            // The journal has the entry, and the save did not finish.
+            std::fs::write(&file, before).unwrap();
+            if *page == second {
+                revisions.is_same(&pages, "a read before the repair");
+            }
+            drop(pages);
+            pages = ProjectPages::open(dir.path(), None).unwrap();
+            revisions.is_same(&pages, "the repaired write");
+        }
+    }
+}
+
+#[test]
+fn a_torn_journal_line_does_not_bring_a_page_revision_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, second) = two_pages(dir.path());
+    let mut pages = ProjectPages::open(dir.path(), None).unwrap();
+    add_rect(&mut pages, &second, 1.0);
+    let mut revisions = Revisions::of(&second);
+    revisions.is_new(&pages, "before the torn line");
+    let journal = page_dir(dir.path(), &second)
+        .join(crate::history::HISTORY_DIR)
+        .join(crate::history::JOURNAL_FILE);
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(journal)
+        .unwrap();
+    file.write_all(b"{\"transaction\":\"txn_").unwrap();
+    revisions.is_same(&pages, "a line that was never committed");
+    pages.undo(&human(), None, &mut UlidIdSource).unwrap();
+    revisions.is_new(&pages, "an undo after the torn line");
+    add_rect(&mut pages, &second, 2.0);
+    revisions.is_new(&pages, "an edit after the torn line");
+}
+
+#[test]
+fn an_edit_of_the_file_by_hand_gives_a_new_page_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, second) = two_pages(dir.path());
+    let mut pages = ProjectPages::open(dir.path(), None).unwrap();
+    add_rect(&mut pages, &second, 1.0);
+    let mut revisions = Revisions::of(&second);
+    revisions.is_new(&pages, "before the edit by hand");
+    let file = page_dir(dir.path(), &second).join(DOCUMENT_FILE);
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replace("#3366cc", "#cc3366")).unwrap();
+    revisions.is_new(&pages, "the edit by hand");
+}

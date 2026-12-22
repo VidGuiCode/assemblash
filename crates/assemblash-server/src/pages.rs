@@ -29,6 +29,12 @@ pub struct PageSummary {
     pub height: f64,
     /// The page document's version.
     pub version: u64,
+    /// An opaque text that names the content of the page. It changes with
+    /// each change, also when an undo and a new edit give the same version
+    /// again. Compare it for equality only. Absent from a server before
+    /// 1.17.2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
     /// The number of top-level layers.
     pub layers: usize,
     /// The document name, when it has one.
@@ -151,12 +157,13 @@ pub fn list(session: &mut Session) -> Result<PageList, ApiError> {
     let pages = attach(session)?;
     let mut summaries = Vec::new();
     for page in pages.pages() {
-        let document = pages.page_document(&page)?;
+        let (document, revision) = pages.page_at_revision(&page)?;
         summaries.push(PageSummary {
             page_id: page.as_str().to_owned(),
             width: document.canvas.width,
             height: document.canvas.height,
             version: document.version,
+            revision: Some(revision),
             layers: document.layers.len(),
             name: document.name.clone(),
         });
@@ -346,6 +353,19 @@ pub fn read_page(session: &mut Session, page: Option<&str>) -> Result<Document, 
     let pages = attach(session)?;
     let page = require_page(&pages, page)?;
     Ok(pages.page_document(&page)?)
+}
+
+/// [`read_page`] with the `revision` of [`PageSummary`], from one read.
+pub fn read_page_at_revision(
+    session: &mut Session,
+    page: Option<&str>,
+) -> Result<(Document, String), ApiError> {
+    let Some(page) = page else {
+        return Ok((session.document().clone(), session.revision()));
+    };
+    let pages = attach(session)?;
+    let page = require_page(&pages, page)?;
+    Ok(pages.page_at_revision(&page)?)
 }
 
 /// The documents an export of a project renders, in order (D63).

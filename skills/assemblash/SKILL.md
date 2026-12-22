@@ -405,6 +405,9 @@ prints the whole array as JSON on stdout instead and leaves stderr quiet.
   `pages.json` gives the order. A page id is the document id, `doc_<ULID>`.
 - Read the pages with `list_pages` (MCP), `GET /api/projects/{id}/pages`, or
   `assemblash page list <P> --json`. Keep the page ids; positions change.
+  From 1.17.2 each page has a `revision`, an opaque text that is new after
+  each change. An undo and a new edit can give the same `version` to other
+  content, but never the same `revision`.
 - Change the page list with `change_pages` (MCP), `POST
   /api/projects/{id}/pages`, or `assemblash page add|add-images|duplicate|move|remove`.
   `action` is `insert` (`at`, `width`, `height`), `insertImages` (`assets`,

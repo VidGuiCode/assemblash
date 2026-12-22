@@ -429,7 +429,7 @@ pub fn read_page_document(
     if !read_page_list(project_dir, root)?.contains(page) {
         return Err(PagesError::UnknownPage(page.clone()));
     }
-    load_page(project_dir, page)
+    load_page(project_dir, page).map(|(document, _)| document)
 }
 
 /// Reads `pages.json`, if the project has one.
@@ -674,10 +674,11 @@ fn page_folder_parts(dir: &Path) -> Option<(PathBuf, DocumentId)> {
 }
 
 /// Reads an additional page as its next writer sees it: at the state and
-/// the version of its history, without writing a repair.
-fn load_page(project_dir: &Path, page: &DocumentId) -> Result<Document, PagesError> {
+/// the version of its history, without writing a repair. The text is its
+/// [`Session::revision`].
+fn load_page(project_dir: &Path, page: &DocumentId) -> Result<(Document, String), PagesError> {
     match Session::read_page(&page_dir(project_dir, page), project_dir) {
-        Ok(document) => Ok(document),
+        Ok(page) => Ok(page),
         Err(SessionError::Storage(error)) => Err(error.into()),
         Err(error) => Err(error.into()),
     }
@@ -889,6 +890,16 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
     pub fn page_document(&self, page: &DocumentId) -> Result<Document, PagesError> {
         if page == self.root_id() {
             return Ok(self.root.borrow().document().clone());
+        }
+        self.page_at_revision(page).map(|(document, _)| document)
+    }
+
+    /// Reads one page with its [`Session::revision`]: the content and the
+    /// name of that content, from one read.
+    pub fn page_at_revision(&self, page: &DocumentId) -> Result<(Document, String), PagesError> {
+        if page == self.root_id() {
+            let root: &Session = self.root.borrow();
+            return Ok((root.document().clone(), root.revision()));
         }
         self.require_known(page)?;
         load_page(&self.project_dir, page)
@@ -1868,7 +1879,7 @@ pub fn duplicate_pages(
             order.push(new_root.clone());
             continue;
         }
-        let document = load_page(source_dir, page)?;
+        let (document, _) = load_page(source_dir, page)?;
         let mut copy = crate::copy::duplicate_document(&document, ids)?;
         copy.extra.remove(PAGE_MARKER_KEY);
         crate::copy::copy_assets(&copy, source_dir, target_dir)?;
@@ -1939,7 +1950,7 @@ pub fn export_pages(
     for page in pages.iter().filter(|p| **p != index.root) {
         let from = page_dir(source_dir, page);
         let to = page_dir(target_dir, page);
-        let document = load_page(source_dir, page)?;
+        let (document, _) = load_page(source_dir, page)?;
         std::fs::create_dir_all(&to).map_err(|e| PagesError::io("creating", &to, e))?;
         if history {
             // Its history comes with it and repairs an interrupted save.

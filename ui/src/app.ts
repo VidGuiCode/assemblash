@@ -90,10 +90,10 @@ import { HomeThumbnails } from "./home-thumbnails.js";
 import { mountStudioHome } from "./studio-home.js";
 import { setPanelsHidden as setCanvasPanelsHidden } from "./canvas-surface.js";
 import {
-  activeIndex, chooseActivePage, pageAfterRemoval, pageAfterStep, pageParameter, rememberPage, rememberedPage,
-  samePages, setPageActions, setPageView, stackLayout,
+  activeIndex, chooseActivePage, PageListReads, pageAfterRemoval, pageAfterStep, pageParameter, rememberPage, rememberedPage,
+  setPageActions, setPageView, stackLayout,
 } from "./pages.js";
-import { PageStackView } from "./page-stack.js";
+import { PageStackView, type Picture, type StackPageInfo } from "./page-stack.js";
 import { RETRY_DELAYS } from "./preview-queue.js";
 import {
   mountAgentIndicator,
@@ -1200,15 +1200,13 @@ async function refresh(wanted: string | null = null): Promise<void> {
 
 /** The page list of each open project, as last read. */
 const pageLists = new Map<string, api.PageList | null>();
-/** Which read each page list came from: a late answer never replaces a newer one. */
-const pageListReads = new Map<string, number>();
-let pageListSequence = 0;
+const pageListReads = new PageListReads();
 let pagesBusy = false;
 
 /** What the stack around the canvas shows of a page list. */
 function stackKey(list: api.PageList | null | undefined, shown: string | null): string {
   return JSON.stringify(list?.pages.map((page) =>
-    page.pageId === shown ? [page.pageId] : [page.pageId, page.width, page.height, page.version]) ?? null);
+    page.pageId === shown ? [page.pageId] : [page.pageId, page.width, page.height, page.revision ?? page.version]) ?? null);
 }
 
 /**
@@ -1217,15 +1215,20 @@ function stackKey(list: api.PageList | null | undefined, shown: string | null): 
  * page on the screen.
  */
 async function syncPages(project: string, wanted: string | null = null): Promise<string | null> {
-  const sequence = ++pageListSequence;
-  const answer = await api.listPages(project);
+  const ended = pageListReads.start(project);
+  let answer: api.PageList | null;
+  try {
+    answer = await api.listPages(project);
+  } catch (error) {
+    ended(false);
+    throw error;
+  }
   const shown = project === state.project ? state.document?.id ?? null : null;
   const before = stackKey(pageLists.get(project), shown);
-  if (sequence > (pageListReads.get(project) ?? 0)) {
-    pageListReads.set(project, sequence);
+  if (ended(true)) {
     pageLists.set(project, answer);
-    if (answer && !eventPages.has(project)) eventPages.set(project, answer);
     api.setPageRoot(project, answer?.root ?? null);
+    if (answer && shown) pageStack.note(project, answer.pages, shown);
   }
   const list = pageLists.get(project) ?? null;
   const known = wanted !== null && list?.pages.some((page) => page.pageId === wanted);
@@ -1242,47 +1245,34 @@ async function syncPages(project: string, wanted: string | null = null): Promise
   return page;
 }
 
-/** The page list of each open project after the last event, to see what the next event changed. */
-const eventPages = new Map<string, api.PageList>();
-/** How many events each project had since that list. */
-const pageEvents = new Map<string, number>();
-
 /**
  * Reads the page list after a change that did not come with one. Undo and
- * Redo follow it. When the page on the screen left the list, another page
- * takes its place.
+ * Redo follow it, and so do the pictures: the revision of each page says
+ * whether its stored picture is current. When the page on the screen left
+ * the list, another page takes its place.
  */
 function followPages(project: string): void {
   void syncPages(project).then((page) => {
-    if (project === state.project && state.document && page !== api.activePage(project)) void guard("follow pages", () => refresh());
+    if (project !== state.project || !state.document) return;
+    if (page !== api.activePage(project)) void guard("follow pages", () => refresh());
+    else if (polling) followShownPage(project, state.document.id);
   }).catch((error: unknown) => report("pages", error));
 }
 
-/**
- * Reads the page list after one event of the server.
- *
- * The event of a page does not name it, and a version number can come back
- * with other content: an undo and a new edit. Only one event with a list that
- * changed is clear: the changed version names the page. In each other case any
- * stored picture can be old, so all pages are asked for again. The engine
- * answers an unchanged page from its cache.
- */
-function followPageEvent(project: string): void {
-  pageEvents.set(project, (pageEvents.get(project) ?? 0) + 1);
-  void syncPages(project).then((page) => {
-    const list = pageLists.get(project);
-    const before = eventPages.get(project);
-    const events = pageEvents.get(project);
-    pageEvents.delete(project);
-    if (list) eventPages.set(project, list);
-    if (project !== state.project) return;
-    if (!list || !before || events !== 1 || samePages(before, list)) pageStack.doubt();
-    if (state.document && page !== api.activePage(project)) void guard("follow pages", () => refresh());
-  }).catch((error: unknown) => report("pages", error));
+/** The page and the revision whose document was asked for last while polling. */
+let polledPage: string | null = null;
+
+/** Without events, only its revision says that the page on the screen changed. */
+function followShownPage(project: string, page: string): void {
+  const revision = pageLists.get(project)?.pages.find((one) => one.pageId === page)?.revision;
+  const now = `${project}\n${page}\n${revision}`;
+  if (revision === undefined || polledPage === now) return;
+  polledPage = now;
+  requestFollow(false, { project, documentId: page });
 }
 
-/** Events can have been missed: no stored picture is sure any more. */
-function doubtPages(): void {
+/** Something can have changed the pages of the visible project. The page list says what. */
+function recheckPages(): void {
   pageStack.doubt();
   if (state.project && pageLists.get(state.project)) followPages(state.project);
 }
@@ -1294,10 +1284,8 @@ function doubtPages(): void {
  */
 function releasePages(project: string): void {
   pageStack.forget(project);
-  eventPages.delete(project);
-  pageEvents.delete(project);
   pageLists.delete(project);
-  pageListReads.set(project, pageListSequence);
+  pageListReads.release(project);
   api.setPageRoot(project, null);
   api.setActivePage(project, null);
 }
@@ -1374,7 +1362,7 @@ function drawPageControls(): void {
  * The pages of the visible project for the stack: the page list, or the open
  * document alone. A list without the open document is not its list.
  */
-function stackPages(): readonly { pageId: string; width: number; height: number; version: number }[] {
+function stackPages(): readonly StackPageInfo[] {
   const list = state.project ? pageLists.get(state.project) : null;
   const doc = state.document;
   if (list?.pages.some((page) => page.pageId === doc?.id)) return list.pages;
@@ -1415,8 +1403,9 @@ function keepStackInPlace(page: string): void {
 
 /** The other pages of the project, their labels and their actions; see `page-stack.ts`. */
 const pageStack = new PageStackView(dom.pageStack, {
-  fetch: (project, page, scale, region, signal) => api.fetchBlob(
+  fetch: (project, page, scale, region, signal) => api.fetchPicture(
     api.pngUrl(project, page.version, scale, { pageId: page.pageId, encode: "fast", ...(region ? { region } : {}) }), signal),
+  outdated: followPages,
   refused: api.isRefusal,
   text: (label, index) => {
     switch (label) {
@@ -1613,8 +1602,8 @@ function applyDocument(doc: Document, followingEdit = false, pagesRead = false):
   setPaintDocument(doc);
   const changed = previous !== doc && (!previous || api.versionOf(previous) !== api.versionOf(doc) ||
     JSON.stringify(previous) !== JSON.stringify(doc));
-  if (state.project) {
-    pageStack.store.note(PageStackView.key(state.project, doc.id), api.versionOf(doc), changed && previous?.id === doc.id);
+  if (state.project && pageLists.get(state.project)?.pages.find((page) => page.pageId === doc.id)?.revision === undefined) {
+    pageStack.store.note(PageStackView.key(state.project, doc.id), { version: api.versionOf(doc) }, changed && previous?.id === doc.id);
   }
   if (tabs.active && changed) {
     tabs.active.record.thumbnailRevision++;
@@ -1860,13 +1849,13 @@ function requestPreview(attempt = 0): void {
   previewSequence += 1;
   const sequence = previewSequence;
   basePreviews.request(`${project}\n${version}\n${scale}\n${previewSequence}`, async (signal) => {
-    let blob: Blob;
+    let picture: Picture;
     try {
       // A render the engine produced, shown as an image. Nothing from the
       // document is ever interpreted as markup by this page. Fetched rather
       // than pointed at, because an <img src> cannot carry the access token
       // and the token must never go in a URL.
-      blob = await api.fetchBlob(api.pngUrl(project, version, scale, { encode: "fast" }), signal);
+      picture = await api.fetchPicture(api.pngUrl(project, version, scale, { encode: "fast" }), signal);
     } catch (error) {
       // A cancelled request is not a failure. Anything else is outside the
       // queue, so nothing else would say it: a render the engine refused (a
@@ -1889,7 +1878,9 @@ function requestPreview(attempt = 0): void {
       // A newer state owns the canvas; its own request is on its way.
       return;
     }
-    setCanvasImage((page !== null && stored !== null ? pageStack.store.put(page, stored, scale, blob) : null) ??
+    const { blob, revision: said } = picture;
+    const shows = page !== null && stored !== null ? pageStack.store.answered(page, stored, said) : null;
+    setCanvasImage((page !== null && shows !== null ? pageStack.store.put(page, shows, scale, blob) : null) ??
       URL.createObjectURL(blob));
     baseShown = { project, revision, scale };
     // This image is the truth for `version`. A painted preview — the
@@ -7528,7 +7519,7 @@ function receiveEvent(event: ServerEvent): void {
       // A stale cursor or a new server requires a fresh read, even when
       // undo followed by an edit has left the version number unchanged.
       requestFollow(hasSnapshot);
-      if (hasSnapshot) doubtPages();
+      if (hasSnapshot) recheckPages();
       hasSnapshot = true;
       break;
     case "project": {
@@ -7539,7 +7530,7 @@ function receiveEvent(event: ServerEvent): void {
       // The event names the root page. When another page is the canvas, the
       // root page is a preview on the stack, and the page list has its version.
       if (edit.project === state.project && state.document && edit.documentId !== state.document.id) {
-        followPageEvent(edit.project);
+        recheckPages();
       }
       // The document read also requests its journal. Let that response
       // update the feed once instead of mounting the same rows twice before
@@ -7552,7 +7543,7 @@ function receiveEvent(event: ServerEvent): void {
       break;
     case "workspace":
       // Another client may have added, moved or removed a page.
-      if (state.project) followPageEvent(state.project);
+      recheckPages();
       void readActivity();
       // This also covers a project whose IDs exceed the event size limit.
       requestFollow(true);
@@ -7680,7 +7671,7 @@ document.addEventListener("visibilitychange", () => {
   if (!state.project && document.visibilityState === "visible") requestFollow(false);
   else scheduleFollow();
   // The computer can have slept, or the browser can have stopped this page.
-  if (state.project && document.visibilityState === "visible") doubtPages();
+  if (state.project && document.visibilityState === "visible") recheckPages();
 });
 
 /** Both the active canvas and a hidden tab consume the same invalidation.
@@ -7805,7 +7796,7 @@ const stopEvents = listenToEvents({
     polling = enabled;
     drawActivity();
     // Between the two ways to follow, an edit can have no event.
-    doubtPages();
+    recheckPages();
   },
   poll() {
     if (document.visibilityState !== "visible") return;

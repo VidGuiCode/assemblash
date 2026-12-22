@@ -9,10 +9,10 @@
 
 import { planPreviews, pageWindow, visiblePart, type PlanPage } from "./page-window.js";
 import type { PageStack, StackSlot } from "./pages.js";
-import { PreviewQueue, PreviewStore, RetryPlan, type QueueJob } from "./preview-queue.js";
+import { PreviewQueue, PreviewStore, RetryPlan, type PageVersion, type QueueJob } from "./preview-queue.js";
 import { regionCovers, type PreviewRegion, type Rect } from "./viewport.js";
 
-export interface StackPageInfo { pageId: string; width: number; height: number; version: number }
+export interface StackPageInfo extends PageVersion { pageId: string; width: number; height: number }
 
 /** The settled layout of the stack, in CSS pixels from the corner of the active page. */
 export interface StackLayout {
@@ -34,11 +34,16 @@ export interface StackView {
   moving: boolean;
 }
 
+/** The answer to a preview request. */
+export interface Picture { blob: Blob; revision: string | null }
+
 export type StackLabel = "name" | "duplicate" | "addAfter" | "insert" | "show" | "addTitle" | "add";
 
 export interface PageStackHost {
-  /** The pixels of one page, or of one region of it. */
-  fetch(project: string, page: StackPageInfo, scale: number, region: PreviewRegion | null, signal: AbortSignal): Promise<Blob>;
+  /** The pixels of one page, or of one region of it, and the revision they show, when the server says it. */
+  fetch(project: string, page: StackPageInfo, scale: number, region: PreviewRegion | null, signal: AbortSignal): Promise<Picture>;
+  /** An answer shows newer content than the page list has. */
+  outdated(project: string): void;
   /** Whether a failed request would fail again: the server refused it. */
   refused(error: unknown): boolean;
   text(label: StackLabel, index: number): string;
@@ -58,7 +63,7 @@ const PAGE_ACTIONS_MIN_WIDTH = 132;
 const REGION_MARGIN = 96;
 
 /** An image on a page. `content` says which content it shows; see `PreviewStore`. */
-interface ShownImage { image: HTMLImageElement; content: number; scale: number }
+interface ShownImage { image: HTMLImageElement; content: string; scale: number }
 interface ShownRegion extends ShownImage { region: PreviewRegion; url: string }
 
 interface MountedPage {
@@ -139,7 +144,8 @@ export class PageStackView {
       for (const page of [...this.mounted.values()]) this.unmount(page);
       this.clearRetries();
       // A project that comes to the screen, from Home or from another tab:
-      // nobody followed its pages in the meantime.
+      // nobody followed its pages in the meantime. Without revisions, the
+      // page list cannot say whether one of them changed.
       if (next) this.store.doubt((page) => page.startsWith(`${next.project}\n`));
     }
     if (!next) {
@@ -149,10 +155,7 @@ export class PageStackView {
       this.root.replaceChildren();
       return;
     }
-    for (const page of next.pages) {
-      // The active page is noted with its document, which is newer than the list.
-      if (page.pageId !== next.active) this.store.note(PageStackView.key(next.project, page.pageId), page.version);
-    }
+    this.note(next.project, next.pages, next.active);
     const slots = new Map(next.stack.slots.map((slot) => [slot.pageId, slot]));
     for (const page of [...this.mounted.values()]) {
       const slot = slots.get(page.pageId);
@@ -168,6 +171,21 @@ export class PageStackView {
     const last = next.stack.slots[next.stack.slots.length - 1];
     const width = Math.max(140, last?.width ?? next.width);
     place(this.add, (next.width - width) / 2, next.stack.addY, width);
+  }
+
+  /** States the pages that a project has now, from its page list. */
+  note(project: string, pages: readonly StackPageInfo[], active: string): void {
+    const keys = new Set<string>();
+    for (const page of pages) {
+      const key = PageStackView.key(project, page.pageId);
+      keys.add(key);
+      // Without a revision, the document of the active page is newer than the list.
+      if (page.pageId === active && page.revision === undefined) continue;
+      const before = this.store.content(key);
+      if (this.store.note(key, page) !== before) this.retries.forget((one) => one === key);
+    }
+    // The page is gone from the project.
+    this.retries.forget((one) => !keys.has(one));
   }
 
   /** Shows the pages for one position of the view, and asks for the pixels they need. */
@@ -212,14 +230,19 @@ export class PageStackView {
     this.request(layout, view, range);
   }
 
-  /** The stored pixels of a page as it is now: the URL and the scale, or null. */
+  /** The stored pixels of a page as it is now, or newer than its page list: the URL and the scale, or null. */
   held(project: string, page: string, scale: number): { url: string; scale: number } | null {
     const key = PageStackView.key(project, page);
     const entry = this.store.best(key, scale);
-    return entry && entry.content === this.store.content(key) ? { url: entry.url, scale: entry.scale } : null;
+    const now = this.store.content(key);
+    return entry && now !== null && this.store.rank(key, entry.content) >= this.store.rank(key, now) ? { url: entry.url, scale: entry.scale } : null;
   }
 
-  /** The content of any page can have changed. The visible pages are asked for again now, the others when they show. */
+  /**
+   * The content of any page can have changed. A request that failed starts
+   * new. Without revisions, the visible pages are asked for again now, the
+   * others when they show.
+   */
   doubt(): void {
     this.store.doubt();
     this.clearRetries();
@@ -236,9 +259,11 @@ export class PageStackView {
     return this.queue.idle();
   }
 
-  /** Drops the pixels of a project. */
+  /** Drops what the stack keeps about the pages of a project. */
   forget(project: string): void {
-    this.store.forget((page) => page.startsWith(`${project}\n`));
+    const own = (page: string): boolean => page.startsWith(`${project}\n`);
+    this.store.forget(own);
+    this.retries.forget(own);
   }
 
   // --- elements ---------------------------------------------------------------
@@ -379,9 +404,9 @@ export class PageStackView {
         key: job,
         idle: preview.idle,
         run: async (signal) => {
-          let blob: Blob;
+          let picture: Picture;
           try {
-            blob = await this.host.fetch(project, info, scale, region, signal);
+            picture = await this.host.fetch(project, info, scale, region, signal);
           } catch (error) {
             // The page keeps what it shows until a later try brings its pixels.
             if (signal.aborted) return;
@@ -390,8 +415,11 @@ export class PageStackView {
             return;
           }
           if (signal.aborted) return;
-          if (region) await this.showRegion(preview.pageId, key, content, region, blob, signal);
-          else if (this.store.put(key, content, scale, blob) !== null) this.arrived(preview.pageId, key);
+          const shows = this.store.answered(key, content, picture.revision);
+          if (picture.revision !== null && shows !== null && shows !== this.store.content(key)) this.host.outdated(project);
+          if (shows === null) return;
+          if (region) await this.showRegion(preview.pageId, key, shows, region, picture.blob, signal);
+          else if (this.store.put(key, shows, scale, picture.blob) !== null) this.arrived(preview.pageId, key);
         },
       });
     }
@@ -431,7 +459,8 @@ export class PageStackView {
     const entry = this.store.best(key, Math.min(1, wanted));
     if (!entry) return;
     const shown = page.base;
-    if (shown && (shown.content > entry.content || (shown.content === entry.content && shown.scale === entry.scale))) return;
+    if (shown && (shown.content === entry.content ? shown.scale === entry.scale
+      : this.store.rank(key, shown.content) > this.store.rank(key, entry.content))) return;
     // During a gesture an image that shows stays: a swap brings nothing then.
     if (shown && shown.content === entry.content && view.moving && shown.scale > entry.scale) return;
     if (page.loading === entry.url) return;
@@ -466,7 +495,7 @@ export class PageStackView {
   }
 
   private async showRegion(
-    pageId: string, key: string, content: number, region: PreviewRegion, blob: Blob, signal: AbortSignal,
+    pageId: string, key: string, content: string, region: PreviewRegion, blob: Blob, signal: AbortSignal,
   ): Promise<void> {
     const url = URL.createObjectURL(blob);
     const image = document.createElement("img");

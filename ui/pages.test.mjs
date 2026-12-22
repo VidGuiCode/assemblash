@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   ADD_PAGE_SPACE, PAGE_GAP, activeIndex, chooseActivePage, isMultiPage, pageAfterRemoval, pageAfterStep, pageParameter, pageView, rememberPage, rememberedPage,
-  samePages, stackLayout,
+  PageListReads, stackLayout,
   runPageAction, setPageActions, setPageView, subscribePageView,
 } from "./.test-dist/pages.js";
 
@@ -129,12 +129,26 @@ test("with a pixel ratio every page starts on a whole device pixel", () => {
   }
 });
 
-test("two page lists are the same only with the same pages, order and versions", () => {
-  const before = list("doc_A", "doc_A", "doc_B");
-  assert.equal(samePages(before, list("doc_A", "doc_A", "doc_B")), true);
-  assert.equal(samePages(before, list("doc_A", "doc_B", "doc_A")), false);
-  assert.equal(samePages(before, list("doc_A", "doc_A")), false);
-  const edited = list("doc_A", "doc_A", "doc_B");
-  edited.pages[1].version = 1;
-  assert.equal(samePages(before, edited), false);
+test("a late page list never replaces a newer one, and none comes back after a release", () => {
+  const reads = new PageListReads();
+  const first = reads.start("a"), second = reads.start("a");
+  assert.equal(second(true), true);
+  assert.equal(first(true), false, "the older read ends last");
+  const late = reads.start("a");
+  reads.release("a");
+  assert.equal(reads.size, 0, "a closed project leaves nothing");
+  assert.equal(late(true), false);
+  assert.equal(reads.size, 0, "a late answer does not bring it back");
+  // Closed and opened again while the old read is on its way.
+  const old = reads.start("a");
+  reads.release("a");
+  const fresh = reads.start("a");
+  assert.equal(old(true), false);
+  assert.equal(fresh(true), true);
+  // A project that never opened.
+  const one = reads.start("b"), two = reads.start("b");
+  one(false);
+  assert.equal(reads.size, 2);
+  two(false);
+  assert.equal(reads.size, 1);
 });

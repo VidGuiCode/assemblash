@@ -20,6 +20,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 
 use crate::document::Document;
 use crate::history::{Actor, History, HistoryError};
@@ -561,10 +562,16 @@ impl Session {
         Self::open_with_lock(project_dir, ProjectLock::unlocked())
     }
 
-    /// Reads an additional page at the state of its history. Writes nothing.
-    pub(crate) fn read_page(page_dir: &Path, assets_root: &Path) -> Result<Document, SessionError> {
-        Self::open_with(page_dir, assets_root, true, ProjectLock::unlocked())
-            .map(|session| session.document)
+    /// Reads an additional page at the state of its history, with its
+    /// [`Session::revision`]. Writes nothing.
+    pub(crate) fn read_page(
+        page_dir: &Path,
+        assets_root: &Path,
+    ) -> Result<(Document, String), SessionError> {
+        Self::open_with(page_dir, assets_root, true, ProjectLock::unlocked()).map(|session| {
+            let revision = session.revision();
+            (session.document, revision)
+        })
     }
 
     fn open_with_lock(project_dir: &Path, lock: ProjectLock) -> Result<Self, SessionError> {
@@ -669,6 +676,37 @@ impl Session {
     /// The history of this project.
     pub fn history(&self) -> &History {
         &self.history
+    }
+
+    /// An opaque name for the content that the document has now.
+    ///
+    /// A version comes back: an undo and a new edit give one number to two
+    /// contents. A revision does not. It holds the number of journal
+    /// entries, which only grows, so an undo, a redo and an edit each give a
+    /// new one. It also holds the content, for the changes without an entry:
+    /// a registered asset, and an edit of the file by hand. An interrupted
+    /// write has the revision of the completed write, because the journal
+    /// already holds its entry.
+    pub fn revision(&self) -> String {
+        let document = &self.document;
+        // Without the page marker, which is not content of this page: it
+        // changes when another page comes or goes.
+        let content = serde_json::to_vec(&(
+            document.version,
+            &document.name,
+            &document.canvas,
+            &document.assets,
+            &document.layers,
+            &document.presets,
+            &document.slots,
+        ))
+        .unwrap_or_default();
+        let digest = Sha256::digest(&content);
+        let mut revision = format!("{:x}-", self.history.entries().len());
+        for byte in digest.iter().take(8) {
+            revision.push_str(&format!("{byte:02x}"));
+        }
+        revision
     }
 
     /// The document's current version, for a caller that will mutate later.

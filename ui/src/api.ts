@@ -288,6 +288,11 @@ export interface PageSummary {
   width: number;
   height: number;
   version: number;
+  /**
+   * An opaque text that names the content of the page: it is never the same
+   * for two contents. Absent from a server before 1.17.2.
+   */
+  revision?: string;
   layers: number;
   name?: string;
 }
@@ -1426,6 +1431,16 @@ export function isRefusal(error: unknown): boolean {
  * anchor.
  */
 export async function fetchBlob(url: string, signal?: AbortSignal): Promise<Blob> {
+  return await (await fetchFile(url, signal)).blob();
+}
+
+/** A rendered preview, and the `revision` of the page that it shows, when the server says it. */
+export async function fetchPicture(url: string, signal?: AbortSignal): Promise<{ blob: Blob; revision: string | null }> {
+  const response = await fetchFile(url, signal);
+  return { blob: await response.blob(), revision: response.headers.get("x-assemblash-revision") };
+}
+
+async function fetchFile(url: string, signal?: AbortSignal): Promise<Response> {
   // Never from the HTTP cache: one URL can name two renders. The version in
   // a preview URL comes back after an undo, with other content behind it.
   const response = await fetch(url, signal ? { signal, cache: "no-store" } : { cache: "no-store" });
@@ -1451,7 +1466,7 @@ export async function fetchBlob(url: string, signal?: AbortSignal): Promise<Blob
     }
     throw new ApiError(code, message, details, response.status);
   }
-  return await response.blob();
+  return response;
 }
 
 /** What a preview request may add to the scale and the version. */

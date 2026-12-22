@@ -2762,7 +2762,14 @@ async fn preview(
     // Before the project is read: a render that ends after the project
     // closed then leaves nothing in the caches.
     let generation = state.previews().generation(&id);
-    let (document, directory) = read_page_for_render(&state, id.clone(), query.page_id.as_deref())?;
+    let (document, revision, directory) = {
+        let id = ProjectId::new(id.clone())?;
+        let project = state.project(&id, now_millis())?;
+        let mut session = lock_project(&project)?;
+        let (document, revision) =
+            crate::pages::read_page_at_revision(&mut session, query.page_id.as_deref())?;
+        (document, revision, session.project_dir().to_path_buf())
+    };
     let document = filtered_preview(document, query.only.as_deref(), query.exclude.as_deref())?;
     // The output limits, before the fonts, the assets, and the parse.
     match &region {
@@ -2784,8 +2791,20 @@ async fn preview(
         generation,
     };
 
-    render_preview(state, job).await
+    let mut response = render_preview(state, job).await?;
+    // The page can change between the read of the page list and this read.
+    // So the image says itself which content it shows.
+    if let Ok(revision) = header::HeaderValue::from_str(&revision) {
+        response
+            .headers_mut()
+            .insert(PAGE_REVISION_HEADER, revision);
+    }
+    Ok(response)
 }
+
+/// The `revision` of the page that a preview shows; see
+/// [`crate::pages::PageSummary`].
+const PAGE_REVISION_HEADER: &str = "x-assemblash-revision";
 
 async fn render_preview(
     state: AppState,

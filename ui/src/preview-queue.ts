@@ -100,6 +100,9 @@ export class PreviewQueue {
 /** The waits before a failed request is sent again. After the last one it is given up. */
 export const RETRY_DELAYS: readonly number[] = [500, 1000, 2000, 4000, 8000];
 
+/** The most failed requests the studio remembers. Each place of a sharp region is a request of its own. */
+export const RETRY_LIMIT = 100;
+
 interface Failure { page: string; count: number; at: number; final: boolean }
 
 /**
@@ -108,7 +111,7 @@ interface Failure { page: string; count: number; at: number; final: boolean }
  * A request that got no answer, or that the server could not answer now, is
  * sent again after a growing wait, a limited number of times. A page that
  * comes into view again starts new. A refusal is final: the same request
- * gets the same answer.
+ * gets the same answer. Over the limit, the oldest record goes first.
  */
 export class RetryPlan {
   private readonly failures = new Map<string, Failure>();
@@ -116,7 +119,12 @@ export class RetryPlan {
   /** Records a failed request. Returns the time of the next try, or null for none. */
   failed(job: string, page: string, now: number, final: boolean): number | null {
     const count = (this.failures.get(job)?.count ?? 0) + 1;
+    this.failures.delete(job);
     this.failures.set(job, { page, count, at: now + (RETRY_DELAYS[count - 1] ?? 0), final });
+    for (const oldest of this.failures.keys()) {
+      if (this.failures.size <= RETRY_LIMIT) break;
+      this.failures.delete(oldest);
+    }
     return this.next(job);
   }
 
@@ -132,8 +140,17 @@ export class RetryPlan {
     for (const [job, failure] of this.failures) if (failure.page === page && !failure.final) this.failures.delete(job);
   }
 
+  /** Forgets the records of each page that `matches`: its content changed, or it is gone. */
+  forget(matches: (page: string) => boolean): void {
+    for (const [job, failure] of this.failures) if (matches(failure.page)) this.failures.delete(job);
+  }
+
   clear(): void {
     this.failures.clear();
+  }
+
+  get size(): number {
+    return this.failures.size;
   }
 }
 
@@ -141,7 +158,7 @@ export class RetryPlan {
 export interface StoredPreview {
   page: string;
   /** The content that the image shows; see `PreviewStore`. */
-  content: number;
+  content: string;
   scale: number;
   url: string;
   bytes: number;
@@ -160,13 +177,21 @@ export interface PreviewStoreOptions {
   revokeUrl?: (url: string) => void;
 }
 
+/** How the engine names the content of a page. A server before 1.17.2 sends no `revision`. */
+export interface PageVersion { version: number; revision?: string }
+
 interface PageState {
   version: number;
+  /** Whether the server named the content. */
+  named: boolean;
   /** The content that the page has now. */
-  content: number;
-  /** The first content after the last change that is certain. An older image is wrong. */
-  since: number;
+  current: string;
+  /** Each content that an image can still show, the oldest one first. */
+  known: string[];
 }
+
+/** How many contents a page in doubt can have. */
+const MOST_KNOWN = 8;
 
 /** The most bytes of encoded page previews the studio keeps. */
 export const STORE_LIMIT = 64 * 1024 * 1024;
@@ -174,17 +199,17 @@ export const STORE_LIMIT = 64 * 1024 * 1024;
 /**
  * Encoded page previews, the least recently used one dropped first.
  *
- * A version number does not name the content of a page: an undo gives a
- * number back, and the next edit uses it again. So each page has a content
- * number, and each image and each sharp region has the number of the content
- * it shows. The number changes each time the content can have changed:
+ * Each image and each sharp region has the name of the content it shows. An
+ * image is current when its name is the name of the content that its page
+ * has now. Two images belong together when they have the same name. Nothing
+ * else is compared.
  *
- * - `note` states a change that is certain. The older images are dropped.
- * - `doubt` states that a change is possible. The older images stay, to show
- *   until the engine has answered, but none of them is current.
- *
- * An image is current when its number is the number of its page. Two images
- * belong together when they have the same number. Nothing else is compared.
+ * The name is the `revision` of the page. The server makes it, in the page
+ * list and with each preview, and it never comes back for other content. A
+ * version number does: an undo gives it back, and the next edit uses it
+ * again. So for a server without revisions the store makes a name of its
+ * own, a new one each time the content can have changed: `note` with another
+ * version, and `doubt`.
  */
 export class PreviewStore {
   private readonly entries = new Map<string, StoredPreview>();
@@ -193,7 +218,7 @@ export class PreviewStore {
   private readonly createUrl: (blob: Blob) => string;
   private readonly revokeUrl: (url: string) => void;
   private total = 0;
-  private contents = 0;
+  private names = 0;
 
   constructor(options: PreviewStoreOptions = {}) {
     this.limit = options.limit ?? STORE_LIMIT;
@@ -210,40 +235,75 @@ export class PreviewStore {
   }
 
   /**
-   * States the version that a page has now, and returns its content. With
-   * `changed` the content is new although the version can be the same.
+   * States the content that a page has now, and returns its name. The images
+   * of other content are dropped. With `changed` the content is new although
+   * the version can be the same; only for a server without revisions.
    */
-  note(page: string, version: number, changed = false): number {
+  note(page: string, { version, revision }: PageVersion, changed = false): string {
     const state = this.pages.get(page);
-    if (state && state.version === version && !changed) return state.content;
-    const content = ++this.contents;
-    this.pages.set(page, { version, content, since: content });
-    this.drop((entry) => entry.page === page);
-    return content;
+    const same = state && (revision === undefined
+      ? !state.named && state.version === version && !changed
+      : state.current === revision);
+    if (same) return state.current;
+    const current = revision ?? this.newName();
+    this.pages.set(page, { version, named: revision !== undefined, current, known: [current] });
+    this.drop((entry) => entry.page === page && entry.content !== current);
+    return current;
   }
 
   /** The content of a page now, or null for a page that was never noted. */
-  content(page: string): number | null {
-    return this.pages.get(page)?.content ?? null;
+  content(page: string): string | null {
+    return this.pages.get(page)?.current ?? null;
   }
 
-  /** Whether an image of `content` can still show: no certain change came after it. */
-  usable(page: string, content: number): boolean {
-    const state = this.pages.get(page);
-    return state !== undefined && content >= state.since;
+  /** Whether an image of `content` can still show. */
+  usable(page: string, content: string): boolean {
+    return this.rank(page, content) >= 0;
   }
 
-  /** The content of each page that `matches` can have changed, also when its version is the same. */
+  /** The order of the contents of a page: a newer one has a larger number. -1 for one that ended. */
+  rank(page: string, content: string): number {
+    return this.pages.get(page)?.known.indexOf(content) ?? -1;
+  }
+
+  /**
+   * Without revisions: the content of each page that `matches` can have
+   * changed, also when its version is the same. The images stay, to show
+   * until the engine has answered, but none of them is current. A page with
+   * a revision needs no doubt: the next page list says what it has.
+   */
   doubt(matches: (page: string) => boolean = () => true): void {
-    for (const [page, state] of this.pages) if (matches(page)) state.content = ++this.contents;
+    for (const [page, state] of this.pages) {
+      if (state.named || !matches(page)) continue;
+      state.current = this.newName();
+      state.known = [...state.known, state.current].slice(-MOST_KNOWN);
+    }
+  }
+
+  /**
+   * The content that an answer shows, or null when it is of no use any more.
+   *
+   * `asked` is the content of the page when the request was sent, `said` the
+   * revision that came with the answer. The page can change between the two.
+   * The answer is then newer than the page list: it can show, under its own
+   * name, and it is current when the page list has that name.
+   */
+  answered(page: string, asked: string, said: string | null): string | null {
+    const state = this.pages.get(page);
+    if (!state) return null;
+    const content = said ?? asked;
+    if (state.known.includes(content)) return content;
+    if (said === null || state.current !== asked) return null;
+    state.known.push(content);
+    return content;
   }
 
   /** Keeps an image, unless its page certainly has other content now. Returns its URL, or null. */
-  put(page: string, content: number, scale: number, blob: Blob): string | null {
+  put(page: string, content: string, scale: number, blob: Blob): string | null {
     if (!this.usable(page, content)) return null;
     const key = `${page}\n${scale}`;
     const before = this.entries.get(key);
-    if (before && before.content > content) return null;
+    if (before && this.rank(page, before.content) > this.rank(page, content)) return null;
     if (before) this.remove(key, before);
     const entry: StoredPreview = { page, content, scale, url: this.createUrl(blob), bytes: blob.size, image: null };
     this.entries.set(key, entry);
@@ -263,8 +323,9 @@ export class PreviewStore {
     let best: StoredPreview | null = null;
     for (const entry of this.entries.values()) {
       if (entry.page !== page) continue;
-      if (!best || entry.content > best.content) best = entry;
-      else if (entry.content < best.content) continue;
+      const newer = best ? this.rank(page, entry.content) - this.rank(page, best.content) : 1;
+      if (!best || newer > 0) best = entry;
+      else if (newer < 0) continue;
       else if (best.scale < scale ? entry.scale > best.scale : entry.scale >= scale && entry.scale < best.scale) best = entry;
     }
     if (best) {
@@ -286,6 +347,11 @@ export class PreviewStore {
   forget(matches: (page: string) => boolean): void {
     this.drop((entry) => matches(entry.page));
     for (const page of [...this.pages.keys()]) if (matches(page)) this.pages.delete(page);
+  }
+
+  private newName(): string {
+    // No revision of a server starts with this character.
+    return `~${++this.names}`;
   }
 
   private drop(matches: (entry: StoredPreview) => boolean): void {
