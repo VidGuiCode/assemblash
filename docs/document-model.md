@@ -139,7 +139,9 @@ No export, preview, or thumbnail reads `guides`. The exported bytes are the same
 
 Set the list with the `updateCanvas` operation, the MCP tool `update_canvas`, or `canvas set`. The list replaces all guides. Omit it to keep the guides. Send an empty list to remove them. One undo reverts the change.
 
-If a different program can edit the project at the same time, send `expectedVersion` with the list. The engine refuses the change when the document is not the one that you read. Without it, your list replaces the guides that the other program added.
+If a different program can edit the project at the same time, send `expectedRevision` with the list (HTTP and MCP). The engine refuses the change when the document is not the one that you read. Without it, your list replaces the guides that the other program added. `expectedVersion` alone is not sufficient: after an undo and a new edit, the same version number has other content. See [One operation layer](automation.md#one-operation-layer). `canvas set` has no such check. It reads and changes the project in one step, and it replaces the full list.
+
+Use a number that JavaScript can hold exactly for a value that your program adds to a guide. Studio sends the full list, and it rounds a larger integer, such as `9007199254740993`. A text keeps its value.
 
 The engine refuses these requests, and nothing changes:
 
@@ -460,7 +462,7 @@ A document written by release 1.0 stays readable by every 1.x release. The schem
 - Canvas editing needs 1.4.0 or newer. When a project history contains `updateCanvas`, 1.3.1 refuses `show` and `history`, also after undo. Continue to use the newer executable.
 - `canvas.bleed` and `canvas.margins` need 1.14.0 or newer. An older 1.x release keeps them as unknown canvas fields, and its exports are the same.
 - `canvas.guides` needs 1.17.5 or newer. Release 1.17.4 and earlier 1.x releases keep the guides as an unknown canvas field, and their exports are the same. They do not show the guides and cannot change them.
-- Releases 1.4.0 to 1.17.4 ignore `guides` when they rebuild a state from the journal. For this reason, 1.17.5 writes a snapshot after each change of the guides. Then an undo or a redo in these releases keeps the guides. There is one exception. If 1.17.5 stops between the journal entry and its snapshot, and an older release opens the project next, an undo in that older release can lose the guides. If 1.17.5 opens the project first, it writes the missing snapshot.
+- Releases 1.4.0 to 1.17.4 ignore `guides` when they rebuild a state from the journal. For this reason, 1.17.5 writes a snapshot after each change of the guides. Then an undo or a redo in these releases keeps the guides. There is one exception. If 1.17.5 stops between the journal entry and its snapshot, and an older release opens the project next, that older release loses this one change of the guides. The guides before it stay. If 1.17.5 opens the project first, it writes the missing snapshot.
 - Page sets need 1.14.0 or newer. An older release does not read `page-sets/`. It opens each member project unchanged.
 - The export of a page set, the PDF, JPEG, and WebP exports, and the print PDF need 1.14.0 or newer. They add no document field. Release 1.13.1 opens each exported project unchanged, but it cannot write these formats.
 - The pages of a project need 1.17.1 or newer. An older build opens the root page only and keeps the other page files unchanged. See [Older builds and copies](#older-builds-and-copies).

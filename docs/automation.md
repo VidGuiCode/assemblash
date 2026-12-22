@@ -41,6 +41,7 @@ Each operation has these properties:
 
 - **One transaction.** The history records the operation once. One undo reverts it.
 - **Expected version.** A caller sends the document version that it read. If the document has moved on, the engine refuses the operation with `versionConflict`.
+- **Expected revision** (from 1.17.5). A version number can come back: an undo and a new edit give the same number to other content. A `revision` does not come back. Send `expectedRevision` when an edit replaces a full list or object that you read, such as `guides`. If the content is not the same, the engine refuses the operation with `versionConflict`, and the details have `actualRevision`.
 - **Dry run.** The engine reports what the operation would do and commits nothing.
 - **Actor.** The history records `human`, `agent`, `script`, or `adapter`, and an optional name.
 - **Protection.** The engine refuses a change to a `protected`, `readOnly`, or `locked` layer. A `locked` layer has the explicit `allowLocked` override. The other two have none.
@@ -286,7 +287,11 @@ An operation request has this shape:
 }
 ```
 
-The response has `version`, `dryRun`, an optional `transaction` ID, the outcome, optional `warnings`, and an optional `document`. Add `?includeDocument=true` to an operation request to receive the document as `GET .../document` serves it. A dry run returns no transaction and no warnings.
+The response has `version`, `dryRun`, an optional `transaction` ID, the outcome, optional `warnings`, and an optional `document`. Add `?includeDocument=true` to an operation request to receive the document as `GET .../document` serves it. The response then also has its `revision` (from 1.17.5).
+
+From 1.17.5, an operation request, a dry run and an operation batch take an optional `expectedRevision`. Read it from the `x-assemblash-revision` header of `GET .../document`, from the `revision` of a write response, or from the page list. An older server refuses a request that has this field with `400`, and changes nothing. Undo, redo and the other routes do not take it.
+
+A dry run returns no transaction and no warnings.
 
 From 1.17.1, an operation request and an operation batch take an optional `pageId`. One batch changes one page. Without `pageId`, the operation changes the page of the layers that it names, or the root page. The response has `pageId` when the request named a page or the project has more than one page. `version` is the version of that page. The undo and redo response also has `pageId` for a project with more than one page. Undo and redo take no `pageId`. `POST .../assets?pageId=` adds the asset to the asset list of that page.
 
@@ -344,7 +349,7 @@ curl -o deck.pdf http://127.0.0.1:8787/api/projects/cover/exports/deck.pdf
 
 `missing` lists the pages that the project names but does not have. `name` is the document name of a page, when it has one.
 
-`revision` names the content of a page (from 1.17.2). It is an opaque text: compare it for equality only. It changes with each change of the page. It never comes back for other content. A `version` can come back: an undo and a new edit give the same `version` to other content. To find out whether an image of a page is old, compare `revision`. To protect a write, send `expectedVersion`, as before.
+`revision` names the content of a page (from 1.17.2). It is an opaque text: compare it for equality only. It changes with each change of the page. It never comes back for other content. A `version` can come back: an undo and a new edit give the same `version` to other content. To find out whether an image of a page is old, compare `revision`. To protect a write, send `expectedVersion`, and from 1.17.5 also `expectedRevision`.
 
 `POST /api/projects/{id}/pages` applies one page change. `action` is `insert`, `insertImages`, `duplicate`, `move`, or `remove`. See [Page changes](document-model.md#page-changes).
 
@@ -562,7 +567,7 @@ In the `insert_layer_tree` input schema, the `children` of a group is an untyped
 `create_project` creates a project. These tools have behaviour that their names do not tell:
 
 - `set_layer_box` sets absolute position, size, and rotation in one undoable change.
-- `apply_operations` applies 1 to 500 operations of the operation schema in order, as one change with one undo step. It takes `label` (1 to 120 characters) and `operations`, and the usual `expectedVersion` and `dryRun`. If one operation is refused, nothing changes. `created` lists the new layer ids in order. The HTTP route with the same limits is `POST /api/projects/{id}/operation-batches`.
+- `apply_operations` applies 1 to 500 operations of the operation schema in order, as one change with one undo step. It takes `label` (1 to 120 characters) and `operations`, and the usual `expectedVersion` and `dryRun`. From 1.17.5, it also takes `expectedRevision`. If one operation is refused, nothing changes. `created` lists the new layer ids in order. The HTTP route with the same limits is `POST /api/projects/{id}/operation-batches`.
 - `add_shape_layer` and `add_image_layer` take optional `clip` and `effects`, with the same values as `update_layer`. The create and the update are one change.
 - `import_asset` imports an image or an SVG from `filename` and `dataBase64` (standard base64, at most 64 MiB after decoding). It returns the asset id for `add_image_layer` or `add_svg_layer`. It uses the same rules as `POST /api/projects/{id}/assets`, and it sanitizes an SVG. It takes no path. The import is not an undo step.
 - `add_svg_layer` draws an imported SVG asset.
@@ -592,6 +597,8 @@ A change to a text layer reports the same warnings immediately, in the `warnings
 The top bar shows the connected agents and the active tool.
 Select the agent indicator to open **Activity**.
 The editor uses the MCP client name when a hosted write has no explicit actor label.
+`get_document_state` answers with the `revision` of the page from 1.17.5. `update_canvas` and `apply_operations` take it as `expectedRevision`. The other tools ignore this argument. When the running editor is older than 1.17.5, the MCP server refuses a call with `expectedRevision`, and nothing changes.
+
 MCP undo and redo check `expectedVersion` when you supply it. This check also applies to a dry run.
 The MCP server provides 65 tools.
 

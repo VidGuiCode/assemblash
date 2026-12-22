@@ -476,7 +476,9 @@ prints the whole array as JSON on stdout instead and leaves stderr quiet.
   Set it with `updateCanvas` / MCP `update_canvas` (`guides`: omit to keep,
   `[]` to clear) or `assemblash canvas set --guides v:120,h:337.5`
   (`--no-guides` clears). The list replaces all guides: read the document
-  first, keep the entries of others, and send `expectedVersion`.
+  first, keep the entries of others, and send its `revision` as
+  `expectedRevision` (HTTP, `update_canvas`, `apply_operations`). A version
+  number can come back after an undo with other guides behind it.
 - Exports are sRGB only. `colorSpace: "cmyk"` on an export is refused with
   `colorSpaceNotSupported`. Do not promise a CMYK file.
 
