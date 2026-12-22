@@ -513,22 +513,24 @@ body.stopped .topbar-actions { opacity: 0.45; pointer-events: none; }
 /* The saved guides (1.17.5). The lines take no pointer events. With the rulers
    on, each line has a grip in the overlay: over the layers and below the
    handles of a selection. A selected layer can cover the page, so the grip
-   goes on beside the page, up to the middle of the space to the next one. */
+   has an end on each side beside the page, up to the middle of the space to
+   the next one. The ends are below the buttons and the name of a page. */
 .page-guides { position: absolute; inset: 0; }
 .page-guide { position: absolute; background: var(--mark-guide); }
 .page-guide-vertical { top: 0; bottom: 0; width: 1px; box-shadow: 1px 0 0 var(--mark-halo); }
 .page-guide-horizontal { right: 0; left: 0; height: 1px; box-shadow: 0 1px 0 var(--mark-halo); }
 .page-guide-moving { background: var(--mark-guide-moving); }
-.guide-grip { --beside: 28px; position: absolute; z-index: 2; touch-action: none; }
-.guide-grip::before, .guide-grip::after { content: ""; position: absolute; border-radius: 2px; background: #12998c; }
-.guide-grip-vertical::before, .guide-grip-vertical::after { left: 2px; width: 3px; height: 18px; }
-.guide-grip-vertical::before { top: 0; }
-.guide-grip-vertical::after { bottom: 0; }
-.guide-grip-horizontal::before, .guide-grip-horizontal::after { top: 2px; width: 18px; height: 3px; }
-.guide-grip-horizontal::before { left: 0; }
-.guide-grip-horizontal::after { right: 0; }
-.guide-grip-vertical { top: calc(-1 * var(--beside)); bottom: calc(-1 * var(--beside)); left: calc(var(--at) - 3px); width: 7px; cursor: ew-resize; }
-.guide-grip-horizontal { right: calc(-1 * var(--beside)); left: calc(-1 * var(--beside)); top: calc(var(--at) - 3px); height: 7px; cursor: ns-resize; }
+.guide-grip { --beside: 28px; position: absolute; }
+.guide-grip span { position: absolute; z-index: 2; inset: 0; touch-action: none; }
+.guide-grip::before, .guide-grip::after { content: ""; position: absolute; z-index: 0; touch-action: none; background: linear-gradient(#12998c, #12998c) no-repeat; }
+.guide-grip-vertical { top: 0; bottom: 0; left: calc(var(--at) - 3px); width: 7px; cursor: ew-resize; }
+.guide-grip-vertical::before, .guide-grip-vertical::after { left: 0; width: 7px; height: var(--beside); background-size: 3px 18px; }
+.guide-grip-vertical::before { bottom: 100%; background-position: 2px 0; }
+.guide-grip-vertical::after { top: 100%; background-position: 2px 100%; }
+.guide-grip-horizontal { right: 0; left: 0; top: calc(var(--at) - 3px); height: 7px; cursor: ns-resize; }
+.guide-grip-horizontal::before, .guide-grip-horizontal::after { top: 0; width: var(--beside); height: 7px; background-size: 18px 3px; }
+.guide-grip-horizontal::before { right: 100%; background-position: 0 2px; }
+.guide-grip-horizontal::after { left: 100%; background-position: 100% 2px; }
 .ruler { touch-action: none; }
 .ruler-top { cursor: ns-resize; }
 .ruler-left { cursor: ew-resize; }
@@ -568,7 +570,7 @@ body.stopped .topbar-actions { opacity: 0.45; pointer-events: none; }
 .page-ghost img.page-region { position: absolute; max-width: none; }
 .page-ghost img[hidden] { display: none; }
 .page-ghost:hover, .page-ghost:focus-visible { box-shadow: 0 0 0 2px var(--color-accent, #3b82f6), var(--artboard-shadow); }
-#page-stack > .page-name { pointer-events: none; height: 28px; line-height: 28px; font-size: var(--text-sm);
+#page-stack > .page-name { user-select: none; height: 28px; line-height: 28px; font-size: var(--text-sm);
   font-weight: 700; color: var(--color-ink-soft); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .page-name.active { color: var(--color-ink); }
 .page-actions { display: flex; gap: 2px; height: 28px; }

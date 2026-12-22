@@ -41,8 +41,8 @@ type Edit = (edit: GuideEdit) => string | null;
 
 const axisName = (axis: GuideAxis): string => t(axis === "vertical" ? "guides.vertical" : "guides.horizontal");
 
-function GuideRow({ guide, outside, name, edit, after }: {
-  guide: Guide; outside: boolean; name: string; edit: Edit; after: (next: Guide | null) => void;
+function GuideRow({ guide, outside, name, edit, refused, after }: {
+  guide: Guide; outside: boolean; name: string; edit: Edit; refused: (message: string) => void; after: (next: Guide | null) => void;
 }) {
   const stored = numberText(guide.position);
   const [text, setText] = useState(stored);
@@ -51,8 +51,7 @@ function GuideRow({ guide, outside, name, edit, after }: {
   const done = useRef(false);
   const commit = (typed: string, enter: boolean): void => {
     if (done.current) return;
-    // The old value again keeps the message that says why it came back.
-    if (typed === stored) return;
+    if (typed === stored) return setError(null);
     const position = readNumber(typed);
     if (position === guide.position) {
       setText(stored);
@@ -60,10 +59,12 @@ function GuideRow({ guide, outside, name, edit, after }: {
     }
     const problem = position === null ? t("guides.notANumber") : edit({ kind: "move", guide, position });
     if (problem || position === null) {
-      setError(problem);
       // Enter leaves the text to correct. Without the focus, the field shows
-      // where the guide is.
-      if (!enter) setText(stored);
+      // where the guide is, and the status line says why.
+      if (enter) return setError(problem);
+      setText(stored);
+      setError(null);
+      if (problem) refused(problem);
       return;
     }
     done.current = true;
@@ -73,6 +74,7 @@ function GuideRow({ guide, outside, name, edit, after }: {
   return <Group gap="xs" wrap="nowrap" align="flex-start" className="guide-row" data-guide={name} data-axis={guide.axis}>
     <Text component="span" size="xs" className="guide-axis">{axisName(guide.axis)}</Text>
     <TextInput size="xs" className="guide-position" inputMode="decimal" autoComplete="off" value={text}
+      data-untouched={text === stored ? "" : undefined}
       aria-label={label} error={error} description={outside ? t("guides.outsidePage") : undefined}
       onChange={(event) => { setText(event.currentTarget.value); setError(null); }}
       onBlur={(event) => commit(event.currentTarget.value, false)}
@@ -114,12 +116,13 @@ function AddGuide({ edit }: { edit: Edit }) {
       data={[{ value: "vertical", label: t("guides.vertical") }, { value: "horizontal", label: t("guides.horizontal") }]} />
     <TextInput id="guide-new-position" size="xs" inputMode="decimal" autoComplete="off"
       aria-label={t("guides.newPosition")} placeholder={t(axis === "vertical" ? "guides.fromLeft" : "guides.fromTop")}
+      data-untouched={text === "" ? "" : undefined}
       value={text} error={error} onChange={(event) => { setText(event.currentTarget.value); setError(null); }} />
     <Button id="guide-add" type="submit" size="xs" variant="default" fullWidth>{t("guides.add")}</Button>
   </form>;
 }
 
-function GuidePanel({ edit }: { edit: Edit }) {
+function GuidePanel({ edit, refused }: { edit: Edit; refused: (message: string) => void }) {
   useLocaleRevision();
   const now = useSyncExternalStore(subscribe, () => view);
   const { rulers } = useSyncExternalStore(subscribeOverlays, overlaySwitches);
@@ -156,7 +159,7 @@ function GuidePanel({ edit }: { edit: Edit }) {
       ? <Text size="xs" role="status">{t("guides.unreadable")}</Text>
       : <AddGuide key={getLocale()} edit={edit} />}
     {rows.length > 0 && <div role="group" aria-label={t("guides.section")} className="guide-list">
-      {rows.map(({ guide, name }, index) => <GuideRow key={`${getLocale()}:${name}`} name={name} guide={guide} outside={!onPage(canvas, guide)} edit={edit}
+      {rows.map(({ guide, name }, index) => <GuideRow key={`${getLocale()}:${name}`} name={name} guide={guide} outside={!onPage(canvas, guide)} edit={edit} refused={refused}
         after={(next) => { focus.current = next ? { row: `${next.axis}:${next.position}:0` } : { index }; }} />)}
     </div>}
     {(rows.length > 0 || unreadable) && <Button id="guides-clear" type="button" size="xs" variant="subtle"
@@ -164,6 +167,7 @@ function GuidePanel({ edit }: { edit: Edit }) {
   </Stack>;
 }
 
-export function mountGuidePanel(target: HTMLElement, edit: Edit): () => void {
-  return mountMantinePortal("guide-panel", target, <GuidePanel edit={edit} />);
+/** `refused` gets the reason when a field lost the focus and its text did not become an edit. */
+export function mountGuidePanel(target: HTMLElement, edit: Edit, refused: (message: string) => void): () => void {
+  return mountMantinePortal("guide-panel", target, <GuidePanel edit={edit} refused={refused} />);
 }

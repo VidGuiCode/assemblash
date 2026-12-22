@@ -1520,10 +1520,10 @@ function guideCanvas(doc: Document): Document["canvas"] {
     ? { ...doc.canvas, guides: guideEcho.list as Document["canvas"]["guides"] } : doc.canvas;
 }
 
-/** The layer, the page or the page button below a guide. */
+/** The layer or the page below a guide. */
 function belowGuides(x: number, y: number): HTMLElement | null {
   return document.elementsFromPoint(x, y)
-    .find((one): one is HTMLElement => one instanceof HTMLElement && one.matches(".layer-hitbox, #overlay, .page-stack-button")) ?? null;
+    .find((one): one is HTMLElement => one instanceof HTMLElement && one.matches(".layer-hitbox, #overlay")) ?? null;
 }
 
 const guideGesture = new GuideGesture<EditTarget>({
@@ -1561,8 +1561,6 @@ const guideGesture = new GuideGesture<EditTarget>({
     if (below?.matches(".layer-hitbox")) {
       const { clientX, clientY, shiftKey, ctrlKey, metaKey } = event;
       below.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, clientX, clientY, shiftKey, ctrlKey, metaKey }));
-    } else if (below?.matches(".page-stack-button")) {
-      below.click();
     } else if (state.selection.length && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
       state.selection = [];
       drawLayers();
@@ -1625,6 +1623,7 @@ function drawGuides(): void {
       grip.className = `guide-grip guide-grip-${guide.axis}`;
       grip.dataset["position"] = String(guide.position);
       grip.style.setProperty("--at", guidePlace(canvas, guide));
+      grip.append(document.createElement("span"));
       grip.addEventListener("pointerdown", (event) => guideGesture.begin(event, guide.axis, guide));
       for (const type of ["dblclick", "contextmenu"]) {
         grip.addEventListener(type, (event) => {
@@ -2787,6 +2786,7 @@ function drawCanvasInspector(target: HTMLElement): void {
   }
   function edited(): void {
     refusal.hidden = true;
+    refusal.textContent = "";
     update();
   }
   const read = (event: Event): void => {
@@ -2833,7 +2833,7 @@ function drawCanvasInspector(target: HTMLElement): void {
     const sent = draft;
     const measures = Object.keys(sent.texts).length > 0;
     draft = emptyDraft();
-    update();
+    edited();
     keep();
     void send("update canvas", (doc) => canvasOperation(sent, doc.canvas) as Operation, (error) => {
       const shown = targetIsShown(pageTarget);
@@ -3008,7 +3008,7 @@ function drawInspectorContent(): void {
         mountedInspectorWidgets.push(mountGuidePanel(dockSection(dom.advancedInspector, "Guides"), (edit) => {
           const problem = editGuides(edit, target);
           return problem && guideProblemMessage(problem);
-        }));
+        }, (message) => say(message, "error")));
       }
     }
     return;
@@ -7357,9 +7357,9 @@ function typingInAField(target: EventTarget | null): boolean {
 function showCommands(): void {
   if (state.drag || pendingResize || state.editingText || settings.isOpen() || palette.isOpen()) return;
   const commands: StudioCommand[] = [];
-  const action = (key: MessageKey, icon: string, run: () => void, group: MessageKey = "commands.actions") => {
+  const action = (key: MessageKey, icon: string, run: () => void, group: MessageKey = "commands.actions", keywords?: string) => {
     const shortcut = SHORTCUTS.find((item) => item.label === key);
-    commands.push({ id: key, label: translate(key), group: translate(group), icon, run,
+    commands.push({ id: key, label: translate(key), group: translate(group), icon, run, keywords,
       hint: shortcut ? shortcutHint(shortcut.id) : undefined });
   };
   action("projects.newButton", "ph-plus", () => dom.newProject.click());
@@ -7375,14 +7375,18 @@ function showCommands(): void {
     if (!dom.undo.disabled) action("history.undo", "ph-arrow-counter-clockwise", () => dom.undo.click());
     if (!dom.redo.disabled) action("history.redo", "ph-arrow-clockwise", () => dom.redo.click());
     action("shortcuts.panelsToggle", "ph-sidebar", () => dom.panelsToggle.click());
-    action("editor.canvasSizeBackground", "ph-frame-corners", () => dom.editCanvas.click());
+    // The English word too: many programs use it in each language.
+    const guideWords = `guide ${translate("guides.section")}`;
+    action("editor.canvasSizeBackground", "ph-frame-corners", () => dom.editCanvas.click(), undefined, guideWords);
     action("guides.add", "ph-line-segments", () => {
       dom.editCanvas.click();
       const field = document.querySelector<HTMLInputElement>("#guide-new-position");
       field?.focus();
       field?.scrollIntoView({ block: "center" });
-    });
-    for (const { name, label, icon } of OVERLAYS) action(label, icon, () => toggleOverlay(name), "view.menu");
+    }, undefined, guideWords);
+    for (const { name, label, icon } of OVERLAYS) {
+      action(label, icon, () => toggleOverlay(name), "view.menu", name === "guides" ? guideWords : undefined);
+    }
     for (const [view, key] of [["properties", "properties.tab"], ["layers", "layers.tab"],
       ["history", "history.tab"], ["activity", "activity.tab"]] as const) {
       action(key, "ph-sidebar-simple", () => {
@@ -7478,8 +7482,10 @@ window.addEventListener("keydown", (event) => {
     setPanelsHidden(!panelsHidden());
     return;
   }
-  // Never steal a key from someone editing a value.
-  if (typingInAField(event.target)) return;
+  // Never steal a key from someone editing a value. A guide field without a
+  // text of its own has nothing to undo: there, the keys are for the page.
+  const steps = (matches("undo") || matches("redo")) && event.target instanceof Element && event.target.matches("[data-untouched]");
+  if (typingInAField(event.target) && !steps) return;
   // On the canvas, and with no text edit, Tab hides the panels. In every
   // other place Tab moves the focus: a resize handle or the rotation handle
   // that has the focus is not the canvas. The handles and the template tools

@@ -390,10 +390,73 @@ try {
   await type("abc");
   await page.evaluate(`document.querySelector("#guide-new-position").focus()`);
   await pause(80);
-  const left = await page.evaluate(`({ value: document.querySelector(".guide-row input").value, text: document.querySelector(".guide-row").innerText })`);
+  const left = await page.evaluate(`(() => { const row = document.querySelector(".guide-row"), input = row.querySelector("input");
+    return { value: input.value, text: row.innerText, invalid: input.getAttribute("aria-invalid"), message: document.querySelector("#status").textContent }; })()`);
   check("aTypedNumberFollowsTheLanguage", numbers.grouped.includes("600") && numbers.odd.includes("Enter a number") && numbers.germanRow === "44,5" && numbers.germanGrouped.includes("600") &&
     numbers.germanOdd.includes("Geben Sie eine Zahl ein") && historySize("deck").entries === texts, numbers);
-  check("aRowShowsItsPositionAfterBadText", left.value === "44.5" && left.text.includes("Enter a number"), left);
+  check("aRowShowsItsPositionAfterBadText", left.value === "44.5" && !left.text.includes("Enter a number") && left.invalid !== "true" && left.message.includes("Enter a number"), left);
+  // Undo and redo from a guide field without a text of its own. With one, the
+  // keys are for the text.
+  const fieldSteps = {};
+  await enter("55");
+  await shown([v(44.5), v(55)], "a guide to undo");
+  await still("a guide to undo");
+  await key("z", "KeyZ", 2);
+  await shown([v(44.5)], "undo from the field");
+  await still("undo from the field");
+  fieldSteps.focus = await page.evaluate(`document.activeElement?.id`);
+  await key("Z", "KeyZ", 10);
+  await shown([v(44.5), v(55)], "redo from the field");
+  await still("redo from the field");
+  await type("7");
+  await key("z", "KeyZ", 2);
+  await pause(200);
+  fieldSteps.typing = await guidesIn("deck", ids[0]);
+  await page.evaluate(`(() => { const input = document.querySelector('.guide-row[data-guide="vertical:55:0"] input'); input.focus(); input.select(); })()`);
+  await type("56");
+  await key("Enter", "Enter");
+  await shown([v(44.5), v(56)], "a changed guide to undo");
+  await still("a changed guide to undo");
+  for (const list of [[v(44.5), v(55)], [v(44.5)]]) {
+    await key("z", "KeyZ", 2);
+    await shown(list, "undo from the row");
+    await still("undo from the row");
+  }
+  await page.evaluate(`(() => { const input = document.querySelector("#guide-new-position"); input.focus(); input.select(); document.execCommand("delete"); })()`);
+  check("undoWorksFromAGuideField", fieldSteps.focus === "guide-new-position" && equal(fieldSteps.typing, [v(44.5), v(55)]), fieldSteps);
+
+  // The reason of a refused canvas form goes with the next one that works.
+  const width = async (value) => {
+    await page.evaluate(`(() => { const input = document.querySelector("#canvas-margins-top"); input.scrollIntoView({ block: "center" }); input.focus(); input.select(); })()`);
+    await type(value);
+    await page.click("#canvas-apply");
+    await still("the canvas form");
+    return page.evaluate(`(() => { const error = document.querySelector("#canvas-error"); return { hidden: error.hidden, text: error.textContent, status: document.querySelector("#status").textContent }; })()`);
+  };
+  const form = { wrong: await width("5000") };
+  form.right = await width("10");
+  // Another client changes the margins just before the form arrives. The same
+  // form goes out again without a change of its text.
+  await page.evaluate(`(() => {
+    const real = window.fetch;
+    window.fetch = async (path, init) => {
+      if (init?.method !== "POST" || !String(path).includes("/operations")) return real(path, init);
+      window.fetch = real;
+      await real("/api/projects/deck/operations", { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ pageId: "${ids[0]}", operation: { op: "updateCanvas", margins: { top: 11, right: 11, bottom: 11, left: 11 } } }) });
+      return real(path, init);
+    };
+  })()`);
+  form.conflict = await width("12");
+  await page.click("#canvas-apply");
+  await still("the form again");
+  form.again = await page.evaluate(`document.querySelector("#canvas-error").hidden`);
+  form.stored = (await call("deck", `/document?pageId=${ids[0]}`)).canvas.margins;
+  check("aRefusedCanvasFormDoesNotKeepItsReason", !form.wrong.hidden && form.right.hidden && form.right.text === "" && !form.conflict.hidden && form.again && form.stored?.top === 12, form);
+  await call("deck", "/operations", { actor, pageId: ids[0], operation: { op: "updateCanvas", margins: null } });
+  await page.waitFor(`document.querySelector("#canvas-margins-top").value === ""`, "no margins");
+  await still("no margins");
+
   // The margin and bleed fields: the same text is never a small number.
   const inset = await page.evaluate(`(() => { const input = document.querySelector("#canvas-bleed-top"); input.scrollIntoView({ block: "center" }); input.focus(); input.select(); return input.type; })()`);
   for (const character of "1,500") await page.send("Input.dispatchKeyEvent", { type: "char", text: character });
@@ -420,7 +483,25 @@ try {
   await pause(120);
   await key("Enter", "Enter");
   await page.waitFor(`document.activeElement?.id === "guide-new-position"`, "the field from the command search");
-  check("theCommandSearchAddsAGuide", true);
+  // The English word and the own word find the guides in each language.
+  const found = {};
+  for (const [language, words] of Object.entries({ en: ["guide"], de: ["guide", "hilfslinie"], fr: ["guide", "repere"] })) {
+    await speak(language);
+    await pause(120);
+    for (const word of words) {
+      await page.evaluate(`document.querySelector("#canvas").focus()`);
+      await key("k", "KeyK", 2);
+      await page.waitFor(`document.querySelector("#command-search")`, "the command search");
+      await type(word);
+      await pause(120);
+      found[`${language} ${word}`] = await page.evaluate(`[...document.querySelectorAll('[role="option"]')].filter((one) => one.getClientRects().length).slice(0, 3).map((one) => one.textContent)`);
+      await key("Escape", "Escape");
+      await page.waitFor(`!document.querySelector("#command-search")`, "no command search");
+    }
+  }
+  await speak("en");
+  await pause(120);
+  check("theCommandSearchFindsTheGuides", Object.values(found).every((list) => list.length === 3), found);
 
   // A locked layer over the full page, selected: the line has a grip beside
   // the page. A click on the page still selects.
@@ -447,10 +528,11 @@ try {
   await release(point(seen, 300, 700));
   await page.waitFor(`document.querySelector(".handle-box")`, "the selected full layer");
   for (const [name, y] of [["below", SIZE.height + 14 / seen.scale], ["above", -14 / seen.scale]]) {
-    const at = 44.5 + (name === "below" ? 0 : 15.5);
+    // Above, away from the name of the page, which wins over the guide.
+    const [at, to] = name === "below" ? [44.5, 260] : [260, 100];
     await press(point(seen, at, y));
-    await move(point(seen, at, y), point(seen, at + (name === "below" ? 15.5 : 40), y));
-    await release(point(seen, at + (name === "below" ? 15.5 : 40), y));
+    await move(point(seen, at, y), point(seen, to, y));
+    await release(point(seen, to, y));
     await still(`the guide from ${name}`);
     covered[name] = await guidesIn("deck", ids[0]);
     covered.selected = await page.evaluate(`Boolean(document.querySelector(".handle-box"))`);
@@ -466,7 +548,54 @@ try {
   await release(point(seen, 120, 600));
   await still("the line over the layer");
   covered.over = await guidesIn("deck", ids[0]);
-  check("aFullPageLayerLeavesAGrip", equal(covered.below, [v(60)]) && equal(covered.above, [v(100)]) && equal(covered.over, [v(120)]) && covered.selected, covered);
+  check("aFullPageLayerLeavesAGrip", equal(covered.below, [v(260)]) && equal(covered.above, [v(100)]) && equal(covered.over, [v(120)]) && covered.selected, covered);
+
+  // The buttons and the name of a page win where a guide goes below them. The
+  // guide has a free end on the other side.
+  await deselect();
+  const onButtons = {};
+  for (const [number, names] of [[1, [".page-name.active", ".page-duplicate", ".page-add-after", ".page-insert"]], [2, [".page-add-below"]]]) {
+    if (number === 2) {
+      await page.click("#page-next");
+      await indicator("2 / 2");
+      await still("page 2 and its button");
+    }
+    for (const name of names) {
+      seen = await look();
+      // The element of the shown page: the nearest one to it.
+      const place = () => page.evaluate(`(() => {
+        const own = document.querySelector("#canvas").getBoundingClientRect();
+        const box = [...document.querySelectorAll("#page-stack ${name}")].map((node) => node.getBoundingClientRect())
+          .sort((a, b) => Math.min(Math.abs(a.bottom - own.top), Math.abs(a.top - own.bottom)) - Math.min(Math.abs(b.bottom - own.top), Math.abs(b.top - own.bottom)))[0];
+        return { x: box.left + box.width / 2, top: box.top, bottom: box.bottom, above: box.bottom <= own.top, ownTop: own.top, ownBottom: own.bottom };
+      })()`);
+      const box = await place();
+      const at = Math.round((box.x - seen.x) / seen.scale);
+      await call("deck", "/operations", { actor, pageId: ids[number - 1], operation: { op: "updateCanvas", guides: [v(at)] } });
+      await shown([v(at)], `the guide below ${name}`);
+      await still(`the guide below ${name}`);
+      const entries = historySize("deck").entries;
+      const x = seen.x + at * seen.scale;
+      // The part of the button that the end of the guide reaches.
+      const y = box.above ? Math.max(box.top, box.ownTop - 28) + 4 : box.top + 4;
+      const hit = await page.evaluate(`document.elementFromPoint(${x}, ${y})?.closest("#page-stack ${name}") !== null && document.elementsFromPoint(${x}, ${y}).some((node) => node.matches(".guide-grip"))`);
+      const free = await page.evaluate(`document.elementFromPoint(${x}, ${box.above ? box.ownBottom + 3 : box.ownTop - 20})?.matches(".guide-grip") ?? false`);
+      // Off the button before the release, so it is no click.
+      const away = { x: x + 60, y: box.above ? y : y - 40 };
+      await press({ x, y });
+      await move({ x, y }, away);
+      await release(away);
+      await still(`a press on ${name}`);
+      onButtons[name] = { hit, free, at, still: historySize("deck").entries === entries };
+    }
+  }
+  await page.click("#page-previous");
+  await indicator("1 / 2");
+  await still("page 1 after the buttons");
+  await call("deck", "/operations", { actor, pageId: ids[1], operation: { op: "updateCanvas", guides: [v(77)] } });
+  await call("deck", "/operations", { actor, pageId: ids[0], operation: { op: "updateCanvas", guides: [v(120)] } });
+  await shown([v(120)], "the guide after the buttons");
+  check("thePageButtonsWinOverAGuide", Object.values(onButtons).every((one) => one.hit && one.free && one.still), onButtons);
 
   // The wheel moves the page below the pointer: the line and the number follow.
   await page.click("#zoom-100");

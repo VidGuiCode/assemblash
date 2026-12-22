@@ -7,7 +7,9 @@ export function trackStageSelection(
   select: (ids: string[], additive: boolean) => void,
 ): () => void {
   let cancel: (() => void) | null = null;
-  const empty = (target: EventTarget | null) => target === stage || target === overlay;
+  // The name of a page is over the end of a guide, and it does nothing itself.
+  const empty = (target: EventTarget | null) => target === stage || target === overlay ||
+    (target instanceof Element && target.matches(".page-name"));
   stage.addEventListener("pointerdown", (down) => {
     if (cancel) {
       cancel();
