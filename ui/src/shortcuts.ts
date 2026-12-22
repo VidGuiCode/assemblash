@@ -41,6 +41,7 @@ export const SHORTCUTS = [
       { keys: "Tab", scope: "canvas" },
     ],
   },
+  { id: "rulers", label: "view.rulers", bindings: [{ keys: "Shift+R", scope: "editor" }] },
   {
     id: "drawer.close",
     label: "shortcuts.escape",

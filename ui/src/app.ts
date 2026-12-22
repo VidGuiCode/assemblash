@@ -74,6 +74,8 @@ import { refusalMessage } from "./refusals.js";
 import { mountProjectTabs } from "./project-tabs-mantine.js";
 import { SHORTCUTS, shortcutHint, shortcutScopes, type ShortcutId } from "./shortcuts.js";
 import { pagePreference, savePagePreference, panelPreference, savePanelPreference } from "./preferences.js";
+import { sameSides, sidesChanged, sideTexts, SIDES, typedSides, type Side, type SideTexts } from "./measure.js";
+import { overlaySwitches, PageOverlays, subscribeOverlays, toggleOverlay } from "./page-overlays.js";
 import { mountCommandPalette, type StudioCommand } from "./command-palette.js";
 import { mountStructurePanel, type DockView, type ReorderPosition, type StructureSnapshot } from "./structure-mantine.js";
 import { mountPaintInput, setPaintDocument } from "./paint-input.js";
@@ -88,7 +90,7 @@ import { mountContextMenu, type ContextMenuItem } from "./context-menu-mantine.j
 import { HOME_PAGE_SIZE, HomeModel, projectListKey, type ProjectList } from "./home.js";
 import { HomeThumbnails } from "./home-thumbnails.js";
 import { mountStudioHome } from "./studio-home.js";
-import { setPanelsHidden as setCanvasPanelsHidden } from "./canvas-surface.js";
+import { OVERLAYS, setPanelsHidden as setCanvasPanelsHidden } from "./canvas-surface.js";
 import {
   activeIndex, chooseActivePage, PageListReads, pageAfterRemoval, pageAfterStep, pageParameter, rememberPage, rememberedPage,
   setPageActions, setPageView, stackLayout,
@@ -1463,8 +1465,24 @@ function lookAtStack(moving = cameraGesture !== null || viewIdleTimer !== 0): vo
         height: gesture.view.height / ratio,
       }
     : { x: scrollSet.left - stageOrigin.x, y: scrollSet.top - stageOrigin.y, width: stageView.width, height: stageView.height };
+  pageOverlays.draw(state.document.canvas, {
+    x: -rect.x * ratio, y: -rect.y * ratio, scale: layoutScale * ratio, width: rect.width * ratio, height: rect.height * ratio,
+  });
   pageStack.look({ rect, zoom: layoutScale * ratio, density: window.devicePixelRatio || 1, moving });
 }
+
+/** The rulers, the grid and the print lines. They are in this page only. */
+const pageOverlays = new PageOverlays(el<HTMLDivElement>("rulers"), el<HTMLDivElement>("page-marks"));
+/** The rulers take their space from the free area, on the stage only. */
+function showRulerSpace(): void {
+  dom.workspace.classList.toggle("show-rulers", overlaySwitches().rulers);
+}
+showRulerSpace();
+subscribeOverlays(() => {
+  // The panel observer sees the class and lays the canvas out again.
+  showRulerSpace();
+  lookAtStack();
+});
 
 /** Adds a blank page at a position and shows it. */
 async function addPageAt(at: number): Promise<void> {
@@ -2368,6 +2386,73 @@ function drawOverlay(): void {
 }
 
 let readCanvasDraft: (() => CanvasDraft | undefined) | null = null;
+/** Why the engine refused the canvas settings of a page. The next draw of its form shows it. */
+let canvasRefusal: { document: string; message: string } | null = null;
+
+const INSETS = [
+  { field: "margins", hint: "canvas.marginsHint", clear: "canvas.clearMargins" },
+  { field: "bleed", hint: "canvas.bleedHint", clear: "canvas.clearBleed" },
+] as const;
+
+/**
+ * The four fields of the margins or the bleed. While the sides are linked, a
+ * number in one field goes to all four. Four empty fields clear the value.
+ */
+function mountInsetFields(
+  target: HTMLElement,
+  field: "margins" | "bleed",
+  stored: NonNullable<Document["canvas"]["margins"]> | null,
+  draft: SideTexts | undefined,
+  changed: () => void,
+): { texts(): SideTexts; value(): NonNullable<Document["canvas"]["margins"]> | null; changed(): boolean; check(): void } {
+  for (const element of target.querySelectorAll<HTMLElement>("[data-i18n]")) {
+    element.textContent = translate(element.dataset["i18n"] as MessageKey);
+  }
+  const start = draft ?? sideTexts(stored);
+  const inputs = new Map<Side, HTMLInputElement>();
+  let linked = sameSides(start);
+  const texts = (): SideTexts => {
+    const read = (side: Side): string => inputs.get(side)?.value ?? start[side];
+    return { top: read("top"), right: read("right"), bottom: read("bottom"), left: read("left") };
+  };
+  for (const side of SIDES) {
+    mountedInspectorWidgets.push(mountInspectorField(target.querySelector<HTMLElement>(`[data-side="${side}"]`)!, {
+      id: `canvas-${field}-${side}`, label: () => translate(`canvas.side.${side}`), value: start[side], type: "number", step: "any",
+      onMount: (element) => { inputs.set(side, element as HTMLInputElement); }, onCommit: () => {},
+    }));
+  }
+  target.addEventListener("input", (event) => {
+    const from = event.target;
+    if (!linked || !(from instanceof HTMLInputElement) || from.type !== "number") return;
+    for (const input of inputs.values()) if (input !== from) input.value = from.value;
+  });
+  mountedInspectorWidgets.push(mountInspectorCheckbox(target.querySelector<HTMLElement>('[data-role="link"]')!, {
+    id: `canvas-${field}-linked`, label: () => translate("canvas.sidesLinked"), checked: linked,
+    onChange(checked) { linked = checked; },
+  }));
+  mountedInspectorWidgets.push(mountInspectorButton(target.querySelector<HTMLElement>('[data-role="clear"]')!, {
+    id: `canvas-${field}-clear`, label: () => translate(INSETS.find((one) => one.field === field)!.clear), variant: "subtle",
+    onClick() {
+      for (const input of inputs.values()) input.value = "";
+      changed();
+    },
+  }));
+  const typed = () => typedSides(texts());
+  return {
+    texts,
+    // Fields that a later release adds stay in the document.
+    value: () => { const next = typed(); return next && { ...stored, ...next }; },
+    // Text that is no number reads as an empty field. It is a change, so that the form can refuse it.
+    changed: () => [...inputs.values()].some((input) => input.validity.badInput) || sidesChanged(stored, typed()),
+    check() {
+      const before = sideTexts(stored);
+      for (const [side, input] of inputs) {
+        const wrong = input.validity.badInput || (input.value !== before[side] && Number(input.value) < 0);
+        input.setCustomValidity(wrong ? translate("canvas.invalidInset") : "");
+      }
+    },
+  };
+}
 
 /** Keeps the canvas settings that are not applied yet, for the page on the screen only. */
 function keepCanvasDraft(record: TabRecord): void {
@@ -2398,6 +2483,11 @@ function drawCanvasInspector(target: HTMLElement): void {
     '<fieldset class="canvas-anchor-fieldset" aria-describedby="canvas-anchor-hint">',
     '<legend data-i18n="canvas.anchor">Anchor</legend><div class="canvas-size-anchor-grid" id="canvas-size-anchor-grid"></div>',
     '<p id="canvas-anchor-hint" class="hint" data-i18n="canvas.anchorHint">Keep this point fixed when resizing. Layers keep their size.</p></fieldset>',
+    ...INSETS.map(({ field, hint }) => `<fieldset class="canvas-insets" id="canvas-${field}" aria-describedby="canvas-${field}-hint">` +
+      `<legend data-i18n="canvas.${field}"></legend><p id="canvas-${field}-hint" class="hint" data-i18n="${hint}"></p>` +
+      `<div class="property-grid">${SIDES.map((side) => `<div class="field" data-side="${side}"></div>`).join("")}</div>` +
+      '<div class="canvas-insets-row"><div data-role="link"></div><div data-role="clear"></div></div></fieldset>'),
+    '<p id="canvas-error" class="control-error" role="alert" hidden></p>',
     '<div id="canvas-apply-mount"></div>',
   ].join("");
   const widthTarget = form.querySelector<HTMLElement>("#canvas-width-mount")!;
@@ -2422,7 +2512,8 @@ function drawCanvasInspector(target: HTMLElement): void {
   let transparentDraft = saved?.transparent ?? (canvas.background == null);
   let anchorDraft: CanvasAnchor = saved?.anchor ?? "top-left";
   readCanvasDraft = () => width && height && apply && !apply.disabled
-    ? { width: width.value, height: height.value, background: backgroundDraft, transparent: transparentDraft, anchor: anchorDraft }
+    ? { width: width.value, height: height.value, background: backgroundDraft, transparent: transparentDraft, anchor: anchorDraft,
+      margins: insets.margins.texts(), bleed: insets.bleed.texts() }
     : undefined;
   mountPaint(form.querySelector<HTMLElement>("#canvas-background-paint")!, "canvas-background",
     translate("common.background"), backgroundDraft, false, (value) => {
@@ -2474,6 +2565,16 @@ function drawCanvasInspector(target: HTMLElement): void {
       });
     },
   }));
+  const insets = {
+    margins: mountInsetFields(form.querySelector<HTMLElement>("#canvas-margins")!, "margins", canvas.margins ?? null, saved?.margins, update),
+    bleed: mountInsetFields(form.querySelector<HTMLElement>("#canvas-bleed")!, "bleed", canvas.bleed ?? null, saved?.bleed, update),
+  };
+  const refusal = form.querySelector<HTMLElement>("#canvas-error")!;
+  if (canvasRefusal?.document === pageTarget.document) {
+    refusal.textContent = canvasRefusal.message;
+    refusal.hidden = false;
+  }
+  canvasRefusal = null;
   mountedInspectorWidgets.push(mountInspectorButton(applyTarget, {
     id: "canvas-apply", type: "submit", label: () => translate("canvas.applyChanges"),
     className: "primary", disabled: true, onMount: (button) => { apply = button; update(); }, onClick: () => {},
@@ -2487,10 +2588,17 @@ function drawCanvasInspector(target: HTMLElement): void {
     }
     anchorFieldset.disabled = !resizing();
     anchorPicker.setState(anchorDraft, !resizing());
-    apply.disabled = !resizing() && samePaint(transparentDraft ? null : backgroundDraft, canvas.background ?? null);
+    insets.margins.check();
+    insets.bleed.check();
+    apply.disabled = !resizing() && samePaint(transparentDraft ? null : backgroundDraft, canvas.background ?? null) &&
+      !insets.margins.changed() && !insets.bleed.changed();
   }
-  form.addEventListener("input", update);
-  form.addEventListener("change", update);
+  const edited = (): void => {
+    refusal.hidden = true;
+    update();
+  };
+  form.addEventListener("input", edited);
+  form.addEventListener("change", edited);
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     update();
@@ -2500,14 +2608,27 @@ function drawCanvasInspector(target: HTMLElement): void {
       op: "updateCanvas",
       ...(resizing() ? { width: Number(width.value), height: Number(height.value), anchor: anchorDraft } : {}),
       ...(!samePaint(nextBackground, canvas.background ?? null) ? { background: nextBackground } : {}),
+      ...(insets.margins.changed() ? { margins: insets.margins.value() } : {}),
+      ...(insets.bleed.changed() ? { bleed: insets.bleed.value() } : {}),
     };
+    const measures = resizing() || insets.margins.changed() || insets.bleed.changed();
     const drafts = tabs.active?.record.canvasDrafts;
     const draft = readCanvasDraft?.();
     apply.disabled = true;
     drafts?.delete(pageTarget.document);
-    void send("update canvas", operation, () => {
+    void send("update canvas", operation, (error) => {
+      if (!draft || !drafts) return;
       // The page went away before the edit was sent. It keeps what was typed.
-      if (draft && !targetIsShown(pageTarget)) drafts?.set(pageTarget.document, draft);
+      drafts.set(pageTarget.document, draft);
+      if (!targetIsShown(pageTarget)) return;
+      // The engine refused a size, margins or bleed. The document keeps its
+      // values. The form shows the typed numbers and the reason beside them.
+      if (measures && error instanceof api.ApiError && api.isRefusal(error)) {
+        canvasRefusal = { document: pageTarget.document, message: apiErrorMessage(error) };
+        drawInspector();
+      }
+      canvasRefusal = null;
+      drafts.delete(pageTarget.document);
     }, pageTarget);
   });
   update();
@@ -6695,7 +6816,7 @@ dom.editCanvas.addEventListener("click", () => {
   setPanelsHidden(false, false);
   setStructureOpen(true);
 });
-dom.stageViewport.addEventListener("wheel", (event) => {
+function stageWheel(event: WheelEvent): void {
   if (!(event.ctrlKey || event.metaKey)) return;
   event.preventDefault();
   // A layer drag and a marquee measure from where they began.
@@ -6707,6 +6828,16 @@ dom.stageViewport.addEventListener("wheel", (event) => {
       : event.deltaY;
   const factor = Math.exp((-delta * Math.log(1.1)) / 100);
   zoomGesture(factor, event.clientX, event.clientY);
+}
+dom.stageViewport.addEventListener("wheel", stageWheel, { passive: false });
+// A ruler covers a part of the stage. The wheel does there what it does beside it.
+el("rulers").addEventListener("wheel", (event) => {
+  if (event.ctrlKey || event.metaKey) stageWheel(event);
+  else {
+    const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? dom.stageViewport.clientHeight : 1;
+    const [x, y] = event.shiftKey && event.deltaX === 0 ? [event.deltaY, 0] : [event.deltaX, event.deltaY];
+    dom.stageViewport.scrollBy(x * unit, y * unit);
+  }
 }, { passive: false });
 // A scroll this code did not make — the scroll bars, the wheel — moves the
 // canvas too: the tab remembers it, and the sharp region follows.
@@ -6944,6 +7075,7 @@ function showCommands(): void {
     if (!dom.redo.disabled) action("history.redo", "ph-arrow-clockwise", () => dom.redo.click());
     action("shortcuts.panelsToggle", "ph-sidebar", () => dom.panelsToggle.click());
     action("editor.canvasSizeBackground", "ph-frame-corners", () => dom.editCanvas.click());
+    for (const { name, label, icon } of OVERLAYS) action(label, icon, () => toggleOverlay(name), "view.menu");
     for (const [view, key] of [["properties", "properties.tab"], ["layers", "layers.tab"],
       ["history", "history.tab"], ["activity", "activity.tab"]] as const) {
       action(key, "ph-sidebar-simple", () => {
@@ -7063,6 +7195,12 @@ window.addEventListener("keydown", (event) => {
     spacePressed = true;
     dom.stageViewport.classList.add("pan-ready");
     event.preventDefault();
+    return;
+  }
+  if (matches("rulers")) {
+    if (dom.canvas.hidden) return;
+    event.preventDefault();
+    toggleOverlay("rulers");
     return;
   }
   if (matches("undo") || matches("redo")) {

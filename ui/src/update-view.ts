@@ -1,5 +1,6 @@
 import * as api from "./api.js";
 import type { CanvasAnchor } from "./canvas-anchor-mantine.js";
+import type { SideTexts } from "./measure.js";
 import type { DockView } from "./structure-mantine.js";
 import { matchesRestart, type RestartIdentity } from "./studio-update.js";
 import type { TabGroup } from "./tabs.js";
@@ -13,6 +14,9 @@ export interface CanvasDraft {
   anchor: CanvasAnchor;
   transparent: boolean;
   background: api.Color;
+  /** A view that a release before 1.17.4 saved has none. */
+  margins?: SideTexts;
+  bleed?: SideTexts;
 }
 
 export interface SavedView {
