@@ -108,6 +108,10 @@ Important flags:
 | `--format <FORMAT>` | Write `png` (the default), `svg`, `pdf`, `jpeg` (or `jpg`), or `webp`. `export` and `variants` only. |
 | `--quality <N>` | JPEG quality, 1 to 100. The default is 90. `export` and `variants` only. |
 | `--pages <SET[:PAGES]>` | Export pages of a page set, for example `deck:1-3,5`. `export` only. |
+| `--page-numbers <NUMBERS>` | Export these pages of the project, by number, for example `1,3-5`. `export` only. From 1.17.3. |
+| `--page-ids <PAGE_ID>,...` | Export these pages of the project, by page ID. `export` only. From 1.17.3. |
+| `--expect-pages <PAGE_ID>,...` | Refuse the export if the page list is another one. `export` only. From 1.17.3. |
+| `--separate-files` | Write one numbered image file for each page. `export` only. From 1.17.3. |
 | `--workspace <DIR>` | The workspace that holds the page set. `export --pages` only. |
 | `--print` | Add trim and bleed boxes and crop marks to a PDF. `export` only. |
 | `--pdf-mode <MODE>` | `raster` (the default) or `vector`. PDF only. `export` and `variants`. |
@@ -172,6 +176,7 @@ Position `0` is before the first page. Without `--at`, the new pages go at the e
 - `show`, `render`, `bounds`, and `overlaps` read that page. Without `--page`, they read the root page.
 - `export` writes that page. Without `--page`, a PDF holds all pages in order, and the other formats hold the root page.
 - `--page` with `--pages` (a page set) is refused with `pageWithPageSet`.
+- `export` can also write some of the pages (1.17.3). See [Selected pages](paint-and-rendering.md#selected-pages).
 - `history`, `slots`, `preset list`, and `variants` read the root page.
 
 ```sh
@@ -180,6 +185,8 @@ assemblash page list ./deck
 assemblash add-rect ./deck --page doc_01M8HD41MVVXZGC24NRV1NVJS1 --x 40 --y 40 --width 200 --height 120 --fill '#1d1d1f'
 assemblash export ./deck deck.pdf --format pdf
 assemblash export ./deck page-2.png --page doc_01M8HD41MVVXZGC24NRV1NVJS1
+assemblash export ./deck part.pdf --format pdf --page-numbers 1,3-5
+assemblash export ./deck cards.png --page-numbers 1,3-5 --separate-files
 ```
 
 `add-ellipse` and `add-line` take the same layer box flags. The layer box of a line is the line. Thus `--width` is its length and `--rotation` its angle.
@@ -302,12 +309,15 @@ An export request has this shape. Every field is optional:
 - `quality` is the JPEG quality, 1 to 100. The default is 90.
 - `pages` selects pages of a page set. The file goes to the `exports/` directory of the project in the URL.
 - `pageId` selects one page of the project, in every format (1.17.1). Without it, a PDF holds all pages of the project in order, and the other formats hold the root page. Do not use `pageId` with `pages`.
+- `pageNumbers`, for example `"1,3-5"`, or `pageIds`, a list of page IDs, selects some pages of the project (1.17.3). `expectedPages` refuses a page list that changed. `separateFiles` writes one image file for each page. See [Selected pages](paint-and-rendering.md#selected-pages).
 - `print` adds trim and bleed boxes and crop marks. PDF only.
 - `pdfMode` is `raster` (the default) or `vector`. PDF only. A vector PDF reports each rasterized layer as a `pdfVectorFallback` warning. See [Vector PDF](paint-and-rendering.md#vector-pdf).
 - `pageSize` is `canvas` (the default), `a4`, `a3`, or `letter`. PDF only. See [PDF page size](paint-and-rendering.md#pdf-page-size).
 - A request with `pdfMode` or `pageSize` and a format other than `pdf` is refused with `pdfModeNeedsPdf` or `pageSizeNeedsPdf`. An unknown value is refused with `pdfModeNotSupported` or `pageSizeNotSupported`. The engine writes no file.
 
 The response has `path`, `bytes`, `width`, `height`, and `warnings`. A page-set export also has `pages`, the number of pages. `width` and `height` are the pixel size of the first page.
+
+A request with `pageNumbers`, `pageIds`, `expectedPages`, or `separateFiles` also gets `pages` and `pageIds`, the IDs of the exported pages in order. With `separateFiles`, `files` has one entry for each file: `page`, `pageId`, `path`, `bytes`, `width`, and `height`. Then `path`, `width`, and `height` are of the first file, and `bytes` is the sum. Each warning has the `pageId` of its page.
 
 ```sh
 curl -X POST -H 'Content-Type: application/json' \
@@ -489,6 +499,7 @@ An error has one envelope. The common codes are:
 - `400` for a malformed request.
 - `401` for a missing or wrong token.
 - `409` for `versionConflict` or `projectLocked`.
+- `409` for a project name that is not free: `projectExists` when a project has it, or `projectNameNotFree` when its folder has other files. `details` has the `id` and the `reason`: `leftovers`, `unfinishedCopy`, `claimed`, or `notEmpty`. Choose another name.
 - `404` for `pageSetNotFound` or `noSuchPage`.
 - A page refusal, such as `pageListChanged`. See [Page errors](document-model.md#page-errors).
 - `422` for `operationRefused`, `renderFailed`, `colorSpaceNotSupported`, an export refusal such as `lossyWebpNotSupported`, or a page-set refusal such as `pageSetLoop`. See [Refusals](paint-and-rendering.md#refusals).
@@ -559,7 +570,7 @@ In the `insert_layer_tree` input schema, the `children` of a group is an untyped
 
 `export_document` returns the same `warnings` array as the other interfaces. It refuses to replace a file of the same name unless the call passes `overwrite`. It takes an optional `colorSpace`. Only `srgb` is accepted.
 
-`export_document` also takes `format`, `quality`, `pages`, `print`, `pdfMode`, and `pageSize`, with the same rules as HTTP. A page-set export writes to the exports of `project`. That project does not have to be a page of the set. `render_variants` takes `format`, `quality`, `name`, `pdfMode`, and `pageSize`, and `variants` or `csv`.
+`export_document` also takes `format`, `quality`, `pages`, `print`, `pdfMode`, and `pageSize`, with the same rules as HTTP. From 1.17.3, it takes `pageNumbers`, `pageIds`, `expectedPages`, and `separateFiles`. With `separateFiles`, one file name that exists stops the full export, unless the call passes `overwrite`. A page-set export writes to the exports of `project`. That project does not have to be a page of the set. `render_variants` takes `format`, `quality`, `name`, `pdfMode`, and `pageSize`, and `variants` or `csv`.
 
 ```json
 { "project": "cover", "format": "pdf", "pages": "deck:1,3", "name": "deck" }

@@ -245,9 +245,37 @@ From 1.17.1, a project can hold more than one page. See [Pages of a project](doc
 - `pageId` and `pages` together are refused. `pages` selects pages of a page set, not pages of a project.
 - An export of a project with one page is the same as in 1.17.0.
 - A PDF of a project has the same limits as a page-set PDF. See the limits in [Page sets](#page-sets).
-- In Studio, a PDF export holds all pages. The other formats hold the page that Studio shows.
+- [Selected pages](#selected-pages) describes an export of some pages.
+- In Studio, a PDF export starts with all pages. The other formats start with the page that Studio shows.
 
 The CLI uses `--page`. HTTP and MCP use `pageId`.
+
+### Selected pages
+
+From 1.17.3, an export can hold some of the pages of a project.
+
+| HTTP and MCP | CLI | Meaning |
+| --- | --- | --- |
+| `pageNumbers` | `--page-numbers` | Page numbers and ranges, for example `1,3-5`. The first page is `1`. |
+| `pageIds` | `--page-ids` | Page IDs from the page list. |
+| `expectedPages` | `--expect-pages` | All page IDs of the project, in order, as you read them. |
+| `separateFiles` | `--separate-files` | Write one image file for each page. |
+
+- Use only one of `pageId`, `pageNumbers`, and `pageIds`. Do not use the fields of this table with `pages`, which is for page sets.
+- The output is in page order. A page that you name two times is exported one time.
+- A page number is a position. It selects the page that has this position when the export starts. A page ID selects the same page after the order changes.
+- Send `expectedPages` when a person or a program chose the pages from a list. If the list changed, the export is refused with `pageListChanged`. The engine checks the list again before it writes a file.
+- A selection that is empty, that goes down, or that names a page that does not exist is refused. The refusal writes no file.
+- A PDF holds all selected pages. An image format holds one page. More pages with an image format are refused with `pagesNeedPdf`, unless you send `separateFiles`.
+- `separateFiles` adds the page number to the name: `poster-1.png`, `poster-3.png`. The number is the page number in the project. All numbers of one export have the same number of digits, for example `poster-02.png` and `poster-10.png`. The name with its number can have at most 60 characters in HTTP and MCP.
+- `separateFiles` without selected pages writes all pages.
+- One export with `separateFiles` writes at most 200 files. PNG, JPEG, and WebP files have at most 400 000 000 output pixels together.
+- If one file of the export cannot be written, no file of the export changes.
+- The export reads the selected pages only. A missing font or a missing image on another page does not stop it and gives no warning.
+- An export does not change the project.
+- One selected page gives the same file as `pageId`. All selected pages give the same PDF as no selection.
+
+A request without these fields gives the same files and the same response as in 1.17.1.
 
 ### Page sets
 
@@ -312,6 +340,9 @@ A refused export writes no file. The engine checks the format fields before it r
 | `printNeedsPdf` | `print` with a format other than `pdf`. |
 | `invalidPageSelection` | The page selection cannot be used. |
 | `pagesNeedPdf` | More than one page with a format other than `pdf`. |
+| `separateFilesNeedImage` | `separateFiles` with `pdf`. |
+| `exportPageLimitExceeded` | `separateFiles` with more than 200 pages. |
+| `exportPixelLimitExceeded` | `separateFiles` with more than 400 000 000 output pixels. |
 | `pdfPageLimitExceeded` | A page-set or variants PDF with more than 200 pages. |
 | `pdfPixelLimitExceeded` | A raster PDF with more than 400 000 000 output pixels, or a vector PDF whose raster fallbacks use more than 400 000 000 pixels. |
 | `pdfModeNotSupported` | A `pdfMode` other than `raster` or `vector`. |

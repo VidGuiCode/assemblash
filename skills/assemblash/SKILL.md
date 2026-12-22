@@ -428,6 +428,14 @@ prints the whole array as JSON on stdout instead and leaves stderr quiet.
   Do not combine `pageId` with `pages` (page sets).
 - `pageDocumentMismatch` means that a page folder holds the document of
   another page. Tell the person; do not edit the files.
+- To export some pages (1.17.3 and newer), send `pageNumbers` (`"1,3-5"`) or
+  `pageIds`, and `expectedPages` with the page ids as you read them. CLI:
+  `--page-numbers`, `--page-ids`, `--expect-pages`. The output is in page
+  order. An image format holds one page; for more pages send
+  `separateFiles` (`--separate-files`), which writes `<name>-<page>.<ext>`
+  for each page. The answer has `pageIds` and `files`. Prefer `pageIds`: a
+  number is a position. `pageListChanged` means that the list is another one
+  now: read it again and check your choice. A refused export writes no file.
 - Charts, tables and QR codes go on the root page only (`pageNotSupported`).
   `get_history`, `validate_document`, slots, presets lists and variants read
   the root page.

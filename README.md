@@ -165,7 +165,10 @@ From 1.17.1, one project can hold more than one page.
 - Open **More page options** beside **Add page** to duplicate, move or remove the page that you edit.
   **Add images as pages** adds one page for each image, in the order that you select.
 - Edits, uploads and exports go to the page that you edit.
-  **Export → PDF** holds all pages of the project.
+  **Export → PDF** starts with all pages of the project.
+- From 1.17.3, select **Current page**, **Selected pages** or **All pages** in **Export**.
+  Select the pages with the checkboxes, or type a range such as `1,3-5`.
+  Selected pages go to one PDF, or to one numbered image for each page in a ZIP file.
 - Undo reverses the newest step on any page and shows that page.
   Undo also restores a removed page.
 - Studio remembers the page that you edit.

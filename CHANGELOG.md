@@ -8,6 +8,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 The document schema version is tracked separately from the release version; a
 schema change is always noted explicitly.
 
+## [1.17.3] — 2026-12-22
+
+**Export selected pages**
+
+`schemaVersion` stays 1. The operation API does not change. The new export fields are optional.
+An export request without the new fields gives the same files and the same response as in 1.17.1.
+
+### Added
+
+- An export of some pages of a project. `pageNumbers` takes numbers and ranges, for example `1,3-5`. `pageIds` takes page IDs. The output is in page order. HTTP and MCP use these names. The CLI has `--page-numbers` and `--page-ids`. See [Selected pages](docs/paint-and-rendering.md#selected-pages).
+- `expectedPages` (`--expect-pages`) refuses the export when the page list is not the list that you read (`pageListChanged`).
+- `separateFiles` (`--separate-files`) writes one numbered PNG, JPEG, WebP or SVG file for each page. If one file cannot be written, no file changes.
+- The answer of such an export has `pageIds`, and `files` for separate files. Its warnings have the `pageId` of their page.
+- Studio: **Export** has **Current page**, **Selected pages** and **All pages** for a project with more than one page. Select pages with their thumbnails, or type a page range. Several image pages come as one ZIP file.
+- Studio: if another program changes the page list while the dialog is open, the export stops. The dialog shows the new list and keeps your pages.
+- The page list has `bleed: true` for a page with bleed.
+- `scripts/page_selection_browser.mjs`: a browser journey for the export of selected pages.
+
+### Changed
+
+- Studio: the export dialog starts at the document size. Before, it started at 8K.
+- Studio: the PDF export says how many pages it holds.
+
+### Fixed
+
+- Studio: the SVG export of a project works again. In 1.17.1 it failed with `400`.
+- Studio: the export dialog showed a text about a render before the export started.
+- Studio: the summary and the buttons of the export dialog stay in view in a low window.
+- Studio: the result of an earlier choice does not show after you change the choice or close the dialog.
+- An export that fails while it writes keeps the file that was there before.
+- A duplicate or a new project with a name that is not free gives `409` with the project ID. Before, a folder with other files gave `500` and showed a path of the server. The new code is `projectNameNotFree`.
+- `new` in the folder of an interrupted copy says that the folder is not free. Before, it said that another process had the project open.
+- Error messages do not name the internal files of a project.
+
+### Known limits
+
+- Studio reads the file after the engine wrote it. If another program exports with the same name at that moment, Studio can show the other file.
+
 ## [1.17.2] — 2026-12-22
 
 **Zoom, pan and scroll in projects with many pages**
