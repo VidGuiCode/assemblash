@@ -22,6 +22,8 @@ export interface StructureCommands {
   select(id: string, additive: boolean): void;
   toggleVisibility(id: string): void;
   toggleLocked(id: string): void;
+  /** The field for a new name opens. */
+  renameStarts?(id: string): void;
   rename(id: string, name: string): void;
   reorder(draggedId: string, targetId: string, position: ReorderPosition): void;
   groupSelection(): void;
@@ -251,7 +253,7 @@ export function LayerTree({ snapshot, commands }: { snapshot: StructureSnapshot;
       if (!node) return;
       if (event.key === "F2") {
         event.preventDefault(); event.stopPropagation();
-        if (!node.guarded && api.isEditable(node.layer)) setRenaming(node.value);
+        if (!node.guarded && api.isEditable(node.layer)) { commands.renameStarts?.(node.value); setRenaming(node.value); }
       }
       if (event.key === "Enter" || event.key === " ") {
         event.preventDefault(); event.stopPropagation(); commands.select(node.value, event.shiftKey || event.ctrlKey || event.metaKey);
@@ -267,7 +269,7 @@ export function LayerTree({ snapshot, commands }: { snapshot: StructureSnapshot;
       const { layer, parent, guarded, offset } = node as LayerNode;
       return <LayerRow layer={layer} depth={level - 1} parent={parent} offset={offset} inheritedGuard={guarded}
         snapshot={snapshot} commands={commands} elementProps={elementProps} renaming={renaming === layer.id}
-        startRename={() => setRenaming(layer.id)} finishRename={() => setRenaming(null)}
+        startRename={() => { commands.renameStarts?.(layer.id); setRenaming(layer.id); }} finishRename={() => setRenaming(null)}
         expanded={nodeExpanded} hasChildren={hasChildren} toggleExpanded={() => tree.toggleExpanded(layer.id)} />;
     }} />;
 }

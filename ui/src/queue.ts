@@ -22,6 +22,8 @@ export interface QueuedAction {
   label: string;
   /** A read that must not clear a refusal or claim a save is in progress. */
   background?: boolean;
+  /** Changes nothing on the server. The other actions count as `writing`. */
+  reads?: boolean;
   /**
    * Latest-wins coalescing key. Two actions that are queued but not yet
    * dispatched and share a key do not both run: the newer replaces the
@@ -74,7 +76,7 @@ interface PendingEntry {
  */
 export class ActionQueue {
   private readonly pending: PendingEntry[] = [];
-  private running = false;
+  private running: QueuedAction | null = null;
 
   /**
    * Observers for page chrome: busy indicators, instrumentation. Called on
@@ -85,7 +87,12 @@ export class ActionQueue {
 
   /** Whether an action is running or waiting, i.e. work is outstanding. */
   get active(): boolean {
-    return this.running || this.pending.length > 0;
+    return this.running !== null || this.pending.length > 0;
+  }
+
+  /** Whether an action that can change something is running or waiting. */
+  get writing(): boolean {
+    return Boolean(this.running && !this.running.reads) || this.pending.some(({ action }) => !action.reads);
   }
 
   /** How many actions are waiting. Exposed for diagnostics, not decisions. */
@@ -94,10 +101,10 @@ export class ActionQueue {
   }
 
   /** Use the same queue without coalescing or treating refusal as success. */
-  async outcome<T>(label: string, run: () => Promise<T>, options: { background?: boolean } = {}): Promise<ActionOutcome<T>> {
+  async outcome<T>(label: string, run: () => Promise<T>, options: { background?: boolean; reads?: boolean } = {}): Promise<ActionOutcome<T>> {
     let outcome: ActionOutcome<T> | undefined;
     await this.enqueue({
-      label, coalesceKey: null, background: options.background ?? false,
+      label, coalesceKey: null, background: options.background ?? false, reads: options.reads ?? options.background ?? false,
       run: async () => { outcome = { status: "applied", value: await run() }; },
       onError: (error) => { outcome = { status: "refused", error }; },
     });
@@ -143,12 +150,13 @@ export class ActionQueue {
   }
 
   private async pump(): Promise<void> {
-    this.running = true;
+    this.running = this.pending[0]?.action ?? null;
     this.emitActive();
     try {
       for (;;) {
         const next = this.pending.shift();
         if (!next) break;
+        this.running = next.action;
         const startedAt = performance.now();
         try {
           await next.action.run();
@@ -167,7 +175,7 @@ export class ActionQueue {
         }
       }
     } finally {
-      this.running = false;
+      this.running = null;
       this.emitActive();
     }
   }

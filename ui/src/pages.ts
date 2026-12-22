@@ -173,6 +173,8 @@ export interface PageActions {
   previous(): void;
   next(): void;
   add(): void;
+  /** The page menu opens. The next actions are for the page that shows now. */
+  menuOpens(): void;
   duplicate(): void;
   addImages(): void;
   moveUp(): void;

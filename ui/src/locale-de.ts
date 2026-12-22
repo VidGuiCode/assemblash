@@ -659,6 +659,7 @@ export const de: Record<keyof typeof en, string> = {
   "status.editDone": "Bearbeitung abgeschlossen (Version {version}).",
   "status.editNotSent": "Änderungen konnten nicht gesendet werden.",
   "status.layersChanged": "Die letzte Änderung wurde nicht gespeichert, weil eine andere Änderung zuerst ankam. Die Seite zeigt den aktuellen Stand.",
+  "status.textDraftOld": "Der Text dieser Ebene hat sich geändert, während Sie getippt haben. Drücken Sie Strg+Eingabe, um ihn durch Ihren zu ersetzen, oder Escape, um Ihren zu verwerfen. Ein Klick daneben behält Ihren für später.",
   "status.textKeptOpen": "Ihr Text wurde nicht gespeichert, weil sich die Seite vorher geändert hat. Er steht noch im Editor. Drücken Sie Strg+Eingabe zum Speichern oder Escape zum Verwerfen.",
   "status.textKept": "Ihr Text wurde nicht gespeichert. Studio behält ihn: Öffnen Sie den Text der Ebene, um weiterzuarbeiten.",
   "status.textLayerGone": "Ihr Text wurde nicht gespeichert, weil seine Ebene nicht mehr da ist. Sie haben eingegeben: {text}",

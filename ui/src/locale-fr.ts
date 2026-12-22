@@ -658,6 +658,7 @@ export const fr: Record<keyof typeof en, string> = {
   "canvas.settingsLabel": "Paramètres du canevas",  "status.editDone": "Modification terminée (version {version}).",
   "status.editNotSent": "Modification non envoyée : un autre projet est ouvert.",
   "status.layersChanged": "La dernière modification n’a pas été enregistrée, car une autre modification est arrivée avant. La page montre l’état actuel.",
+  "status.textDraftOld": "Le texte de ce calque a changé pendant votre saisie. Appuyez sur Ctrl+Entrée pour le remplacer par le vôtre, ou sur Échap pour abandonner le vôtre. Un clic à côté garde le vôtre pour plus tard.",
   "status.textKeptOpen": "Votre texte n’a pas été enregistré, car la page a changé avant. Il est encore dans l’éditeur. Appuyez sur Ctrl+Entrée pour l’enregistrer ou sur Échap pour l’abandonner.",
   "status.textKept": "Votre texte n’a pas été enregistré. Studio le conserve : ouvrez le texte du calque pour continuer.",
   "status.textLayerGone": "Votre texte n’a pas été enregistré, car son calque n’existe plus. Vous avez saisi : {text}",

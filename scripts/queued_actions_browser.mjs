@@ -120,7 +120,7 @@ try {
   const wait = (test, what) => page.waitFor(test, what, 8000);
   const quiet = async () => {
     for (let calm = 0, left = 200; calm < 3 && left > 0; left -= 1) {
-      calm = await page.evaluate(`!gate.held.length && !document.querySelector("#save-state").textContent.includes("Working") && ["settled", undefined].includes(document.querySelector("#canvas").dataset.view)`) ? calm + 1 : 0;
+      calm = await page.evaluate(`!gate.held.length && !document.querySelector("#save-state").textContent.match(/Working|Saving/) && ["settled", undefined].includes(document.querySelector("#canvas").dataset.view)`) ? calm + 1 : 0;
       await pause(25);
     }
   };
@@ -133,11 +133,12 @@ try {
     await wait(`document.querySelectorAll(".layer.selected").length === ${names.length} && document.querySelector('.layer.selected[data-id="${id[names[0]]}"]')`, "the selection");
   };
   const press = (key, extra = "") => run(`document.querySelector("#canvas").dispatchEvent(new KeyboardEvent("keydown", { key: "${key}", bubbles: true, cancelable: true${extra} }));`);
-  const menu = async (label) => {
+  const openMenu = async () => {
     await run(`document.querySelector(".layer.selected").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 300, clientY: 300 }));`);
     await wait(`document.querySelector("#context-menu [role=menuitem]")`, "the context menu");
-    await run(`[...document.querySelectorAll("#context-menu [role=menuitem]")].find((one) => one.textContent.trim() === ${JSON.stringify(label)}).click();`);
   };
+  const choose = (label) => run(`[...document.querySelectorAll("#context-menu [role=menuitem]")].find((one) => one.textContent.trim() === ${JSON.stringify(label)}).click();`);
+  const menu = async (label) => { await openMenu(); await choose(label); };
   const pageMenu = async (label) => {
     await run(`document.querySelector('[aria-label="More page options"]').click();`);
     await wait(`[...document.querySelectorAll("[role=menuitem]")].some((one) => one.textContent.trim() === ${JSON.stringify(label)})`, "the page menu");
@@ -189,7 +190,7 @@ try {
     "duplicate a page": [() => pageMenu("Duplicate page"), null, (pages, before) => pages.length === 3 && pages[2] === before[1]],
     "move a page": [() => pageMenu("Move page down"), null, (pages, before) => pages.join() === [before[1], before[0]].join()],
     "remove a page": [() => pageMenu("Remove page"), null, (pages, before) => pages.join() === before[1]],
-    "add images as pages": [() => run(`const input = document.querySelector('body > input[type=file][multiple]'); input.files = ${file}.files; input.dispatchEvent(new Event("change", { bubbles: true }));`), null, (pages, before) => pages.length === 3 && pages[2] === before[1]],
+    "add images as pages": [async () => { await pageMenu("Add images as pages"); await run(`const input = document.querySelector('body > input[type=file][multiple]'); input.files = ${file}.files; input.dispatchEvent(new Event("change", { bubbles: true }));`); }, null, (pages, before) => pages.length === 3 && pages[2] === before[1]],
   };
 
   /** The start of a case: page 1 of 2, with the layers a, b, c and the text t. */
@@ -225,6 +226,11 @@ try {
     await wait(`document.querySelector('.layer-hitbox[data-id="${id.t}"]') && !document.querySelector("${redo ? "#redo" : "#undo"}").disabled`, "the layers");
     // The page has the same place in each case, so no panel is over a layer.
     await page.click("#zoom-100");
+    // Another message shows, so the same message as in the case before is new.
+    await select("c");
+    await press("c", ", ctrlKey: true");
+    await wait(`document.querySelector("#status").textContent.startsWith("Copied")`, "a message without a refusal");
+    await run(`document.querySelector('.layer[data-id="${id.c}"]').dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true }));`);
     await quiet();
     await run(`gate.said.length = 0;`);
   };
@@ -495,6 +501,245 @@ try {
     await quiet();
     const pages = await pagesOf();
     check(pages.length === 3 && pages.filter((one) => before.includes(one)).length === 2, "a page is lost");
+  });
+
+  // What a person opens keeps its layers, its page and the state of the page.
+  const popover = async () => {
+    if (await page.evaluate(`!document.querySelector("#position-x")?.getClientRects().length`)) await page.click(".position-button");
+    await wait(`document.querySelector("#position-x")?.getClientRects().length`, "the position panel");
+  };
+  const search = async () => {
+    await run(`document.querySelector("#canvas").dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true, cancelable: true }));`);
+    await wait(`document.querySelector("#command-search")`, "the command search");
+  };
+  const find = async (text, command) => {
+    await run(`type(document.querySelector("#command-search"), ${JSON.stringify(text)});`);
+    await wait(`document.querySelector('[data-command-id="${command}"]')`, "the command");
+    await run(`document.querySelector('[data-command-id="${command}"]').click();`);
+  };
+  const nameField = async () => {
+    await run(`document.querySelector(".layer.selected").dispatchEvent(new KeyboardEvent("keydown", { key: "F2", bubbles: true, cancelable: true }));`);
+    await wait(`document.querySelector(".layer-rename")`, "the name field");
+  };
+  const enterName = () => run(`const input = document.querySelector(".layer-rename"); if (input) { type(input, "Mine"); enter(input); }`);
+  // Each command, for the layer b. The last part says whether it was made.
+  const OPENED = {
+    "menu, Delete": [openMenu, () => choose("Delete"), (doc) => at(doc, "b") === -1],
+    "menu, Bring forward": [openMenu, () => choose("Bring forward"), (doc) => at(doc, "b") > at(doc, "c")],
+    "menu, Send to back": [openMenu, () => choose("Send to back"), (doc) => at(doc, "b") === 0],
+    "menu, Duplicate": [openMenu, () => choose("Duplicate"), (doc) => doc.layers.filter((one) => one.transform.width === 80 && one.name?.startsWith("b")).length === 2],
+    "menu, Cut": [openMenu, () => choose("Cut"), (doc) => at(doc, "b") === -1],
+    "menu, Lock": [openMenu, () => choose("Lock"), (doc) => layer(doc, "b").locked === true],
+    "menu, Hide": [openMenu, () => choose("Hide"), (doc) => layer(doc, "b").visible === false],
+    "menu, Align left": [openMenu, () => choose("Align left"), (doc) => layer(doc, "b").transform.x === 0],
+    "position panel, a corner": [popover, () => run(`document.querySelector('[data-canvas-anchor="top-left"]').click();`), (doc) => layer(doc, "b").transform.x === 0 && layer(doc, "b").transform.y === 0],
+    "position panel, a button": [popover, () => run(`document.querySelector('[data-layout="align-left"]').click();`), (doc) => layer(doc, "b").transform.x === 300, true],
+    "position panel, a number": [popover, () => run(`const input = document.querySelector("#position-x"); type(input, "44"); enter(input);`), (doc) => layer(doc, "b").transform.x === 44],
+    "command search, Delete": [search, () => find("Delete", "context.delete"), (doc) => at(doc, "b") === -1],
+    "a new name": [nameField, enterName, (doc) => layer(doc, "b").name === "Mine"],
+  };
+  for (const [name, [open, act, made, noChange]] of Object.entries(OPENED)) {
+    await testCase(`opened, then an own paste ends: ${name}`, async (check) => {
+      await select("a");
+      await press("c", ", ctrlKey: true");
+      await run("gate.hold = true;");
+      await press("v", ", ctrlKey: true");
+      await select("b");
+      await open();
+      await release("pass", false);
+      await quiet();
+      check(await page.evaluate(`[...document.querySelectorAll(".layer.selected")].map((one) => one.dataset.id).join()`) === id.b, "the paste took the selection away");
+      const before = await read();
+      await act();
+      await quiet();
+      const after = await read(), pasted = before.layers.find((one) => !Object.values(id).includes(one.id));
+      check(before.layers.length === 5 && made(after), "the command was not for the layer that it opened for");
+      const others = (doc) => JSON.stringify(doc.layers.filter((one) => [id.a, id.c, id.t, pasted.id].includes(one.id)));
+      check(others(after) === others(before), "the command changed another layer");
+      check((await spoken()).length === 0, "a refusal without a reason");
+    });
+    if (!noChange) await testCase(`opened, then another client changes the layer: ${name}`, async (check) => {
+      await select("b");
+      await open();
+      await edit({ op: "update", id: id.b, fill: "#00aa00" });
+      await edit({ op: "move", id: id.b, dx: 7, dy: 0 });
+      await pause(300);
+      const before = await read();
+      await act();
+      await quiet();
+      check(content(await read()) === content(before), "the command changed a layer that the person did not see");
+      check((await spoken()).length > 0, "no message");
+    });
+    if (!noChange && !name.startsWith("a new name")) await testCase(`opened, then another page shows: ${name}`, async (check) => {
+      await select("b");
+      await run("gate.hold = true;");
+      await run(`document.querySelector('.layer[data-id="${id.c}"] .layer-eye').click();`);
+      await page.click("#page-next");
+      await select("b");
+      await open();
+      await release("pass", false);
+      await wait(`document.querySelector("#page-indicator").textContent.trim() === "2 / 2"`, "page 2");
+      await quiet();
+      const second = (await pagesOf())[1];
+      const before = [await read(), await read(second)].map(content).join();
+      await run(`gate.said.length = 0;`);
+      const there = !name.startsWith("position") || await page.evaluate(`Boolean(document.querySelector("#position-x")?.getClientRects().length)`);
+      if (there) await act();
+      await quiet();
+      check([await read(), await read(second)].map(content).join() === before, "the command went to a page");
+      if (there) check((await spoken()).length > 0, "no message");
+    });
+  }
+  await testCase("the menu does not refuse a layer when another layer changed", async (check) => {
+    await select("b");
+    await openMenu();
+    await edit({ op: "update", id: id.a, fill: "#00aa00" });
+    await pause(300);
+    await choose("Hide");
+    await quiet();
+    check(layer(await read(), "b").visible === false && layer(await read(), "a").fill === "#00aa00", "it was refused");
+  });
+  await testCase("the menu opens the text that the layer has now", async (check) => {
+    await select("t");
+    await openMenu();
+    await edit({ op: "update", id: id.t, text: "Theirs" });
+    await wait(`document.querySelector("#version").textContent.trim() !== "" && document.body.textContent.includes("Theirs")`, "the text of the other client").catch(() => {});
+    await pause(300);
+    await choose("Edit text");
+    check(await editorText() === "Theirs", `the editor shows ${await editorText()}`);
+    await run(`const area = document.querySelector(".inline-text-editor"); type(area, area.value + "!"); enter(area);`);
+    await quiet();
+    check(layer(await read(), "t").text === "Theirs!", `it saved ${layer(await read(), "t").text}`);
+  });
+  await testCase("a refused text has its warning until the person decides", async (check) => {
+    const warned = () => page.evaluate(`Boolean(document.querySelector(".inline-text-editor") && document.querySelector("#text-draft-warning")?.getClientRects().length)`);
+    const leave = `document.querySelector(".inline-text-editor").dispatchEvent(new FocusEvent("blur"));`;
+    await run("gate.hold = true;");
+    await moveB();
+    await typing();
+    await edit({ op: "update", id: id.t, text: "Theirs" });
+    await release("pass", false);
+    await quiet();
+    await run(`enter(document.querySelector(".inline-text-editor"));`);
+    await quiet();
+    check(await warned(), "no warning beside the editor");
+    await run(leave);
+    // Another action clears the message.
+    await select("c");
+    await menu("Hide");
+    await quiet();
+    await run(`document.querySelector('[role=tab][data-tab-id="other"]').click();`);
+    await wait(`document.querySelector('[role=tab][data-tab-id="other"][aria-selected=true]')`, "the other project");
+    await quiet();
+    await run(`document.querySelector('[role=tab][data-tab-id="deck"]').click();`);
+    await wait(`document.querySelector('.layer-hitbox[data-id="${id.t}"]')`, "the first project");
+    await quiet();
+    await openEditor();
+    check(await editorText() === "My draft" && await warned(), "the draft came back without its warning");
+    await run(`type(document.querySelector(".inline-text-editor"), "My draft, longer");`);
+    check(await warned(), "the warning went away while the person typed");
+    await run(leave);
+    await quiet();
+    check(layer(await read(), "t").text === "Theirs", "a click outside saved the draft");
+    await openEditor();
+    check(await editorText() === "My draft, longer" && await warned(), "the longer draft is gone");
+    await run(`enter(document.querySelector(".inline-text-editor"));`);
+    await quiet();
+    check(layer(await read(), "t").text === "My draft, longer", "Ctrl+Enter does not save");
+    await openEditor();
+    check(!await warned(), "the warning stays after the text was saved");
+    await run(`document.querySelector(".inline-text-editor").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));`);
+  });
+  for (const [name, change] of [["another client changes the chart", true], ["nothing changes", false]]) await testCase(`the dialog of a chart, ${name}`, async (check) => {
+    const spec = { kind: "chart", type: "bar", categories: ["A"], series: [{ name: "One", values: [1] }] };
+    const made = await call("/generated-layers", { pageId: root, actor, spec, expectedVersion: (await read()).version });
+    const chart = made.layer ?? made.created?.[0];
+    await wait(`document.querySelector('.layer[data-id="${chart}"]')`, "the chart");
+    await run(`document.querySelector('.layer[data-id="${chart}"]').click();`);
+    await wait(`document.querySelector("#generated-layer-replace-spec")`, "the button of the chart");
+    await run(`document.querySelector("#generated-layer-replace-spec").click();`);
+    await wait(`document.querySelector("#generated-spec")`, "the dialog");
+    await run(`type(document.querySelector("#generated-spec"), ${JSON.stringify(JSON.stringify({ ...spec, series: [{ name: "Mine", values: [2] }] }))});`);
+    if (change) { await edit({ op: "move", id: chart, dx: 3, dy: 0 }); await pause(400); }
+    const before = content(await read());
+    await page.click("#generated-confirm");
+    await quiet();
+    await pause(200);
+    check((content(await read()) === before) === change, change ? "it changed a chart that the person did not see" : "it was not saved");
+    if (change) {
+      check(/not saved/.test(await page.evaluate(`document.querySelector("#generated-error")?.textContent ?? ""`)), "no message in the dialog");
+      await page.click("#generated-confirm");
+      await quiet();
+      await pause(200);
+      check(content(await read()) !== before, "the second try after the message was refused too");
+    }
+  });
+  const PAGES = { "Duplicate page": (pages, [one, two]) => pages.length === 3 && pages[0] === one && pages[2] === two, "Move page down": (pages, [one, two]) => pages.join() === [two, one].join(), "Remove page": (pages, [, two]) => pages.join() === two };
+  for (const [label, made] of Object.entries(PAGES)) await testCase(`the page menu keeps its page: ${label}`, async (check) => {
+    const before = await pagesOf();
+    await run("gate.hold = true;");
+    await moveB();
+    await page.click("#page-next");
+    await run(`document.querySelector('[aria-label="More page options"]').click();`);
+    await wait(`[...document.querySelectorAll("[role=menuitem]")].some((one) => one.textContent.trim() === ${JSON.stringify(label)})`, "the page menu");
+    await release("pass", false);
+    await wait(`document.querySelector("#page-indicator").textContent.trim() === "2 / 2"`, "page 2");
+    await quiet();
+    await run(`[...document.querySelectorAll("[role=menuitem]")].find((one) => one.textContent.trim() === ${JSON.stringify(label)}).click();`);
+    await quiet();
+    check(made(await pagesOf(), before), `the pages are ${JSON.stringify([before, await pagesOf()])}`);
+  });
+  await testCase("new layers are selected when the person selected nothing else", async (check) => {
+    const chosen = () => page.evaluate(`[...document.querySelectorAll(".layer.selected")].map((one) => one.dataset.id).join()`);
+    await select("a");
+    await press("c", ", ctrlKey: true");
+    await run("gate.hold = true;");
+    await press("v", ", ctrlKey: true");
+    await press("v", ", ctrlKey: true");
+    await release("pass", false);
+    await quiet();
+    const doc = await read();
+    check(doc.layers.length === 6 && await chosen() === doc.layers.at(-1).id, "the last pasted layer is not selected");
+  });
+  for (const [where, key, wanted] of [["forward", "Bring forward", 2], ["backward", "Send backward", 0]]) await testCase(`two quick steps ${where} go two places`, async (check) => {
+    const name = where === "forward" ? "a" : "c";
+    await select(name);
+    await run("gate.hold = true;");
+    await menu(key);
+    await menu(key);
+    await release("pass", false);
+    await quiet();
+    check(at(await read(), name) === wanted && (await spoken()).length === 0, `the layer is at ${at(await read(), name)}`);
+  });
+  await testCase("the browser warns while styled text waits", async (check) => {
+    await select("t");
+    await run(`document.querySelector("#runs-edit").click();`);
+    await wait(`document.querySelector("#runs-add")`, "the editor for styled text");
+    await run(`document.querySelector("#runs-add").click();`);
+    await wait(`document.querySelector("textarea[data-run-text]")`, "a part of the text");
+    await run(`type(document.querySelector("textarea[data-run-text]"), "Styled"); gate.hold = true;`);
+    await run(`document.querySelector("#runs-apply").click();`);
+    await wait("gate.held.length", "the styled text");
+    check(!await page.evaluate("leaves()"), "no warning");
+    // Another selection does not stop it.
+    await select("b");
+    await release("pass", false);
+    await quiet();
+    check(layer(await read(), "t").text === "Styled", "it was not saved");
+  });
+  await testCase("the browser warns while the undo of an agent step waits", async (check) => {
+    await edit({ op: "rename", id: id.b, name: "Agent" });
+    await run(`document.querySelector("#activity-tab").click();`);
+    await wait(`document.querySelector('.layer[data-id="${id.b}"]')?.textContent.includes("Agent")`, "the new name");
+    await pause(400);
+    await wait(`document.querySelector(".activity-undo:not(:disabled)")`, "the step of the agent");
+    await run(`gate.hold = true; document.querySelector(".activity-undo:not(:disabled)").click();`);
+    await wait("gate.held.length", "the undo");
+    check(!await page.evaluate("leaves()"), "no warning");
+    await release("pass", false);
+    await quiet();
+    await run(`document.querySelector("#layers-tab").click();`);
+    check(layer(await read(), "b").name === "b", "it was not undone");
   });
 
   result.pageErrors = page.events.filter((event) => /exception/i.test(event));

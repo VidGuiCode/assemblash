@@ -556,8 +556,9 @@ const structurePanel = mountStructurePanel(el<HTMLElement>("structure-panel"), {
     const layer = state.document && api.flatten(api.layersOf(state.document)).find((row) => row.layer.id === id)?.layer;
     if (layer) void send(layer.locked ? "unlock layer" : "lock layer", { op: "setLocked", id, locked: !layer.locked } as Operation);
   },
+  renameStarts(id) { openFor("rename", [id]); },
   rename(id, name) {
-    void send("rename layer", { op: "rename", id, name: name || undefined } as Operation);
+    actOn(openedFor.get("rename") ?? null, () => void send("rename layer", { op: "rename", id, name: name || undefined } as Operation));
   },
   reorder(draggedId, _targetId, position: ReorderPosition) {
     const to = position.at === "root"
@@ -680,10 +681,10 @@ mountAgentIndicator(el<HTMLElement>("agents-indicator-root"));
 
 const projectPicker = mountProjectPicker({
   openProject: (projectId) => openFromQueue(projectId),
-  search: () => { void guard("search", async () => { await loadProjects(undefined, true); }); },
+  search: () => { void guard("search", async () => { await loadProjects(undefined, true); }, "read"); },
   openPageSet: (name) => {
     cancelDrag();
-    void guard("open page set", () => openPageSet(name));
+    void guard("open page set", () => openPageSet(name), "read");
   },
   openChanged: (open) => {
     // The list is in the menu of the add button. The menu shows with the list.
@@ -760,11 +761,12 @@ let shapeControlErrorsSelection = "";
  * earlier ones. Busy chrome and error text are the queue's and `report`'s
  * business now, so nothing here decides whether "now" is a good moment.
  */
-async function guard(what: string, run: () => Promise<void>, background = false): Promise<void> {
+async function guard(what: string, run: () => Promise<void>, kind: "write" | "read" | "background" = "write"): Promise<void> {
   await queue.enqueue({
     label: what,
     coalesceKey: null,
-    background,
+    background: kind === "background",
+    reads: kind !== "write",
     run: async () => {
       const target = shownTarget();
       try {
@@ -947,7 +949,8 @@ const exporter = mountExport({
     return group ? { set: group.set, count: group.count } : null;
   },
   say,
-  guard,
+  // An export writes a file and does not change the project.
+  guard: (what, run) => guard(what, run, "read"),
 });
 
 const projectCreator = mountProjectCreate({
@@ -976,9 +979,9 @@ mountStudioHome({
       void guard("export project", async () => {
         await openTab(id);
         if (tabs.active?.id === id && state.project === id && state.document) exporter.open();
-      });
+      }, "read");
     },
-    fonts: () => { void guard("fonts", () => openFontManager()); },
+    fonts: () => { void guard("fonts", () => openFontManager(), "read"); },
     agents: () => { void agents.open(); },
     copyConfig: () => { void agents.copyConfig(); },
   },
@@ -1067,7 +1070,7 @@ dom.settingFollow.addEventListener("change", () => {
 
 dom.settingsFontsOpen.addEventListener("click", () => {
   settings.close();
-  void guard("fonts", () => openFontManager(true));
+  void guard("fonts", () => openFontManager(true), "read");
 });
 
 // --- update notices (decision D28) ---------------------------------------------
@@ -1144,9 +1147,14 @@ dom.settingsForm.addEventListener("submit", (event) => {
   }
 });
 
+/** The layers that a command is for: those that its menu opened for, or the selection. */
+function chosenIds(): readonly string[] {
+  return actingOn ?? state.selection;
+}
+
 function selectedLayer(): Layer | null {
-  if (!state.document || state.selection.length !== 1) return null;
-  const wanted = state.selection[0];
+  if (!state.document || chosenIds().length !== 1) return null;
+  const wanted = chosenIds()[0];
   return (
     api.flatten(api.layersOf(state.document)).find(({ layer }) => layer.id === wanted)?.layer ?? null
   );
@@ -1154,7 +1162,7 @@ function selectedLayer(): Layer | null {
 
 function selectedLayers(): Layer[] {
   if (!state.document) return [];
-  const selected = new Set(state.selection);
+  const selected = new Set(chosenIds());
   return api
     .flatten(api.layersOf(state.document))
     .map(({ layer }) => layer)
@@ -1343,7 +1351,7 @@ async function syncPages(project: string, wanted: string | null = null): Promise
 function followPages(project: string, attempt = 0): void {
   void syncPages(project).then((page) => {
     if (project !== state.project || !state.document) return;
-    if (page !== api.activePage(project)) void guard("follow pages", () => refresh(), true);
+    if (page !== api.activePage(project)) void guard("follow pages", () => refresh(), "background");
     else if (polling) followShownPage(project, state.document.id);
   }).catch((error: unknown) => {
     if (attempt === 0) report("pages", error);
@@ -1723,11 +1731,10 @@ el("rulers").addEventListener("pointerdown", (event) => {
 async function guardProject(what: string, run: (project: string) => Promise<void>, writes = true): Promise<void> {
   const project = state.project;
   if (!project) return;
-  otherWrites += Number(writes);
   await guard(what, async () => {
     requireProject(project);
     await run(project);
-  }).finally(() => { otherWrites -= Number(writes); });
+  }, writes ? "write" : "read");
 }
 
 /**
@@ -1743,6 +1750,14 @@ function movePageBases(project: string, before: readonly string[], after: readon
   }
 }
 
+/** The page list that the person sees now. */
+function pageBasis(): PageBasis | null {
+  return state.project ? { project: state.project, pages: visiblePageIds() } : null;
+}
+
+/** The page and the page list from the moment when the page menu opened. */
+let openedPages: { page: string; basis: PageBasis } | null = null;
+
 /**
  * Queues one change of the page list, then shows a page. `plan` gets the list
  * of the person. It answers `null` when there is nothing to change.
@@ -1751,10 +1766,10 @@ function editPages(what: string, plan: (pages: readonly string[], project: strin
   change: api.PageChange | Promise<api.PageChange>;
   show: (result: api.PageChangeResult) => string | null;
   message: (result: api.PageChangeResult) => string;
-} | null): void {
-  if (!state.project) return;
-  const basis: PageBasis = { project: state.project, pages: visiblePageIds() };
+} | null, basis: PageBasis | null = pageBasis()): void {
+  if (!basis) return;
   pageBases.add(basis);
+  if (basis.project !== state.project) return report(what, new api.ApiError("editNotSent", "edit not sent", null));
   void guardProject(what, async (project) => {
     try {
       const planned = plan(basis.pages, project);
@@ -1784,12 +1799,12 @@ function addPageAfter(page: string | null): void {
 }
 
 /** Duplicates a page and shows the copy. */
-function duplicatePageOf(page: string): void {
+function duplicatePageOf(page: string, basis?: PageBasis): void {
   editPages("duplicate page", () => ({
     change: { action: "duplicate", pageId: page },
     show: (result) => result.pageIds[0] ?? null,
     message: (result) => translate("pages.duplicated", { index: pageNumber(result, result.pageIds[0]) }),
-  }));
+  }), basis);
 }
 
 /** Shows another page of the visible project. The page on the screen stays when it does not load. */
@@ -1815,9 +1830,8 @@ document.body.append(pageImagesInput);
 pageImagesInput.addEventListener("change", () => {
   const files = [...(pageImagesInput.files ?? [])];
   pageImagesInput.value = "";
-  if (!files.length) return;
-  const page = shownPage();
-  if (!page) return;
+  if (!files.length || !openedPages) return;
+  const { page, basis } = openedPages;
   editPages("add images as pages", (pages, project) => ({
     change: (async () => {
       const assets: string[] = [];
@@ -1826,7 +1840,7 @@ pageImagesInput.addEventListener("change", () => {
     })(),
     show: (result) => result.pageIds[0] ?? null,
     message: (result) => formatCount("pages.imagesAdded", result.pageIds.length),
-  }));
+  }), basis);
 });
 
 setPageActions({
@@ -1834,20 +1848,20 @@ setPageActions({
   next: () => stepPage(1),
   // These name the page that the person saw, also when the action waits.
   add: () => addPageAfter(shownPage()),
-  duplicate: () => {
-    const page = shownPage();
-    if (page) duplicatePageOf(page);
+  menuOpens: () => {
+    if (openedPages) pageBases.delete(openedPages.basis);
+    const page = shownPage(), basis = pageBasis();
+    openedPages = page && basis ? { page, basis } : null;
+    if (basis) pageBases.add(basis);
   },
+  duplicate: () => { if (openedPages) duplicatePageOf(openedPages.page, openedPages.basis); },
   addImages: () => pageImagesInput.click(),
   moveUp: () => movePage(-1),
   moveDown: () => movePage(1),
-  remove: () => {
-    const page = shownPage();
-    if (page) removePage(page);
-  },
+  remove: () => { if (openedPages) removePage(openedPages.page, openedPages.basis); },
 });
 
-function removePage(page: string): void {
+function removePage(page: string, basis: PageBasis): void {
   editPages("remove page", (pages, project) => {
     const index = pages.indexOf(page);
     const list = pageLists.get(project);
@@ -1855,18 +1869,18 @@ function removePage(page: string): void {
     if (!window.confirm(translate("pages.removeConfirm", { index: index + 1 }))) return null;
     const after = page === shownPage() ? pageAfterRemoval(list, page) : null;
     return { change: { action: "remove", pageId: page }, show: () => after, message: () => translate("pages.removed") };
-  });
+  }, basis);
 }
 
 function movePage(step: number): void {
-  const page = shownPage();
-  if (!page) return;
+  if (!openedPages) return;
+  const { page, basis } = openedPages;
   editPages("move page", (pages) => {
     const from = pages.indexOf(page);
     const to = from + step;
     if (from < 0 || to < 0 || to >= pages.length) return null;
     return { change: { action: "move", pageId: page, to }, show: () => page, message: () => translate("pages.moved", { index: to + 1 }) };
-  });
+  }, basis);
 }
 
 /** Shows the page before or after the shown one. Two quick steps go two pages. */
@@ -1922,9 +1936,9 @@ function applyDocument(doc: Document, pagesRead = false): void {
     drawTabs();
   }
   setProjectAssets(state.project, doc);
-  state.selection = state.selection.filter((id) =>
-    api.flatten(api.layersOf(doc)).some(({ layer }) => layer.id === id),
-  );
+  // The same list stays when each layer is there: see `lastCreated`.
+  const there = new Set(api.flatten(api.layersOf(doc)).map(({ layer }) => layer.id));
+  if (!state.selection.every((id) => there.has(id))) state.selection = state.selection.filter((id) => there.has(id));
   dom.version.textContent = formatNumber(api.versionOf(doc));
   dom.canvasEmpty.hidden = true;
   dom.canvas.hidden = false;
@@ -2541,7 +2555,7 @@ function drawOverlay(): void {
   // The text editor stays open over a new state of its page. A node that
   // leaves the page loses the focus, so it is not taken out and put back.
   for (const node of [...dom.overlay.children]) {
-    if (!state.editingText || !node.matches(".inline-text-editor")) node.remove();
+    if (!state.editingText || !node.matches(".inline-text-editor, .inline-text-warning")) node.remove();
   }
   drawGuides();
   if (!state.document) return;
@@ -2585,7 +2599,7 @@ function drawOverlay(): void {
     });
     hit.addEventListener("dblclick", (event) => {
       event.stopPropagation();
-      if (geometry.layer.type === "text") beginInlineTextEdit(geometry.layer);
+      beginInlineTextEdit(geometry.layer.id);
     });
     hit.addEventListener("contextmenu", (event) => {
       event.preventDefault();
@@ -2643,7 +2657,7 @@ function drawOverlay(): void {
       const text = selected.length === 1 && selected[0]?.layer.type === "text"
         ? selected[0].layer
         : null;
-      if (text) beginInlineTextEdit(text);
+      if (text) beginInlineTextEdit(text.id);
     });
     if (!canvasResizeAvailable()) box.title = translate("canvas.resizeUnavailable");
     for (const handle of canvasResizeAvailable() ? ["nw", "n", "ne", "e", "se", "s", "sw", "w"] : []) {
@@ -3128,7 +3142,7 @@ function drawInspectorContent(): void {
   renderPositionFields(layers);
   // The contextual pill shows only while a layer is selected.
   dom.inspector.hidden = layers.length === 0;
-  floatingTools.set(layers.length ? selectionCommands(layers) : [], layers.some((one) => Boolean(one.protected)));
+  floatingTools.set(layers.length ? selectionCommands(layers, openFor("tools")) : [], layers.some((one) => Boolean(one.protected)));
 
   if (layers.length === 0) {
     const note = document.createElement("p");
@@ -3375,7 +3389,7 @@ function drawInspectorContent(): void {
       icon: "ph-pencil-simple",
       className: "wide-action edit-text-button",
       disabled: why !== null,
-      onClick: () => beginInlineTextEdit(layer),
+      onClick: () => beginInlineTextEdit(layer.id),
     }));
     pane.append(editText);
     const familyAvailable = fontStore.families.includes(layer.fontFamily);
@@ -3399,7 +3413,7 @@ function drawInspectorContent(): void {
         id: "install-fonts",
         label: () => translate("fonts.installFonts"),
         className: "small",
-        onClick: () => void guard("fonts", () => openFontManager(true)),
+        onClick: () => void guard("fonts", () => openFontManager(true), "read"),
       }));
       summary.append(status, install);
     } else {
@@ -3482,7 +3496,7 @@ function drawInspectorContent(): void {
             if (!current || current.type !== "text") throw new Error(translate("runs.notSent"));
             runsDrafts.set(runsKey(capture), startRuns(runsCapture(capture.project, doc, current)));
             applyDocument(doc);
-          });
+          }, { reads: true });
           return outcome.status === "refused" ? String(outcome.error) : null;
         },
       }));
@@ -3627,9 +3641,10 @@ function drawInspectorContent(): void {
       disabled: why !== null,
       onClick: () => {
         const target = shownTarget();
-        if (!target) return;
+        const opened = openFor("dialog", [layer.id]);
+        if (!target || !opened) return;
         generatedDialog.replace(generated.kind, generated.spec, (source) =>
-          "spec" in source ? editForDialog("replace generated spec", target, (on, doc) => api.regenerateLayer(on.project, pageOf(on), layer.id,
+          "spec" in source ? editForDialog("replace generated spec", target, opened, (on, doc) => api.regenerateLayer(on.project, pageOf(on), layer.id,
             { spec: source.spec }, api.versionOf(doc)),
           (result) => say(translate("generated.regeneratedVersion", { version: result.version }))) : Promise.resolve());
       },
@@ -4174,12 +4189,12 @@ function drawPresets(target: HTMLElement, layer: Layer, guarded: boolean): void 
     id: `preset-save-${++nextInspectorControlId}`,
     label: () => translate("presets.saveStyle"),
     onClick: () => {
-    const target = shownTarget();
+    const opened = openFor("dialog", [layer.id]);
     requestName("presets.saveTitle", "presets.name", "presets.saveButton", (name) => {
-      void send(`define ${name}`, {
+      actOn(opened, () => void send(`define ${name}`, {
         op: "definePreset",
         preset: { name, properties: api.styleOf(layer) },
-      } as Operation, undefined, target);
+      } as Operation));
     });
   },
   }));
@@ -4260,12 +4275,13 @@ function drawSlots(target: HTMLElement, layer: Layer): void {
     id: `slot-offer-${++nextInspectorControlId}`,
     label: () => translate("slots.offer"),
     onClick: () => {
-    const target = shownTarget();
+    const opened = openFor("dialog", [layer.id]);
+    const kind = selectedKind;
     requestName("slots.createTitle", "slots.name", "slots.createButton", (name) => {
-      void send(`offer ${name}`, {
+      actOn(opened, () => void send(`offer ${name}`, {
         op: "defineSlot",
-        slot: { name, layer: layer.id, kind: selectedKind },
-      } as Operation, undefined, target);
+        slot: { name, layer: layer.id, kind },
+      } as Operation));
     });
   },
   }));
@@ -4428,8 +4444,10 @@ function coalesceKeyOf(operation: api.OperationBatchCommand): string | null {
  */
 interface Basis {
   target: EditTarget;
-  /** The layers of a gesture. `null` for the whole page. */
+  /** The layers of a gesture, or of something that is open. `null` for the whole page. */
   ids: string[] | null;
+  /** For something that is open: all that a command can change, not only the place. */
+  content: boolean;
   /** The place and the guards of each layer and of the groups around it. Or the revision of the page. */
   seen: Map<string, string>;
   /** An edit that this one builds on was not saved. */
@@ -4437,13 +4455,11 @@ interface Basis {
   /** The document that was compared last, with the same state. */
   checked: Document | null;
 }
-interface PendingEdit { target: EditTarget; operations: api.OperationBatchCommand[]; layers: string[]; basis: Basis | null; dropped: boolean; started: number }
+interface PendingEdit { target: EditTarget; operations: api.OperationBatchCommand[]; layers: string[]; basis: Basis | null; dropped: boolean; started: number; selection: readonly string[] }
 /** The edits on their way, in the order of the person. */
 const pendingEdits = new Set<PendingEdit>();
-/** A basis of something that is not in the queue yet and not a drag, such as the open text editor. */
+/** The bases of what is open: the text editor, a menu, a dialog. */
 const heldBases = new Set<Basis>();
-/** The other actions on their way that write: undo, redo and the page list. */
-let otherWrites = 0;
 /**
  * What the server gave, for a document of the page. The page shows edits in
  * its own document before they are saved, so the answer is a copy.
@@ -4460,18 +4476,26 @@ function answerOf(doc: Document): Document {
   return answer;
 }
 
-// The browser asks before it closes a page with edits that are not saved yet.
+// The browser asks before it closes a page with work that is not saved yet.
 window.addEventListener("beforeunload", (event) => {
-  if (pendingEdits.size || otherWrites) event.preventDefault();
+  if (queue.writing) event.preventDefault();
 });
 
-function statesOf(doc: Document, ids: readonly string[] | null): Map<string, string> {
+function statesOf(doc: Document, { ids, content }: Pick<Basis, "ids" | "content">): Map<string, string> {
   if (!ids) return new Map([["page", api.revisionOf(doc) ?? String(api.versionOf(doc))]]);
   const flat = new Map(api.flatten(api.layersOf(doc)).map((entry) => [entry.layer.id, entry]));
+  const orders = new Map<string | null, string>();
+  /** The layers beside a layer, in their order. */
+  const orderIn = (parent: string | null): string => {
+    if (!orders.has(parent)) orders.set(parent, [...flat.values()].filter((one) => (one.parent ?? null) === parent).map((one) => one.layer.id).join());
+    return orders.get(parent)!;
+  };
   return new Map(ids.map((id) => {
     const chain: unknown[] = [];
+    const own = flat.get(id);
+    if (content && own) chain.push(own.layer, orderIn(own.parent ?? null), doc.canvas.width, doc.canvas.height);
     // The layer, then the groups around it. A new name or colour does not matter to a gesture.
-    for (let entry = flat.get(id); entry; entry = flat.get(entry.parent ?? "")) {
+    for (let entry = own; entry; entry = flat.get(entry.parent ?? "")) {
       const { id: own, transform, visible, locked, protected: guarded, readOnly } = entry.layer;
       chain.push([own, transform, visible, locked, guarded, readOnly]);
     }
@@ -4480,16 +4504,16 @@ function statesOf(doc: Document, ids: readonly string[] | null): Map<string, str
 }
 
 /** The state that the person decides on now: of the layers of a gesture, or of the whole page. */
-function basisOf(target: EditTarget | null, ids: string[] | null = null): Basis | null {
+function basisOf(target: EditTarget | null, ids: string[] | null = null, content = false): Basis | null {
   if (!target || !state.document || !targetIsShown(target)) return null;
   const doc = answerOf(state.document);
-  return { target, ids, seen: statesOf(doc, ids), broken: false, checked: doc };
+  return { target, ids, content, seen: statesOf(doc, { ids, content }), broken: false, checked: doc };
 }
 
 function basisHolds(basis: Basis, doc: Document): boolean {
   if (basis.broken) return false;
   if (basis.checked === doc) return true;
-  const now = statesOf(doc, basis.ids);
+  const now = statesOf(doc, basis);
   if (![...basis.seen].every(([id, seen]) => seen && now.get(id) === seen)) return false;
   basis.checked = doc;
   return true;
@@ -4509,10 +4533,56 @@ function takeOver(from: Document, to: Document): void {
   if (from.id !== to.id) return;
   for (const basis of liveBases()) {
     if (basis.broken || basis.target.project !== state.project || basis.target.document !== to.id) continue;
-    const before = statesOf(from, basis.ids), after = statesOf(to, basis.ids);
+    const before = statesOf(from, basis), after = statesOf(to, basis);
     for (const id of basis.seen.keys()) if (basis.seen.get(id) === before.get(id)) basis.seen.set(id, after.get(id)!);
     basis.checked = null;
   }
+}
+
+/**
+ * What the person opened keeps its target.
+ *
+ * A menu, a popover, a dialog and the tools of a selection get their project,
+ * page, layers and basis when they open: `openFor`. Each of their commands runs
+ * through `actOn`, for these layers and not for a later selection. Only the
+ * person's own saved edits move the basis on. When a different client changed
+ * what the command changes, nothing is done and the normal message says so.
+ */
+type Surface = "menu" | "popover" | "palette" | "tools" | "dialog" | "rename";
+const openedFor = new Map<Surface, Basis>();
+let actingOn: string[] | null = null;
+
+function openFor(surface: Surface, ids: readonly string[] = state.selection): Basis | null {
+  const old = openedFor.get(surface);
+  if (old) heldBases.delete(old);
+  openedFor.delete(surface);
+  const basis = basisOf(shownTarget(), [...ids], true);
+  if (basis) {
+    openedFor.set(surface, basis);
+    heldBases.add(basis);
+  }
+  return basis;
+}
+
+/**
+ * Runs a command of something that is open. `needs` says what must still be
+ * there: the same content, the layers with any content, or only the page.
+ */
+function actOn(opened: Basis | null, run: () => void, needs: "content" | "layers" | "page" = "content"): boolean {
+  if (!opened) return false;
+  const doc = state.document && targetIsShown(opened.target) ? answerOf(state.document) : null;
+  const now = doc && statesOf(doc, opened);
+  const holds = doc && now && (needs === "page" || (needs === "layers" ? [...now.values()].every(Boolean) : basisHolds(opened, doc)));
+  if (!holds) {
+    // The message shows the person the new state. The next try starts from it.
+    if (now) Object.assign(opened, { seen: now, broken: false, checked: null });
+    report("command", new api.ApiError(doc ? "versionConflict" : state.project === opened.target.project ? "editNotSentPage" : "editNotSent", "not done", null));
+    return false;
+  }
+  const before = actingOn;
+  actingOn = opened.ids;
+  try { run(); } finally { actingOn = before; }
+  return true;
 }
 
 /** The own step whose document reaches the page next. Another version is not only that step. */
@@ -4582,7 +4652,7 @@ function showEdits(doc: Document): boolean {
 
 /** Puts an edit on its way and shows it, when its page is on the screen. */
 function startEdit(target: EditTarget, operations: api.OperationBatchCommand[], basis = basisOf(target)): PendingEdit {
-  const edit: PendingEdit = { target, operations, layers: layersOfEdit(operations), basis, dropped: false, started: ++editsStarted };
+  const edit: PendingEdit = { target, operations, layers: layersOfEdit(operations), basis, dropped: false, started: ++editsStarted, selection: state.selection };
   pendingEdits.add(edit);
   if (state.document && targetIsShown(target) && hasGeometry(edit) && showEdits(state.document)) {
     // Geometry changes the canvas handles immediately. Rebuild the inspector
@@ -4679,7 +4749,7 @@ async function writeEdit(
     throw error;
   }
   pendingEdits.delete(edit);
-  if (result.created?.length && targetIsShown(target)) state.selection = result.created;
+  if (result.created?.length && targetIsShown(target) && selectionIsFree(edit)) state.selection = lastCreated = result.created;
   // The response carries the document when the server offers it: the
   // read-after-write round trip disappears, and the version the next
   // queued action sends is the one this write produced.
@@ -4689,6 +4759,17 @@ async function writeEdit(
     await refreshAfter(doc, result, async () => applyDocument(document));
   }
   return result;
+}
+
+/** The selection that the last own edit made, as long as the person selects nothing else. */
+let lastCreated: string[] | null = null;
+
+/** Whether new layers can become the selection. They do not take it away from the person. */
+function selectionIsFree(edit: PendingEdit): boolean {
+  if (contextMenuController.isOpen() || positionPopoverIsOpen() || palette.isOpen() || state.editingText) return false;
+  if (state.selection === lastCreated) return true;
+  const there = new Set(api.flatten(state.document ? api.layersOf(state.document) : []).map(({ layer }) => layer.id));
+  return state.selection.join() === edit.selection.filter((id) => there.has(id)).join();
 }
 
 /** Puts an edit in the queue. Answers whether it was saved. */
@@ -4743,7 +4824,7 @@ async function submitRuns(draft: RunsDraft): Promise<RunsSubmit> {
   let acknowledged = false;
   const outcome = await queue.outcome("apply runs", async () => {
     const capture = draft.capture;
-    if (state.project !== capture.project || state.document?.id !== capture.document || state.selection.length !== 1 || state.selection[0] !== capture.layer) throw new Error(translate("runs.notSent"));
+    if (state.project !== capture.project || state.document?.id !== capture.document) throw new Error(translate("runs.notSent"));
     const layer = api.flatten(api.layersOf(state.document)).find((entry) => entry.layer.id === capture.layer)?.layer;
     if (!layer || layerGuardReason(layer)) throw new Error(translate("runs.notSent"));
     const from = answerOf(state.document);
@@ -4765,8 +4846,9 @@ async function submitRuns(draft: RunsDraft): Promise<RunsSubmit> {
 async function send(
   what: string,
   // A function makes the operation from the document that it goes to: an own
-  // edit before it in the queue can change a list that it replaces.
-  operation: Operation | ((doc: Document) => Operation),
+  // edit before it in the queue can change a list that it replaces. It answers
+  // `null` when there is nothing left to change.
+  operation: Operation | ((doc: Document) => Operation | null),
   onRefusal?: (error: unknown) => void,
   // A dialog or a form that opened earlier passes the page it opened on.
   target: EditTarget | null = shownTarget(),
@@ -4776,7 +4858,11 @@ async function send(
   if (!target) return;
   const made = typeof operation === "function";
   await queueEdit(what, startEdit(target, made ? [] : [operation], basis),
-    (on, doc) => api.applyOperation(on.project, pageOf(on), made ? operation(doc) : operation, api.versionOf(doc), false, api.revisionOf(doc)),
+    async (on, doc) => {
+      const now = made ? operation(doc) : operation;
+      if (!now) return { version: api.versionOf(doc), revision: api.revisionOf(doc) ?? undefined };
+      return api.applyOperation(on.project, pageOf(on), now, api.versionOf(doc), false, api.revisionOf(doc));
+    },
     { key: made || basis ? null : coalesceKeyOf(operation), onRefusal });
 }
 
@@ -5450,7 +5536,7 @@ function selectionGeometry(): Array<{
   if (!state.document) return [];
   const flat = api.flatten(api.layersOf(state.document));
   return flat.flatMap(({ layer, parent }) => {
-    if (!state.selection.includes(layer.id)) return [];
+    if (!chosenIds().includes(layer.id)) return [];
     const offset = ancestorOffset(flat, parent);
     return offset
       ? [{
@@ -5900,22 +5986,26 @@ function setZoom(next: number | null, anchor = viewportCentre()): void {
   touchView();
 }
 
-function beginInlineTextEdit(layer: Extract<Layer, { type: "text" }>): void {
+function beginInlineTextEdit(id: string): void {
   const target = shownTarget();
-  if (!state.document || !target || !editableLayer(layer)) return;
+  if (!state.document || !target) return;
+  // The text and the basis come from the same document, the one on the page now.
   const flat = api.flatten(api.layersOf(state.document));
-  const found = flat.find(({ layer: one }) => one.id === layer.id);
+  const found = flat.find(({ layer: one }) => one.id === id);
+  const layer = found?.layer;
+  if (layer?.type !== "text" || !editableLayer(layer)) return;
   const offset = ancestorOffset(flat, found?.parent ?? null);
   const basis = basisOf(target);
   if (!offset || !basis) return;
   dom.overlay.querySelector(".inline-text-editor")?.remove();
-  // Text that was not saved comes back. The person decides again: it is saved
-  // with Ctrl+Enter, or as usual after a change.
+  // Text that was not saved comes back. When it was typed on another text than
+  // the layer has now, a warning stays beside it, and only Ctrl+Enter saves it.
   const key = textDraftKey(target, layer.id);
-  let kept = textDrafts.has(key);
+  const draft = textDrafts.get(key);
+  const old = draft !== undefined && draft.from !== layer.text;
   const textarea = document.createElement("textarea");
   textarea.className = "inline-text-editor";
-  textarea.value = textDrafts.get(key) ?? layer.text;
+  textarea.value = draft?.text ?? layer.text;
   textarea.setAttribute("aria-label", translate("canvas.editText"));
     textarea.dataset["i18nAttr"] = "aria-label:canvas.editText";
   textarea.style.left = `${((layer.transform.x + offset.x) / state.document.canvas.width) * 100}%`;
@@ -5932,6 +6022,18 @@ function beginInlineTextEdit(layer: Extract<Layer, { type: "text" }>): void {
   textarea.style.textAlign = layer.align ?? "left";
   textarea.style.color = solidColour(layer.color) ?? "#000000";
   dom.overlay.append(textarea);
+  const warning = document.createElement("p");
+  if (old) {
+    warning.id = "text-draft-warning";
+    warning.className = "inline-text-warning";
+    warning.setAttribute("role", "alert");
+    warning.dataset["i18n"] = "status.textDraftOld";
+    warning.textContent = translate("status.textDraftOld");
+    warning.style.left = textarea.style.left;
+    warning.style.top = textarea.style.top;
+    textarea.setAttribute("aria-describedby", warning.id);
+    dom.overlay.append(warning);
+  }
   const own = state;
   own.editingText = { id: layer.id, original: layer.text };
   heldBases.add(basis);
@@ -5943,11 +6045,12 @@ function beginInlineTextEdit(layer: Extract<Layer, { type: "text" }>): void {
     finished = true;
     const next = textarea.value;
     textarea.remove();
+    warning.remove();
     own.editingText = null;
     closeTextEditor = null;
     heldBases.delete(basis);
-    if (action === "leave" && kept && next !== layer.text) {
-      textDrafts.set(key, next);
+    if (action === "leave" && old && next !== layer.text) {
+      textDrafts.set(key, { text: next, from: draft.from });
       say(translate("status.textKept"), "error");
       drawOverlay();
       return;
@@ -5964,14 +6067,13 @@ function beginInlineTextEdit(layer: Extract<Layer, { type: "text" }>): void {
         say(translate("status.textLayerGone", { text: next }), "error");
         return;
       }
-      textDrafts.set(key, next);
-      if (now?.type === "text" && !state.drag && !pendingResize && !state.editingText && !queue.size) beginInlineTextEdit(now);
+      textDrafts.set(key, { text: next, from: layer.text });
+      if (now?.type === "text" && !state.drag && !pendingResize && !state.editingText && !queue.size) beginInlineTextEdit(now.id);
       if (state.editingText?.id !== layer.id) say(translate("status.textKept"), "error");
       else if (error instanceof api.ApiError && error.code === "versionConflict") say(translate("status.textKeptOpen"), "error");
     }, target, basis);
   };
   closeTextEditor = () => finish("leave");
-  textarea.addEventListener("input", () => { kept = false; });
   textarea.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
       event.preventDefault();
@@ -5986,15 +6088,26 @@ function beginInlineTextEdit(layer: Extract<Layer, { type: "text" }>): void {
 
 /** Ends the open text editor, as a press beside it does. */
 let closeTextEditor: (() => void) | null = null;
-/** Text that was typed on the canvas and not saved, by page and layer. */
-const textDrafts = new Map<string, string>();
+/** Text that was typed on the canvas and not saved, by page and layer, with the text that it changes. */
+const textDrafts = new Map<string, { text: string; from: string }>();
 const textDraftKey = (target: EditTarget, layer: string): string => `${target.project}\n${target.document}\n${layer}`;
 
 function renderPositionFields(layers: Layer[]): void {
-  batchMantinePortals(() => renderPositionFieldsContent(layers));
+  // An open panel keeps its layers.
+  let opened = positionPopoverIsOpen() ? openedFor.get("popover") : undefined;
+  const doc = state.document;
+  if (opened && !(doc && targetIsShown(opened.target) && api.flatten(api.layersOf(doc)).some(({ layer }) => opened!.ids!.includes(layer.id)))) {
+    // Its layers are gone, so there is nothing left to place.
+    setPositionPopoverOpen(false);
+    opened = undefined;
+  }
+  if (!opened) return batchMantinePortals(() => renderPositionFieldsContent(layers, null));
+  const before = actingOn;
+  actingOn = opened.ids;
+  try { batchMantinePortals(() => renderPositionFieldsContent(selectedLayers(), opened)); } finally { actingOn = before; }
 }
 
-function renderPositionFieldsContent(layers: Layer[]): void {
+function renderPositionFieldsContent(layers: Layer[], opened: Basis | null): void {
   for (const unmount of mountedPositionWidgets) unmount();
   mountedPositionWidgets = [];
   const geometry = selectionGeometry();
@@ -6016,9 +6129,12 @@ function renderPositionFieldsContent(layers: Layer[]): void {
       value: String(Math.round(value * 10) / 10),
       className: "position-field-input",
       disabled: layers.some((layer) => !editableLayer(layer)) || (property === "rotation" && layers.length > 1),
-      onCommit: async (raw) => {
-      const next = Number(raw);
-      if (!Number.isFinite(next)) return;
+      onCommit: (raw) => {
+        const next = Number(raw);
+        if (Number.isFinite(next) && !actOn(opened, () => commit(next))) renderPositionFields(selectedLayers());
+      },
+    });
+    const commit = (next: number): void => {
       if (property === "x" || property === "y") {
         const dx = property === "x" ? next - bounds.x : 0;
         const dy = property === "y" ? next - bounds.y : 0;
@@ -6068,8 +6184,7 @@ function renderPositionFieldsContent(layers: Layer[]): void {
         }
         void sendBatch("resize selection", operations);
       }
-    },
-    });
+    };
     mountedPositionWidgets.push(unmount);
   }
 }
@@ -6080,6 +6195,7 @@ function togglePositionPopover(force?: boolean): void {
   const open = force ?? !positionPopoverIsOpen();
   setPositionPopoverOpen(open);
   if (!open) return;
+  openFor("popover");
   renderPositionFields(selectedLayers());
   // Spacing exception: these are placement numbers, measured from the trigger
   // and the dock edge — not gaps from the spacing scale.
@@ -6096,9 +6212,9 @@ function togglePositionPopover(force?: boolean): void {
 const clipboardKey = "assemblash-layer-clipboard-v1";
 
 function copySelection(): boolean {
-  if (!state.project || !state.document || state.selection.length === 0) return false;
+  if (!state.project || !state.document || chosenIds().length === 0) return false;
   const flat = api.flatten(api.layersOf(state.document));
-  const selected = new Set(state.selection);
+  const selected = new Set(chosenIds());
   const roots = flat
     .filter(({ layer, parent }) => selected.has(layer.id) && (!parent || !selected.has(parent)))
     .map(({ layer }) => structuredClone(layer));
@@ -6143,46 +6259,48 @@ function deleteSelection(label = "delete selection"): void {
 }
 
 function moveLayerOrder(where: "front" | "forward" | "backward" | "back"): void {
-  if (!state.document || state.selection.length !== 1) return;
-  const id = state.selection[0];
-  const flat = api.flatten(api.layersOf(state.document));
-  const found = flat.find(({ layer }) => layer.id === id);
-  if (!found || !editableLayer(found.layer)) return;
-  const parentLayer = found.parent ? flat.find(({ layer }) => layer.id === found.parent)?.layer : null;
-  const siblings = parentLayer?.type === "group" ? parentLayer.children ?? [] : api.layersOf(state.document);
-  const index = siblings.findIndex((layer) => layer.id === id);
-  let target = index;
-  if (where === "front") target = siblings.length - 1;
-  if (where === "forward") target = Math.min(siblings.length - 1, index + 1);
-  if (where === "backward") target = Math.max(0, index - 1);
-  if (where === "back") target = 0;
-  if (target === index) return;
-  const to = found.parent
-    ? { at: "in" as const, parent: found.parent, index: target }
-    : { at: "root" as const, index: target };
-  void send(`send ${where}`, { op: "reorder", id, to } as Operation);
+  const id = chosenIds()[0];
+  if (!state.document || !id || chosenIds().length !== 1) return;
+  // The place comes from the page that the edit goes to, so two quick steps go two places.
+  const step = (doc: Document): Operation | null => {
+    const flat = api.flatten(api.layersOf(doc));
+    const found = flat.find(({ layer }) => layer.id === id);
+    if (!found || !editableLayer(found.layer)) return null;
+    const parentLayer = found.parent ? flat.find(({ layer }) => layer.id === found.parent)?.layer : null;
+    const siblings = parentLayer?.type === "group" ? parentLayer.children ?? [] : api.layersOf(doc);
+    const index = siblings.findIndex((layer) => layer.id === id);
+    const last = siblings.length - 1;
+    const to = { front: last, forward: Math.min(last, index + 1), backward: Math.max(0, index - 1), back: 0 }[where];
+    if (to === index) return null;
+    return { op: "reorder", id, to: found.parent ? { at: "in", parent: found.parent, index: to } : { at: "root", index: to } } as Operation;
+  };
+  if (!pendingEdits.size && !step(state.document)) return;
+  void send(`send ${where}`, step);
 }
 
 function openContextMenu(x: number, y: number): void {
-  contextMenuController.open(selectionCommands(selectedLayers()), x, y);
+  contextMenuController.open(selectionCommands(selectedLayers(), openFor("menu")), x, y);
 }
 
-/** The context menu, selection toolbar and palette share the same guards and actions. */
-function selectionCommands(layers: Layer[]): ContextMenuItem[] {
+/**
+ * The context menu, selection toolbar and palette share the same guards and
+ * actions. `opened` has the layers from the moment when it opened.
+ */
+function selectionCommands(layers: Layer[], opened: Basis | null): ContextMenuItem[] {
   const editable = layers.length > 0 && layers.every(editableLayer);
   const one = layers.length === 1 ? layers[0] : null;
   const items: ContextMenuItem[] = [];
-  const add = (labelKey: MessageKey, icon: string, run: () => void, disabled = false): void => {
-    items.push({ kind: "item", key: labelKey, icon, disabled, run });
+  const add = (labelKey: MessageKey, icon: string, run: () => void, disabled = false, needs?: "layers" | "page"): void => {
+    items.push({ kind: "item", key: labelKey, icon, disabled, run: () => { actOn(opened, run, needs); } });
   };
   const divider = (): void => { items.push({ kind: "separator" }); };
   if (one?.type === "text") {
-    add("context.editText", "ph-pencil-simple", () => beginInlineTextEdit(one), !editable);
+    add("context.editText", "ph-pencil-simple", () => beginInlineTextEdit(one.id), !editable, "layers");
     divider();
   }
   add("context.cut", "ph-scissors", () => { if (copySelection()) deleteSelection("cut layers"); }, !editable);
-  add("context.copy", "ph-copy", () => { copySelection(); }, layers.length === 0);
-  add("context.paste", "ph-clipboard-text", pasteClipboard, !clipboardLayers());
+  add("context.copy", "ph-copy", () => { copySelection(); }, layers.length === 0, "layers");
+  add("context.paste", "ph-clipboard-text", pasteClipboard, !clipboardLayers(), "page");
   add("context.duplicate", "ph-copy-simple", () => void sendBatch("duplicate", layers.map((layer) => ({ op: "duplicate", id: layer.id } as Operation))), !editable);
   add("context.delete", "ph-trash", () => deleteSelection(), !editable);
   divider();
@@ -6211,7 +6329,7 @@ function selectionCommands(layers: Layer[]): ContextMenuItem[] {
       row.focus();
       row.dispatchEvent(new KeyboardEvent("keydown", { key: "F2", bubbles: true }));
     }
-  }, !one || !editable);
+  }, !one || !editable, "layers");
   divider();
   add("context.alignLeft", "ph-align-left-simple", () => alignFromContextMenu("left"), !editable);
   add("context.alignHorizontalCenters", "ph-align-center-horizontal", () => alignFromContextMenu("centerHorizontal"), !editable);
@@ -6261,7 +6379,7 @@ function alignFromContextMenu(
  */
 function openFromQueue(project: string | null): void {
   cancelDrag();
-  void guard("open", () => openTab(project));
+  void guard("open", () => openTab(project), "read");
 }
 
 // --- project tabs ----------------------------------------------------------------
@@ -6291,7 +6409,7 @@ const projectTabs = mountProjectTabs({
   activate: (id) => {
     if (tabs.active?.id === id) return;
     cancelDrag();
-    void guard("switch tab", () => openTab(id));
+    void guard("switch tab", () => openTab(id), "read");
   },
   close: (id) => {
     cancelDrag();
@@ -6765,7 +6883,7 @@ async function openProject(templateDraft: TemplateDraft | null = null): Promise<
 dom.reload.addEventListener("click", () => void guard("reload", async () => {
   await refresh();
   say(translate("projects.refreshed"));
-}));
+}, "read"));
 
 dom.newProject.addEventListener("click", () => {
   projectPicker.setOpen(false);
@@ -6794,7 +6912,7 @@ function requestHome(): void {
     return;
   }
   cancelDrag();
-  void guard("home", showHome);
+  void guard("home", showHome, "read");
 }
 
 dom.home.addEventListener("click", requestHome);
@@ -6941,7 +7059,7 @@ dom.addText.addEventListener("click", () => showAddSection("add-text-section", d
 dom.addShape.addEventListener("click", () => showAddSection("add-shape-section", dom.addShape));
 dom.addImage.addEventListener("click", () => showAddSection("add-upload-section", dom.addImage));
 dom.templatesToggle.addEventListener("click", () => showAddSection("add-template-section", dom.templatesToggle));
-dom.addFonts.addEventListener("click", () => void guard("fonts", () => openFontManager()));
+dom.addFonts.addEventListener("click", () => void guard("fonts", () => openFontManager(), "read"));
 
 /**
  * Shows the font manager, with the store as it is right now.
@@ -6983,7 +7101,7 @@ async function createTextPreset(preset: TextPreset): Promise<void> {
       const presetKey = { plain: "text.plain", heading: "text.heading", subheading: "text.subheading", body: "text.body", caption: "text.caption" }[preset] as MessageKey;
       say(translate("editor.addedText", { preset: translate(presetKey) }));
       const layer = selectedLayer();
-      if (layer?.type === "text") beginInlineTextEdit(layer);
+      if (layer?.type === "text") beginInlineTextEdit(layer.id);
     },
     // Text needs a font, and this is a browser: sending somebody to a command
     // line for the one thing the page just refused to do is the defect, not
@@ -7216,8 +7334,10 @@ async function uploadFor(target: EditTarget, doc: Document, file: File): Promise
  * Queues the edit of a dialog and gives its refusal back to the dialog, so
  * that the person can correct the spec without starting again.
  */
-function editForDialog(what: string, target: EditTarget, write: EditAttempt, done: (result: WriteResult) => void): Promise<void> {
+function editForDialog(what: string, target: EditTarget, opened: Basis | null, write: EditAttempt, done: (result: WriteResult) => void): Promise<void> {
   return new Promise((resolve, reject) => {
+    // The dialog changes a layer: it must be the one that the dialog showed.
+    if (opened && !actOn(opened, () => {})) return reject(new Error(translate(targetIsShown(target) ? "errors.versionConflict" : "status.editNotSentPage")));
     void queueEdit(what, startEdit(target, []), write, {
       done,
       silent: true,
@@ -7237,7 +7357,7 @@ el<HTMLButtonElement>("open-generated").addEventListener("click", () => {
     return;
   }
   // At the generated size, in the middle of the canvas, in one transaction.
-  generatedDialog.insert((source) => editForDialog("insert generated layer", target, async (on, doc) => {
+  generatedDialog.insert((source) => editForDialog("insert generated layer", target, null, async (on, doc) => {
     const result = await api.addGeneratedLayer(on.project, pageOf(on), source, api.versionOf(doc));
     return { version: result.version, created: [result.layer] };
   }, (result) => say(translate("generated.addedVersion", { version: result.version }))));
@@ -7309,11 +7429,17 @@ dom.selectTool.addEventListener("click", () => {
 
 dom.positionClose.addEventListener("click", () => togglePositionPopover(false));
 dom.positionPopover.addEventListener("click", (event) => {
+  const opened = openedFor.get("popover");
+  if (!opened || !(event.target as HTMLElement).closest("[data-canvas-anchor], [data-layout]")) return;
+  if (!actOn(opened, () => placeFromPopover(event))) renderPositionFields(selectedLayers());
+});
+
+function placeFromPopover(event: MouseEvent): void {
   const button = (event.target as HTMLElement).closest(
     "[data-canvas-anchor], [data-layout]",
   ) as HTMLButtonElement | null;
   const anchor = button?.dataset["canvasAnchor"];
-  if (anchor && !button.disabled && state.selection.length > 0 && state.document) {
+  if (anchor && !button.disabled && chosenIds().length > 0 && state.document) {
     const geometry = selectionGeometry();
     const bounds = visualCollectiveBounds(geometry);
     if (!bounds) return;
@@ -7355,8 +7481,8 @@ dom.positionPopover.addEventListener("click", (event) => {
     return;
   }
   const action = button?.dataset["layout"];
-  if (!action || button.disabled || state.selection.length === 0) return;
-  const ids = [...state.selection];
+  if (!action || button.disabled || chosenIds().length === 0) return;
+  const ids = [...chosenIds()];
   let operation: Operation | null = null;
   switch (action) {
     case "center-horizontal":
@@ -7394,7 +7520,7 @@ dom.positionPopover.addEventListener("click", (event) => {
     togglePositionPopover(false);
     void send("arrange layers", operation);
   }
-});
+}
 
 document.addEventListener("pointerdown", (event) => {
   const target = event.target as Node;
@@ -7684,7 +7810,7 @@ function showCommands(): void {
   action("settings.openButton", "ph-gear-six", () => dom.settings.click());
   action("shortcuts.title", "ph-keyboard", palette.shortcuts);
   action("agents.dialogTitle", "ph-plugs-connected", () => dom.agents.click());
-  action("fonts.openTools", "ph-text-aa", () => { void guard("fonts", () => openFontManager()); });
+  action("fonts.openTools", "ph-text-aa", () => { void guard("fonts", () => openFontManager(), "read"); });
   const doc = state.document;
   if (doc) {
     action("home.button", "ph-house", requestHome);
@@ -7716,7 +7842,7 @@ function showCommands(): void {
     for (const [, key, button] of addSections) {
       if (button !== dom.addFonts) action(key, "ph-plus", () => button.click());
     }
-    for (const item of selectionCommands(selectedLayers())) {
+    for (const item of selectionCommands(selectedLayers(), openFor("palette"))) {
       if (item.kind === "item" && !item.disabled) action(item.key, item.icon, item.run, "editor.selectionTools");
     }
     action("canvas.zoomFitButton", "ph-corners-out", () => dom.zoomFit.click(), "canvas.zoomLabel");
@@ -7747,17 +7873,18 @@ function showCommands(): void {
   }
   const layer = selectedLayer();
   const apply = layer?.type === "text" && editableLayer(layer);
+  const openedFont = openedFor.get("palette") ?? null;
   for (const family of fontStore.families) {
     commands.push({ id: `font-${family}`, group: translate(apply ? "commands.font" : "commands.browseFont"),
       label: family, icon: "ph-text-aa", run: () => {
-        if (apply && layer === selectedLayer() && editableLayer(layer)) {
-          if (layer.fontFamily !== family) void send("change font", { op: "update", id: layer.id, fontFamily: family } as Operation);
+        if (apply) {
+          if (layer.fontFamily !== family) actOn(openedFont, () => void send("change font", { op: "update", id: layer.id, fontFamily: family } as Operation));
         } else {
           void guard("fonts", async () => {
             await openFontManager();
             const row = document.querySelector<HTMLElement>(`#font-list [data-family="${CSS.escape(family)}"]`);
             if (row) { row.tabIndex = -1; row.focus(); }
-          });
+          }, "read");
         }
       } });
   }
@@ -7919,7 +8046,7 @@ window.addEventListener("keydown", (event) => {
   const layers = selectedLayers();
   if (matches("edit") && layer?.type === "text" && editableLayer(layer)) {
     event.preventDefault();
-    beginInlineTextEdit(layer);
+    beginInlineTextEdit(layer.id);
     return;
   }
   if (layers.length === 0 || layers.some((one) => !editableLayer(one))) return;
@@ -8240,7 +8367,7 @@ configureActivity({
     void guard("focus layer", async () => {
       if (!entry.canFocus || !entry.layerId || !await activityTarget(entry)) return;
       focusLayer(entry.layerId);
-    });
+    }, "read");
   },
   undo(entry) {
     void guard("undo agent step", async () => {
@@ -8656,4 +8783,4 @@ void guard("start", async () => {
         returned.rolledBack ? "error" : "info");
     }
   } else say(translate("status.ready", { version: info.version }));
-});
+}, "read");

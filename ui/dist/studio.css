@@ -481,6 +481,7 @@ body.stopped .topbar-actions { opacity: 0.45; pointer-events: none; }
 .smart-guide.horizontal { right: 0; left: 0; height: 1px; }
 .selection-marquee { position: absolute; z-index: 6; border: 1px solid var(--color-focus); pointer-events: none; }
 .inline-text-editor { position: absolute; z-index: 8; min-width: 2rem; min-height: 1.5rem; padding: 0; overflow: hidden; border: 2px solid var(--color-focus); background: var(--color-surface); resize: none; outline: 0; }
+.inline-text-warning { position: absolute; z-index: 9; width: max-content; max-width: 20rem; margin: 0; padding: var(--space-1) var(--space-2); translate: 0 calc(-100% - 4px); border: 1px solid var(--color-danger); border-radius: 4px; background: var(--color-surface); color: var(--color-ink); font: 500 12px / 1.35 var(--font-ui); pointer-events: none; }
 .stage-viewport.pan-ready, .stage-viewport.pan-ready * { cursor: grab !important; }
 .stage-viewport.panning, .stage-viewport.panning * { cursor: grabbing !important; user-select: none; }
 

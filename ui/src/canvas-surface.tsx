@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { ActionIcon, Button, Kbd, Menu, Text } from "@mantine/core";
 import { mountMantinePortal, useLocaleRevision } from "./mantine-root.js";
 import { t, type MessageKey } from "./i18n.js";
@@ -50,6 +50,8 @@ function PageControls() {
   const page = useSyncExternalStore(subscribePageView, pageView);
   const last = page.index >= page.count - 1;
   const disabled = page.busy || !page.open;
+  // The menu is for the page that showed when it opened.
+  const [opened, setOpened] = useState(page);
   return <div className="page-controls" role="group" aria-label={t("pages.label")}>
     <ActionIcon id="page-previous" type="button" size={36} variant="subtle" color="gray"
       disabled={disabled || page.index === 0} onClick={() => runPageAction("previous")}
@@ -64,7 +66,7 @@ function PageControls() {
     <Button id="page-add" type="button" variant="subtle" color="gray" disabled={disabled}
       onClick={() => runPageAction("add")} title={t("pages.addTitle")}
       leftSection={icon("ph-plus")}>{t("pages.add")}</Button>
-    <Menu position="top-end" shadow="md" withinPortal>
+    <Menu position="top-end" shadow="md" withinPortal onOpen={() => { setOpened(page); runPageAction("menuOpens"); }}>
       <Menu.Target>
         <ActionIcon id="page-menu" type="button" size={36} variant="subtle" color="gray" disabled={disabled}
           title={t("pages.more")} aria-label={t("pages.more")}>{icon("ph-dots-three")}</ActionIcon>
@@ -73,12 +75,12 @@ function PageControls() {
         <Menu.Item leftSection={icon("ph-copy")} onClick={() => runPageAction("duplicate")}>{t("pages.duplicate")}</Menu.Item>
         <Menu.Item leftSection={icon("ph-images")} onClick={() => runPageAction("addImages")}>{t("pages.addImages")}</Menu.Item>
         <Menu.Divider />
-        <Menu.Item leftSection={icon("ph-arrow-up")} disabled={page.index === 0}
+        <Menu.Item leftSection={icon("ph-arrow-up")} disabled={opened.index === 0}
           onClick={() => runPageAction("moveUp")}>{t("pages.moveUp")}</Menu.Item>
-        <Menu.Item leftSection={icon("ph-arrow-down")} disabled={last}
+        <Menu.Item leftSection={icon("ph-arrow-down")} disabled={opened.index >= opened.count - 1}
           onClick={() => runPageAction("moveDown")}>{t("pages.moveDown")}</Menu.Item>
         <Menu.Divider />
-        <Menu.Item leftSection={icon("ph-trash")} color="red" disabled={page.count <= 1}
+        <Menu.Item leftSection={icon("ph-trash")} color="red" disabled={opened.count <= 1}
           onClick={() => runPageAction("remove")}>{t("pages.remove")}</Menu.Item>
       </Menu.Dropdown>
     </Menu>
