@@ -196,14 +196,18 @@ def run(args, directory, feed):
         client = Mcp.start(exe, root, "studio-update")
         try:
             before = client.tool("get_document_state", {"project": "example"})
+
+            def same(after):
+                # A newer version can answer with more fields, such as `revision`.
+                return {key: after.get(key) for key in before} == before
             yield
-            assert client.tool("get_document_state", {"project": "example"}) == before
+            assert same(client.tool("get_document_state", {"project": "example"}))
         finally:
             client.close()
         wait(cleaned, "cleanup after the original MCP process exits")
         current = Mcp.start(exe, root, "studio-update-new")
         try:
-            assert current.tool("get_document_state", {"project": "example"}) == before
+            assert same(current.tool("get_document_state", {"project": "example"}))
         finally:
             current.close()
         checks.append("original MCP connection and new client after restart")
