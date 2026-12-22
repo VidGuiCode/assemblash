@@ -8,11 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 The document schema version is tracked separately from the release version; a
 schema change is always noted explicitly.
 
-## [Unreleased]
+## [1.17.2] — 2026-12-22
 
 **Zoom, pan and scroll in projects with many pages**
 
 `schemaVersion` stays 1. The document format, the operation API, the CLI and the MCP tools do not change.
+
+Smoothness was measured in a headless browser without a graphics card, on Linux. It was not measured on a real screen, on Windows or on macOS.
 
 ### Changed
 
@@ -21,16 +23,26 @@ schema change is always noted explicitly.
 - Studio keeps the encoded previews of a project with more than one page, up to 64 MiB. A page that comes back into view shows its stored preview at once.
 - Each visible page gets a sharp region above 100 % zoom, not only the page that you edit.
 - The positions of the pages follow the device pixels of the display.
+- When Studio cannot be sure that a stored preview is current, it shows the preview and asks for a new one. Examples are a return from **Home** or from another tab, a lost event connection, and a computer that slept.
 
 ### Fixed
 
 - After a change of page, the canvas showed the image of the previous page until the new preview arrived.
 - A change to the root page by another client did not show in Studio while you edited another page.
+- A page whose preview request failed one time could stay blank. Studio now asks again after a growing wait, at most five times. It also asks again when the page comes back into view. It does not repeat a request that the server refused, for example with 404.
+- A page could keep an old image when its version number came back with other content, for example after an undo and a new edit by another client.
+- A deleted project kept its previews and page data in the memory of the browser.
 
 ### Added
 
 - `scripts/page_view_benchmark.mjs`: a browser benchmark for zoom, pan and scroll with 1 to 100 pages.
 - `scripts/page_view_browser.mjs`: a browser check that each page shows its own content during and after zoom, scroll, page changes and edits.
+
+### Known limits
+
+- The memory use of the browser is not lower than in 1.17.1. The stored previews use part of it.
+- During a fast scroll, a page that you did not see before can be blank for a short time.
+- At 400 % and 800 % zoom, the sharp region of a page with a photo and a shadow can take some seconds.
 
 ## [1.17.1] — 2026-12-22
 
