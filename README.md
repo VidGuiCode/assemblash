@@ -167,11 +167,18 @@ The browser saves the switches when local storage is available.
 To set the values:
 
 1. Select the canvas size beside the zoom controls. The canvas properties open.
-2. Enter **Margins (px)** or **Bleed (px)**. Clear **Same on all sides** to give each side its own value.
+2. Clear **Same on all sides** if you want a different value for each side.
+   Then enter **Margins (px)** or **Bleed (px)**.
 3. Select **Apply changes**. One undo reverts all the values that you applied.
 
 Select **Clear margins** or **Clear bleed**, and then **Apply changes**, to remove the values.
-Margins that leave no safe area are refused. The message shows below the fields, and the project does not change.
+Fill all four sides, or empty all four. Studio does not accept one empty side beside a filled one.
+Studio does not accept margins that leave no room on the page. The message shows below the fields, and the project does not change.
+
+Values that you did not apply stay with their page when you select a layer or go to a different page.
+**Apply changes** changes only the fields that you edited. The other fields always show the saved values, also after a different client changed them.
+If a different client changed a field that you edited, your text stays and Studio shows the new saved value.
+Select **Reset** to show the saved values again.
 See [Print geometry](docs/document-model.md#print-geometry).
 
 </details>
