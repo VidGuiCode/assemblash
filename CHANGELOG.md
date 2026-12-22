@@ -57,7 +57,7 @@ The checks ran in a headless browser, on Linux. They did not run on a real scree
 - A text that you type on the canvas does not replace the text of a different client. Studio keeps your text in the editor. A warning stays beside it as long as the layer has another text than the one that you started from. A click outside does not save such a text, only **Ctrl+Enter** does.
 - A menu, the position panel, the command search, a dialog and the field for a name keep the layers that they opened for. Before, a slow paste that ended while a menu was open could change the selection, and **Delete** removed the pasted layer. When a different client changed one of these layers in the meantime, Studio changes nothing and says so. This was also in earlier releases.
 - A dialog that replaces a chart does not save over the chart of a different client, also when you confirm it again. It says that you must close it and open it again, because it still shows the old chart.
-- The tools above a selection keep the layer that you pressed them for. Before, a copy that arrived during a press on **Delete** was deleted in place of the original. When a different client changed the layer while the tools showed, the first press changes nothing and Studio says so. This was also in earlier releases.
+- The tools above a selection, and **Group** and **Delete** in the **Layers** panel, keep the layers that you pressed them for. Before, a copy that arrived during a press on **Delete** was deleted in place of the original. When a different client changed the layer after you selected it, the first press changes nothing and Studio says so. This was also in earlier releases.
 - **Edit text** in a menu opens the text that the layer has now. Before, it could open an old text and save it over the text of a different client. This was also in earlier releases.
 - The page menu keeps the page that it opened for. This was also in earlier releases.
 - A new layer does not take the selection away when you select something else before it arrives. This was also in earlier releases.
@@ -79,7 +79,7 @@ The checks ran in a headless browser, on Linux. They did not run on a real scree
 - When a different client changes the clip of a group, Studio does not see this as a change of the layers in the group.
 - A file that you choose in **Uploads** goes to the page that shows when you confirm the file.
 - A layer that you drag in the **Layers** panel takes its place from the list at the moment of the drop.
-- The button **Delete** of the **Layers** panel uses the selection at the release. When a copy arrives during the press, the button deletes the copy. **Undo** brings it back.
+- When a copy arrives while you press a button of the toolbar above the page, for example **Duplicate**, the press has no effect. Press the button again. This was also in earlier releases.
 - A request that never gets an answer stops the edits after it until you reload the page. This was also in earlier releases.
 - The fields for the width, the height, the margins and the bleed are still number fields of the browser, as in 1.17.5.
 
