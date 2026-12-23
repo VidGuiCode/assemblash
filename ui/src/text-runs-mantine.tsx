@@ -36,8 +36,11 @@ function RunsEditor(props: RunsProps) {
   const draft = props.drafts.get(key);
   const disabled = props.disabled || !!draft?.pending || !!draft?.reconcile;
   const refresh = () => { for (const again of shown) again(); };
-  const focus = (selector: string) => requestAnimationFrame(() => {
+  const focus = (selector: string, answer = false) => requestAnimationFrame(() => {
     const target = root.current ?? [...document.querySelectorAll<HTMLElement>("[data-runs-editor]")].find((element) => element.dataset["runsIdentity"] === key);
+    // An answer comes later. The person can type in a different field then.
+    const now = document.activeElement;
+    if (answer && now && now !== document.body && !target?.contains(now)) return;
     target?.querySelector<HTMLElement>(selector)?.focus();
   });
   const save = (next: RunsDraft) => { props.drafts.set(key, next); refresh(); };
@@ -58,14 +61,14 @@ function RunsEditor(props: RunsProps) {
     if (result.status === "applied") props.drafts.delete(key);
     else { draft.error = result.error; draft.reconcile = result.status === "committed" || result.status === "unknown"; }
     refresh();
-    focus(result.status === "applied" ? "#runs-edit" : "#runs-error");
+    focus(result.status === "applied" ? "#runs-edit" : "#runs-error", true);
   }
   async function reload() {
     if (!draft || draft.pending) return;
     draft.pending = true; save(draft);
     const error = await props.reload();
-    if (error) { draft.pending = false; draft.error = error; save(draft); focus("#runs-error"); }
-    else focus("textarea[data-run-text], #runs-add");
+    if (error) { draft.pending = false; draft.error = error; save(draft); focus("#runs-error", true); }
+    else focus("textarea[data-run-text], #runs-add", true);
   }
   function override(row: RunObject, index: number, field: Exclude<RunField, "text" | "color">, label: MessageKey, inherited: string | number) {
     const value = row[field];

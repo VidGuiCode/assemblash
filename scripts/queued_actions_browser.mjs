@@ -105,6 +105,8 @@ try {
       if (fate === "drop") throw new TypeError("Failed to fetch");
       const answer = await real(path, init);
       if (fate === "lose") throw new TypeError("Failed to fetch");
+      // The browser sent it two times, and the server has no answer to give again.
+      if (fate === "repeated") return new Response(JSON.stringify({ error: { code: "requestRepeated", message: "again", details: {} } }), { status: 409, headers: { "content-type": "application/json" } });
       return answer;
     };
     const status = document.querySelector("#status");
@@ -1194,6 +1196,35 @@ try {
     check(now.text === "Mine" && now.off === false && now.error, `the editor has ${JSON.stringify(now)}`);
     await run(`document.querySelector("#runs-cancel")?.click();`);
   });
+  await testCase("styled text that is refused leaves the keyboard in another field", async (check) => {
+    await select("t");
+    await run("gate.hold = true;");
+    await press("ArrowRight");
+    await wait("gate.held.length", "the own move");
+    await run(`document.querySelector("#runs-edit").click();`);
+    await wait(`document.querySelector("#runs-add")`, "the editor for styled text");
+    await run(`document.querySelector("#runs-add").click();`);
+    await wait(`document.querySelector("textarea[data-run-text]")`, "a part of the text");
+    await run(`type(document.querySelector("textarea[data-run-text]"), "Mine");`);
+    await release("pass", false);
+    await quiet();
+    // The person goes to a different field while the answer is
+    // on its way. Then again without that: the message gets the keyboard.
+    const active = () => page.evaluate(`document.activeElement.id`);
+    for (const away of [true, false]) {
+      await run(`gate.slow = 500; document.querySelector("#runs-apply").focus(); document.querySelector("#runs-apply").click();`);
+      await pause(100);
+      if (away) await run(`const field = document.createElement("input"); field.id = "elsewhere"; document.body.append(field); field.focus();`);
+      await pause(700);
+      await quiet();
+      await run("gate.slow = 0;");
+      await wait(`document.querySelector("#runs-error")?.textContent`, "the refusal");
+      await quietFrames();
+      check(await active() === (away ? "elsewhere" : "runs-error"), `the keyboard is in "${await active()}"`);
+      if (away) await run(`document.querySelector("#elsewhere").remove();`);
+    }
+    await run(`document.querySelector("#runs-cancel")?.click();`);
+  });
   await testCase("the browser warns while the undo of an agent step waits", async (check) => {
     await edit({ op: "rename", id: id.b, name: "Agent" });
     await run(`document.querySelector("#activity-tab").click();`);
@@ -1222,6 +1253,19 @@ try {
   const ownMove = async () => { await moveB(); await quiet(); };
   const named = async (name) => layer(await read(), name)?.name;
 
+  await testCase("undo: the server got the own edit two times and has no answer", async (check) => {
+    const before = await xOf("b");
+    await select("b");
+    await run("gate.hold = true;");
+    await press("ArrowRight");
+    await release("repeated", false);
+    await quiet();
+    check(await xOf("b") === before + 1, "the edit was not made one time");
+    check((await spoken()).some((text) => /may have been saved/.test(text)) || /may have been saved/.test(await status()), `Studio said ${JSON.stringify(await status())}`);
+    await step();
+    check(!await asks(), "a question for a person alone");
+    check(await xOf("b") === before, "it was not undone");
+  });
   await testCase("undo: another client made the newest step", async (check) => {
     await ownMove();
     await edit({ op: "update", id: id.t, text: "Theirs" });
