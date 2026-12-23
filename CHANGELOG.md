@@ -25,13 +25,13 @@ The checks ran in a headless browser, on Linux. They did not run on a real scree
 - HTTP and MCP: the page action `removeUnchanged` removes a page only while its content is the content that you read.
 - HTTP and MCP: `expectedRevision` for charts, tables and QR codes. The HTTP answer has the new `revision`.
 - HTTP: the answer of an upload has `previousRevision` and `revision`.
-- HTTP: the headers `x-assemblash-request` and `x-assemblash-find` find a write again when its answer was lost. The same write with the same id again gets the first answer and changes nothing. With `?allSteps=true`, the page list has each step that undo and redo can reach.
+- HTTP: the headers `x-assemblash-request` and `x-assemblash-find` find a write again when its answer was lost. The same write with the same id again changes nothing. It gets the first answer, or `requestRepeated` when the server does not have that answer any more. With `?allSteps=true`, the page list has each step that undo and redo can reach.
 
 ### Changed
 
 - HTTP and MCP: a page change with `expectedRevision` beside another action than `removeUnchanged` is refused. Before, the field was ignored, and `remove` removed the page.
 - The MCP server refuses each check that the running editor is too old for, and names the version.
-- An edit, an undo, a redo and the page list take less time. In a project with 1000 steps on one Linux computer, an undo took 5 to 10 % less than in 1.17.6, and the others at least 14 % less. The program is 1.2 MB larger.
+- An edit, an undo, a redo and the page list take less time. In a project with 1000 steps on one Linux computer, an undo took 5 to 13 % less than in 1.17.6, and the others at least 9 % less. The program is 1.2 MB larger.
 - Scripts: the browser checks wait for the new page after a reload. The check of the guides does not read a file that the editor renames.
 
 ### Fixed
@@ -62,7 +62,9 @@ Each of these faults was also in earlier releases.
 - In the **Layers** panel, a layer that you drag up takes the place above the layer where you drop it. Before, it went one place too high, or the move to the top was refused.
 - The CLI changes an open project with a space or a percent sign in its name. Before, a space was refused, and a name such as `a%20b` could change the project `a b`.
 - **Undo** and **Redo** do not look disabled when they are available.
-- An agent that uses `assemblash mcp` does not work in a different workspace when its editor was killed and the editor of that workspace has the same port. Before, it could change projects there. An editor always gives the complete path of its workspace now. When an older editor gives a relative path, the agent gets an error that says what to do, and nothing changes. A second editor for this workspace does not start.
+- When styled text is refused while you type in a different field, the keyboard stays in that field.
+- An agent that uses `assemblash mcp` does not work in a different folder when the folder of the workspace got a new name, or when a link to it has a new target. Each request names its workspace, and the editor refuses a request for a different one. Both must be version 1.17.7.
+- An agent that uses `assemblash mcp` does not work in a different workspace when its editor was killed and the editor of that workspace has the same port. Before, it could change projects there. An editor always reports the complete path of its workspace now. When an older editor gives a relative path, the agent gets an error that says what to do, and nothing changes. A second editor for this workspace does not start.
 - The second click of a double click on **Group**, on **Delete** or on the confirmation of an undo does nothing.
 - A tap with a finger selects a layer and does not open its menu. A long press opens the menu.
 
@@ -70,6 +72,7 @@ Each of these faults was also in earlier releases.
 
 - The question of an undo has the name that a client gives itself. This name is not a proof. Two windows of Studio have the same name.
 - When Studio says that an edit on an additional page may not be saved, the next **Undo** can ask, also when only you change the project. This also happens when the answer of an edit was lost and the editor started again. The question then names you.
+- When you reload the page while an edit is on its way, the edit can arrive after the reload. The next **Undo** can then ask, also when only you change the project. Nothing is lost.
 - The CLI commands `undo` and `redo` take the newest step without a check. The CLI has no option for `expectedTransaction`, `removeUnchanged` or `expectedRevision` of a chart.
 - Studio 1.17.7 in a window that stays open while an earlier editor starts again does not undo, redo, remove a page or add a picture from a file. It says that the editor is older.
 - When you update from Studio and the earlier editor was started with a relative path for its workspace, Studio can say that it could not confirm the restart. The update is complete. Reload the page to continue.
