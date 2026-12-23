@@ -72,6 +72,26 @@ impl Editor {
     ) -> Self {
         let mut command = Command::new(binary());
         command.args(["serve", "--port", port]);
+        Self::start_command(command, root, root, friendly, environment, token)
+    }
+
+    /// `serve --workspace <name>` in the folder that has the workspace.
+    fn start_relative(port: &str, root: &Path) -> Self {
+        let mut command = Command::new(binary());
+        command.args(["serve", "--port", port]);
+        command.current_dir(root.parent().unwrap());
+        let name = Path::new(root.file_name().unwrap());
+        Self::start_command(command, name, root, false, &[], None)
+    }
+
+    fn start_command(
+        mut command: Command,
+        given: &Path,
+        root: &Path,
+        friendly: bool,
+        environment: &[(&str, &str)],
+        token: Option<&str>,
+    ) -> Self {
         if friendly {
             command.arg("--friendly");
         }
@@ -80,7 +100,7 @@ impl Editor {
         }
         let mut child = command
             .arg("--workspace")
-            .arg(root)
+            .arg(given)
             .env_remove("ASSEMBLASH_FONT_STORE")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -172,7 +192,18 @@ impl Relay {
     }
 
     fn start_with_stderr(root: &Path, environment: &[(&str, &str)], stderr: Stdio) -> Self {
-        let mut command = Command::new(binary());
+        let mut relay = Self::spawn(Command::new(binary()), root, environment, stderr);
+        relay.initialize();
+        relay
+    }
+
+    /// The relay before its client says `initialize`.
+    fn spawn(
+        mut command: Command,
+        root: &Path,
+        environment: &[(&str, &str)],
+        stderr: Stdio,
+    ) -> Self {
         for (name, value) in environment {
             command.env(name, value);
         }
@@ -196,14 +227,12 @@ impl Relay {
             }
         });
         let stdin = child.stdin.take();
-        let mut relay = Self {
+        Self {
             child,
             stdin,
             lines,
             next_id: 1,
-        };
-        relay.initialize();
-        relay
+        }
     }
 
     fn initialize(&mut self) {
@@ -703,6 +732,150 @@ fn a_client_that_starts_again_stays_in_its_workspace() {
         let _ = std::fs::remove_file(workspace_a.join("running.json"));
         let _ = std::fs::remove_file(workspace_b.join("running.json"));
     }
+}
+
+/// Two workspaces have the same name in different folders, and each editor
+/// starts with that name only. The relay must not take one for the other,
+/// however its own workspace is written.
+#[test]
+fn a_relative_workspace_of_another_folder_is_not_used() {
+    let scratch = tempfile::tempdir().unwrap();
+    let workspace_a = workspace(&scratch.path().join("one"));
+    let workspace_b = workspace(&scratch.path().join("two"));
+    let create = |name: &str| json!({ "project": name, "width": 100.0, "height": 100.0 });
+    for (round, relative) in [true, false].into_iter().enumerate() {
+        let editor_a = Editor::start_relative("0", &workspace_a);
+        let (_, access) = editor_a.api("GET", "/api/agent-access", None);
+        let port = editor_a.base.rsplit(':').next().unwrap().to_owned();
+        let mut command = Command::new(binary());
+        command.current_dir(workspace_a.parent().unwrap());
+        let given = if relative {
+            Path::new("workspace")
+        } else {
+            &workspace_a
+        };
+        let mut relay = Relay::spawn(command, given, &[], Stdio::null());
+        relay.initialize();
+        // The own editor is used: it holds the project after this.
+        let first = format!("first-{round}");
+        relay.call("create_project", create(&first)).unwrap();
+        relay
+            .call("get_document_state", json!({ "project": first }))
+            .unwrap();
+        assert_eq!(
+            lock_pid(&workspace_a, &first),
+            Some(u64::from(editor_a.child.id()))
+        );
+        drop(editor_a);
+        let editor_b = Editor::start_relative(&port, &workspace_b);
+
+        let second = format!("second-{round}");
+        let refused = relay.call("create_project", create(&second));
+        assert!(
+            !workspace_b.join("projects").join(&second).exists(),
+            "the agent for A made a project in B: {refused:?}"
+        );
+        refused.expect_err("the editor of B answered");
+        relay
+            .call("create_project", create(&second))
+            .unwrap_or_else(|error| panic!("the relay did not come back to A: {error}"));
+        assert!(workspace_a.join("projects").join(&second).is_dir());
+        relay.finish();
+        drop(editor_b);
+        let named = PathBuf::from(access["workspace"].as_str().unwrap());
+        assert!(named.is_absolute(), "{access}");
+        assert_eq!(
+            named.canonicalize().unwrap(),
+            workspace_a.canonicalize().unwrap()
+        );
+        let _ = std::fs::remove_file(workspace_a.join("running.json"));
+        let _ = std::fs::remove_file(workspace_b.join("running.json"));
+    }
+}
+
+/// Answers as an editor before 1.17.7 that started with a relative path.
+fn older_editor(
+    workspace: &'static str,
+) -> (String, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    use std::io::Read as _;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stopped = stop.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            if stopped.load(std::sync::atomic::Ordering::Acquire) {
+                break;
+            }
+            let mut stream = stream.unwrap();
+            let mut head = [0; 4096];
+            let read = stream.read(&mut head).unwrap_or(0);
+            let head = String::from_utf8_lossy(&head[..read]).into_owned();
+            let answer = if head.starts_with("GET /api/version") {
+                json!({ "name": "assemblash", "version": "1.17.6" })
+            } else {
+                assert!(head.starts_with("GET /api/agent-access"), "{head}");
+                json!({ "workspace": workspace })
+            }
+            .to_string();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n{answer}",
+                answer.len()
+            );
+        }
+    });
+    (base, stop)
+}
+
+/// An older editor with a relative path can be the editor of this workspace.
+/// The relay sends it nothing and does not work beside it. A second editor
+/// does not start. When the older one is gone, the relay works.
+#[test]
+fn an_older_editor_with_a_relative_workspace_stops_the_relay() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = workspace(scratch.path());
+    let (base, stop) = older_editor("workspace");
+    let record = json!({ "pid": 1, "url": base, "version": "1.17.6" });
+    std::fs::write(root.join("running.json"), record.to_string()).unwrap();
+
+    // The folder of the relay makes the relative path right by accident.
+    let mut command = Command::new(binary());
+    command.current_dir(scratch.path());
+    let mut relay = Relay::spawn(command, &root, &[], Stdio::null());
+    let create = json!({ "name": "create_project", "arguments":
+        { "project": "beside", "width": 100.0, "height": 100.0 } });
+    let start = json!({ "protocolVersion": "2025-06-18", "capabilities": {},
+        "clientInfo": { "name": "relay-test", "version": "0" } });
+    for (method, params) in [("initialize", start), ("tools/call", create)] {
+        let answer = relay.request(method, params).to_string();
+        assert!(answer.contains("older editor"), "{answer}");
+        assert!(answer.contains("Nothing was changed"), "{answer}");
+    }
+    let second = Command::new(binary())
+        .args(["serve", "--friendly", "--port", "0", "--workspace"])
+        .arg(&root)
+        .current_dir(scratch.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&second.stderr).into_owned();
+    assert!(!second.status.success(), "{error}");
+    assert!(error.contains("Nothing was started"), "{error}");
+    assert!(!root.join("projects/beside").exists());
+
+    stop.store(true, std::sync::atomic::Ordering::Release);
+    wait_until("the relay to work again", || {
+        relay
+            .call(
+                "create_project",
+                json!({ "project": "later", "width": 100.0, "height": 100.0 }),
+            )
+            .is_ok()
+    });
+    assert!(root.join("projects/later").is_dir());
+    relay.finish();
 }
 
 /// The editor ends an idle session (five minutes by default; two seconds

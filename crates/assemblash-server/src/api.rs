@@ -224,8 +224,13 @@ pub(crate) struct AgentAccess {
     pub(crate) mcp_url: String,
     /// The running executable, for a stdio configuration.
     pub(crate) executable: String,
-    /// The workspace this server serves.
+    /// The workspace this server serves, as an absolute path. An absolute
+    /// path from the start of the server keeps its text.
     pub(crate) workspace: String,
+    /// The same folder with each link resolved, in the form of the system,
+    /// for a program that compares it (1.17.7). Not for people.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) real_workspace: Option<String>,
     /// Whether a client must send the access token.
     pub(crate) token_required: bool,
 }

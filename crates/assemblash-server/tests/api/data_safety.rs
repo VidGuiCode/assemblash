@@ -413,6 +413,20 @@ fn request_ids_belong_to_one_project() {
     assert_eq!(renamed.status, 200, "{}", renamed.json());
     let project = text(&renamed.json()["project"]);
     assert_eq!(named(&project), "mine");
+
+    // A new project with the name of a deleted one has nothing of it.
+    let steps = || http::get(&harness.url("/api/projects/renamed/pages?allSteps=true")).json();
+    let old = steps()["allSteps"].clone();
+    assert_eq!(old.as_array().unwrap().len(), 1);
+    let deleted = http::delete(&harness.url("/api/projects/renamed"));
+    assert!(deleted.status < 300, "{}", deleted.json());
+    create_project(&harness, "renamed");
+    assert_eq!(steps()["allSteps"], json!([]));
+    write("renamed", "new", 500);
+    assert!(named("renamed").is_null());
+    let new = steps()["allSteps"].clone();
+    assert_eq!(new.as_array().unwrap().len(), 1);
+    assert_ne!(new, old);
 }
 
 /// `allSteps` names each step that undo and redo can reach, and no other one.

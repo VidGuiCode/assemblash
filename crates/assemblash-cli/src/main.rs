@@ -2641,6 +2641,8 @@ fn main() -> ExitCode {
 /// Anything the CLI can fail with, flattened to one message for the user.
 #[derive(Debug, thiserror::Error)]
 enum CliError {
+    #[error("an editor runs at {url}, and {reason}. Nothing was started")]
+    UnclearEditor { url: String, reason: String },
     #[error(transparent)]
     Storage(#[from] StorageError),
     #[error(transparent)]
@@ -3732,10 +3734,20 @@ fn run(command: Command) -> Result<(), CliError> {
             // launch holds it until its instance record is visible.
             let launch_lock = if friendly && receipt.is_none() {
                 let lock = restart::launch_lock(&root)?;
-                if let Ok(Some(editor)) = assemblash_server::instance::verified_editor(
+                let running = assemblash_server::instance::verified_editor(
                     &root,
                     workspace.config().token.as_deref(),
-                ) {
+                );
+                // It can be the editor of this workspace. Never start a second one.
+                if let Err((editor, assemblash_server::instance::Unconfirmed::Unclear(reason))) =
+                    &running
+                {
+                    return Err(CliError::UnclearEditor {
+                        url: editor.url.clone(),
+                        reason: reason.clone(),
+                    });
+                }
+                if let Ok(Some(editor)) = running {
                     println!("{}", editor.url);
                     if let Some(warning) = assemblash_server::instance::version_warning(&root) {
                         eprintln!("{warning}");

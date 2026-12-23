@@ -189,6 +189,11 @@ impl Server {
 
         let (send, receive) = tokio::sync::watch::channel(false);
         let stop = std::sync::Arc::new(send);
+        // Other programs read the workspace from this server. A relative path
+        // means a different folder to each of them.
+        let workspace = workspace
+            .with_absolute_root()
+            .map_err(|source| ServeError::Bind { source })?;
         let state = AppState::with_reclaim(workspace, reclaim_stale_locks);
         let router = api::router(state.clone(), ui, shutdown, stop.clone(), access.clone());
 
@@ -381,19 +386,25 @@ impl Server {
     /// — the executable path and the workspace — and it sits behind the same
     /// access check as every route. It never contains the token.
     pub fn with_agent_access(mut self, mcp_path: &str) -> Self {
+        let root = self.state.workspace().root().to_path_buf();
         let access = api::AgentAccess {
             mcp_url: format!("{}{mcp_path}", self.url()),
             executable: std::env::current_exe()
                 .map(|path| path.to_string_lossy().into_owned())
                 .unwrap_or_default(),
-            workspace: self.state.workspace().root().to_string_lossy().into_owned(),
+            workspace: root.to_string_lossy().into_owned(),
+            real_workspace: None,
             token_required: self.access.needs_token(),
         };
         let route = Router::new()
             .route(
                 "/api/agent-access",
                 axum::routing::get(move || {
-                    let access = access.clone();
+                    let mut access = access.clone();
+                    // Read each time: a link in the path can change.
+                    access.real_workspace = std::fs::canonicalize(&root)
+                        .ok()
+                        .and_then(|path| path.into_os_string().into_string().ok());
                     async move { axum::Json(access) }
                 }),
             )

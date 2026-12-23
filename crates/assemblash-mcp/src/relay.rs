@@ -60,6 +60,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use assemblash_core::workspace::Workspace;
+use assemblash_server::instance::Unconfirmed;
 use rmcp::ServiceExt as _;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
@@ -288,6 +289,8 @@ pub fn relay(workspace: Workspace, reclaim_stale_locks: bool) -> Result<(), McpE
         last_record: None,
         failed_checks: 0,
         rejected: None,
+        unclear: None,
+        unclear_misses: 0,
         editor: None,
         in_flight: Vec::new(),
     };
@@ -347,6 +350,11 @@ struct Relay {
     /// A server whose record was refused, so it is not checked and reported
     /// again every second.
     rejected: Option<(String, u32)>,
+    /// Why the relay works nowhere now: the server of the record can be the
+    /// editor of this workspace, but it does not prove it.
+    unclear: Option<String>,
+    /// Checks in a row in which that server did not answer.
+    unclear_misses: u32,
     /// The editor URL in use, for messages on stderr.
     editor: Option<String>,
     /// Requests posted to the editor and not answered yet.
@@ -418,7 +426,9 @@ impl Relay {
             Target::None => answer_error(
                 &self.output,
                 &message,
-                "the editor is starting or restarting. Try again when it is ready",
+                self.unclear
+                    .as_deref()
+                    .unwrap_or("the editor is starting or restarting. Try again when it is ready"),
             ),
         }
     }
@@ -449,6 +459,14 @@ impl Relay {
             // Never open local sessions or replay writes while the supervisor
             // verifies a new process. Recheck on the next client request.
             self.rejected = None;
+            self.unclear = None;
+            self.leave();
+            return;
+        }
+        if self.unclear.is_some() {
+            // Never work on the files beside an editor that can be ours.
+            self.failed_checks = 0;
+            self.editor = None;
             self.leave();
             return;
         }
@@ -514,8 +532,24 @@ impl Relay {
     /// The editor recorded for this workspace, when it answers and serves
     /// this workspace.
     fn find_editor(&mut self) -> Option<(String, u32)> {
-        let editor =
-            assemblash_server::instance::recorded_editor(&self.root, self.token.as_deref())?;
+        let Some(editor) =
+            assemblash_server::instance::recorded_editor(&self.root, self.token.as_deref())
+        else {
+            // A busy editor can miss one check. Its record says that it is
+            // the same one.
+            let same = self.last_record.as_ref().is_some_and(|running| {
+                self.rejected.as_ref() == Some(&(running.url.clone(), running.pid))
+            });
+            if self.unclear.is_some() {
+                self.unclear_misses += 1;
+                if !same || self.unclear_misses >= FAILED_CHECKS_TO_LEAVE {
+                    self.unclear = None;
+                    self.rejected = None;
+                }
+            }
+            return None;
+        };
+        self.unclear_misses = 0;
         let candidate = (editor.url, editor.pid);
 
         if let Target::Remote(remote) = &self.target {
@@ -527,7 +561,10 @@ impl Relay {
                 return Some(candidate);
             }
         }
-        if self.rejected.as_ref() == Some(&candidate) {
+        let known = self.rejected.as_ref() == Some(&candidate);
+        // An unclear server is asked again: another one can answer there now.
+        let unclear = self.unclear.take();
+        if known && unclear.is_none() {
             return None;
         }
         match assemblash_server::instance::serves_workspace(
@@ -545,10 +582,21 @@ impl Relay {
                 Some(candidate)
             }
             Err(reason) => {
-                eprintln!(
-                    "assemblash mcp: not using the server at {}: {reason}",
-                    candidate.0
-                );
+                self.unclear = match &reason {
+                    Unconfirmed::Unclear(reason) => Some(format!(
+                        "the editor at {} cannot be used: {reason}. Nothing was changed",
+                        candidate.0
+                    )),
+                    // No answer changes nothing about an unclear server.
+                    Unconfirmed::NoAnswer(_) => unclear.clone(),
+                    Unconfirmed::Other(_) => None,
+                };
+                if unclear.is_none() || self.unclear != unclear {
+                    eprintln!(
+                        "assemblash mcp: not using the server at {}: {reason}",
+                        candidate.0
+                    );
+                }
                 self.rejected = Some(candidate);
                 None
             }
@@ -733,13 +781,14 @@ impl Remote {
     /// Whether the editor at the address serves the workspace of this relay.
     /// The error is for the client.
     fn check_workspace(&self) -> Result<(), String> {
-        match assemblash_server::instance::other_workspace(
+        match assemblash_server::instance::serves_workspace(
             &self.inner.base,
             self.inner.token.as_deref(),
             &self.inner.root,
         ) {
-            Ok(None) => Ok(()),
-            Ok(Some(reason)) => {
+            Ok(()) => Ok(()),
+            // The confirmed editor gave a clear answer, so this is another one.
+            Err(reason @ (Unconfirmed::Other(_) | Unconfirmed::Unclear(_))) => {
                 self.inner
                     .other_workspace
                     .store(true, std::sync::atomic::Ordering::Release);
@@ -752,7 +801,7 @@ impl Remote {
                      was changed. Send the request again"
                 ))
             }
-            Err(reason) => Err(format!(
+            Err(Unconfirmed::NoAnswer(reason)) => Err(format!(
                 "the editor did not say which workspace it serves: {reason}. Nothing was \
                  changed. Send the request again"
             )),
