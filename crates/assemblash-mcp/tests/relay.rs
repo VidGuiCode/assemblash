@@ -793,6 +793,99 @@ fn a_relative_workspace_of_another_folder_is_not_used() {
     }
 }
 
+/// The folder of a workspace can get a new name, and a link can point to
+/// another folder, while the relay is connected. Work goes only to the folder
+/// that the relay itself works in, and a folder that both follow stays usable.
+#[cfg(unix)]
+#[test]
+fn a_moved_folder_or_link_never_sends_work_to_another_workspace() {
+    use std::os::unix::fs::symlink;
+    let create = |name: &str| json!({ "project": name, "width": 100.0, "height": 100.0 });
+    let has = |root: &Path, name: &str| root.join("projects").join(name).is_dir();
+    let point = |link: &Path, to: &Path| {
+        let _ = std::fs::remove_file(link);
+        symlink(to, link).unwrap();
+    };
+    // How the editor and the relay name the workspace, and whether the
+    // folder gets a new name or the link another target. Then: whether the
+    // relay follows to the other folder.
+    for (editor_given, relay_given, rename, follows) in [
+        (".", ".", true, true),
+        (".", "path", true, false),
+        ("path", ".", true, true),
+        ("link", "path", false, false),
+        ("path", "link", false, true),
+        ("link", "link", false, true),
+    ] {
+        let case = format!("editor {editor_given}, relay {relay_given}");
+        let scratch = tempfile::tempdir().unwrap();
+        let first = workspace(&scratch.path().join("one"));
+        let other = scratch.path().join("one/other");
+        let link = scratch.path().join("link");
+        point(&link, &first);
+        let given = |how: &str| match how {
+            "." => PathBuf::from("."),
+            "link" => link.clone(),
+            _ => first.clone(),
+        };
+        let mut command = Command::new(binary());
+        command.args(["serve", "--port", "0"]).current_dir(&first);
+        let editor = Editor::start_command(command, &given(editor_given), &first, false, &[], None);
+        let mut command = Command::new(binary());
+        command.current_dir(&first);
+        let mut relay = Relay::spawn(command, &given(relay_given), &[], Stdio::null());
+        relay.initialize();
+        relay.call("create_project", create("before")).unwrap();
+        relay
+            .call("get_document_state", json!({ "project": "before" }))
+            .unwrap();
+        let pid = Some(u64::from(editor.child.id()));
+        assert_eq!(lock_pid(&first, "before"), pid, "{case}: not the editor");
+
+        // `mine`: where the relay works after this. `strange`: the other one.
+        let (mine, strange) = if rename {
+            std::fs::rename(&first, &other).unwrap();
+            workspace(&scratch.path().join("one"));
+            if follows {
+                (&other, &first)
+            } else {
+                (&first, &other)
+            }
+        } else {
+            std::fs::create_dir_all(&other).unwrap();
+            point(&link, &other);
+            if follows {
+                (&other, &first)
+            } else {
+                (&first, &other)
+            }
+        };
+        // At once, and after the relay looked for its editor again.
+        let mut made = Vec::new();
+        for name in ["now", "again", "later"] {
+            if name == "later" {
+                std::thread::sleep(Duration::from_millis(1500));
+            }
+            let answer = relay.call("create_project", create(name));
+            assert!(
+                !has(strange, name),
+                "{case}: {name} is in the other folder: {answer:?}"
+            );
+            assert_eq!(answer.is_ok(), has(mine, name), "{case}: {answer:?}");
+            made.push(answer);
+        }
+        assert!(made[1].is_ok() && made[2].is_ok(), "{case}: {made:?}");
+        if editor_given == relay_given {
+            assert!(made[0].is_ok(), "{case}: both follow: {made:?}");
+        } else if let Err(error) = &made[0] {
+            let error = error.to_string();
+            assert!(error.contains("Nothing was changed"), "{case}: {error}");
+        }
+        relay.finish();
+        drop(editor);
+    }
+}
+
 /// Answers as an editor before 1.17.7 that started with a relative path.
 fn older_editor(
     workspace: &'static str,

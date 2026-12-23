@@ -385,15 +385,6 @@ impl Workspace {
         Self::open_or_create(Self::default_dir()?)
     }
 
-    /// The same workspace, with a root that does not depend on the folder
-    /// that the process runs in. An absolute root keeps its text.
-    pub fn with_absolute_root(mut self) -> std::io::Result<Self> {
-        if !self.root.is_absolute() {
-            self.root = std::path::absolute(&self.root)?;
-        }
-        Ok(self)
-    }
-
     /// The workspace directory.
     pub fn root(&self) -> &Path {
         &self.root

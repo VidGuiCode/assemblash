@@ -113,6 +113,29 @@ pub struct Server {
     stop: std::sync::Arc<tokio::sync::watch::Sender<bool>>,
 }
 
+/// Refuses a request for another workspace before anything reads it. A request
+/// that names no workspace passes, as before 1.17.7.
+async fn own_workspace(
+    axum::extract::State(root): axum::extract::State<std::sync::Arc<std::path::PathBuf>>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::response::IntoResponse as _;
+    if let Some(named) = request.headers().get(instance::WORKSPACE_HEADER) {
+        // The folder that a write would go to now.
+        let own = instance::workspace_mark(&root);
+        if !own.is_ok_and(|own| named.as_bytes() == own.as_bytes()) {
+            return ApiError::new(
+                axum::http::StatusCode::MISDIRECTED_REQUEST,
+                "otherWorkspace",
+                "this editor works in a different workspace than the request names",
+            )
+            .into_response();
+        }
+    }
+    next.run(request).await
+}
+
 impl Server {
     /// Binds the API for a workspace.
     ///
@@ -190,11 +213,6 @@ impl Server {
 
         let (send, receive) = tokio::sync::watch::channel(false);
         let stop = std::sync::Arc::new(send);
-        // Other programs read the workspace from this server. A relative path
-        // means a different folder to each of them.
-        let workspace = workspace
-            .with_absolute_root()
-            .map_err(|source| ServeError::Bind { source })?;
         let state = AppState::with_reclaim(workspace, reclaim_stale_locks);
         let router = api::router(state.clone(), ui, shutdown, stop.clone(), access.clone());
 
@@ -361,10 +379,15 @@ impl Server {
         // into the typed error the product requires, so a caller that mounts
         // two services at one path sees a message, not a crash.
         let access = self.access.clone();
+        let root = std::sync::Arc::new(self.state.workspace().root().to_path_buf());
         let merged = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let guarded = Router::new().route_service(path, service).layer(
-                axum::middleware::from_fn_with_state(access, api::require_access),
-            );
+            let guarded = Router::new()
+                .route_service(path, service)
+                .layer(axum::middleware::from_fn_with_state(root, own_workspace))
+                .layer(axum::middleware::from_fn_with_state(
+                    access,
+                    api::require_access,
+                ));
             self.router.clone().merge(guarded)
         }))
         .map_err(|payload| {
@@ -393,7 +416,7 @@ impl Server {
             executable: std::env::current_exe()
                 .map(|path| path.to_string_lossy().into_owned())
                 .unwrap_or_default(),
-            workspace: root.to_string_lossy().into_owned(),
+            workspace: String::new(),
             real_workspace: None,
             token_required: self.access.needs_token(),
         };
@@ -402,7 +425,14 @@ impl Server {
                 "/api/agent-access",
                 axum::routing::get(move || {
                     let mut access = access.clone();
-                    // Read each time: a link in the path can change.
+                    // Read each time: a folder can get a new name, and a link
+                    // another target. A relative path means a different folder
+                    // to each program, so only the answer has a complete one:
+                    // the server itself keeps the path that it started with.
+                    access.workspace = std::path::absolute(&root)
+                        .unwrap_or_else(|_| root.clone())
+                        .to_string_lossy()
+                        .into_owned();
                     access.real_workspace = std::fs::canonicalize(&root)
                         .ok()
                         .and_then(|path| path.into_os_string().into_string().ok());

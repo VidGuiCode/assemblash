@@ -20,6 +20,10 @@
 //! server on the same port — and an agent must never edit the wrong
 //! workspace.
 //!
+//! A folder can get a new name, and a link another target, after that check.
+//! So each request also names the folder of the relay, and the editor refuses
+//! a request for a folder that it does not work in at that moment.
+//!
 //! # The target is chosen again while the client is connected
 //!
 //! The relay checks about once a second whether an editor runs. When one
@@ -959,8 +963,17 @@ impl Remote {
                 return Err(PostError::Failed(reason));
             }
         }
+        // An editor from 1.17.7 compares this with the folder that it works in
+        // now, before it does anything. An older one ignores it.
+        let workspace =
+            assemblash_server::instance::workspace_mark(&self.inner.root).map_err(|error| {
+                PostError::Failed(format!(
+                    "the folder of the workspace cannot be read: {error}. Nothing was changed"
+                ))
+            })?;
         let mut request = agent(REQUEST_TIMEOUT)
             .post(&self.inner.endpoint)
+            .header(assemblash_server::instance::WORKSPACE_HEADER, workspace)
             .header("Content-Type", "application/json")
             .header("Accept", "application/json, text/event-stream");
         if let Some(session) = session {
@@ -983,6 +996,17 @@ impl Remote {
         }
         if status == 404 && session.is_some() {
             return Err(PostError::SessionExpired);
+        }
+        if status == 421 {
+            // The next message chooses again.
+            self.inner
+                .other_workspace
+                .store(true, std::sync::atomic::Ordering::Release);
+            return Err(PostError::Failed(format!(
+                "the editor at {} works in a different folder now, because a folder has a new \
+                 name or a link has another target. Nothing was changed. Send the request again",
+                self.inner.base
+            )));
         }
         let body = response
             .body_mut()

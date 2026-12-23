@@ -311,6 +311,19 @@ pub fn serves_workspace(base: &str, token: Option<&str>, root: &Path) -> Result<
     }
 }
 
+/// The header with which the relay names its workspace in each request. The
+/// editor compares it with the folder that it works in at that moment.
+pub const WORKSPACE_HEADER: &str = "x-assemblash-workspace";
+
+/// The value of [`WORKSPACE_HEADER`]: a hash of the path with each link
+/// resolved, so that each path fits in a header. Read it new for each request:
+/// a folder can get a new name, and a link another target.
+pub fn workspace_mark(root: &Path) -> std::io::Result<String> {
+    let real = std::fs::canonicalize(root)?;
+    let bytes = real.as_os_str().as_encoded_bytes();
+    Ok(assemblash_core::storage::hash_bytes(bytes))
+}
+
 /// Whether two paths name one directory, however they are spelled.
 pub fn same_directory(a: &Path, b: &Path) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
