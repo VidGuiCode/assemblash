@@ -1232,13 +1232,15 @@ for (const kind of ["touch", "mouse", "Space"]) testCase(`a guide that would go 
 });
 
 for (const [what, size, canvas, change] of [
-  ["the height, with a guide that is then outside", [900, 600], { guides: [{ ...h(200), code: 9007199254740992 }, h(500)] }, { height: 300 }],
+  // With 198 other entries, only the three columns of the page have room.
+  ["the height, with a guide that is then outside", [900, 600], { guides: [h(500), ...others(198)] }, { height: 300 }],
   ["a height of two pixels", [900, 2], { guides: [v(44)] }, { height: 1 }],
   ["the place of a low safe area", [900, 600], { guides: [v(44)], margins: { top: 299, bottom: 299, left: 30, right: 30 } }, { margins: { top: 100, bottom: 498, left: 30, right: 30 } }],
 ]) testCase(`a press is held, the operation stays the same, and another client changes ${what}`, { size, canvas }, async (at) => {
   const guides = JSON.stringify(await at.guides());
   for (const kind of ["touch", "mouse", "Space"]) {
     await at.openDialog(); await pause(100);
+    at.check(!(await at.dialog()).off, `${kind}: the button is off at the start`);
     const end = await hold(at, kind);
     await call(at.id, "/operations", { actor, operation: { op: "updateCanvas", ...change } });
     await pause(500);

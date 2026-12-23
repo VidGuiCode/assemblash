@@ -19,7 +19,7 @@ The checks ran in a headless browser, on Linux. They did not run on a real scree
 ### Added
 
 - Studio: **Layout guides** in the **Guides** section of the page settings and in the command search. It adds the guides of 3 columns, 12 columns or a 3 × 3 grid to the page or to the safe area. The dialog shows the lines, the size of a cell and how many guides it replaces, before it changes the page. One **Undo** brings the old guides back.
-- When the size, the margins, the guides, the bleed or the background of the page change while the dialog is open, the dialog says so and shows the new preview. Studio does not replace guides that you did not see.
+- When the size, the margins, the guides, the bleed or the background of the page change while the dialog is open, the dialog says so and shows the new preview. Studio does not replace guides that you did not see. A change from one whole number above 9007199254740991 to another one gives no new message, because a browser can read both as the same number. In this case, Studio does not replace the guides.
 
 ### Fixed
 
@@ -36,7 +36,9 @@ Each of these faults was also in earlier releases.
 
 - Layout guides are lines only. They do not follow a later change of the page size or of the margins. Open **Layout guides** again to replace them.
 - Studio has no gutters and no own number of columns.
+- While another client changes the page again and again without a stop, a press on **Cancel**, on the close button or on a choice in the **Layout guides** dialog can do nothing. **Escape** closes the dialog.
 - The command search shows a project as a template only after Studio reads its list of projects again.
+- After **Apply** of styled text, the keyboard is on the page while Studio waits for the answer. After a refusal it can stay there and not go to the message. **Backspace** or **Delete** then removes the selected layer. One **Undo** brings the layer back, and the text that you typed stays. Earlier releases do the same.
 
 ## [1.17.7] — 2026-12-23
 
