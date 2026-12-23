@@ -19,7 +19,7 @@
 //   --part 1/4      run each fourth case, to run the parts side by side
 //   --only <text>   run only the cases with a name that matches
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startBrowser } from "../ui/browser-harness.mjs";
@@ -998,15 +998,22 @@ try {
       check((await spoken()).length === 0, "a refusal without a reason");
     };
     await testCase(`presses on ${name}: a cancelled swipe, then a tap for another layer`, async (check) => {
-      const first = await start();
-      await run(`window.cancelled = 0; window.addEventListener("pointercancel", () => { window.cancelled = performance.now(); }, { once: true, capture: true });`);
-      await page.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [first] });
-      await page.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
-      if (group) await select(...later); else { await tap(await centre("a")); await wait(`document.querySelector('.layer.selected[data-id="${id.a}"]')`, "the selection"); }
-      await ready();
-      await tap(await spot(button));
-      const waited = await page.evaluate("window.cancelled ? performance.now() - window.cancelled : -1");
-      check(waited > 0 && waited < 350, `the tap came ${waited} ms after the cancel`);
+      // The tap says something only when it comes soon after the cancel. On a
+      // busy computer it can come later, so the case then starts again.
+      let waited = -1;
+      for (let left = 20; left > 0; left -= 1) {
+        const first = await start();
+        await run(`window.cancelled = 0; window.addEventListener("pointercancel", () => { window.cancelled = performance.now(); }, { once: true, capture: true });`);
+        await page.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [first] });
+        await page.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
+        if (group) await select(...later); else { await tap(await centre("a")); await wait(`document.querySelector('.layer.selected[data-id="${id.a}"]')`, "the selection"); }
+        await ready();
+        const point = await spot(button);
+        waited = await page.evaluate("window.cancelled ? performance.now() - window.cancelled : -1");
+        if (waited < 0 || waited < 330) { await tap(point); break; }
+        await pause(600);
+      }
+      check(waited > 0 && waited < 330, `the computer was too busy for this case: ${waited} ms after the cancel`);
       await quiet();
       // After a tap on a layer its menu opens, as in earlier releases.
       await pause(600);
@@ -2453,6 +2460,32 @@ try {
     await page.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     check(open, "a long press opens no menu");
     await run(`document.querySelector("#context-menu").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));`);
+  });
+
+  // A person puts a backup in the place of the open project.
+  await testCase("the project folder is replaced by its backup", async (check) => {
+    const folder = join(workspace, "projects", "deck"), backup = join(workspace, "backup"), away = join(workspace, "away");
+    const x = async () => layer(await read(), "b").transform.x;
+    const start = await x();
+    cpSync(folder, backup, { recursive: true });
+    await moveB();
+    await quiet();
+    check(await x() === start + 1, "the move before is not saved");
+    renameSync(folder, away);
+    renameSync(backup, folder);
+    await moveB();
+    await quiet();
+    await pause(500);
+    const said = await page.evaluate("gate.said.join()");
+    check(/folder of this project was replaced/.test(said), `no message: ${said}`);
+    await page.reload();
+    await wait(`document.querySelector('.layer-hitbox[data-id="${id.b}"]')`, "the project after the reload");
+    await run(PREPARE);
+    await quiet();
+    check(await x() === start, `the backup has b at ${await x()} and not at ${start}`);
+    await moveB();
+    await quiet();
+    check(await x() === start + 1 && (await spoken()).length === 0, `the edit after the reload: ${await x()}, ${await page.evaluate("gate.said.join()")}`);
   });
 
   result.pageErrors = page.events.filter((event) => /exception/i.test(event));
