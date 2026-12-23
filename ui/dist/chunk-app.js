@@ -15388,6 +15388,8 @@ const qN = {
   saveUncertain: "errors.saveUncertain",
   requestRepeated: "errors.requestRepeated",
   projectFilesChanged: "errors.projectFilesChanged",
+  folderReplaced: "errors.folderReplaced",
+  projectReplaced: "errors.projectReplaced",
   projectLocked: "errors.projectLocked",
   invalidProjectId: "errors.invalidProjectId",
   malformedRequest: "errors.malformedRequest",

@@ -614,6 +614,8 @@ const o = {
   "errors.saveUncertain": "The disk did not confirm the save. The change may have been saved. Open the project again to see its state.",
   "errors.requestRepeated": "The connection broke while Studio saved the change. The change may have been saved. Look at the page before you make it again.",
   "errors.projectFilesChanged": "The project files changed outside Assemblash. Nothing was saved. Close the project and open it again.",
+  "errors.folderReplaced": "The workspace folder was replaced by another one. Nothing was saved. Put the folder back, or start Assemblash again.",
+  "errors.projectReplaced": "The folder of this project was replaced by another one. Your last change was not saved. Load the page again to open the new folder. Your earlier changes are in the old folder.",
   "errors.projectLocked": "Another process has this project open.",
   "errors.invalidProjectId": "Invalid project name.",
   "errors.malformedRequest": "The request is invalid.",
@@ -1674,6 +1676,8 @@ const o = {
   "errors.saveUncertain": "Le disque n’a pas confirmé l’enregistrement. La modification a peut-être été enregistrée. Rouvrez le projet pour voir son état.",
   "errors.requestRepeated": "La connexion s’est interrompue pendant l’enregistrement. La modification a peut-être été enregistrée. Regardez la page avant de la refaire.",
   "errors.projectFilesChanged": "Les fichiers du projet ont changé en dehors d’Assemblash. Rien n’a été enregistré. Fermez le projet, puis rouvrez-le.",
+  "errors.folderReplaced": "Le dossier de l’espace de travail a été remplacé par un autre. Rien n’a été enregistré. Remettez le dossier en place ou redémarrez Assemblash.",
+  "errors.projectReplaced": "Le dossier de ce projet a été remplacé par un autre. Votre dernière modification n’a pas été enregistrée. Rechargez la page pour ouvrir le nouveau dossier. Vos modifications précédentes sont dans l’ancien dossier.",
   "errors.projectLocked": "Un autre processus a ouvert ce projet.",
   "errors.invalidProjectId": "Nom de projet non valide.",
   "errors.malformedRequest": "La requête n’est pas valide.",
@@ -2736,6 +2740,8 @@ const o = {
   "errors.saveUncertain": "Die Festplatte hat das Speichern nicht bestätigt. Die Änderung wurde möglicherweise gespeichert. Öffnen Sie das Projekt erneut, um den Stand zu sehen.",
   "errors.requestRepeated": "Die Verbindung brach beim Speichern ab. Die Änderung wurde möglicherweise gespeichert. Sehen Sie sich die Seite an, bevor Sie sie wiederholen.",
   "errors.projectFilesChanged": "Die Projektdateien wurden außerhalb von Assemblash geändert. Es wurde nichts gespeichert. Schließen Sie das Projekt und öffnen Sie es erneut.",
+  "errors.folderReplaced": "Der Ordner des Arbeitsbereichs wurde durch einen anderen ersetzt. Es wurde nichts gespeichert. Stellen Sie den Ordner wieder her oder starten Sie Assemblash neu.",
+  "errors.projectReplaced": "Der Ordner dieses Projekts wurde durch einen anderen ersetzt. Ihre letzte Änderung wurde nicht gespeichert. Laden Sie die Seite neu, um den neuen Ordner zu öffnen. Ihre früheren Änderungen sind im alten Ordner.",
   "errors.projectLocked": "Ein anderer Prozess hat dieses Projekt geöffnet.",
   "errors.invalidProjectId": "Ungültiger Projektname.",
   "errors.malformedRequest": "Die Anfrage ist ungültig.",
@@ -3241,11 +3247,11 @@ function L(e) {
   const { group: t, decimal: n } = p(), r = (/\s/.test(t) ? e.trim().replace(/[ \u00a0\u2009\u202f]/g, t) : e.trim()).replace("−", "-"), i = (d) => d.replace(/[.\s]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`), l = `(?:\\d+|[1-9]\\d{0,2}(?:${i(t)}\\d{3})+)`;
   return new RegExp(`^[+-]?(?:${l}(?:${i(n)}\\d*)?|${i(n)}\\d+)$`).test(r) ? Number(r.replaceAll(t, "").replace(n, ".")) + 0 : null;
 }
-function C(e, t, n = {}) {
+function j(e, t, n = {}) {
   const a = p().plurals.select(t), r = `${e}.${a}`, i = `${e}.other`, l = Object.hasOwn(o, r) ? r : i;
   return g(l, { ...n, count: P(t) });
 }
-const j = /* @__PURE__ */ new Set(["title", "placeholder", "aria-label", "aria-description", "alt"]);
+const C = /* @__PURE__ */ new Set(["title", "placeholder", "aria-label", "aria-description", "alt"]);
 function h(e = document) {
   const t = [];
   e instanceof Element && t.push(e), t.push(...e.querySelectorAll("[data-i18n], [data-i18n-attr], [data-i18n-count]"));
@@ -3253,14 +3259,14 @@ function h(e = document) {
     const a = n.getAttribute("data-i18n");
     a && Object.hasOwn(o, a) && (n.textContent = g(a));
     const r = n.getAttribute("data-i18n-count"), i = Number(n.getAttribute("data-count"));
-    r && Number.isFinite(i) && Object.hasOwn(o, `${r}.other`) && (n.textContent = C(r, i));
+    r && Number.isFinite(i) && Object.hasOwn(o, `${r}.other`) && (n.textContent = j(r, i));
     const l = n.getAttribute("data-i18n-attr");
     if (l)
       for (const d of l.split(";")) {
         const c = d.indexOf(":");
         if (c < 0) continue;
         const m = d.slice(0, c).trim(), f = d.slice(c + 1).trim();
-        j.has(m) && Object.hasOwn(o, f) && n.setAttribute(m, g(f));
+        C.has(m) && Object.hasOwn(o, f) && n.setAttribute(m, g(f));
       }
   }
 }
@@ -3277,7 +3283,7 @@ if (typeof document < "u") {
 }
 export {
   h as bindTranslations,
-  C as formatCount,
+  j as formatCount,
   P as formatNumber,
   A as getLocale,
   D as numberText,

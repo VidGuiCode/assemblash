@@ -614,6 +614,8 @@ export const en = {
   "errors.saveUncertain": "The disk did not confirm the save. The change may have been saved. Open the project again to see its state.",
   "errors.requestRepeated": "The connection broke while Studio saved the change. The change may have been saved. Look at the page before you make it again.",
   "errors.projectFilesChanged": "The project files changed outside Assemblash. Nothing was saved. Close the project and open it again.",
+  "errors.folderReplaced": "The workspace folder was replaced by another one. Nothing was saved. Put the folder back, or start Assemblash again.",
+  "errors.projectReplaced": "The folder of this project was replaced by another one. Your last change was not saved. Load the page again to open the new folder. Your earlier changes are in the old folder.",
   "errors.projectLocked": "Another process has this project open.",
   "errors.invalidProjectId": "Invalid project name.",
   "errors.malformedRequest": "The request is invalid.",

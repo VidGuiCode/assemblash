@@ -615,6 +615,8 @@ export const fr: Record<keyof typeof en, string> = {
   "errors.saveUncertain": "Le disque n’a pas confirmé l’enregistrement. La modification a peut-être été enregistrée. Rouvrez le projet pour voir son état.",
   "errors.requestRepeated": "La connexion s’est interrompue pendant l’enregistrement. La modification a peut-être été enregistrée. Regardez la page avant de la refaire.",
   "errors.projectFilesChanged": "Les fichiers du projet ont changé en dehors d’Assemblash. Rien n’a été enregistré. Fermez le projet, puis rouvrez-le.",
+  "errors.folderReplaced": "Le dossier de l’espace de travail a été remplacé par un autre. Rien n’a été enregistré. Remettez le dossier en place ou redémarrez Assemblash.",
+  "errors.projectReplaced": "Le dossier de ce projet a été remplacé par un autre. Votre dernière modification n’a pas été enregistrée. Rechargez la page pour ouvrir le nouveau dossier. Vos modifications précédentes sont dans l’ancien dossier.",
   "errors.projectLocked": "Un autre processus a ouvert ce projet.",
   "errors.invalidProjectId": "Nom de projet non valide.",
   "errors.malformedRequest": "La requête n’est pas valide.",

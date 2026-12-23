@@ -616,6 +616,8 @@ export const de: Record<keyof typeof en, string> = {
   "errors.saveUncertain": "Die Festplatte hat das Speichern nicht bestätigt. Die Änderung wurde möglicherweise gespeichert. Öffnen Sie das Projekt erneut, um den Stand zu sehen.",
   "errors.requestRepeated": "Die Verbindung brach beim Speichern ab. Die Änderung wurde möglicherweise gespeichert. Sehen Sie sich die Seite an, bevor Sie sie wiederholen.",
   "errors.projectFilesChanged": "Die Projektdateien wurden außerhalb von Assemblash geändert. Es wurde nichts gespeichert. Schließen Sie das Projekt und öffnen Sie es erneut.",
+  "errors.folderReplaced": "Der Ordner des Arbeitsbereichs wurde durch einen anderen ersetzt. Es wurde nichts gespeichert. Stellen Sie den Ordner wieder her oder starten Sie Assemblash neu.",
+  "errors.projectReplaced": "Der Ordner dieses Projekts wurde durch einen anderen ersetzt. Ihre letzte Änderung wurde nicht gespeichert. Laden Sie die Seite neu, um den neuen Ordner zu öffnen. Ihre früheren Änderungen sind im alten Ordner.",
   "errors.projectLocked": "Ein anderer Prozess hat dieses Projekt geöffnet.",
   "errors.invalidProjectId": "Ungültiger Projektname.",
   "errors.malformedRequest": "Die Anfrage ist ungültig.",
