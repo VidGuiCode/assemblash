@@ -187,8 +187,12 @@ try {
   assert.equal(await page.evaluate(`window.__tabsJourneyNoReload`), true, "no page reload happened");
   result.checks.backgroundMarkerAndSwitch = true;
 
-  // Undo in alpha reverts alpha only.
+  // Undo in alpha reverts alpha only. The step is the step of the agent, so
+  // Studio asks first, and nothing changes before the answer.
   await undo();
+  await page.waitFor(`document.querySelector("#step-question [data-step-confirm]")?.getClientRects().length`, "the question about the step of the agent");
+  assert.equal(await version("alpha"), alphaBefore + 1, "the question changes nothing");
+  await page.click("#step-question [data-step-confirm]");
   // Undo moves the version back to the one before the agent's write.
   await until(async () => (await version("alpha")) === alphaBefore && (await api("/api/projects/alpha/document")).layers.length === 1, "alpha undo");
   assert.equal(await version("beta"), betaBefore, "undo in alpha leaves beta alone");
