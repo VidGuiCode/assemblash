@@ -363,47 +363,6 @@ testCase("the question about an undo gives the keyboard back", { size: [900, 600
   }
 });
 
-// The folder or a file below the dialog changes. Nothing goes over it, and no
-// message says that something was saved.
-const bytes = (path) => ["document.json", "history/journal.jsonl"].map((name) => existsSync(join(path, name)) ? readFileSync(join(path, name), "utf8") : "none").join("\n");
-const paths = {
-  "a backup is in the place of the project": { swap: (id) => { renameSync(folder(id), `${folder(id)}-old`); cpSync(`${folder(id)}-backup`, folder(id), { recursive: true }); },
-    back: (id) => { rmSync(folder(id), { recursive: true }); renameSync(`${folder(id)}-old`, folder(id)); }, now: folder, says: /folder of this project was replaced/ },
-  "one file of the project is restored": { swap: (id) => writeFileSync(join(folder(id), "document.json"), readFileSync(join(`${folder(id)}-backup`, "document.json"))),
-    back: () => {}, now: folder, says: /project files changed outside/ },
-  "the workspace has another name": { swap: () => renameSync(workspace, `${workspace}-moved`),
-    back: () => { rmSync(workspace, { recursive: true, force: true }); renameSync(`${workspace}-moved`, workspace); }, now: (id) => join(`${workspace}-moved`, "projects", id), says: /workspace folder was replaced|not saved/ },
-};
-for (const [what, { swap, back, now, says }] of Object.entries(paths)) testCase(`${what} while the dialog is open`, { size: [900, 600], canvas: { guides: [v(10)] } }, async (at) => {
-  cpSync(folder(at.id), `${folder(at.id)}-backup`, { recursive: true });
-  await call(at.id, "/operations", { actor, operation: { op: "updateCanvas", guides: [v(11)] } });
-  await at.wait(`document.querySelector('.guide-row[data-guide="vertical:11:0"]')`, "the guide");
-  await at.openDialog();
-  const saved = bytes(folder(at.id));
-  swap(at.id);
-  try {
-    const before = bytes(now(at.id));
-    await at.click("[data-layout-apply]");
-    await at.closed(); await at.quiet(); await pause(200);
-    const status = await at.status();
-    at.check(says.test(status), `the message is ${status}`);
-    at.check(bytes(now(at.id)) === before, "something was written");
-    // A copy cannot have what the page shows. It is refused, or it has what is on the disk.
-    const copy = `${at.id}-copy`;
-    await at.click("#duplicate-project");
-    await at.wait(`document.querySelector("#name-dialog-input")?.getClientRects().length`, "the name");
-    await at.page.evaluate(`type(document.querySelector("#name-dialog-input"), "${copy}")`);
-    await pause(50);
-    await at.click("#name-dialog-confirm");
-    await pause(900); await at.quiet();
-    const made = existsSync(join(now(copy), "document.json"));
-    (result.copyAfter ??= {})[what] = { made, guides: made ? JSON.parse(readFileSync(join(now(copy), "document.json"), "utf8")).canvas.guides : null, status: await at.status() };
-    // When a project opens again, the engine makes the document from its history. That is no work of the copy.
-    at.check([before, saved].includes(bytes(now(at.id))), "the copy changed its source");
-    at.check(existsSync(workspace) !== existsSync(`${workspace}-moved`), "a new folder is at the old path");
-  } finally { back(at.id); }
-});
-
 testCase("a preview of a variant that fails does not stop a copy", { size: [900, 600], layer: "text" }, async (at) => {
   await call(at.id, "/operations", { actor, operation: { op: "defineSlot", slot: { name: "headline", layer: at.layer, kind: "text", required: true } } });
   await at.reload();
@@ -922,7 +881,50 @@ testCase("the command is found in each language, and the dialog fits", { size: [
     await at.page.send("Emulation.setDeviceMetricsOverride", { width: 1400, height: 900, deviceScaleFactor: 1, mobile: false });
   }
   await at.page.evaluate(`localStorage.removeItem("assemblash.language")`);
+  await at.reload();
   at.check(!at.sent.some((one) => /operations/.test(one)), "something was written");
+});
+
+// The folder or a file below the dialog changes. Nothing goes over it, and no
+// message says that something was saved. These cases are the last ones: a
+// project can keep its lock after them.
+const bytes = (path) => ["document.json", "history/journal.jsonl"].map((name) => existsSync(join(path, name)) ? readFileSync(join(path, name), "utf8") : "none").join("\n");
+const paths = {
+  "a backup is in the place of the project": { swap: (id) => { renameSync(folder(id), `${folder(id)}-old`); cpSync(`${folder(id)}-backup`, folder(id), { recursive: true }); },
+    back: (id) => { rmSync(folder(id), { recursive: true }); renameSync(`${folder(id)}-old`, folder(id)); }, now: folder, says: /folder of this project was replaced/ },
+  "one file of the project is restored": { swap: (id) => writeFileSync(join(folder(id), "document.json"), readFileSync(join(`${folder(id)}-backup`, "document.json"))),
+    back: () => {}, now: folder, says: /project files changed outside/ },
+  "the workspace has another name": { swap: () => renameSync(workspace, `${workspace}-moved`),
+    back: () => { rmSync(workspace, { recursive: true, force: true }); renameSync(`${workspace}-moved`, workspace); }, now: (id) => join(`${workspace}-moved`, "projects", id), says: /workspace folder was replaced|not saved/ },
+};
+for (const [what, { swap, back, now, says }] of Object.entries(paths)) testCase(`${what} while the dialog is open`, { size: [900, 600], canvas: { guides: [v(10)] } }, async (at) => {
+  cpSync(folder(at.id), `${folder(at.id)}-backup`, { recursive: true });
+  await call(at.id, "/operations", { actor, operation: { op: "updateCanvas", guides: [v(11)] } });
+  await at.wait(`document.querySelector('.guide-row[data-guide="vertical:11:0"]')`, "the guide");
+  await at.openDialog();
+  const saved = bytes(folder(at.id));
+  swap(at.id);
+  try {
+    const before = bytes(now(at.id));
+    await at.click("[data-layout-apply]");
+    await at.closed(); await at.quiet(); await pause(200);
+    const status = await at.status();
+    at.check(says.test(status), `the message is ${status}`);
+    at.check(bytes(now(at.id)) === before, "something was written");
+    // A copy cannot have what the page shows. It is refused, or it has what is on the disk.
+    const copy = `${at.id}-copy`;
+    await at.click("#duplicate-project");
+    await at.wait(`document.querySelector("#name-dialog-input")?.getClientRects().length`, "the name");
+    await at.page.evaluate(`type(document.querySelector("#name-dialog-input"), "${copy}")`);
+    await pause(50);
+    await at.click("#name-dialog-confirm");
+    await pause(900); await at.quiet();
+    const made = existsSync(join(now(copy), "document.json"));
+    (result.copyAfter ??= {})[what] = { made, guides: made ? JSON.parse(readFileSync(join(now(copy), "document.json"), "utf8")).canvas.guides : null, status: await at.status() };
+    // When a project opens again, the engine makes the document from its history. That is no work of the copy.
+    at.check([before, saved].includes(bytes(now(at.id))), "the copy changed its source");
+    at.check(existsSync(workspace) !== existsSync(`${workspace}-moved`), "a new folder is at the old path");
+  } finally { back(at.id); }
 });
 
 // --- the run -------------------------------------------------------------------
