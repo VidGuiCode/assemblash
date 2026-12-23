@@ -407,7 +407,12 @@ A write can be saved although its answer is lost. To find such a write again:
 2. When an answer is lost, read the page list with the header `x-assemblash-find`. It takes a maximum of 100 values with commas between them. Undo and redo take it too.
 3. When one of these writes made the `undoStep` or the `redoStep`, this step has the value in `request`.
 
-When the same request comes again, with the same address, value and content, the server changes nothing and gives the first answer again. A browser can send a request again by itself when the connection closes. For this, the server keeps the last 100 successful answers in memory, up to 8 MB. It does not keep a refusal, or the answer to a write of more than 2 MB. It gives an answer again only while the project has the change in its history, or the file of an upload. When the project was deleted and made again, the request is a new one. So never use one value for two different writes.
+When the same request comes again, with the same address, value and content, the server changes nothing. A browser can send a request again by itself when the connection closes. So never use one value for two different writes. These rules apply:
+
+- The server gives the first answer again. It keeps the last 100 successful answers in memory, up to 8 MB together. It gives an answer only while the project has the change, and only to a request with the same `x-assemblash-find`.
+- When the server cannot give the first answer, it answers `409` with `requestRepeated`. The first request can have changed the project. Read the project. Then send the change with a new value, if it is not there.
+- The server forgets a refused request and a dry run, because they changed nothing. It knows each other request until it stops, also when the answer was a `500`.
+- A request without `Content-Length` has no such protection. A write of more than 2 MB also has none. For an upload, the limit is the largest size of a file.
 
 The server shows a value only to a request that names it. It keeps the last 10 000 values of each project in memory, until it stops. The MCP tools do not have these headers.
 
@@ -553,6 +558,7 @@ An error has one envelope. The common codes are:
 - `401` for a missing or wrong token.
 - `409` for `versionConflict` or `projectLocked`.
 - `409` with `historyStepChanged` (from 1.17.7) when the step to undo or redo is not the one in `expectedTransaction`. `details` has `expected` and `actual`. `actual` is `null` when there is no step.
+- `409` with `requestRepeated` (from 1.17.7) when the server got the same request before and cannot give its answer again. This request changes nothing.
 - `409` with `projectFilesChanged` (from 1.17.5) when another program replaced the history of the project after a failed write. The engine changes nothing. Open the project again.
 - `500` with `saveUncertain` (from 1.17.5) when the disk did not confirm an edit and the engine could not take it back. The edit may have been saved. Do not send it again. Open the project again and read it first.
 - `409` for a project name that is not free: `projectExists` when a project has it, or `projectNameNotFree` when its folder has other files. `details` has the `id` and the `reason`: `leftovers`, `unfinishedCopy`, `claimed`, or `notEmpty`. Choose another name.
@@ -595,6 +601,7 @@ The relay obeys these rules:
 
 - It uses the server that the workspace records. It does this only when the address is loopback and the server confirms the same workspace. It ignores a record for another workspace.
 - An editor before 1.17.7 can give a relative path for its workspace. The relay cannot know which folder that is. It then refuses each request and changes nothing. Stop that editor. Then start the editor of 1.17.7, or start the older editor with the complete path of the workspace.
+- Each request names the folder of the relay in the header `x-assemblash-workspace`. An editor from 1.17.7 compares it with the folder that it works in at that moment. When a folder got a new name or a link has a new target, they can be different. The editor then answers `421` with `otherWorkspace` and changes nothing. Send the request again. The relay then chooses the correct target. Only the relay uses this header. An older editor ignores it.
 - It sends the workspace access token when the workspace has one.
 - A server bound to a wider address is not recorded. Connect to its URL directly, with the token.
 - The editor ends an MCP session after five minutes without activity. The relay starts a new session. A client that connects to the URL directly must start a new session.
