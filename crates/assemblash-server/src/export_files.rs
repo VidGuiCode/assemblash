@@ -55,6 +55,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use assemblash_core::copy::{move_entry, EXPORTS_DIR};
+use assemblash_core::folder::{Folder as ProjectFolder, ProjectReplaced};
 
 use crate::export_lock::FolderLock;
 use crate::export_target::{first_of_a_project, names_folder, Folder, Target, There};
@@ -102,6 +103,9 @@ pub enum OutputError {
         /// Why the export stopped.
         cause: Box<OutputError>,
     },
+    /// The project folder was replaced during the export.
+    #[error(transparent)]
+    Replaced(#[from] ProjectReplaced),
     /// The file system refused.
     #[error("{operation} {}: {source}", path.display())]
     Io {
@@ -140,12 +144,23 @@ pub struct ExportFolder {
     owner: Owner,
     /// Never replace a file that is there.
     keep: bool,
+    /// The project folder that the export was read from. The render can take
+    /// minutes, and the path can lead to another folder after it.
+    project: Option<ProjectFolder>,
 }
 
 impl ExportFolder {
     /// `exports/` of a project, for HTTP and MCP.
     pub fn in_project(project_dir: &Path) -> Self {
+        Self::of_folder(&project_dir.into())
+    }
+
+    /// [`ExportFolder::in_project`] for the folder that a session read. No
+    /// file is written when the path leads to another folder by then.
+    pub fn of_folder(folder: &ProjectFolder) -> Self {
+        let project_dir = folder.path();
         Self {
+            project: Some(folder.clone()),
             path: project_dir.join(EXPORTS_DIR),
             owner: Owner::Project(project_dir.to_path_buf()),
             keep: false,
@@ -174,6 +189,7 @@ impl ExportFolder {
                         projects: projects.to_vec(),
                     },
                     keep: false,
+                    project: None,
                 },
                 name,
             )),
@@ -337,6 +353,11 @@ impl ExportFolder {
         Ok(replaced)
     }
 
+    fn is_same_project(&self) -> Result<()> {
+        let checked = self.project.as_ref().map_or(Ok(()), ProjectFolder::check);
+        checked.map_err(|_| ProjectReplaced.into())
+    }
+
     /// The error for a file that did not get its name.
     fn not_put(&self, path: &Path, error: Error) -> OutputError {
         if self.keep && error.kind() == ErrorKind::AlreadyExists {
@@ -350,6 +371,7 @@ impl ExportFolder {
     /// Starts an export with the files `names`. They must pass
     /// [`ExportFolder::check`] first.
     pub fn start_set<N: AsRef<OsStr>>(&self, names: &[N]) -> Result<FileSet<'_>> {
+        self.is_same_project()?;
         Ok(FileSet {
             folder: self,
             real: self.make()?,
@@ -567,6 +589,7 @@ impl FileSet<'_> {
             }
         }
         before()?;
+        self.folder.is_same_project()?;
         for (index, file) in staged.iter().enumerate() {
             if let Err(error) = file.put(self.folder.keep) {
                 let error = self.folder.not_put(&shown(file), error);
@@ -739,6 +762,41 @@ mod tests {
         let (_directory, folder) = project();
         folder.write("a.png", b"new").unwrap();
         assert_eq!(read(&folder, "a.png"), b"new");
+        assert_eq!(names(&folder), ["a.png"]);
+    }
+
+    /// The path leads to another project before the write, or directly before
+    /// the file gets its name.
+    #[cfg(unix)]
+    #[test]
+    fn an_export_does_not_go_into_a_folder_that_came_later() {
+        let ((first, _), (other, theirs)) = (project(), project());
+        if ProjectFolder::open(first.path()).id().is_none() {
+            return;
+        }
+        let scratch = tempfile::tempdir().unwrap();
+        let link = scratch.path().join("link");
+        let point = |to: &Path| {
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(to, &link).unwrap();
+        };
+        point(first.path());
+        let folder = ExportFolder::in_project(&link);
+        let late = || {
+            point(other.path());
+            Ok::<_, OutputError>(())
+        };
+        for name in ["a.png", "b.png"] {
+            point(first.path());
+            let refused = folder.write_when(name, b"new", late).unwrap_err();
+            assert!(matches!(refused, OutputError::Replaced(_)), "{refused}");
+            let refused = folder.write(name, b"new").unwrap_err();
+            assert!(matches!(refused, OutputError::Replaced(_)), "{refused}");
+        }
+        assert_eq!(names(&theirs), ["a.png"]);
+        assert_eq!(read(&theirs, "a.png"), b"old");
+        point(first.path());
+        assert!(folder.write("a.png", b"new").unwrap());
         assert_eq!(names(&folder), ["a.png"]);
     }
 

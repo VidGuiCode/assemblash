@@ -590,6 +590,7 @@ impl From<OutputError> for ApiError {
     fn from(error: OutputError) -> Self {
         let message = error.to_string();
         match error {
+            OutputError::Replaced(replaced) => replaced.into(),
             OutputError::OutsideProject { .. } => {
                 Self::new(StatusCode::CONFLICT, "exportOutsideProject", message)
             }

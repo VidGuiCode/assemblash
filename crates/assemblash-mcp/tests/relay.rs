@@ -1055,6 +1055,147 @@ fn a_project_folder_that_a_person_replaces_opens_with_the_next_read() {
     relay.finish();
 }
 
+/// A render takes time, and the link changes in this time. The file that is
+/// ready then does not go into the other folder.
+#[cfg(unix)]
+#[test]
+fn an_export_that_ends_after_the_link_changed_writes_nothing() {
+    let scratch = tempfile::tempdir().unwrap();
+    let first = with_deck(&scratch.path().join("one"), 100);
+    let other = with_deck(&scratch.path().join("two"), 100);
+    let link = scratch.path().join("link");
+    point(&link, &first);
+    if assemblash_core::folder::Folder::open(&first).id().is_none() {
+        return;
+    }
+    std::fs::create_dir(other.join("projects/deck/exports")).unwrap();
+    for name in ["export.png", "export.pdf", "v.png", "variants.pdf"] {
+        std::fs::write(other.join("projects/deck/exports").join(name), "theirs").unwrap();
+    }
+    let before = files(&other);
+    let editor = Editor::start(&link, false);
+    let insert = json!({ "action": "insert" });
+    let (status, answer) = editor.api("POST", "/api/projects/deck/pages", Some(insert));
+    assert_eq!(status, 200, "{answer}");
+    let shape = json!({ "operation": { "op": "create", "type": "shape", "name": "s",
+        "position": { "at": "root" }, "shape": { "kind": "ellipse" }, "fill": "#336699",
+        "transform": { "x": 5, "y": 5, "width": 90, "height": 90 } } });
+    let (status, answer) = editor.api("POST", "/api/projects/deck/operations", Some(shape));
+    assert_eq!(status, 200, "{answer}");
+    let slot = json!({ "operation": { "op": "defineSlot", "slot": { "name": "mark",
+        "kind": "color", "layer": answer["created"][0] } } });
+    let (status, answer) = editor.api("POST", "/api/projects/deck/operations", Some(slot));
+    assert_eq!(status, 200, "{answer}");
+    std::fs::create_dir_all(first.join("page-sets")).unwrap();
+    let set = r#"{"pages":[{"project":"deck"}]}"#;
+    std::fs::write(first.join("page-sets/all.json"), set).unwrap();
+    let variants = json!([{ "name": "v", "values": { "mark": "#993366" } }]);
+    for (route, body) in [
+        ("export", json!({ "scale": 40.0 })),
+        ("export", json!({ "scale": 40.0, "pageNumbers": "1" })),
+        (
+            "export",
+            json!({ "scale": 40.0, "format": "pdf", "pdfMode": "raster" }),
+        ),
+        ("export", json!({ "scale": 40.0, "pages": "all" })),
+        ("variants", json!({ "scale": 40.0, "variants": variants })),
+    ] {
+        point(&link, &first);
+        let path = format!("/api/projects/deck/{route}");
+        let (time, answer) = std::thread::scope(|scope| {
+            let sent = scope.spawn(|| {
+                let start = Instant::now();
+                let answer = editor.api("POST", &path, Some(body.clone()));
+                (start.elapsed(), answer)
+            });
+            std::thread::sleep(Duration::from_millis(60));
+            point(&link, &other);
+            sent.join().unwrap()
+        });
+        assert!(
+            time > Duration::from_millis(70),
+            "too quick: {body} {time:?} {answer:?}"
+        );
+        assert_eq!(files(&other), before, "{route} {body}: {answer:?}");
+        assert_eq!(answer.0, 409, "{route} {body}: {answer:?}");
+    }
+}
+
+/// An editor before 1.17.7 follows its link. The relay asks it again before
+/// each request, so a link that changed sends nothing to the other folder.
+#[test]
+fn an_older_editor_is_asked_again_before_each_request() {
+    use std::io::Read as _;
+    let scratch = tempfile::tempdir().unwrap();
+    let root = workspace(&scratch.path().join("one"));
+    let other = workspace(&scratch.path().join("two"));
+    let served = std::sync::Arc::new(std::sync::Mutex::new(root.clone()));
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (named, called) = (served.clone(), calls.clone());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut text = String::new();
+            let mut part = [0; 4096];
+            // The head, and the body when the head gives its length.
+            loop {
+                let read = stream.read(&mut part).unwrap_or(0);
+                text.push_str(&String::from_utf8_lossy(&part[..read]));
+                let length =
+                    text.to_lowercase()
+                        .split_once("content-length: ")
+                        .map_or(0, |found| {
+                            let digits = found.1.split("\r\n").next().unwrap();
+                            digits.parse::<usize>().unwrap()
+                        });
+                let body = text.split_once("\r\n\r\n").map(|found| found.1.len());
+                if read == 0 || body.is_some_and(|body| body >= length) {
+                    break;
+                }
+            }
+            let answer = if text.starts_with("GET /api/version") {
+                json!({ "name": "assemblash", "version": "1.17.6" })
+            } else if text.starts_with("GET /api/agent-access") {
+                json!({ "workspace": *named.lock().unwrap() })
+            } else {
+                let body = text.split_once("\r\n\r\n").unwrap().1;
+                let message: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+                if message["method"] == "tools/call" {
+                    called.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+                json!({ "jsonrpc": "2.0", "id": message["id"], "result": {
+                    "protocolVersion": "2025-06-18", "capabilities": {},
+                    "serverInfo": { "name": "assemblash", "version": "1.17.6" } } })
+            }
+            .to_string();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: one\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                answer.len()
+            );
+        }
+    });
+    let record = json!({ "pid": 1, "url": base, "version": "1.17.6" });
+    std::fs::write(root.join("running.json"), record.to_string()).unwrap();
+    let mut relay = Relay::start(&root);
+    let create = |relay: &mut Relay| {
+        let arguments = json!({ "project": "new", "width": 10.0, "height": 10.0 });
+        let params = json!({ "name": "create_project", "arguments": arguments });
+        relay.request("tools/call", params).to_string()
+    };
+    let count = || calls.load(std::sync::atomic::Ordering::Relaxed);
+    create(&mut relay);
+    assert_eq!(count(), 1);
+    *served.lock().unwrap() = other;
+    let answer = create(&mut relay);
+    assert_eq!(count(), 1, "{answer}");
+    assert!(answer.contains("Nothing was changed"), "{answer}");
+    relay.finish();
+}
+
 /// The link changes after the head of a request and before its last byte.
 #[cfg(unix)]
 #[test]

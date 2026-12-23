@@ -633,6 +633,15 @@ impl History {
         Err(error)
     }
 
+    /// Whether the journal on the disk has the steps that this history has.
+    /// While a failed write is not taken out yet, [`crate::journal_file`]
+    /// looks at the journal itself.
+    pub(crate) fn is_on_disk(&self) -> bool {
+        self.file.owes()
+            || read_journal(&self.dir.join(JOURNAL_FILE))
+                .is_ok_and(|(entries, _)| entries == self.entries)
+    }
+
     /// Completes a cut of the journal that did not work before.
     pub(crate) fn settle(&mut self) -> Result<(), HistoryError> {
         let path = self.dir.join(JOURNAL_FILE);

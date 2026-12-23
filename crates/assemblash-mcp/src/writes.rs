@@ -913,7 +913,7 @@ impl Backend {
                     page,
                     settings.format() == assemblash_server::render::ExportFormat::Pdf,
                 )?;
-                Some((documents, session.project_dir().to_path_buf()))
+                Some((documents, session.folder()))
             }
         };
         let (project_dir, bytes, width, height, warnings, page_count) = match (pages, documents) {
@@ -925,7 +925,7 @@ impl Backend {
                         page: None,
                         project: name.clone(),
                         document,
-                        directory: directory.clone(),
+                        directory: directory.path().to_path_buf(),
                     })
                     .collect();
                 let count = sources.len();
@@ -953,7 +953,8 @@ impl Backend {
                 )
             }
             (None, Some((mut documents, directory))) => {
-                let loaded = self.loaded_document(documents.remove(0), directory)?;
+                let loaded =
+                    self.loaded_document(documents.remove(0), directory.path().to_path_buf())?;
                 let (bytes, width, height, fallback_warnings) = if settings.is_default() {
                     let preview = loaded.preview(scale, self.cancel_token())?;
                     (preview.png, preview.width, preview.height, Vec::new())
@@ -964,7 +965,7 @@ impl Backend {
                 };
                 let mut warnings = loaded.warnings(warning_scale);
                 warnings.extend(fallback_warnings);
-                (loaded.directory, bytes, width, height, warnings, None)
+                (directory, bytes, width, height, warnings, None)
             }
             (None, None) => {
                 return Err(ApiError::bad_request("the project export read no page"));
@@ -974,7 +975,7 @@ impl Backend {
                 let target = {
                     let opened = self.open(project)?;
                     let session = lock_project(&opened)?;
-                    session.project_dir().to_path_buf()
+                    session.folder()
                 };
                 let count = sources.len();
                 let rendered = crate::backend::run_cancellable(self.cancel_token(), move || {
@@ -1000,7 +1001,7 @@ impl Backend {
         // The write can wait for another export, and can be cancelled then.
         let turn = self.export_turn(client_cancelled);
         let last = turn.clone();
-        let folder = ExportFolder::in_project(&project_dir).keep_existing(!overwrite);
+        let folder = ExportFolder::of_folder(&project_dir).keep_existing(!overwrite);
         let name = file.clone();
         let replaced =
             turn.run(move || folder.write_when(&name, &bytes, || last.start_writing()))?;
@@ -1046,11 +1047,7 @@ impl Backend {
             let opened = self.open(project)?;
             let session = lock_project(&opened)?;
             let sources = selection.read(&session, &label)?;
-            (
-                sources,
-                session.project_dir().to_path_buf(),
-                session.document().id.clone(),
-            )
+            (sources, session.folder(), session.document().id.clone())
         };
         let separate = selection.separate();
         let output = render::ExportOutput::in_project(
@@ -1086,7 +1083,7 @@ impl Backend {
                 settings,
                 separate,
                 || {
-                    selection.check_before_write(&directory, &root)?;
+                    selection.check_before_write(directory.path(), &root)?;
                     last.start_writing()
                 },
             )?;

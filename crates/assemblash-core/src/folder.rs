@@ -40,8 +40,11 @@ pub struct Folder {
     /// `None` when the file system does not say which folder it is, or can
     /// give the same folder another number. Then there is no check.
     id: Option<(u64, u64)>,
-    /// On Unix, the open folder: its number belongs to no other folder until
-    /// this is closed. On Windows, an open folder could not be removed.
+    /// On Unix, the open folder of the workspace: its number belongs to no
+    /// other folder until this is closed. On Windows, an open folder could
+    /// not be removed. A project is not held, because a program can have more
+    /// projects open than the system permits files: its session looks at the
+    /// files too, see `Session::writable`.
     _open: Option<Arc<File>>,
 }
 
@@ -58,6 +61,14 @@ impl Folder {
             path: path.to_path_buf(),
             id,
             _open: open,
+        }
+    }
+
+    /// [`Folder::open`] for a project, without an open file.
+    pub(crate) fn of_project(path: &Path) -> Self {
+        Self {
+            _open: None,
+            ..Self::open(path)
         }
     }
 
@@ -102,6 +113,25 @@ fn is_local(path: &Path) -> bool {
                 Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::VerbatimDisk(_))
             )
         })
+}
+
+impl From<&Path> for Folder {
+    /// The folder of a project that `path` leads to now.
+    fn from(path: &Path) -> Self {
+        Self::of_project(path)
+    }
+}
+
+impl From<&PathBuf> for Folder {
+    fn from(path: &PathBuf) -> Self {
+        Self::of_project(path)
+    }
+}
+
+impl From<&Folder> for Folder {
+    fn from(folder: &Folder) -> Self {
+        folder.clone()
+    }
 }
 
 fn read(path: &Path) -> std::io::Result<(Option<(u64, u64)>, File)> {

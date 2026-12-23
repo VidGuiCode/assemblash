@@ -7,6 +7,7 @@
 //! and version checks all sit at that one choke point (PRD §7.2), and a
 //! transport that reached around it would quietly lose every one of them.
 
+use assemblash_core::folder::Folder;
 use assemblash_core::history::{Actor, ActorKind};
 use assemblash_core::ids::{DocumentId, UlidIdSource};
 use assemblash_core::index::ProjectOrder;
@@ -3396,7 +3397,7 @@ async fn export_document(
             request.page_id.as_deref(),
             settings.format() == assemblash_export::ExportFormat::Pdf,
         )?;
-        (documents, session.project_dir().to_path_buf())
+        (documents, session.folder())
     };
     if documents.len() > 1 {
         return export_project_pages(
@@ -3412,7 +3413,7 @@ async fn export_document(
     }
     let document = documents.remove(0);
     let fonts = state.fonts_for(&document)?;
-    let hrefs = state.asset_hrefs(&document, &directory)?;
+    let hrefs = state.asset_hrefs(&document, directory.path())?;
     let scale = request.scale;
     let name = request.name;
     let mut exported =
@@ -3457,11 +3458,7 @@ async fn export_selection(
                 let opened = loader.project(&project_id, now_millis())?;
                 let session = lock_project(&opened)?;
                 let sources = selection.read(&session, project_id.as_str())?;
-                (
-                    sources,
-                    session.project_dir().to_path_buf(),
-                    session.document().id.clone(),
-                )
+                (sources, session.folder(), session.document().id.clone())
             };
             let output = render::ExportOutput::in_project(
                 &directory,
@@ -3477,7 +3474,7 @@ async fn export_selection(
                 scale,
                 settings,
                 selection.separate(),
-                || selection.check_before_write(&directory, &root),
+                || selection.check_before_write(directory.path(), &root),
             )?;
             Ok(render::exported_selection(&sources, written))
         })
@@ -3494,7 +3491,7 @@ async fn export_project_pages(
     state: &AppState,
     id: String,
     documents: Vec<Document>,
-    directory: std::path::PathBuf,
+    directory: Folder,
     settings: render::ExportSettings,
     scale: f32,
     name: Option<String>,
@@ -3510,7 +3507,7 @@ async fn export_project_pages(
                     page: None,
                     project: id.clone(),
                     document,
-                    directory: directory.clone(),
+                    directory: directory.path().to_path_buf(),
                 })
                 .collect();
             render::export_pages_into_project(
@@ -3614,7 +3611,7 @@ async fn get_export(
     let stem = render::safe_stem(stem)?;
 
     let directory = project_directory(&state, id)?;
-    let bytes = crate::export_files::ExportFolder::in_project(&directory)
+    let bytes = crate::export_files::ExportFolder::of_folder(&directory)
         .read(&format!("{stem}.{extension}"))?
         .ok_or_else(|| {
             ApiError::new(
@@ -3776,7 +3773,11 @@ async fn render_variants(
         request.page_size.as_deref(),
     )?;
     let name = render::variants_pdf_name(settings, request.name)?;
-    let (document, directory) = read_for_render(&state, id)?;
+    let (document, directory) = {
+        let project = state.project(&ProjectId::new(id)?, now_millis())?;
+        let session = lock_project(&project)?;
+        (session.document().clone(), session.folder())
+    };
     let variants = match (request.variants, request.csv) {
         (Some(variants), None) => variants,
         (None, Some(csv)) => render::variants_from_csv(&csv, &document)?,
@@ -3810,11 +3811,11 @@ async fn render_variants(
 ///
 /// Going through the session rather than joining a path onto the workspace is
 /// what keeps the project id validated in one place.
-fn project_directory(state: &AppState, id: String) -> Result<std::path::PathBuf, ApiError> {
+fn project_directory(state: &AppState, id: String) -> Result<Folder, ApiError> {
     let id = ProjectId::new(id)?;
     let project = state.project(&id, now_millis())?;
     let session = lock_project(&project)?;
-    Ok(session.project_dir().to_path_buf())
+    Ok(session.folder())
 }
 
 /// The document and its directory, with the lock held only for the read.

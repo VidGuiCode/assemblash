@@ -82,6 +82,11 @@ impl JournalFile {
         }
     }
 
+    /// Whether a line has to be cut off first.
+    pub(crate) fn owes(&self) -> bool {
+        self.owed.is_some()
+    }
+
     /// Names a half-written last line that reading dropped.
     pub(crate) fn owe(&mut self, line: Line) {
         self.owed = Some(line);

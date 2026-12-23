@@ -857,7 +857,7 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
     pub fn attach(mut root: R, project_dir: &Path, now: Option<u64>) -> Result<Self, PagesError> {
         let mut report = OpenReport::default();
         // This can write a repair, and it reads what a step is made from.
-        root.borrow().writable().map_err(SessionError::from)?;
+        root.borrow().writable()?;
         // The project is read again: if the disk works again, its state is
         // certain again. If not, the next step tries it once more.
         let _ = root.borrow_mut().settle();
@@ -1661,7 +1661,7 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         ids: &mut dyn IdSource,
     ) -> Result<crate::Asset, PagesError> {
         self.require_current(page)?;
-        self.root.borrow().writable().map_err(SessionError::from)?;
+        self.root.borrow().writable()?;
         let asset = storage::import_asset(&self.project_dir, file, ids)?;
         let registered = asset.clone();
         self.with_page_session(page, |session| {

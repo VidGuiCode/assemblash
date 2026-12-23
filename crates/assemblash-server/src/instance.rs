@@ -211,7 +211,7 @@ pub fn verified_editor(
         return Ok(None);
     };
     match serves_workspace(&editor.url, token, workspace) {
-        Ok(()) => Ok(Some(editor)),
+        Ok(_) => Ok(Some(editor)),
         Err(reason) => Err((editor, reason)),
     }
 }
@@ -287,12 +287,14 @@ impl std::fmt::Display for Unconfirmed {
 /// in. Both programs keep to their folder (see [`Folder`]), so what is true
 /// here stays true. An editor before 1.17.7 names only a path. Only that
 /// editor knows the folder that a relative path starts from, so a relative
-/// path is never resolved here and proves nothing.
+/// path is never resolved here and proves nothing. Such an editor also follows
+/// a link that gets another target. So the answer says whether the editor
+/// keeps to its folder; if not, a client asks again before each request.
 pub fn serves_workspace(
     base: &str,
     token: Option<&str>,
     workspace: &Folder,
-) -> Result<(), Unconfirmed> {
+) -> Result<bool, Unconfirmed> {
     let access = editor_json(base, "/api/agent-access", token, CHECK_TIMEOUT)
         .map_err(Unconfirmed::NoAnswer)?;
     let text = |key: &str| access.get(key).and_then(serde_json::Value::as_str);
@@ -311,7 +313,7 @@ pub fn serves_workspace(
         _ => same_directory(Path::new(named), workspace.path()),
     };
     if same {
-        Ok(())
+        Ok(access.get("workspaceId").is_some())
     } else {
         Err(Unconfirmed::Other(format!(
             "it serves the workspace {named}, not {}",
@@ -460,7 +462,7 @@ mod tests {
                 .await
                 .unwrap();
             let found = match found {
-                Ok(()) => "this",
+                Ok(_) => "this",
                 Err(Unconfirmed::Other(_)) => "other",
                 Err(Unconfirmed::Unclear(_)) => "unclear",
                 Err(Unconfirmed::NoAnswer(_)) => "none",

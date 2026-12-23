@@ -127,6 +127,8 @@ struct RemoteInner {
     folder: Folder,
     /// The editor of another workspace answers at this address now.
     other_workspace: std::sync::atomic::AtomicBool,
+    /// The editor names its folder, and refuses when its path leads away.
+    keeps_folder: std::sync::atomic::AtomicBool,
     /// The editor process, so a restart on the same port is a new target.
     pid: u32,
     /// The Assemblash version that the editor recorded.
@@ -587,7 +589,7 @@ impl Relay {
             self.token.as_deref(),
             &self.folder,
         ) {
-            Ok(()) => {
+            Ok(_) => {
                 self.rejected = None;
                 // Written once for each editor the relay moves to: the next
                 // check returns early for the confirmed editor.
@@ -774,6 +776,7 @@ impl Remote {
                 base,
                 folder,
                 other_workspace: std::sync::atomic::AtomicBool::new(false),
+                keeps_folder: std::sync::atomic::AtomicBool::new(false),
                 pid,
                 version,
                 token,
@@ -803,7 +806,12 @@ impl Remote {
             self.inner.token.as_deref(),
             &self.inner.folder,
         ) {
-            Ok(()) => Ok(()),
+            Ok(keeps) => {
+                self.inner
+                    .keeps_folder
+                    .store(keeps, std::sync::atomic::Ordering::Release);
+                Ok(())
+            }
             // The confirmed editor gave a clear answer, so this is another one.
             Err(reason @ (Unconfirmed::Other(_) | Unconfirmed::Unclear(_))) => {
                 self.inner
@@ -823,6 +831,16 @@ impl Remote {
                  changed. Send the request again"
             )),
         }
+    }
+
+    /// An editor before 1.17.7 works in the folder that its path leads to at
+    /// each moment, so its answer is only good for one request.
+    fn check_older_editor(&self) -> Result<(), String> {
+        let keeps = &self.inner.keeps_folder;
+        if keeps.load(std::sync::atomic::Ordering::Acquire) {
+            return Ok(());
+        }
+        self.check_workspace()
     }
 
     /// Posts `initialize` and keeps the session it starts.
@@ -932,7 +950,10 @@ impl Remote {
         let session = self.session();
         // Without a session, the message would go to whatever answers there.
         let sent = match &session {
-            Some(session) => self.send(message, Some(session)),
+            Some(session) => match self.check_older_editor() {
+                Ok(()) => self.send(message, Some(session)),
+                Err(reason) => Err(PostError::Failed(reason)),
+            },
             None => Err(PostError::SessionExpired),
         };
         let result = match sent {

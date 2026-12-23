@@ -157,7 +157,7 @@ pub(crate) struct ProjectLock {
 impl ProjectLock {
     pub(crate) fn acquire(project_dir: &Path, now: Option<u64>) -> Result<Self, SessionError> {
         let path = project_dir.join(LOCK_FILE);
-        let folder = Some(Folder::open(project_dir));
+        let folder = Some(Folder::of_project(project_dir));
         let contents = serde_json::to_string(&LockContents {
             pid: std::process::id(),
             since: now,
@@ -443,6 +443,8 @@ pub struct Session {
     page: bool,
     document: Document,
     history: History,
+    /// The files as this session read or wrote them last.
+    seen: std::cell::Cell<Files>,
     /// Held for as long as the session is, released on drop.
     _lock: ProjectLock,
     recovered: bool,
@@ -547,6 +549,7 @@ impl Session {
             page: false,
             document,
             history,
+            seen: std::cell::Cell::new(files_of(project_dir)),
             _lock: lock,
             recovered: false,
         })
@@ -573,6 +576,7 @@ impl Session {
             page: true,
             document,
             history,
+            seen: std::cell::Cell::new(files_of(page_dir)),
             _lock: project._lock.for_page(),
             recovered: false,
         })
@@ -660,6 +664,8 @@ impl Session {
         page: bool,
         lock: ProjectLock,
     ) -> Result<Self, SessionError> {
+        // Before the files are read. After a repair, the content decides.
+        let seen = files_of(project_dir);
         let mut document = storage::load_with_assets(project_dir, assets_root)?;
         if page {
             // Before the history of the folder is used, and before a repair
@@ -750,6 +756,7 @@ impl Session {
             page,
             document,
             history,
+            seen: std::cell::Cell::new(seen),
             _lock: lock,
             recovered,
         })
@@ -765,12 +772,38 @@ impl Session {
         &self.document
     }
 
-    /// Refuses when the path of the project leads to another folder now.
+    /// Refuses when the path of the project leads to another folder now, or
+    /// when another program changed the document or the journal: a backup, a
+    /// `git checkout`, a sync program. The document in memory is the old one
+    /// then, and a write would put it over the new one.
     ///
-    /// Each write of a session asks this directly before its first file. A
-    /// caller that writes a file of its own into the project asks it too.
-    pub fn writable(&self) -> Result<(), ProjectReplaced> {
-        self._lock.check()
+    /// Each write of a session asks this before its first file. A caller that
+    /// writes a file of its own into the project asks it too.
+    pub fn writable(&self) -> Result<(), SessionError> {
+        self._lock.check()?;
+        if !self._lock.owned {
+            return Ok(());
+        }
+        let files = files_of(&self.project_dir);
+        if files != self.seen.get() {
+            // The same content can have another time.
+            let document = storage::load_with_assets(&self.project_dir, &self.assets_root);
+            let same = document.is_ok_and(|mut document| {
+                document.version = self.document.version;
+                document == self.document
+            });
+            if !same || !self.history.is_on_disk() {
+                return Err(HistoryError::Changed.into());
+            }
+            self.seen.set(files);
+        }
+        Ok(())
+    }
+
+    /// The folder of the project, for a write that comes later.
+    pub fn folder(&self) -> Folder {
+        let folder = self._lock.folder.clone();
+        folder.unwrap_or_else(|| Folder::of_project(&self.project_dir))
     }
 
     /// The project directory.
@@ -1021,18 +1054,22 @@ impl Session {
         crate::crash_point("journal-appended");
         if let Err(error) = self.persist(&document) {
             self.history.take_back(error)?;
+            // The step stands, and the document file is behind it.
+            self.seen.set(files_of(&self.project_dir));
         }
         self.document = document;
         Ok(())
     }
 
     fn persist(&self, document: &Document) -> Result<(), SessionError> {
-        self.writable()?;
+        // The journal has a new line of this session by now.
+        self._lock.check()?;
         if self.page {
             storage::save_page(document, &self.project_dir)?;
         } else {
             storage::save(document, &self.project_dir)?;
         }
+        self.seen.set(files_of(&self.project_dir));
         Ok(())
     }
 
@@ -1047,6 +1084,23 @@ impl Session {
             _ => Ok(()),
         }
     }
+}
+
+/// Size, time and number of the document and of the journal. `None` for a file
+/// that is not there. Elsewhere than on Unix the number is 0.
+type Files = [Option<(u64, Option<std::time::SystemTime>, u64)>; 2];
+
+fn files_of(project_dir: &Path) -> Files {
+    let history = project_dir.join(crate::history::HISTORY_DIR);
+    let journal = history.join(crate::history::JOURNAL_FILE);
+    [project_dir.join(storage::DOCUMENT_FILE), journal].map(|path| {
+        let found = std::fs::metadata(path).ok()?;
+        #[cfg(unix)]
+        let number = std::os::unix::fs::MetadataExt::ino(&found);
+        #[cfg(not(unix))]
+        let number = 0;
+        Some((found.len(), found.modified().ok(), number))
+    })
 }
 
 fn extend_unique<T: PartialEq>(target: &mut Vec<T>, values: Vec<T>) {

@@ -522,6 +522,74 @@ fn a_repeated_write_answers_for_the_project_of_now() {
     assert_eq!((new.status, steps("p")), (200, 1));
 }
 
+/// A backup, a `git checkout` or a sync program puts other files into the
+/// folder of an open project. The document in memory is the old one then. No
+/// write goes over the files, a repeated request is no success, and the next
+/// read opens what is there.
+#[test]
+fn files_that_another_program_changed_are_not_overwritten() {
+    let harness = Harness::start();
+    create_project(&harness, "p");
+    let client = Client { harness: &harness };
+    let folder = harness.root().join("projects/p");
+    let names = ["document.json", "history/journal.jsonl"];
+    let read = || names.map(|name| std::fs::read(folder.join(name)).unwrap());
+    let put = |files: &[Vec<u8>; 2]| {
+        for (name, bytes) in names.iter().zip(files) {
+            std::fs::write(folder.join(name), bytes).unwrap();
+        }
+    };
+    let send = |route: &str, id: &str, body: &Value| {
+        let head = format!("application/json\r\nX-Assemblash-Request: {id}");
+        let url = harness.url(&format!("/api/projects/p/{route}"));
+        http::request("POST", &url, Some(&head), Some(body.to_string().as_bytes()))
+    };
+    let edit = |width: u32| json!({ "operation": { "op": "updateCanvas", "width": width } });
+    client.width(None, 500, "human");
+    let backup = read();
+    assert_eq!(send("operations", "id-1", &edit(501)).status, 200);
+
+    // The same content with another time is no change.
+    put(&read());
+    assert_eq!(send("operations", "id-1", &edit(501)).status, 200);
+    client.width(None, 502, "human");
+
+    put(&backup);
+    assert_eq!(repeated(&send("operations", "id-1", &edit(501))), 409);
+    for (route, body) in [
+        ("operations", edit(503)),
+        ("undo", json!({})),
+        ("pages", json!({ "action": "insert" })),
+    ] {
+        let refused = client.post(route, body);
+        assert_eq!(refused.status, 409, "{route}: {}", refused.json());
+        assert_eq!(error_code(&refused), "projectFilesChanged", "{route}");
+        assert_eq!(read(), backup, "{route}");
+    }
+    let document = http::get(&client.url("document"));
+    assert_eq!(document.status, 200, "{}", document.json());
+    assert_eq!(document.json()["canvas"]["width"], json!(500.0));
+    client.width(None, 504, "human");
+    client.done("undo", json!({}));
+    assert_eq!(
+        http::get(&client.url("document")).json()["canvas"]["width"],
+        json!(500.0)
+    );
+
+    // One file is enough, and a file that is replaced and not written into.
+    let [document, _] = read();
+    let text = String::from_utf8(document)
+        .unwrap()
+        .replace("500.0", "777.0");
+    std::fs::write(folder.join("new"), &text).unwrap();
+    std::fs::rename(folder.join("new"), folder.join(names[0])).unwrap();
+    let refused = client.post("operations", edit(505));
+    assert_eq!(error_code(&refused), "projectFilesChanged");
+    assert_eq!(read()[0], text.as_bytes());
+    assert_eq!(client.pages()["pages"][0]["width"], json!(777.0));
+    client.width(None, 506, "human");
+}
+
 /// The status of an answer that says: this request came before.
 fn repeated(answer: &http::Response) -> u16 {
     assert_eq!(error_code(answer), "requestRepeated", "{}", answer.json());
