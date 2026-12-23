@@ -8,6 +8,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 The document schema version is tracked separately from the release version; a
 schema change is always noted explicitly.
 
+## [1.17.7] — unreleased
+
+**Data safety**
+
+`schemaVersion` stays 1. The document format and the exports do not change. The new request fields are optional, and a request without them works as before. Earlier 1.17 releases open and edit a project of 1.17.7.
+
+The checks ran in a headless browser, on Linux. They did not run on a real screen, on Windows or on macOS.
+
+### Added
+
+- Studio asks before **Undo** or **Redo** takes a step that you did not see. The question shows the kind of change, the page, and who made the change. A second button takes exactly this step. When the project changes again before your answer, nothing happens, and the question shows the new step. When only you change the project, there is no question.
+- HTTP and MCP: `expectedTransaction` for undo and redo takes one named step or none. The refusal is `historyStepChanged`.
+- HTTP and MCP: the page list has `undoStep` and `redoStep`. The answer of an undo or a redo has them too, with the new `revision` (HTTP).
+- HTTP and MCP: the page action `removeUnchanged` removes a page only while its content is the content that you read.
+- HTTP and MCP: `expectedRevision` for charts, tables and QR codes. The HTTP answer has the new `revision`.
+- HTTP: the answer of an upload has `previousRevision` and `revision`.
+- HTTP: the header `x-assemblash-request` finds a write again when its answer was lost.
+
+### Changed
+
+- HTTP and MCP: a page change with `expectedRevision` beside another action than `removeUnchanged` is refused. Before, the field was ignored, and `remove` removed the page.
+- The MCP server refuses each check that the running editor is too old for, and names the version.
+- Scripts: the browser checks wait for the new page after a reload. The check of the guides does not read a file that the editor renames.
+
+### Fixed
+
+Each of these faults was also in earlier releases.
+
+- **Undo** and **Redo** do not take a step of a different client without a question, also when that client was faster than the request.
+- **Remove page** does not remove a page that a different client changed after the menu opened.
+- A new or changed chart, table or QR code, a picture from a file and a background image are not saved on a page that you did not see. Before, Studio compared only the version number, and the same number can come again after an undo.
+- When a different client changes the clip of a group, a move of a layer in the group that waits is not saved. For an open menu or dialog, this also applies to the opacity, the blend mode and the effects of the group.
+- A file from **Uploads**, from **Add images as pages** and from the templates goes to the page or the project where you opened the file dialog. If a different page shows by then, Studio changes nothing and says so. A file that you drop goes to the page of the drop.
+- A layer that you drag in the **Layers** panel takes its place in the list from the start of the drag. When a different client changed the layer or its place in the meantime, Studio changes nothing and says so.
+- A press on a button of the toolbar above the page or of the **Properties** panel has its effect when an own edit is saved during the press. Before, the press was lost.
+- The second click of a double click on **Group**, on **Delete** or on the confirmation of an undo does nothing.
+- A tap with a finger selects a layer and does not open its menu. A long press opens the menu.
+
+### Known limits
+
+- The question of an undo has the name that a client gives itself. This name is not a proof. Two windows of Studio have the same name.
+- When Studio says that an edit on an additional page may not be saved, the next **Undo** can ask, also when only you change the project.
+- The CLI commands `undo` and `redo` take the newest step without a check. The CLI has no option for `expectedTransaction`, `removeUnchanged` or `expectedRevision` of a chart.
+- Studio 1.17.7 in a window that stays open while an earlier editor starts again does not undo, redo, remove a page or add a picture from a file. It says that the editor is older.
+- When a chart or a picture is refused after its file was imported, the file stays in the assets of the page, as in earlier releases.
+- `snapTo`, `assemblash snap` and `snap_layer` have the canvas and other layers as targets, not a guide. Releases before 1.17.6 cannot read a history with a new target.
+- A rotated layer snaps when you move it. When you change its size, it does not.
+- The grid and the bleed line do not attract. The lines of other pages do not attract.
+- Studio shows the change of a different client after the drag, not during it. If that change moved the dragged layer or removed the line, Studio does not save the move and says so.
+- A request that never gets an answer stops the edits after it until you reload the page. This was also in earlier releases.
+- The fields for the width, the height, the margins and the bleed are still number fields of the browser, as in 1.17.5.
+
 ## [1.17.6] — 2026-12-23
 
 **Snapping**
