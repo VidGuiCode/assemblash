@@ -403,9 +403,11 @@ When another step is next, the server answers `409` with `historyStepChanged` an
 
 A write can be saved although its answer is lost. To find such a write again:
 
-1. Send the header `x-assemblash-request` with each write. The value has 1 to 64 ASCII letters, digits or hyphens. The server ignores each other value. Use a new random value for each write, and tell it to no other client.
+1. Send the header `x-assemblash-request` with each write, upload, undo and redo. The value has 1 to 64 ASCII letters, digits or hyphens. The server ignores each other value. Use a new random value for each write, and tell it to no other client.
 2. When an answer is lost, read the page list with the header `x-assemblash-find`. It takes a maximum of 100 values with commas between them. Undo and redo take it too.
 3. When one of these writes made the `undoStep` or the `redoStep`, this step has the value in `request`.
+
+When the same request comes again, with the same address, value and content, the server changes nothing and gives the first answer again. A browser can send a request again by itself when the connection closes. For this, the server keeps the last 100 successful answers in memory, up to 8 MB. It does not keep a refusal, or the answer to a write of more than 2 MB. It gives an answer again only while the project has the change in its history, or the file of an upload. When the project was deleted and made again, the request is a new one. So never use one value for two different writes.
 
 The server shows a value only to a request that names it. It keeps the last 10 000 values of each project in memory, until it stops. The MCP tools do not have these headers.
 
