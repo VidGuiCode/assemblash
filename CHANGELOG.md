@@ -63,7 +63,9 @@ Each of these faults was also in earlier releases.
 - The CLI changes an open project with a space or a percent sign in its name. Before, a space was refused, and a name such as `a%20b` could change the project `a b`.
 - **Undo** and **Redo** do not look disabled when they are available.
 - When styled text is refused while you type in a different field, the keyboard stays in that field.
-- A workspace is a folder now, not only a path. When a link to the workspace has a new target, or a different folder has its name, the editor, `assemblash mcp` and the CLI change nothing there. They say that the folder was replaced. Before, the next edit could write an open project over the project with the same name in the other folder. When you put a backup in the place of an open project, an edit is refused until the project is read again. Studio does this when you load the page again. A workspace that you started as `.` continues to work when its folder gets a new name.
+- When a link to the workspace has a new target, or a different folder has its name, the editor, `assemblash mcp` and the CLI do not save projects, exports, settings, fonts or the tab list there. They say that the folder was replaced. Before, the next edit could write an open project over the project with the same name in the other folder. A workspace that you started as `.` continues to work when its folder gets a new name.
+- When you put a backup in the place of an open project, or a different program changes its document or its history, an edit is refused. It does not go over the new files. Load the page again to open them.
+- An export that ends after its project folder was replaced is not written into the new folder.
 - `assemblash mcp` finds its editor when the name of the workspace folder is not valid UTF-8 text.
 - An agent that uses `assemblash mcp` does not work in a different workspace when its editor was killed and the editor of that workspace has the same port. Before, it could change projects there. An editor always reports the complete path of its workspace now. When an older editor gives a relative path, the agent gets an error that says what to do, and nothing changes. A second editor for this workspace does not start.
 - The second click of a double click on **Group**, on **Delete** or on the confirmation of an undo does nothing.
@@ -77,7 +79,13 @@ Each of these faults was also in earlier releases.
 - The CLI commands `undo` and `redo` take the newest step without a check. The CLI has no option for `expectedTransaction`, `removeUnchanged` or `expectedRevision` of a chart.
 - Studio 1.17.7 in a window that stays open while an earlier editor starts again does not undo, redo, remove a page or add a picture from a file. It says that the editor is older.
 - When you update from Studio and the earlier editor was started with a relative path for its workspace, Studio can say that it could not confirm the restart. The update is complete. Reload the page to continue.
-- The engine examines the folder directly before it writes. A folder that is replaced between this check and the end of the write is not seen. There is no check on a network share, on FUSE, on an overlay and on FAT, because the number of a folder can change there. Assemblash works there as before.
+- Do not change the workspace folder or its link while Assemblash runs. Stop Assemblash first. The check covers the writes that are listed above, and a change directly before a write is not seen. Earlier releases have no check.
+- When the link changes while Assemblash starts, some files of the start can go into the new folder. Change the link before you start Assemblash. Earlier releases do the same.
+- After a change of the link, the tab list, the page sets and the update status come from the new folder. Start Assemblash again. Earlier releases do the same.
+- When you rename the folder of an open project outside Assemblash, its lock file stays in the folder. Close the project first. Earlier releases do the same.
+- On a file system without fixed folder numbers, `assemblash mcp` does not always find its editor when the folder name is not valid UTF-8 text. Use a name that is valid text. Earlier releases do the same.
+- There is no check of the folder on a network share, on FUSE, on an overlay and on FAT, because the number of a folder can change there. The check of the document and the history works there too.
+- When a backup or a sync program replaces the files of an open project, wait until it is ready before you load the page again.
 - When a chart or a picture is refused after its file was imported, the file stays in the assets of the page, as in earlier releases.
 - The draft of styled runs is refused when you opened it before an earlier edit of the layer was saved. This was also in earlier releases.
 - `snapTo`, `assemblash snap` and `snap_layer` have the canvas and other layers as targets, not a guide. Releases before 1.17.6 cannot read a history with a new target.
