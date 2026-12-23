@@ -25,9 +25,10 @@ The checks ran in a headless browser, on Linux. They did not run on a real scree
 
 Each of these faults was also in earlier releases.
 
-- Studio can edit the guides of a page that has an entry of another program with a number such as `45.0`. Before, each edit of the guides was refused.
+- Studio can edit the guides of a page that has an entry of another program with a number such as `45.0`. Before, each edit of the guides was refused. An entry with a whole number above 9007199254740991 still stops the edit, because a browser would change that number.
 - A copy of a project has the name that you type. Before, it had the name of its source.
-- When an edit is refused while a copy of the project waits, Studio does not make the copy. The message of the refusal stays, and it says that no copy was made. Before, the copy was made without the edit, and its message replaced the refusal.
+- When an edit of the project is refused before a copy of the project is made, Studio does not make the copy. It says that an edit was not saved and that no copy was made. Before, the copy was made without the edit, and its message replaced the refusal.
+- After the question about the **Undo** or **Redo** of a step of another client, the keyboard is for the page again. Before, no part of the page had it.
 
 ### Known limits
 
