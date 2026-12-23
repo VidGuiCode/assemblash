@@ -228,7 +228,7 @@ From 1.17.1, one project can hold more than one page.
   Selected pages go to one PDF, or to one numbered image for each page in a ZIP file.
 - Undo reverses the newest step on any page and shows that page.
   Undo also restores a removed page.
-- From 1.17.7, Studio asks before **Undo** or **Redo** takes a step that you did not see.
+- From 1.17.7, Studio asks before **Undo** or **Redo** takes a step that was not made in this window.
   The question shows the kind of change, the page and who made it. Nothing changes before you confirm.
   When only you change the project, there is no question.
 - Studio remembers the page that you edit.

@@ -18,7 +18,7 @@ The checks ran in a headless browser, on Linux. They did not run on a real scree
 
 ### Added
 
-- Studio asks before **Undo** or **Redo** takes a step that you did not see. The question shows the kind of change, the page, and who made the change. A second button takes exactly this step. When the project changes again before your answer, nothing happens, and the question shows the new step. When only you change the project, there is no question.
+- Studio asks before **Undo** or **Redo** takes a step that a different client made or moved. The question shows the kind of change, the page, and who made the change. A second button takes exactly this step. When the project changes again before your answer, nothing happens, and the question shows the new step. When only you change the project, there is no question.
 - HTTP and MCP: `expectedTransaction` for undo and redo takes one named step or none. The refusal is `historyStepChanged`.
 - HTTP and MCP: the page list has `undoStep` and `redoStep`. The answer of an undo or a redo has them too, with the new `revision` (HTTP).
 - HTTP and MCP: the page action `removeUnchanged` removes a page only while its content is the content that you read.
