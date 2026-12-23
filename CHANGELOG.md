@@ -8,6 +8,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 The document schema version is tracked separately from the release version; a
 schema change is always noted explicitly.
 
+## [1.17.8] — unreleased
+
+**Layout guides and template reuse**
+
+`schemaVersion` stays 1. The document format, the operations and the exports do not change. A layout is stored as ordinary guides, so earlier 1.17 releases open and edit a project of 1.17.8.
+
+The checks ran in a headless browser, on Linux. They did not run on a real screen, on Windows or on macOS.
+
+### Added
+
+- Studio: **Layout guides** in the **Guides** section of the page settings and in the command search. It adds the guides of 3 columns, 12 columns or a 3 × 3 grid to the page or to the safe area. The dialog shows the lines, the size of a cell and how many guides it replaces, before it changes the page. One **Undo** brings the old guides back.
+- When the size, the margins or the guides of the page change while the dialog is open, the dialog says so and shows the new preview. Studio does not replace guides that you did not see.
+
+### Fixed
+
+Each of these faults was also in earlier releases.
+
+- Studio can edit the guides of a page that has an entry of another program with a number such as `45.0`. Before, each edit of the guides was refused.
+- A copy of a project has the name that you type. Before, it had the name of its source.
+- When an edit is refused while a copy of the project waits, Studio does not make the copy. The message of the refusal stays, and it says that no copy was made. Before, the copy was made without the edit, and its message replaced the refusal.
+
+### Known limits
+
+- Layout guides are lines only. They do not follow a later change of the page size or of the margins. Open **Layout guides** again to replace them.
+- Studio has no gutters and no own number of columns.
+- The command search shows a project as a template only after Studio reads its list of projects again.
+
 ## [1.17.7] — 2026-12-23
 
 **Data safety**
