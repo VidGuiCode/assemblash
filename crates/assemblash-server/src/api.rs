@@ -2453,7 +2453,8 @@ async fn list_pages(
         let project = state.project(&id, now_millis())?;
         let mut session = lock_project(&project)?;
         let mut list = crate::pages::list(&mut session)?;
-        state.name_requests([&mut list.undo_step, &mut list.redo_step]);
+        let steps = [&mut list.undo_step, &mut list.redo_step];
+        state.name_requests(steps.into_iter().flatten().flatten());
         Ok(list)
     })
     .await
@@ -2485,10 +2486,12 @@ async fn change_pages(
     body: axum::body::Bytes,
 ) -> Result<Json<crate::pages::PageChangeOutcome>, ApiError> {
     let id = ProjectId::new(id)?;
-    let request: serde_json::Value = serde_json::from_slice(&body)
+    let fields: serde_json::Value = serde_json::from_slice(&body)
         .map_err(|source| ApiError::bad_request(source.to_string()))?;
-    crate::pages::PageChange::check_fields(&request).map_err(ApiError::bad_request)?;
-    let request: PageChangeRequest = serde_json::from_value(request)
+    crate::pages::PageChange::check_fields(&fields).map_err(ApiError::bad_request)?;
+    // From the bytes and not from `fields`: a value keeps the last one of two
+    // equal keys, and has no line and column for the message.
+    let request: PageChangeRequest = serde_json::from_slice(&body)
         .map_err(|source| ApiError::bad_request(source.to_string()))?;
     let actor = request.actor.actor()?;
     // A page list change journals with an fsync and writes page files.
@@ -2680,7 +2683,7 @@ async fn history_step(
         let (undo_step, redo_step) = pages.next_steps();
         let mut undo_step = undo_step.map(crate::pages::StepInfo::from);
         let mut redo_step = redo_step.map(crate::pages::StepInfo::from);
-        state.name_requests([&mut undo_step, &mut redo_step]);
+        state.name_requests(undo_step.iter_mut().chain(&mut redo_step));
         drop(pages);
         if root_history_step {
             state.notify_write(id.as_str(), &session, source);

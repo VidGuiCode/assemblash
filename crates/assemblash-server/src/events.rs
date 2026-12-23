@@ -427,8 +427,8 @@ impl AppState {
     }
 
     /// Adds the request ids that this server still knows to steps.
-    pub(crate) fn name_requests(&self, steps: [&mut Option<StepInfo>; 2]) {
-        for step in steps.into_iter().flatten() {
+    pub(crate) fn name_requests<'a>(&self, steps: impl IntoIterator<Item = &'a mut StepInfo>) {
+        for step in steps {
             step.request = self.events().request_of(&step.transaction);
         }
     }
@@ -439,7 +439,7 @@ impl AppState {
         match error {
             PagesError::StepChanged { expected, actual } => {
                 let mut actual = actual.map(|step| StepInfo::from(*step));
-                self.name_requests([&mut actual, &mut None]);
+                self.name_requests(&mut actual);
                 crate::ApiError::step_changed(message, &expected, actual.as_ref())
             }
             error => error.into(),

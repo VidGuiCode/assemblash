@@ -585,7 +585,7 @@ pub struct AddChartArgs {
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default, deserialize_with = "assemblash_server::pages::named_check")]
-    #[schemars(schema_with = "revision_schema")]
+    #[schemars(schema_with = "revision_schema", transform = no_default)]
     pub expected_revision: Option<String>,
 }
 
@@ -618,7 +618,7 @@ pub struct AddTableArgs {
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default, deserialize_with = "assemblash_server::pages::named_check")]
-    #[schemars(schema_with = "revision_schema")]
+    #[schemars(schema_with = "revision_schema", transform = no_default)]
     pub expected_revision: Option<String>,
 }
 
@@ -643,7 +643,7 @@ pub struct AddQrArgs {
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default, deserialize_with = "assemblash_server::pages::named_check")]
-    #[schemars(schema_with = "revision_schema")]
+    #[schemars(schema_with = "revision_schema", transform = no_default)]
     pub expected_revision: Option<String>,
 }
 
@@ -662,7 +662,7 @@ pub struct RegenerateArgs {
     #[serde(default)]
     pub chart_type: Option<String>,
     #[serde(default, deserialize_with = "assemblash_server::pages::named_check")]
-    #[schemars(schema_with = "revision_schema")]
+    #[schemars(schema_with = "revision_schema", transform = no_default)]
     pub expected_revision: Option<String>,
 }
 
@@ -805,7 +805,7 @@ pub struct HistoryStepArgs {
     pub write: WriteEnvelope,
     /// Take this step (`undoStep` or `redoStep` of `list_pages`) or none.
     #[serde(default, deserialize_with = "assemblash_server::pages::named_check")]
-    #[schemars(with = "String")]
+    #[schemars(with = "String", transform = no_default)]
     pub expected_transaction: Option<String>,
 }
 
@@ -820,6 +820,12 @@ impl HistoryStepArgs {
 
 fn revision_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({ "type": "string" })
+}
+
+/// For a check that refuses `null`: the schema must not offer `null` as the
+/// value of a check that is not there.
+fn no_default(schema: &mut schemars::Schema) {
+    schema.remove("default");
 }
 
 /// Written by hand: the schema of the document type repeats long texts, and the

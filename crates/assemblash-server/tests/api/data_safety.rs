@@ -367,3 +367,58 @@ fn a_step_has_the_request_id_of_its_write() {
     send("operations", "a b", json!({ "operation": operation }));
     assert!(named().is_null());
 }
+
+/// Two equal keys in a page change are refused, as in 1.17.6, and a fault in
+/// the body has its line and column in the message.
+#[test]
+fn a_page_change_with_two_equal_keys_is_refused() {
+    let harness = Harness::start();
+    create_project(&harness, "p");
+    let client = Client { harness: &harness };
+    client.done("pages", json!({ "action": "insert" }));
+    let before = client.pages();
+    let first = page_id(&client.pages(), 0);
+    let second = page_id(&client.pages(), 1);
+    for (body, message) in [
+        (
+            format!(r#"{{"action":"remove","pageId":"{first}","pageId":"{second}"}}"#),
+            "duplicate field `pageId`",
+        ),
+        (
+            format!(r#"{{"action":"move","action":"remove","pageId":"{second}"}}"#),
+            "duplicate field `action`",
+        ),
+        (
+            r#"{"action":"insert","dryRun":true,"dryRun":false}"#.to_owned(),
+            "duplicate field `dryRun`",
+        ),
+        (
+            r#"{"action":"insert","at":"no"}"#.to_owned(),
+            "at line 1 column",
+        ),
+    ] {
+        let answer = http::post_bytes(&client.url("pages"), "application/json", body.as_bytes());
+        assert_eq!(answer.status, 400, "{body}: {}", answer.json());
+        let text = answer.json().to_string();
+        assert!(text.contains(message), "{body}: {text}");
+    }
+    assert_eq!(client.pages(), before);
+}
+
+/// The page list of an earlier editor has no steps. The CLI prints the answer
+/// again, and an absent field must not become `null`.
+#[test]
+fn a_page_list_keeps_an_absent_step_apart_from_no_step() {
+    use assemblash_server::pages::PageList;
+    let earlier = json!({ "root": "doc_a", "pages": [], "canUndo": true, "canRedo": false });
+    let list: PageList = serde_json::from_value(earlier.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&list).unwrap(), earlier);
+
+    let mut now = earlier;
+    now["undoStep"] = json!({ "transaction": "txn_a", "actor": { "kind": "human" } });
+    now["redoStep"] = Value::Null;
+    let list: PageList = serde_json::from_value(now.clone()).unwrap();
+    let again = serde_json::to_value(&list).unwrap();
+    assert_eq!(again["undoStep"]["transaction"], "txn_a");
+    assert_eq!(again.get("redoStep"), Some(&Value::Null));
+}

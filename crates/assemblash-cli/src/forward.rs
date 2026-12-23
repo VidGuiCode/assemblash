@@ -496,7 +496,7 @@ impl RemoteProject {
     }
 
     fn url(&self, route: &str) -> String {
-        // A project id is a folder name: it can have a space or an accent.
+        // A project id is a folder name: it can have a space or a percent sign.
         let id: String = self
             .id
             .bytes()

@@ -893,6 +893,20 @@ async fn every_tool_schema_is_an_object() {
     // what was removed.
     let size = serde_json::to_string(&tools).unwrap().len();
     assert!(size < 340_000, "tools/list is {size} bytes");
+    // These checks refuse `null`, so the schema does not offer it.
+    for (name, check) in [
+        ("undo", "expectedTransaction"),
+        ("redo", "expectedTransaction"),
+        ("add_chart_layer", "expectedRevision"),
+        ("add_table_layer", "expectedRevision"),
+        ("add_qr_layer", "expectedRevision"),
+        ("regenerate_layer", "expectedRevision"),
+    ] {
+        let tool = tools.iter().find(|tool| tool.name == name).unwrap();
+        let schema = &tool.input_schema["properties"][check];
+        assert_eq!(schema["type"], "string", "{name}: {schema}");
+        assert!(schema.get("default").is_none(), "{name}: {schema}");
+    }
     for tool in &tools {
         assert_eq!(
             tool.input_schema.get("type").and_then(Value::as_str),

@@ -106,6 +106,13 @@ pub fn named_check<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<
     String::deserialize(deserializer).map(Some)
 }
 
+/// Reads a field that is there. `null` is a value, and not an absent field.
+fn present<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<StepInfo>>, D::Error> {
+    Option::deserialize(deserializer).map(Some)
+}
+
 /// The pages of a project, in order.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -119,14 +126,23 @@ pub struct PageList {
     /// Whether redo has a step to take.
     pub can_redo: bool,
     /// The step that undo takes back next, or `null` (1.17.7). Not in the
-    /// schema of the MCP tools: their listing has a size limit.
-    #[serde(default)]
+    /// schema of the MCP tools: their listing has a size limit. The outer
+    /// `None` is the answer of an earlier editor, which has no such field.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     #[schemars(skip)]
-    pub undo_step: Option<StepInfo>,
+    pub undo_step: Option<Option<StepInfo>>,
     /// The step that redo brings back next, or `null` (1.17.7).
-    #[serde(default)]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     #[schemars(skip)]
-    pub redo_step: Option<StepInfo>,
+    pub redo_step: Option<Option<StepInfo>>,
     /// Pages that the project names but whose files are not there, for
     /// example in a copy made by a build before 1.17.1.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -279,8 +295,8 @@ pub fn list(session: &mut Session) -> Result<PageList, ApiError> {
         pages: summaries,
         can_undo: pages.can_undo(),
         can_redo: pages.can_redo(),
-        undo_step: undo_step.map(StepInfo::from),
-        redo_step: redo_step.map(StepInfo::from),
+        undo_step: Some(undo_step.map(StepInfo::from)),
+        redo_step: Some(redo_step.map(StepInfo::from)),
         missing: strings(&pages.report().missing),
     })
 }
