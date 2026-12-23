@@ -45,6 +45,9 @@ Each of these faults was also in earlier releases.
 - A press on a button of the toolbar above the page or of the **Properties** panel has its effect when an own edit is saved during the press. Before, the press was lost.
 - A press of Space on such a button has its effect when an own edit is saved during the press.
 - Two pages can show the same picture. Before, the copy of a page with a picture was empty in Studio, and the export of all pages failed. The saved project was correct.
+- In the **Properties** and **Position** panels, a field keeps the keyboard and the typed text when an earlier edit is saved. Before, the text was lost, and **Backspace** could delete the layer.
+- Two quick changes of one layer stay, such as X and then Y, the stroke width and then the dash pattern, or two effects. Before, the second change put the old value of the first one back.
+- A new width or colour of a stroke keeps its dash pattern and its ends.
 - **Redo** is available while an **Undo** waits for its answer. Before, a quick **Redo** was ignored, and the next **Undo** took one step too many.
 - In the **Layers** panel, a layer that you drag up takes the place above the layer where you drop it. Before, it went one place too high, or the move to the top was refused.
 - The CLI changes an open project with a space or an accent in its name.
@@ -55,7 +58,7 @@ Each of these faults was also in earlier releases.
 ### Known limits
 
 - The question of an undo has the name that a client gives itself. This name is not a proof. Two windows of Studio have the same name.
-- When Studio says that an edit on an additional page may not be saved, the next **Undo** can ask, also when only you change the project.
+- When Studio says that an edit on an additional page may not be saved, the next **Undo** can ask, also when only you change the project. This also happens when the connection is lost during quick undos and redos. The question then names you.
 - The CLI commands `undo` and `redo` take the newest step without a check. The CLI has no option for `expectedTransaction`, `removeUnchanged` or `expectedRevision` of a chart.
 - Studio 1.17.7 in a window that stays open while an earlier editor starts again does not undo, redo, remove a page or add a picture from a file. It says that the editor is older.
 - When a chart or a picture is refused after its file was imported, the file stays in the assets of the page, as in earlier releases.
