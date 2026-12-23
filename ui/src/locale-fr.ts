@@ -570,6 +570,7 @@ export const fr: Record<keyof typeof en, string> = {
   "paint.solid": "Couleur unie",
   "paint.json": "JSON du dégradé",
   "paint.jsonHint": "Saisissez un objet de dégradé linéaire ou radial.",
+  "paint.jsonOlder": "La couleur a changé depuis le début de ce texte. Le bouton remplace la nouvelle couleur.",
   "paint.applyJson": "Utiliser le JSON du dégradé",
   "paint.jsonSyntaxError": "Saisissez un JSON valide.",
   "paint.jsonObjectError": "Le JSON de la peinture doit être un objet avec un champ kind.",

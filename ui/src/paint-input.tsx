@@ -31,6 +31,28 @@ function Swatches({ choose }: { choose(value: string): void }) {
 let closedPicker: string | null = null;
 export function keepPickerClosed(id: string | null): void { closedPicker = id; }
 
+/**
+ * The text of a gradient that the person did not apply yet, by control. The
+ * control is made again after each save, and the text must stay. `from` is the
+ * paint that the text started from. `sent` is set by the button that applies it.
+ */
+interface PaintDraft { json: string; from: string; sent: boolean }
+const paintDrafts = new Map<string, PaintDraft>();
+/** The controls that show the text of a gradient, also for a paint that is one colour. */
+const shownAsText = new Set<string>();
+export function dropPaintDrafts(): void { paintDrafts.clear(); shownAsText.clear(); }
+
+function isPaint(json: string, value: Color): boolean {
+  try { return equalPaints(JSON.parse(json), value); } catch { return false; }
+}
+
+/** The draft that is still open. A draft that was sent is done when the paint changed. */
+function openDraft(id: string, value: Color): PaintDraft | null {
+  const draft = paintDrafts.get(id);
+  if (draft?.sent && (paintText(value) !== draft.from || isPaint(draft.json, value))) paintDrafts.delete(id);
+  return paintDrafts.get(id) ?? null;
+}
+
 export interface PaintInputProps {
   id: string;
   label: string;
@@ -77,11 +99,13 @@ export function equalPaints(left: unknown, right: unknown): boolean {
 export function PaintInput({ id, label, value, className, compact = false, disabled = false, onCommit, badText, onBadText, clear }: PaintInputProps) {
   const localeRevision = useLocaleRevision();
   const initialSolid = typeof value === "string" ? value : "#000000";
-  const [mode, setMode] = useState<"solid" | "json">(typeof value === "string" || badText !== undefined ? "solid" : "json");
+  // The form of the page keeps its own drafts.
+  const [draft] = useState(() => (onBadText ? null : openDraft(id, value)));
+  const [mode, setMode] = useState<"solid" | "json">(!draft && !(shownAsText.has(id) && !onBadText) && (typeof value === "string" || badText !== undefined) ? "solid" : "json");
   const [solid, setSolid] = useState(badText ?? initialSolid);
-  const [json, setJson] = useState(paintText(value));
-  const [unapplied, setUnapplied] = useState(badText !== undefined);
-  const [error, setError] = useState("");
+  const [json, setJson] = useState(draft?.json ?? paintText(value));
+  const [unapplied, setUnapplied] = useState(badText !== undefined || draft !== null);
+  const [error, setError] = useState(draft && !draft.sent && draft.from !== paintText(value) ? t("paint.jsonOlder") : "");
   const [opened, setOpened] = useState(false);
   const [swatches, setSwatches] = useState(false);
   const [picker, setPicker] = useState(closedPicker !== `${id}-solid`);
@@ -136,6 +160,8 @@ export function PaintInput({ id, label, value, className, compact = false, disab
     setError("");
     const next = parsed as Color;
     setUnapplied(false);
+    const open = paintDrafts.get(id);
+    if (open) Object.assign(open, { sent: true, from: paintText(value) });
     onCommit(next);
   }
 
@@ -143,7 +169,11 @@ export function PaintInput({ id, label, value, className, compact = false, disab
     <SegmentedControl
       aria-label={label}
       value={mode}
-      onChange={(next) => setMode(next as "solid" | "json")}
+      onChange={(next) => {
+        if (next === "solid") paintDrafts.delete(id);
+        if (next === "json") shownAsText.add(id); else shownAsText.delete(id);
+        setMode(next as "solid" | "json");
+      }}
       data={[
         { value: "solid", label: t("paint.solid") },
         { value: "json", label: t("paint.json") },
@@ -191,7 +221,11 @@ export function PaintInput({ id, label, value, className, compact = false, disab
         value={json}
         onChange={(event) => {
           setJson(event.currentTarget.value);
-          setUnapplied(event.currentTarget.value !== paintText(value));
+          const text = event.currentTarget.value;
+          const open = text !== paintText(value);
+          setUnapplied(open);
+          if (open && !onBadText) paintDrafts.set(id, { json: text, from: paintDrafts.get(id)?.from ?? paintText(value), sent: false });
+          else paintDrafts.delete(id);
         }}
         minRows={4}
         autosize

@@ -569,6 +569,7 @@ export const en = {
   "paint.solid": "Solid colour",
   "paint.json": "Gradient JSON",
   "paint.jsonHint": "Enter a linear or radial gradient object.",
+  "paint.jsonOlder": "The colour changed after you started this text. The button replaces the new colour.",
   "paint.applyJson": "Use JSON paint",
   "paint.jsonSyntaxError": "Enter valid JSON.",
   "paint.jsonObjectError": "Paint JSON must be an object with a kind field.",

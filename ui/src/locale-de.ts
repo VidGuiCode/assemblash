@@ -571,6 +571,7 @@ export const de: Record<keyof typeof en, string> = {
   "paint.solid": "Einfarbig",
   "paint.json": "Verlaufs-JSON",
   "paint.jsonHint": "Geben Sie ein lineares oder radiales Verlaufsobjekt ein.",
+  "paint.jsonOlder": "Die Farbe wurde geändert, nachdem Sie diesen Text begonnen haben. Die Schaltfläche ersetzt die neue Farbe.",
   "paint.applyJson": "JSON-Farbverlauf verwenden",
   "paint.jsonSyntaxError": "Geben Sie gültiges JSON ein.",
   "paint.jsonObjectError": "Das Farb-JSON muss ein Objekt mit einem kind-Feld sein.",

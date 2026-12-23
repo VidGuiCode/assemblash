@@ -66,6 +66,7 @@ import { stepActor, stepLabel } from "./activity-view.js";
 import { mountNamePrompt } from "./name-prompt-mantine.js";
 import { mountStepQuestion } from "./step-question-mantine.js";
 import { StepLedger, type Direction } from "./steps.js";
+import { KEY_CONTROLS, KeyboardOwner, panelHome, placeOf } from "./panel-focus.js";
 import { pressHold } from "./press-hold.js";
 import { CHART_TYPE_LABELS, mountGeneratedDialog } from "./generated-mantine.js";
 import { mountSettings, type SettingsGroup } from "./settings-mantine.js";
@@ -93,7 +94,7 @@ import { darkPaper } from "./measure.js";
 import { guidePlace, overlaySwitches, PageOverlays, RULER_SIZE, subscribeOverlays, toggleOverlay } from "./page-overlays.js";
 import { mountCommandPalette, type StudioCommand } from "./command-palette.js";
 import { mountStructurePanel, type DockView, type ReorderPosition, type StructureSnapshot } from "./structure-mantine.js";
-import { keepPickerClosed, mountPaintInput, equalPaints, setPaintDocument } from "./paint-input.js";
+import { dropPaintDrafts, keepPickerClosed, mountPaintInput, equalPaints, setPaintDocument } from "./paint-input.js";
 import { mountRunsEditor, type RunsSubmit } from "./text-runs-mantine.js";
 import { newRun, runsKey, runsOperation, startRuns, type RunsCapture, type RunsDraft } from "./text-runs.js";
 import { mountCanvasImageInput } from "./canvas-image-input.js";
@@ -2009,9 +2010,10 @@ function applyDocument(doc: Document, pagesRead = false): void {
   const pressed = panelPress.held() !== null && typed instanceof Element && typed.matches("button, summary, input[type=checkbox], input[type=radio]");
   let kept = keptField(doc);
   if (!(kept && ownNext) && !pressed && state.selection.length && typed instanceof HTMLElement &&
-      [dom.inspector, dom.advancedInspector, dom.positionFields].some((panel) => panel.contains(typed))) {
+      panelHome(typed, panels())) {
     typed.blur();
-    if (kept) kept = { ...kept, typed: false, all: true };
+    // The text that was refused is selected. A draft is still there.
+    if (kept) kept = { ...kept, waits: false, all: kept.all || sendsItself(typed) };
   }
   if (ownNext) takeOver(ownStep!.from, answerOf(doc));
   // Every document the page shows gets a number of its own; see
@@ -3258,11 +3260,11 @@ function layersById(doc: Document): Map<string, Layer> {
 
 /**
  * The field of a panel that has the keyboard while the panel is drawn again.
- * With text that is not sent (`typed`), the panel waits: the field stays as it
- * is until the person sends the text or leaves the field. Without such text,
- * the new field with the same id gets the keyboard.
+ * With text that is not sent, or in a dropdown of the panel, the panel `waits`:
+ * the field stays as it is until the person sends the text or leaves it.
+ * Without that, the control in the same place gets the keyboard.
  */
-interface KeptField { field: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement; typed: boolean; all: boolean; start: number | null; end: number | null }
+interface KeptField { field: HTMLElement; waits: boolean; all: boolean; start: number | null; end: number | null; find(): HTMLElement | null }
 /** The page and the selection that the panels show. */
 let inspectorShows = "";
 /** The panels wait for the end of the typing in this field. */
@@ -3273,28 +3275,35 @@ const PANEL_FIELDS = "[data-inspector-field], [data-paint-solid]";
 const sendsItself = (field: EventTarget | null): field is HTMLElement =>
   field instanceof HTMLElement && field.matches(PANEL_FIELDS) && !field.closest("form, .slot-row");
 
+const panels = (): HTMLElement[] => [dom.inspector, dom.advancedInspector, dom.positionFields];
+const keyboardOwner = new KeyboardOwner(panels);
+
 function keptField(doc = state.document): KeptField | null {
   const field = document.activeElement;
-  const list = field instanceof HTMLSelectElement;
-  if (!(list || field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) || !field.id || !state.selection.length ||
-      !(list || sendsItself(field)) || inspectorShows !== inspectorKey(doc) ||
-      ![dom.inspector, dom.advancedInspector, dom.positionFields].some((panel) => panel.contains(field))) return null;
-  if (list) return { field, typed: false, all: false, start: null, end: null };
-  const { value } = field;
+  if (!(field instanceof HTMLElement) || !state.selection.length || inspectorShows !== inspectorKey(doc)) return null;
+  const home = panelHome(field, panels());
+  if (!home || (home === field && !field.matches(KEY_CONTROLS))) return null;
+  // A dropdown and a small form in the panel go away with the panel.
+  const waits = typingIn === field || home !== field || field.closest("[data-draft]") !== null;
+  const text = field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement ? field : null;
   // A number field does not say where its caret is. A selected text does.
-  const all = value !== "" && document.getSelection()?.toString() === value;
-  return { field, typed: typingIn === field, all, start: field.selectionStart, end: field.selectionEnd };
+  const all = Boolean(text?.value) && document.getSelection()?.toString() === text!.value;
+  const caret = text && text.type !== "checkbox" && text.type !== "radio" ? text : null;
+  return { field, waits, all, start: caret?.selectionStart ?? null, end: caret?.selectionEnd ?? null, find: placeOf(home, panels()) };
 }
 
-function giveBack({ field: { id }, all, start, end }: KeptField): void {
-  const field = document.getElementById(id);
-  if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement || field instanceof HTMLSelectElement) || field.disabled) return;
+const CARET_TYPES = ["text", "search", "url", "tel", "password", "textarea"];
+
+function giveBack({ all, start, end, find }: KeptField): void {
+  const field = find();
+  if (!field || field.matches(":disabled")) return;
   field.focus({ preventScroll: true });
-  if (field instanceof HTMLSelectElement) return;
-  if (all) return field.select();
+  if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement)) return;
   // A number field takes a caret only while it is a text field.
   const { type } = field;
   const number = field instanceof HTMLInputElement && type === "number";
+  if (!number && !CARET_TYPES.includes(type)) return;
+  if (all) return field.select();
   if (number) field.type = "text";
   field.setSelectionRange(start ?? field.value.length, end ?? field.value.length);
   if (number) field.type = type;
@@ -3305,7 +3314,7 @@ function drawInspector(kept = keptField()): void {
   inspectorWaitsFor = null;
   const field = kept?.field;
   if (field && field === document.activeElement) {
-    if (kept.typed) {
+    if (kept.waits) {
       inspectorWaitsFor = field;
       drawSelectionTools();
       if (!dom.positionFields.contains(field)) renderPositionFields(selectedLayers());
@@ -3346,6 +3355,8 @@ function drawInspectorNow(): void {
 }
 
 function drawInspectorContent(): void {
+  // The text of a gradient that was not applied is kept while the same layers show.
+  if (inspectorShows !== inspectorKey()) dropPaintDrafts();
   inspectorShows = inspectorKey();
   canvasForm?.keep();
   canvasForm = null;
@@ -4555,6 +4566,8 @@ function drawSlots(target: HTMLElement, layer: Layer): void {
  */
 function beginSlotEdit(row: HTMLElement, slot: api.Slot): void {
   row.replaceChildren();
+  // The panel waits while the keyboard is in this form.
+  row.dataset["draft"] = "";
   const nameHost = document.createElement("span");
   const kindHost = document.createElement("span");
   const layerHost = document.createElement("span");
@@ -4587,12 +4600,15 @@ function beginSlotEdit(row: HTMLElement, slot: api.Slot): void {
     onCommit: () => undefined,
   }));
   const finish = (commit: boolean): void => {
+    const nextName = row.querySelector<HTMLInputElement>(".slot-edit-name")?.value.trim() ?? "";
+    if (commit && !nextName) return;
+    // The form is done, so the panel does not wait for it.
+    delete row.dataset["draft"];
+    typingIn = null;
     if (!commit) {
       drawInspector();
       return;
     }
-    const nextName = row.querySelector<HTMLInputElement>(".slot-edit-name")?.value.trim() ?? "";
-    if (!nextName) return;
     void send(`update slot ${slot.name}`, {
       op: "updateSlot",
       name: slot.name,
@@ -6466,7 +6482,7 @@ function renderPositionFieldsContent(layers: Layer[], opened: Basis | null): voi
       disabled: layers.some((layer) => !editableLayer(layer)) || (property === "rotation" && layers.length > 1),
       onCommit: (raw) => {
         const next = Number(raw);
-        if (Number.isFinite(next) && !actOn(opened, () => commit(next))) renderPositionFields(selectedLayers());
+        if (Number.isFinite(next) && !actOn(opened, () => commit(next))) drawInspector();
       },
     });
     const commit = (next: number): void => {
@@ -8384,7 +8400,10 @@ window.addEventListener("keydown", (event) => {
   // Never steal a key from someone editing a value. A guide field or a field of
   // a panel without a text of its own has nothing to undo: there, the keys are
   // for the page.
-  const sent = sendsItself(event.target) && event.target !== typingIn;
+  // A list, a switch and a choice have no text.
+  const noText = event.target instanceof HTMLElement && event.target.matches("select, input[type=checkbox], input[type=radio]") &&
+    panelHome(event.target, panels()) !== null && !event.target.closest("form, .slot-row");
+  const sent = noText || (sendsItself(event.target) && event.target !== typingIn);
   const steps = (matches("undo") || matches("redo")) && event.target instanceof Element && (sent || event.target.matches("[data-untouched]"));
   if (event.key === "Escape" && sent && dom.structure.contains(event.target) && !dom.canvas.hidden) {
     // The person is done with the field: the arrow keys move the layer again.
@@ -8393,6 +8412,9 @@ window.addEventListener("keydown", (event) => {
     return;
   }
   if (typingInAField(event.target) && !steps) return;
+  // The control that had the keyboard is gone, but the person did not leave it.
+  // The next key was for it, and must not delete or move a layer.
+  if (keyboardOwner.isGone() && event.key !== "Escape" && !matches("undo") && !matches("redo")) return;
   // On the canvas, and with no text edit, Tab hides the panels. In every
   // other place Tab moves the focus: a resize handle or the rotation handle
   // that has the focus is not the canvas. The handles and the template tools
@@ -8968,7 +8990,9 @@ document.addEventListener("input", (event) => {
   if (isTextEntry(event.target)) typingIn = event.target;
 }, true);
 document.addEventListener("change", (event) => {
-  if (event.target === typingIn) typingIn = null;
+  // An arrow key or a spin button in a number field reports a change too, but
+  // a field of a panel sends its text only with Enter or when the person leaves.
+  if (event.target === typingIn && !(sendsItself(typingIn) && typingIn.matches("textarea, input:not([type=checkbox], [type=radio], [type=range])"))) typingIn = null;
 }, true);
 document.addEventListener("focusout", (event) => {
   if (event.target === typingIn) typingIn = null;
