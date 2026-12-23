@@ -9,11 +9,12 @@
  */
 
 import type { Document } from "./api.js";
+import { safeMargins, type Sides } from "./measure.js";
 
 export type GuideAxis = "horizontal" | "vertical";
 /** A guide, with any key that a later release adds. */
 export interface Guide { axis: GuideAxis; position: number; [key: string]: unknown }
-type Canvas = Pick<Document["canvas"], "width" | "height"> & { guides?: unknown };
+type Canvas = Pick<Document["canvas"], "width" | "height"> & { guides?: unknown; margins?: Partial<Sides> | null };
 
 /** The most guides that the engine accepts on one page. */
 export const MAX_GUIDES = 200;
@@ -23,12 +24,14 @@ export type GuideEdit =
   | { kind: "move"; guide: Guide; position: number }
   | { kind: "remove"; guide: Guide }
   /** Removes the guides that the person saw. */
-  | { kind: "clear"; guides: readonly Guide[] };
+  | { kind: "clear"; guides: readonly Guide[] }
+  /** Replaces the guides that Studio knows. `seen` is the `layoutKey` of the canvas that the person saw. */
+  | { kind: "layout"; seen: string; lines: readonly GuideLine[] };
 
-export type GuideFault = "duplicate" | "outside" | "tooMany" | "gone" | "unreadable";
+export type GuideFault = "duplicate" | "outside" | "tooMany" | "gone" | "unreadable" | "changed" | "noRoom";
 /** Why an edit cannot be made. Nothing was sent. */
 export class GuideProblem extends Error {
-  constructor(readonly fault: GuideFault, readonly axis: GuideAxis | null = null, readonly size = 0) {
+  constructor(readonly fault: GuideFault, readonly axis: GuideAxis | null = null, readonly size = 0, readonly count = 0) {
     super(fault);
     this.name = "GuideProblem";
   }
@@ -61,11 +64,81 @@ export function onPage(canvas: Canvas, guide: Guide): boolean {
   return guide.position >= 0 && guide.position <= guideSpace(canvas, guide.axis);
 }
 
+export interface GuideLine { axis: GuideAxis; position: number }
+export const LAYOUTS = { columns3: { x: 3, y: 1 }, columns12: { x: 12, y: 1 }, grid3: { x: 3, y: 3 } } as const;
+export type LayoutName = keyof typeof LAYOUTS;
+export type LayoutArea = "page" | "safe";
+export interface Layout {
+  /** Vertical lines, then horizontal lines, each from the page start. */
+  lines: GuideLine[];
+  /** The size of one cell, not rounded. */
+  cell: { width: number; height: number };
+}
+
+const round3 = (value: number): number => Math.round(value * 1000) / 1000;
+/** An edge keeps its exact place. This only removes the rest of a calculation, as in 1112.1100000000001. */
+const edge = (value: number): number => Math.abs(round3(value) - value) < 1e-9 ? round3(value) : value;
+
+/** The lines of one axis with `cells` equal cells between two margins. `null` when a cell is smaller than one pixel. */
+function axisLayout(size: number, start: number, end: number, cells: number): number[] | null {
+  if (cells === 1) return [];
+  const to = size - end, space = to - start;
+  if (!(space >= cells - 1e-6)) return null;
+  const lines = Array.from({ length: cells - 1 }, (_, at) => round3(start + ((at + 1) * space) / cells));
+  if (start > 0) lines.unshift(edge(start));
+  if (end > 0) lines.push(edge(to));
+  // A margin of almost nothing is the page edge, which needs no line.
+  return lines.filter((line) => line > 0 && line < size);
+}
+
+/** The guides of a layout, or `null` when it does not fit, or when the page has no safe area. */
+export function layoutLines(canvas: Canvas, name: LayoutName, area: LayoutArea): Layout | null {
+  const margins = area === "safe" ? safeMargins(canvas) : { top: 0, right: 0, bottom: 0, left: 0 };
+  if (!margins) return null;
+  const { x, y } = LAYOUTS[name];
+  const vertical = axisLayout(canvas.width, margins.left, margins.right, x);
+  const horizontal = axisLayout(canvas.height, margins.top, margins.bottom, y);
+  if (!vertical || !horizontal) return null;
+  return {
+    lines: [
+      ...vertical.map((position): GuideLine => ({ axis: "vertical", position })),
+      ...horizontal.map((position): GuideLine => ({ axis: "horizontal", position })),
+    ],
+    cell: { width: (canvas.width - margins.left - margins.right) / x, height: (canvas.height - margins.top - margins.bottom) / y },
+  };
+}
+
+/** All that a layout depends on and replaces. Two canvases with the same key get the same result. */
+export function layoutKey(canvas: Canvas): string {
+  return JSON.stringify([canvas.width, canvas.height, canvas.margins ?? null, unreadableGuides(canvas), guidesOf(canvas)]);
+}
+
+/** Whether the guides of the page are these lines already, in any order. */
+export function sameLayout(canvas: Canvas, lines: readonly GuideLine[]): boolean {
+  const places = (list: readonly GuideLine[]): string => list.map(({ axis, position }) => `${axis}:${position}`).sort().join();
+  return places(guidesOf(canvas)) === places(lines);
+}
+
+function layoutList(canvas: Canvas, seen: string, lines: readonly GuideLine[]): unknown[] {
+  if (layoutKey(canvas) !== seen) throw new GuideProblem("changed");
+  const present: unknown[] = Array.isArray(canvas.guides) ? canvas.guides : [];
+  const known = guidesOf(canvas);
+  const others = present.filter((entry) => !isGuide(entry));
+  // A guide that stays in its place keeps the keys that Studio does not know.
+  const list = [...others, ...lines.map(({ axis, position }) => {
+    const at = known.findIndex((guide) => guide.axis === axis && guide.position === position);
+    return at < 0 ? { axis, position } : known.splice(at, 1)[0]!;
+  })];
+  if (list.length > Math.max(MAX_GUIDES, present.length)) throw new GuideProblem("noRoom", null, 0, others.length);
+  return list;
+}
+
 /** The complete new list for one edit, on top of `canvas`. */
 export function editedGuides(edit: GuideEdit, canvas: Canvas): unknown[] {
   if (edit.kind === "clear" && unreadableGuides(canvas)) return [];
   if (unreadableGuides(canvas)) throw new GuideProblem("unreadable");
   const list: unknown[] = Array.isArray(canvas.guides) ? [...canvas.guides] : [];
+  if (edit.kind === "layout") return layoutList(canvas, edit.seen, edit.lines);
   const take = (guide: Guide): number => list.findIndex((entry) => same(entry, guide));
   if (edit.kind === "clear") {
     for (const guide of edit.guides) {

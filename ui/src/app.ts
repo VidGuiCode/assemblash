@@ -64,6 +64,7 @@ import type { QueueSettlement } from "./queue.js";
 import { mountProjectCreate } from "./project-create-mantine.js";
 import { stepActor, stepLabel } from "./activity-view.js";
 import { mountNamePrompt } from "./name-prompt-mantine.js";
+import { mountLayoutGuides } from "./layout-guides-mantine.js";
 import { mountStepQuestion } from "./step-question-mantine.js";
 import { StepLedger, type Direction } from "./steps.js";
 import { dropdownOf, KEY_CONTROLS, KeyboardOwner, panelHome, placeOf } from "./panel-focus.js";
@@ -746,6 +747,19 @@ dom.projectMenu.addEventListener("focusout", (event) => {
 const namePrompt = mountNamePrompt();
 const stepQuestion = mountStepQuestion();
 const generatedDialog = mountGeneratedDialog();
+const openLayoutGuides = mountLayoutGuides<EditTarget>({
+  target() {
+    const target = shownTarget();
+    return target && { target, page: guidePage(target) };
+  },
+  apply: editGuides,
+  waits(target) {
+    if (canvasForm?.form.isConnected) canvasForm.keep();
+    const texts = tabs.active?.record.canvasDrafts.get(target.document)?.texts ?? {};
+    return Object.keys(texts).some((field) => !field.startsWith("bleed."));
+  },
+  canvas: dom.canvas,
+});
 
 function requestName(
   titleKey: MessageKey,
@@ -1742,7 +1756,7 @@ function editGuides(edit: GuideEdit, target: EditTarget): GuideProblem | null {
   }
   const echo = guideEcho;
   // A new guide that does not show would look like a fault.
-  if (edit.kind === "add" && !overlaySwitches().guides) toggleOverlay("guides");
+  if ((edit.kind === "add" || edit.kind === "layout") && !overlaySwitches().guides) toggleOverlay("guides");
   drawGuides();
   void send("edit guides", (doc) => guidesOperation(edit, doc.canvas) as Operation, undefined, target).finally(() => {
     if (guideEcho !== echo) return;
@@ -1750,6 +1764,11 @@ function editGuides(edit: GuideEdit, target: EditTarget): GuideProblem | null {
     drawGuides();
   });
   return null;
+}
+
+/** The name of a page in the store of `showGuides`. */
+function guidePage({ project, document }: EditTarget): string {
+  return `${project}:${document}`;
 }
 
 /** Draws the guide lines, the strips that take the pointer, and the list. */
@@ -1793,7 +1812,7 @@ function drawGuides(): void {
       dom.overlay.insertBefore(grip, handles);
     }
   }
-  showGuides({ page: `${target.project}:${target.document}`, canvas });
+  showGuides({ page: guidePage(target), canvas });
 }
 
 el("rulers").addEventListener("pointerdown", (event) => {
@@ -3431,7 +3450,7 @@ function drawInspectorContent(): void {
         mountedInspectorWidgets.push(mountGuidePanel(dockSection(dom.advancedInspector, "Guides"), (edit) => {
           const problem = editGuides(edit, target);
           return problem && guideProblemMessage(problem);
-        }, (message) => say(message, "error")));
+        }, (message) => say(message, "error"), openLayoutGuides));
       }
     }
     return;
@@ -6995,6 +7014,8 @@ function adoptTab(entry: TabEntry<TabRecord> | null): void {
   homeReturn = null;
   const record = entry?.record;
   state = record?.state ?? blankState(null);
+  // What shows the guides must not show the page before while this one loads.
+  showGuides(null);
   setPaintDocument(state.document);
   setProjectAssets(state.project, state.document);
   layerQuery = record?.layerQuery ?? "";
@@ -8322,6 +8343,7 @@ function showCommands(): void {
       field?.focus();
       field?.scrollIntoView({ block: "center" });
     }, undefined, guideWords);
+    action("layouts.open", "ph-columns", openLayoutGuides, undefined, `${guideWords} grid columns layout ${translate("layouts.words")}`);
     for (const { name, label, icon } of OVERLAYS) {
       action(label, icon, () => toggleOverlay(name), "view.menu", name === "guides" ? guideWords : undefined);
     }
@@ -8689,11 +8711,20 @@ function renameProjectFlow(id: string, currentName: string | null): void {
  * Offers a copy of one project under a new name, then opens the copy.
  *
  * The engine copies the project with fresh ids and an empty history, so the
- * copy starts its own undo and the source is not changed.
+ * copy starts its own undo and the source is not changed. A copy without an
+ * edit that the page showed is not what the person asked for, so it is not made.
  */
 function duplicateProjectFlow(id: string, currentName: string | null): void {
   requestName("projects.duplicateTitle", "common.name", "projects.duplicate", (name) => {
+    // The person copies the project as the page shows it, with the edits that
+    // wait. Only the project on the screen can have such edits.
+    const edits = id === state.project ? queue.unsettledWrites : [];
     void guard("copy project", async () => {
+      if (edits.some((edit) => edit.failed)) {
+        // The message of the refusal stays: it says what is not in the project.
+        say(`${currentStatusMessage()} ${translate("projects.notDuplicated")}`, "error");
+        return;
+      }
       if (!roomForProject()) return;
       const copy = await api.duplicateProject(id, name);
       // Said after the copy opens: opening says "Opened …", and that line

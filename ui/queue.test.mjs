@@ -206,3 +206,21 @@ test("a background refresh preserves the refusal indicator until a user action s
     { active: false, background: false },
   ]);
 });
+
+test("an action can know each writing action before it, not only the last one", async () => {
+  const queue = new ActionQueue();
+  const first = deferred();
+  const write = (label, run, reads = false) => queue.enqueue({ label, coalesceKey: null, reads, run });
+  write("refused", async () => { await first.promise; throw new Error("no"); });
+  write("a read", async () => {}, true);
+  write("saved", async () => {});
+  const before = queue.unsettledWrites;
+  assert.equal(before.length, 2);
+  const last = queue.lastWrite;
+  const copy = write("copy", async () => {});
+  first.resolve();
+  await copy;
+  assert.deepEqual(before.map((one) => one.failed), [true, false]);
+  assert.equal(last.failed, false, "the last write alone hides the refusal");
+  assert.deepEqual(queue.unsettledWrites, []);
+});

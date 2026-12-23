@@ -109,6 +109,15 @@ export class ActionQueue {
     return waiting?.fate ?? (this.running && !this.running.reads ? this.runningFate : null);
   }
 
+  /**
+   * Each writing action that is not settled. For an action that needs the
+   * result of all of them: a later one can succeed after an earlier refusal.
+   */
+  get unsettledWrites(): WriteFate[] {
+    const waiting = this.pending.filter(({ action }) => !action.reads).map(({ fate }) => fate);
+    return this.running && !this.running.reads ? [this.runningFate, ...waiting] : waiting;
+  }
+
   /** How many actions are waiting. Exposed for diagnostics, not decisions. */
   get size(): number {
     return this.pending.length;

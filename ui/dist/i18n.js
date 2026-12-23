@@ -267,6 +267,7 @@ const o = {
   "projects.duplicateTitle": "Copy project",
   "projects.duplicate": "Copy",
   "projects.duplicated": "Copied {name} to {newName}.",
+  "projects.notDuplicated": "No copy was made.",
   "projects.reloadButton": "Reload project",
   "projects.deleteButton": "Delete project",
   "settings.workspace": "Workspace",
@@ -1060,8 +1061,38 @@ const o = {
   "guides.outside": "This position is outside the page. Enter a number from 0 to {size}.",
   "guides.tooMany": "A page can have {limit} guides. Remove one first.",
   "guides.gone": "This guide was moved or removed by another change. Your change was not made.",
-  "guides.unreadable": "Another program stored guides on this page that Studio cannot read. To add a guide, remove all guides first."
-}, S = {
+  "guides.unreadable": "Another program stored guides on this page that Studio cannot read. To add a guide, remove all guides first.",
+  "layouts.open": "Layout guides…",
+  "layouts.title": "Layout guides",
+  "layouts.words": "grid columns layout",
+  "layouts.layout": "Layout",
+  "layouts.columns3": "3 columns",
+  "layouts.columns12": "12 columns",
+  "layouts.grid3": "3 × 3 grid",
+  "layouts.area": "Area",
+  "layouts.page": "Page",
+  "layouts.safe": "Safe area",
+  "layouts.noMargins": "Set and apply margins first.",
+  "layouts.marginsGone": "This page has no safe area now. Select an area.",
+  "layouts.pageSize": "Page size",
+  "layouts.size": "{width} × {height} px",
+  "layouts.newLines": "New guides",
+  "layouts.column": "Column width",
+  "layouts.cell": "Cell size",
+  "layouts.replaces.one": "This replaces the {count} guide of the page.",
+  "layouts.replaces.other": "This replaces all {count} guides of the page.",
+  "layouts.outside.one": "{count} of them is outside the page.",
+  "layouts.outside.other": "{count} of them are outside the page.",
+  "layouts.undo": "Undo brings the old guides back.",
+  "layouts.waits": "Changes of the canvas are not applied yet. This layout uses the saved size and margins.",
+  "layouts.changed": "The page changed. Check the preview.",
+  "layouts.refused": "The page changed before the layout was saved. The guides were not replaced.",
+  "layouts.same": "This page has this layout already.",
+  "layouts.tooSmall": "This layout does not fit in this area.",
+  "layouts.noRoom": "Another program stored {count} entries with the guides of this page. With them, the layout is above the limit of {limit}.",
+  "layouts.add": "Add guides",
+  "layouts.replace": "Replace guides"
+}, y = {
   "updates.title": "Mises à jour",
   "updates.installed": "Version installée",
   "updates.available": "Dernière version stable",
@@ -1330,6 +1361,7 @@ const o = {
   "projects.duplicateTitle": "Copier le projet",
   "projects.duplicate": "Copier",
   "projects.duplicated": "{name} copié vers {newName}.",
+  "projects.notDuplicated": "Aucune copie n’a été faite.",
   "projects.reloadButton": "Recharger le projet",
   "projects.deleteButton": "Supprimer le projet",
   "settings.workspace": "Espace de travail",
@@ -2123,8 +2155,38 @@ const o = {
   "guides.outside": "Cette position est hors de la page. Saisissez un nombre de 0 à {size}.",
   "guides.tooMany": "Une page peut avoir {limit} repères. Supprimez-en un d’abord.",
   "guides.gone": "Une autre modification a déplacé ou supprimé ce repère. Votre modification n’a pas été faite.",
-  "guides.unreadable": "Un autre programme a enregistré sur cette page des repères que Studio ne peut pas lire. Pour ajouter un repère, supprimez d’abord tous les repères."
-}, y = {
+  "guides.unreadable": "Un autre programme a enregistré sur cette page des repères que Studio ne peut pas lire. Pour ajouter un repère, supprimez d’abord tous les repères.",
+  "layouts.open": "Repères de mise en page…",
+  "layouts.title": "Repères de mise en page",
+  "layouts.words": "grille colonnes mise en page",
+  "layouts.layout": "Mise en page",
+  "layouts.columns3": "3 colonnes",
+  "layouts.columns12": "12 colonnes",
+  "layouts.grid3": "Grille 3 × 3",
+  "layouts.area": "Zone",
+  "layouts.page": "Page",
+  "layouts.safe": "Zone de sécurité",
+  "layouts.noMargins": "Définissez et appliquez d’abord des marges.",
+  "layouts.marginsGone": "Cette page n’a plus de zone de sécurité. Choisissez une zone.",
+  "layouts.pageSize": "Taille de la page",
+  "layouts.size": "{width} × {height} px",
+  "layouts.newLines": "Nouveaux repères",
+  "layouts.column": "Largeur d’une colonne",
+  "layouts.cell": "Taille d’une cellule",
+  "layouts.replaces.one": "Ceci remplace {count} repère de la page.",
+  "layouts.replaces.other": "Ceci remplace les {count} repères de la page.",
+  "layouts.outside.one": "{count} d’entre eux est hors de la page.",
+  "layouts.outside.other": "{count} d’entre eux sont hors de la page.",
+  "layouts.undo": "Annuler rétablit les anciens repères.",
+  "layouts.waits": "Des modifications de la page ne sont pas encore appliquées. Cette mise en page utilise la taille et les marges enregistrées.",
+  "layouts.changed": "La page a changé. Vérifiez l’aperçu.",
+  "layouts.refused": "La page a changé avant l’enregistrement de la mise en page. Les repères n’ont pas été remplacés.",
+  "layouts.same": "Cette page a déjà cette mise en page.",
+  "layouts.tooSmall": "Cette mise en page n’a pas assez de place dans cette zone.",
+  "layouts.noRoom": "Un autre programme a enregistré {count} entrées avec les repères de cette page. Avec elles, la mise en page dépasse la limite de {limit}.",
+  "layouts.add": "Ajouter les repères",
+  "layouts.replace": "Remplacer les repères"
+}, S = {
   "updates.title": "Updates",
   "updates.installed": "Installiert",
   "updates.available": "Neueste stabile Version",
@@ -2393,6 +2455,7 @@ const o = {
   "projects.duplicateTitle": "Projekt kopieren",
   "projects.duplicate": "Kopieren",
   "projects.duplicated": "{name} nach {newName} kopiert.",
+  "projects.notDuplicated": "Es wurde keine Kopie erstellt.",
   "projects.reloadButton": "Projekt neu laden",
   "projects.deleteButton": "Projekt löschen",
   "settings.workspace": "Arbeitsbereich",
@@ -3186,11 +3249,41 @@ const o = {
   "guides.outside": "Diese Position liegt außerhalb der Seite. Geben Sie eine Zahl von 0 bis {size} ein.",
   "guides.tooMany": "Eine Seite kann {limit} Hilfslinien haben. Entfernen Sie zuerst eine.",
   "guides.gone": "Eine andere Änderung hat diese Hilfslinie verschoben oder entfernt. Ihre Änderung wurde nicht ausgeführt.",
-  "guides.unreadable": "Ein anderes Programm hat auf dieser Seite Hilfslinien gespeichert, die Studio nicht lesen kann. Entfernen Sie zuerst alle Hilfslinien, um eine hinzuzufügen."
+  "guides.unreadable": "Ein anderes Programm hat auf dieser Seite Hilfslinien gespeichert, die Studio nicht lesen kann. Entfernen Sie zuerst alle Hilfslinien, um eine hinzuzufügen.",
+  "layouts.open": "Layout-Hilfslinien…",
+  "layouts.title": "Layout-Hilfslinien",
+  "layouts.words": "Raster Gitter Spalten Layout",
+  "layouts.layout": "Layout",
+  "layouts.columns3": "3 Spalten",
+  "layouts.columns12": "12 Spalten",
+  "layouts.grid3": "Raster 3 × 3",
+  "layouts.area": "Bereich",
+  "layouts.page": "Seite",
+  "layouts.safe": "Sicherer Bereich",
+  "layouts.noMargins": "Legen Sie zuerst Ränder fest und wenden Sie sie an.",
+  "layouts.marginsGone": "Diese Seite hat keinen sicheren Bereich mehr. Wählen Sie einen Bereich.",
+  "layouts.pageSize": "Seitengröße",
+  "layouts.size": "{width} × {height} px",
+  "layouts.newLines": "Neue Hilfslinien",
+  "layouts.column": "Spaltenbreite",
+  "layouts.cell": "Größe einer Zelle",
+  "layouts.replaces.one": "Das ersetzt {count} Hilfslinie der Seite.",
+  "layouts.replaces.other": "Das ersetzt alle {count} Hilfslinien der Seite.",
+  "layouts.outside.one": "{count} davon liegt außerhalb der Seite.",
+  "layouts.outside.other": "{count} davon liegen außerhalb der Seite.",
+  "layouts.undo": "Rückgängig bringt die alten Hilfslinien zurück.",
+  "layouts.waits": "Änderungen der Seite sind noch nicht angewendet. Dieses Layout nutzt die gespeicherte Größe und die gespeicherten Ränder.",
+  "layouts.changed": "Die Seite hat sich geändert. Prüfen Sie die Vorschau.",
+  "layouts.refused": "Die Seite hat sich geändert, bevor das Layout gespeichert war. Die Hilfslinien wurden nicht ersetzt.",
+  "layouts.same": "Diese Seite hat dieses Layout schon.",
+  "layouts.tooSmall": "Dieses Layout passt nicht in diesen Bereich.",
+  "layouts.noRoom": "Ein anderes Programm hat {count} Einträge bei den Hilfslinien dieser Seite gespeichert. Mit ihnen liegt das Layout über der Grenze von {limit}.",
+  "layouts.add": "Hilfslinien hinzufügen",
+  "layouts.replace": "Hilfslinien ersetzen"
 }, v = "assemblash.language", x = {
   en: o,
-  fr: S,
-  de: y
+  fr: y,
+  de: S
 };
 function b(e) {
   return e === "fr" || e === "de" || e === "pseudo" ? e : "en";
@@ -3203,10 +3296,10 @@ function k() {
   }
 }
 let s = typeof window > "u" ? "en" : k();
-function A() {
+function z() {
   return s;
 }
-function z(e) {
+function A(e) {
   s = b(e);
   try {
     window.localStorage.setItem(v, s);
@@ -3247,11 +3340,11 @@ function L(e) {
   const { group: t, decimal: n } = p(), r = (/\s/.test(t) ? e.trim().replace(/[ \u00a0\u2009\u202f]/g, t) : e.trim()).replace("−", "-"), i = (d) => d.replace(/[.\s]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`), l = `(?:\\d+|[1-9]\\d{0,2}(?:${i(t)}\\d{3})+)`;
   return new RegExp(`^[+-]?(?:${l}(?:${i(n)}\\d*)?|${i(n)}\\d+)$`).test(r) ? Number(r.replaceAll(t, "").replace(n, ".")) + 0 : null;
 }
-function j(e, t, n = {}) {
+function C(e, t, n = {}) {
   const a = p().plurals.select(t), r = `${e}.${a}`, i = `${e}.other`, l = Object.hasOwn(o, r) ? r : i;
   return g(l, { ...n, count: P(t) });
 }
-const C = /* @__PURE__ */ new Set(["title", "placeholder", "aria-label", "aria-description", "alt"]);
+const j = /* @__PURE__ */ new Set(["title", "placeholder", "aria-label", "aria-description", "alt"]);
 function h(e = document) {
   const t = [];
   e instanceof Element && t.push(e), t.push(...e.querySelectorAll("[data-i18n], [data-i18n-attr], [data-i18n-count]"));
@@ -3259,14 +3352,14 @@ function h(e = document) {
     const a = n.getAttribute("data-i18n");
     a && Object.hasOwn(o, a) && (n.textContent = g(a));
     const r = n.getAttribute("data-i18n-count"), i = Number(n.getAttribute("data-count"));
-    r && Number.isFinite(i) && Object.hasOwn(o, `${r}.other`) && (n.textContent = j(r, i));
+    r && Number.isFinite(i) && Object.hasOwn(o, `${r}.other`) && (n.textContent = C(r, i));
     const l = n.getAttribute("data-i18n-attr");
     if (l)
       for (const d of l.split(";")) {
         const c = d.indexOf(":");
         if (c < 0) continue;
         const m = d.slice(0, c).trim(), f = d.slice(c + 1).trim();
-        C.has(m) && Object.hasOwn(o, f) && n.setAttribute(m, g(f));
+        j.has(m) && Object.hasOwn(o, f) && n.setAttribute(m, g(f));
       }
   }
 }
@@ -3283,11 +3376,11 @@ if (typeof document < "u") {
 }
 export {
   h as bindTranslations,
-  j as formatCount,
+  C as formatCount,
   P as formatNumber,
-  A as getLocale,
+  z as getLocale,
   D as numberText,
   L as readNumber,
-  z as setLocale,
+  A as setLocale,
   g as t
 };

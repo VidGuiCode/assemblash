@@ -544,6 +544,14 @@ body.stopped .topbar-actions { opacity: 0.45; pointer-events: none; }
 .guide-row .guide-axis { flex: 0 0 5.5rem; line-height: 30px; }
 .guide-position { min-width: 0; flex: 1 1 auto; }
 .guide-add { display: grid; gap: var(--space-2); }
+/* The preview of the layout guides. The strokes keep their width at each page size.
+   It is a white page in both themes, with the colours of the lines on a white page. */
+.layout-preview { display: block; width: 100%; height: 11rem; }
+.layout-preview * { vector-effect: non-scaling-stroke; }
+.layout-page { fill: #fff; stroke: #868e96; }
+.layout-safe { fill: none; stroke: #a226c9; stroke-dasharray: 4 3; }
+.layout-old { stroke: #868e96; stroke-dasharray: 2 3; }
+.layout-new { stroke: #00857a; stroke-width: 2; }
 
 /* The zoom pill, at the bottom right of the free area. */
 #canvas-controls-root { position: absolute; z-index: 7; inset: 0; pointer-events: none; }

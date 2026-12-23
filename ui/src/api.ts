@@ -377,7 +377,8 @@ export async function renameProject(project: string, name: string): Promise<{ pr
 /**
  * Makes a new project `id` as a copy of `project`: the same layers, slots,
  * assets and canvas, with fresh ids and an empty history. Answers the new
- * project's summary. A taken id is refused with `projectExists`.
+ * project's summary. A taken id is refused with `projectExists`. The document
+ * of the copy gets the name `id` too, as in a new project.
  */
 export async function duplicateProject(project: string, id: string): Promise<ProjectSummary> {
   return request<ProjectSummary>(
@@ -385,7 +386,7 @@ export async function duplicateProject(project: string, id: string): Promise<Pro
     {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ id }),
+      body: JSON.stringify({ id, name: id }),
     },
   );
 }
