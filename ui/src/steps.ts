@@ -24,6 +24,16 @@ export type Direction = "undo" | "redo";
 /** What the next undo or redo does: takes this step, or looks at the server first. */
 export type NextStep = { take: string } | { look: true };
 
+/** How many request ids one reading can look for. The server ignores the rest. */
+export const FIND_LIMIT = 100;
+
+/** The ids to look for in one reading after the other: the newest first, and one reading at least. */
+export function readings(ids: string[], size = FIND_LIMIT): string[][] {
+  const all: string[][] = [];
+  for (let end = ids.length; end > 0; end -= size) all.push(ids.slice(Math.max(0, end - size), end));
+  return all.length ? all : [[]];
+}
+
 export class StepLedger {
   private undo: StepInfo | null;
   private redo: StepInfo | null;
@@ -121,12 +131,16 @@ export class StepLedger {
       return true;
     }
     const top = state.undoStep;
-    if (top && this.isLostWrite(top) && this.undo?.transaction !== top.transaction) {
+    if (!top || !this.isLostWrite(top)) return false;
+    if (this.undo?.transaction === top.transaction) {
+      if (this.trusts(this.undo)) return false;
+      // An undo showed this step without its id. The steps to redo stay.
       this.knows(top.transaction, top);
-      this.wrote(top.transaction);
       return true;
     }
-    return false;
+    this.knows(top.transaction, top);
+    this.wrote(top.transaction);
+    return true;
   }
 
   /** The server has no such step. */

@@ -99,6 +99,7 @@ try {
     window.confirm = () => true;
     window.fetch = async (path, init) => {
       if (!["POST", "PUT"].includes(init?.method) || !/\\/(operations|operation-batches|generated-layers|pages|undo|redo)([/?]|$)/.test(String(path))) return real(path, init);
+      if (gate.offline) throw new TypeError("Failed to fetch");
       const fate = gate.hold ? await new Promise((go) => gate.held.push(go)) : "pass";
       if (gate.slow) await new Promise((go) => setTimeout(go, gate.slow));
       if (fate === "drop") throw new TypeError("Failed to fetch");
@@ -1356,6 +1357,21 @@ try {
       assert.ok(response.ok, await response.text());
     }
     check(await xOf("b") === 301, "the edit is not saved");
+    await step();
+    check(!await asks() && await xOf("b") === 300, `${await asks() ? "a question for a person alone, " : ""}b is at ${await xOf("b")}`);
+    if (await asks()) await answerNo();
+  });
+  await testCase("undo: a person alone, the answer was lost, then 101 edits that never arrived", async (check) => {
+    await run("gate.hold = true;");
+    await moveB();
+    await release("lose", false);
+    await quiet();
+    check(await xOf("b") === 301, "the edit is not saved");
+    await run("gate.offline = true;");
+    // The server looks for 100 ids at one time. The lost one is older.
+    for (let count = 0; count < 101; count++) { await press("ArrowRight"); await quiet(); }
+    await run("gate.offline = false;");
+    check(await xOf("b") === 301, "an edit arrived");
     await step();
     check(!await asks() && await xOf("b") === 300, `${await asks() ? "a question for a person alone, " : ""}b is at ${await xOf("b")}`);
     if (await asks()) await answerNo();

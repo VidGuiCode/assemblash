@@ -7699,7 +7699,7 @@ function stepIsAnother(error: unknown): boolean {
 /** What undo and redo would take now. */
 async function readSteps(project: string): Promise<api.PageList> {
   // The answer of this read, and not a list that another read brought before.
-  const list = await api.listPages(project);
+  const list = await api.listSteps(project);
   if (!list || list.undoStep === undefined) throw new api.ApiError("editorTooOld", "no steps", null);
   return list;
 }

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { StepLedger } from "./.test-dist/steps.js";
+import { readings, StepLedger } from "./.test-dist/steps.js";
 
 const step = (transaction, kind = "human", request) => ({ transaction, actor: { kind }, ...(request ? { request } : {}) });
 const state = (undo, redo = null) => ({ undoStep: undo, redoStep: redo });
@@ -232,8 +232,10 @@ test("a lost undo above a lost edit that was saved: the redo is not asked", () =
  *
  * The other clients, people and agents, send again each request id that the
  * server shows them. `shown` is a server that shows the ids to everybody.
+ * One reading looks for LIMIT ids only, as the real one looks for 100.
  */
-function play(seed, { alone, shown = false, count = 40 }) {
+const LIMIT = 2;
+function play(seed, { alone, shown = false, limited = false, count = 40 }) {
   // mulberry32
   let at = seed;
   const random = () => {
@@ -254,7 +256,16 @@ function play(seed, { alone, shown = false, count = 40 }) {
     const { undoStep, redoStep } = server.state();
     return state(named(undoStep) ?? null, named(redoStep) ?? null);
   };
-  const own = () => seen(ledger.looksFor());
+  // An answer to an undo looks one time. Before a question, each id is looked for.
+  const own = () => seen(readings(ledger.looksFor(), LIMIT)[0]);
+  const ownForQuestion = () => {
+    let list;
+    for (const ids of readings(ledger.looksFor(), LIMIT)) {
+      list = seen(ids);
+      if (list.undoStep?.request !== undefined) break;
+    }
+    return list;
+  };
   const make = (kind, request) => {
     const one = step(`t${++made}`, kind);
     server.write(one);
@@ -294,7 +305,7 @@ function play(seed, { alone, shown = false, count = 40 }) {
           return take(direction, next.take, fate);
         }
       }
-      if (!ledger.find(own())) break;
+      if (!ledger.find(limited ? own() : ownForQuestion())) break;
     }
     ask(direction);
   };
@@ -333,6 +344,30 @@ test("random work of several clients: no step of another client without a questi
 
 test("random work of a person alone, with lost answers and reloads: no question", () => {
   for (let seed = 1; seed <= SEEDS; seed++) play(seed, { alone: true });
+});
+
+test("the model finds the fault when only the newest ids are looked for", () => {
+  assert.throws(() => { for (let seed = 1; seed <= 1500; seed++) play(seed, { alone: true, limited: true }); }, /a question for a person alone/);
+});
+
+test("each id is looked for, the newest first", () => {
+  assert.deepEqual(readings([]), [[]]);
+  assert.deepEqual(readings(["a", "b", "c", "d", "e"], 2), [["d", "e"], ["b", "c"], ["a"]]);
+  assert.deepEqual(readings(Array.from({ length: 250 }, (_, at) => at)).map((one) => one.length), [100, 100, 50]);
+});
+
+test("a lost write that an undo showed without its id is found later, and the redo stays", () => {
+  const server = new Server();
+  const ledger = new StepLedger(server.state(), server.all());
+  ledger.lostWrite("r1");
+  server.write(step("w", "human", "r1"));
+  server.write(step("b"));
+  ledger.wrote("b");
+  server.move("undo");
+  ledger.took("undo", "b", state(step("w"), step("b")));
+  assert.deepEqual(ledger.next("undo"), look);
+  assert.equal(ledger.find(server.state()), true);
+  assert.deepEqual([ledger.next("undo"), ledger.next("redo")], [take("w"), take("b")]);
 });
 
 test("the model finds the fault when the server shows a request id to everybody", () => {

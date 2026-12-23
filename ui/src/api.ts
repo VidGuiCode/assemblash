@@ -8,6 +8,7 @@
 import type { Asset, BackgroundImage, Color, Document, ImageFit, Slot } from "../../schema/document.js";
 import type { Operation } from "../../schema/operation.js";
 import type { ServerEvent } from "../../schema/event.js";
+import { readings } from "./steps.js";
 import { goToLogin } from "./token.js";
 
 export type { Asset, BackgroundImage, Color, Document, ImageFit, Operation, Slot };
@@ -195,8 +196,7 @@ function writeIsLost(error: unknown): boolean {
  * Names the lost writes, and the server says which step one of them made. It
  * shows an id to no other client, so no other client can send it again.
  */
-function findLost(project: string): Record<string, string> {
-  const ids = watch?.looksFor(project).slice(-100) ?? [];
+function findLost(project: string, ids = readings(watch?.looksFor(project) ?? [])[0] ?? []): Record<string, string> {
   return ids.length ? { "x-assemblash-find": ids.join(",") } : {};
 }
 
@@ -477,6 +477,19 @@ function withPage<T extends Record<string, unknown>>(page: string | null, body: 
 /** The pages of a project. An older server, which has no pages, reads as `null`. */
 export async function listPages(project: string, allSteps = false): Promise<PageList | null> {
   return optionalRoute<PageList | null>(`/api/projects/${encodeURIComponent(project)}/pages${allSteps ? "?allSteps=true" : ""}`, { headers: findLost(project) }, null);
+}
+
+/**
+ * The page list, to decide about a step. A reading looks for some ids only, so
+ * it reads until one of them is the id of the next undo step, or none is left.
+ */
+export async function listSteps(project: string): Promise<PageList | null> {
+  let list: PageList | null = null;
+  for (const ids of readings(watch?.looksFor(project) ?? [])) {
+    list = await optionalRoute<PageList | null>(`/api/projects/${encodeURIComponent(project)}/pages`, { headers: findLost(project, ids) }, null);
+    if (list?.undoStep?.request !== undefined || list?.undoStep?.actor.kind !== "human") break;
+  }
+  return list;
 }
 
 /** Applies one change to the page list of a project. */
