@@ -15,6 +15,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use assemblash_core::folder::Folder;
 use serde::{Deserialize, Serialize};
 
 /// File in the workspace naming the server that is running.
@@ -194,22 +195,22 @@ fn probe_editor(workspace_root: &Path, token: Option<&str>, timeout: Duration) -
     (response["name"] == "assemblash").then_some(Editor { url, pid })
 }
 
-/// The editor that serves the workspace at `workspace_root`, if one runs.
+/// The editor that serves `workspace`, if one runs.
 ///
 /// `Ok(None)`: no editor is recorded, or the recorded one does not answer.
 /// `Err`: an editor answers, but it is not confirmed as the editor of this
 /// workspace; the reason says why. The `assemblash mcp` relay and the CLI both use this
 /// check, so they agree on which editor to use. Loopback only.
 pub fn verified_editor(
-    workspace_root: &Path,
+    workspace: &Folder,
     token: Option<&str>,
 ) -> Result<Option<Editor>, (Editor, Unconfirmed)> {
     // A one-shot launch or CLI command must not mistake a slow reply for
     // a stopped editor. Give both identity checks the same response budget.
-    let Some(editor) = probe_editor(workspace_root, token, CHECK_TIMEOUT) else {
+    let Some(editor) = probe_editor(workspace.path(), token, CHECK_TIMEOUT) else {
         return Ok(None);
     };
-    match serves_workspace(&editor.url, token, workspace_root) {
+    match serves_workspace(&editor.url, token, workspace) {
         Ok(()) => Ok(Some(editor)),
         Err(reason) => Err((editor, reason)),
     }
@@ -280,48 +281,43 @@ impl std::fmt::Display for Unconfirmed {
     }
 }
 
-/// Whether the server at `base` says that it serves the workspace at `root`.
+/// Whether the server at `base` says that it serves `workspace`.
 ///
-/// The server answers `GET /api/agent-access` with the workspace it serves.
-/// The two paths are compared as canonical paths. Only the editor knows the
-/// folder that a relative path starts from, so a relative path (editors
-/// before 1.17.7 can send one) is never resolved here and proves nothing.
-pub fn serves_workspace(base: &str, token: Option<&str>, root: &Path) -> Result<(), Unconfirmed> {
+/// The server answers `GET /api/agent-access` with the folder that it started
+/// in. Both programs keep to their folder (see [`Folder`]), so what is true
+/// here stays true. An editor before 1.17.7 names only a path. Only that
+/// editor knows the folder that a relative path starts from, so a relative
+/// path is never resolved here and proves nothing.
+pub fn serves_workspace(
+    base: &str,
+    token: Option<&str>,
+    workspace: &Folder,
+) -> Result<(), Unconfirmed> {
     let access = editor_json(base, "/api/agent-access", token, CHECK_TIMEOUT)
         .map_err(Unconfirmed::NoAnswer)?;
     let text = |key: &str| access.get(key).and_then(serde_json::Value::as_str);
     let named = text("workspace")
         .ok_or_else(|| Unconfirmed::NoAnswer("its answer names no workspace".to_owned()))?;
-    let served = Path::new(text("realWorkspace").unwrap_or(named));
-    if !served.is_absolute() {
-        return Err(Unconfirmed::Unclear(format!(
-            "it is an older editor and does not give the complete path of its workspace \
-             ({named}). Stop that editor, then start Assemblash {} or start the editor again \
-             with the complete path",
-            env!("CARGO_PKG_VERSION")
-        )));
-    }
-    if same_directory(served, root) {
+    let same = match (text("workspaceId"), workspace.id()) {
+        (Some(served), Some(own)) => served == own,
+        _ if !Path::new(named).is_absolute() => {
+            return Err(Unconfirmed::Unclear(format!(
+                "it is an older editor and does not give the complete path of its workspace \
+                 ({named}). Stop that editor, then start Assemblash {} or start the editor \
+                 again with the complete path",
+                env!("CARGO_PKG_VERSION")
+            )))
+        }
+        _ => same_directory(Path::new(named), workspace.path()),
+    };
+    if same {
         Ok(())
     } else {
         Err(Unconfirmed::Other(format!(
             "it serves the workspace {named}, not {}",
-            root.display()
+            workspace.path().display()
         )))
     }
-}
-
-/// The header with which the relay names its workspace in each request. The
-/// editor compares it with the folder that it works in at that moment.
-pub const WORKSPACE_HEADER: &str = "x-assemblash-workspace";
-
-/// The value of [`WORKSPACE_HEADER`]: a hash of the path with each link
-/// resolved, so that each path fits in a header. Read it new for each request:
-/// a folder can get a new name, and a link another target.
-pub fn workspace_mark(root: &Path) -> std::io::Result<String> {
-    let real = std::fs::canonicalize(root)?;
-    let bytes = real.as_os_str().as_encoded_bytes();
-    Ok(assemblash_core::storage::hash_bytes(bytes))
 }
 
 /// Whether two paths name one directory, however they are spelled.
@@ -431,7 +427,7 @@ mod tests {
         assert!(!same_directory(&dir, &dir.join("missing")));
     }
 
-    /// `realWorkspace` counts when it is there. A relative path is never
+    /// `workspaceId` counts when it is there. A relative path is never
     /// resolved here, also when it would be right by accident.
     #[tokio::test]
     async fn only_an_absolute_path_confirms_an_editor() {
@@ -442,21 +438,15 @@ mod tests {
         let (root, other) = (scratch.path().join("deck"), scratch.path().join("other"));
         std::fs::create_dir(&root).unwrap();
         std::fs::create_dir(&other).unwrap();
-        let real = std::fs::canonicalize(&root).unwrap();
+        let id = Folder::open(&root).id();
         let (own, foreign) = (json!(root), json!(other));
         for (answer, expected) in [
             (json!({ "workspace": own }), "this"),
             (json!({ "workspace": foreign }), "other"),
             (json!({ "workspace": "." }), "unclear"),
             (json!({ "workspace": "deck" }), "unclear"),
-            (
-                json!({ "workspace": foreign, "realWorkspace": real }),
-                "this",
-            ),
-            (
-                json!({ "workspace": own, "realWorkspace": foreign }),
-                "other",
-            ),
+            (json!({ "workspace": foreign, "workspaceId": id }), "this"),
+            (json!({ "workspace": own, "workspaceId": "0-1" }), "other"),
             (json!({}), "none"),
         ] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -465,7 +455,7 @@ mod tests {
             let route = get(move || async move { Json(sent) });
             let routes = Router::new().route("/api/agent-access", route);
             let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
-            let root = root.clone();
+            let root = Folder::open(&root);
             let found = tokio::task::spawn_blocking(move || serves_workspace(&url, None, &root))
                 .await
                 .unwrap();
@@ -518,11 +508,13 @@ mod tests {
             );
         let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
         tokio::task::spawn_blocking(move || {
-            let editor = verified_editor(&root, None).unwrap().unwrap();
+            let editor = verified_editor(&Folder::open(&root), None)
+                .unwrap()
+                .unwrap();
             assert_eq!(editor.url, url);
             assert_eq!(editor.pid, std::process::id());
             let other = tempfile::tempdir().unwrap();
-            assert!(serves_workspace(&url, None, other.path()).is_err());
+            assert!(serves_workspace(&url, None, &Folder::open(other.path())).is_err());
         })
         .await
         .unwrap();

@@ -15,6 +15,7 @@
 //! The `code` is the part a client should branch on: it is a closed set,
 //! and it does not change when a message is reworded.
 
+use assemblash_core::folder::{FolderReplaced, ProjectReplaced};
 use assemblash_core::history::HistoryError;
 use assemblash_core::page_sets::PageSetError;
 use assemblash_core::pages::PagesError;
@@ -157,6 +158,18 @@ where
     }
 }
 
+impl From<FolderReplaced> for ApiError {
+    fn from(error: FolderReplaced) -> Self {
+        Self::new(StatusCode::CONFLICT, "folderReplaced", error.to_string())
+    }
+}
+
+impl From<ProjectReplaced> for ApiError {
+    fn from(error: ProjectReplaced) -> Self {
+        Self::new(StatusCode::CONFLICT, "projectReplaced", error.to_string())
+    }
+}
+
 impl From<WorkspaceError> for ApiError {
     fn from(error: WorkspaceError) -> Self {
         let message = error.to_string();
@@ -175,6 +188,7 @@ impl From<WorkspaceError> for ApiError {
                 Self::new(StatusCode::CONFLICT, "projectExists", message)
                     .with_details(json!({ "id": id }))
             }
+            WorkspaceError::Replaced(replaced) => replaced.into(),
             _ => Self::new(StatusCode::INTERNAL_SERVER_ERROR, "workspace", message),
         }
     }
@@ -340,6 +354,7 @@ impl From<SessionError> for ApiError {
                 message,
             ),
             SessionError::Storage(storage) => Self::from(storage),
+            SessionError::Replaced(replaced) => replaced.into(),
             // Not a refusal: the edit may be there after the next open.
             SessionError::History(HistoryError::Uncertain { .. }) => {
                 Self::new(StatusCode::INTERNAL_SERVER_ERROR, "saveUncertain", message)

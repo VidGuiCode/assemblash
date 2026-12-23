@@ -240,10 +240,10 @@ pub(crate) struct AgentAccess {
     /// The workspace this server serves, as an absolute path. An absolute
     /// path from the start of the server keeps its text.
     pub(crate) workspace: String,
-    /// The same folder with each link resolved, in the form of the system,
-    /// for a program that compares it (1.17.7). Not for people.
+    /// Which folder that was when the server started, for a program that
+    /// compares it with its own (1.17.7). It has no meaning for people.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) real_workspace: Option<String>,
+    pub(crate) workspace_id: Option<String>,
     /// Whether a client must send the access token.
     pub(crate) token_required: bool,
 }
@@ -1458,7 +1458,7 @@ async fn project_summary(
     Path(id): Path<String>,
 ) -> Result<Json<ProjectSummary>, ApiError> {
     let id = ProjectId::new(id)?;
-    let project = state.project(&id, now_millis())?;
+    let project = state.project_to_read(&id, now_millis())?;
     let session = lock_project(&project)?;
     let mut summary = summarise(&id, session.document());
     // Taken, not read: this is the one delivery of the notice. Opening the
@@ -1584,7 +1584,7 @@ async fn get_document(
 ) -> Result<impl IntoResponse, ApiError> {
     let id = ProjectId::new(id)?;
     let page = parse_page_id(query.page_id)?;
-    let project = state.project(&id, now_millis())?;
+    let project = state.project_to_read(&id, now_millis())?;
     let mut session = lock_project(&project)?;
     let Some(page) = page else {
         let revision = session.revision();
@@ -2486,7 +2486,7 @@ async fn list_pages(
 ) -> Result<Json<crate::pages::PageList>, ApiError> {
     let id = ProjectId::new(id)?;
     let list = tokio::task::spawn_blocking(move || -> Result<_, ApiError> {
-        let project = state.project(&id, now_millis())?;
+        let project = state.project_to_read(&id, now_millis())?;
         let mut session = lock_project(&project)?;
         let mut list = crate::pages::list(&mut session)?;
         let steps = [&mut list.undo_step, &mut list.redo_step];

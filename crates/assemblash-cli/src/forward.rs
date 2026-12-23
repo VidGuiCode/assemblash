@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use assemblash_core::folder::Folder;
 use assemblash_core::history::Actor;
 use assemblash_core::ids::DocumentId;
 use assemblash_core::ids::UlidIdSource;
@@ -127,9 +128,9 @@ impl NotForwarded {
 /// The project a command changes: here, or in the running editor.
 pub(crate) enum Target {
     /// This process holds the project.
-    Local(LocalProject),
+    Local(Box<LocalProject>),
     /// The editor holds the project; changes go over its HTTP API.
-    Remote(RemoteProject),
+    Remote(Box<RemoteProject>),
 }
 
 /// Opens a project for a command that can go to the editor.
@@ -154,10 +155,10 @@ pub(crate) fn open_target_unless(
                 eprintln!("recovered an interrupted write: the document was rebuilt from history");
             }
             local_writer(project);
-            Ok(Target::Local(LocalProject {
+            Ok(Target::Local(Box::new(LocalProject {
                 session,
                 page_document: None,
-            }))
+            })))
         }
         Err(error @ SessionError::Locked { .. }) => {
             if let Some(why) = refuse {
@@ -173,7 +174,7 @@ pub(crate) fn open_target_unless(
                         project.display(),
                         remote.base
                     );
-                    Ok(Target::Remote(remote))
+                    Ok(Target::Remote(Box::new(remote)))
                 }
                 None => Err(error.into()),
             }
@@ -467,7 +468,7 @@ impl RemoteProject {
             .ok()
             .and_then(|workspace| workspace.config().token.clone())
             .filter(|token| !token.is_empty());
-        match instance::verified_editor(&root, token.as_deref()) {
+        match instance::verified_editor(&Folder::open(&root), token.as_deref()) {
             Ok(Some(editor)) => {
                 if warn {
                     if let Some(warning) = instance::version_warning(&root) {

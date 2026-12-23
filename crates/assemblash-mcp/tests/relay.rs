@@ -143,10 +143,16 @@ impl Editor {
                 .header("Authorization", &bearer)
                 .header("Content-Type", "application/json")
                 .send(body.to_string()),
+            ("PUT", Some(body)) => agent
+                .put(&url)
+                .header("Authorization", &bearer)
+                .header("Content-Type", "application/json")
+                .send(body.to_string()),
             ("POST", None) => agent
                 .post(&url)
                 .header("Authorization", &bearer)
                 .send_empty(),
+            ("DELETE", _) => agent.delete(&url).header("Authorization", &bearer).call(),
             _ => panic!("unsupported {method}"),
         };
         let mut response = response.unwrap();
@@ -793,34 +799,314 @@ fn a_relative_workspace_of_another_folder_is_not_used() {
     }
 }
 
-/// The folder of a workspace can get a new name, and a link can point to
-/// another folder, while the relay is connected. Work goes only to the folder
-/// that the relay itself works in, and a folder that both follow stays usable.
+/// Every file below a folder, with its content.
+fn files(folder: &Path) -> Vec<(PathBuf, String)> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(files(&path));
+        } else {
+            let bytes = std::fs::read(&path).unwrap();
+            found.push((path, String::from_utf8_lossy(&bytes).into_owned()));
+        }
+    }
+    found.sort();
+    found
+}
+
+#[cfg(unix)]
+fn point(link: &Path, to: &Path) {
+    let _ = std::fs::remove_file(link);
+    std::os::unix::fs::symlink(to, link).unwrap();
+}
+
+/// A workspace with the project `deck`, as wide as `width`.
+fn with_deck(folder: &Path, width: u32) -> PathBuf {
+    let root = workspace(folder);
+    let made = Command::new(binary())
+        .arg("new")
+        .arg(root.join("projects/deck"))
+        .args(["--width", &width.to_string(), "--height", "100"])
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    root
+}
+
+/// A program that has a project open keeps the folder that it opened. When
+/// its path leads to another folder, it writes nothing there, and it goes on
+/// when the path leads to its folder again.
+#[cfg(unix)]
+#[test]
+fn an_open_project_is_never_written_to_another_folder() {
+    let scratch = tempfile::tempdir().unwrap();
+    let first = with_deck(&scratch.path().join("one"), 100);
+    let other = with_deck(&scratch.path().join("two"), 200);
+    let link = scratch.path().join("link");
+    point(&link, &first);
+    let before = files(&other);
+    let width = |root: &Path| {
+        let text = std::fs::read_to_string(root.join("projects/deck/document.json")).unwrap();
+        serde_json::from_str::<Value>(&text).unwrap()["canvas"]["width"].as_f64()
+    };
+
+    // The editor. A project that is not open, a new project, a list and the
+    // settings use the path too.
+    let editor = Editor::start(&link, true);
+    let edit = |width: u32| {
+        let body = json!({ "operation": { "op": "updateCanvas", "width": width } });
+        editor.api("POST", "/api/projects/deck/operations", Some(body))
+    };
+    let new = |id: &str| Some(json!({ "id": id, "width": 10.0, "height": 10.0 }));
+    assert_eq!(edit(101).0, 200);
+    assert_eq!(editor.api("POST", "/api/projects", new("closed")).0, 201);
+    assert_eq!(
+        editor.api("POST", "/api/projects/closed/close", None).0,
+        200
+    );
+    point(&link, &other);
+    let upload = "/api/projects/deck/assets?filename=a.svg";
+    let tabs = json!({ "projects": ["deck"], "active": "deck" });
+    let answers = [
+        edit(102),
+        editor.api("POST", "/api/projects/deck/undo", Some(json!({}))),
+        editor.api("GET", "/api/projects/deck/document", None),
+        editor.api("GET", "/api/projects/closed/document", None),
+        editor.api("POST", "/api/projects", new("made")),
+        editor.api("POST", upload, Some(json!("<svg/>"))),
+        editor.api(
+            "POST",
+            "/api/projects/deck/pages",
+            Some(json!({ "action": "insert" })),
+        ),
+        editor.api("PUT", "/api/open-tabs", Some(tabs)),
+        editor.api(
+            "POST",
+            "/api/update-consent",
+            Some(json!({ "updateCheck": "off" })),
+        ),
+    ];
+    assert_eq!(files(&other), before, "{answers:?}");
+    for (number, (status, answer)) in answers.iter().enumerate() {
+        assert_eq!(*status, 409, "{number}: {answer}");
+        assert_eq!(answer["error"]["code"], "folderReplaced", "{number}");
+    }
+    point(&link, &first);
+    assert_eq!(edit(103).0, 200);
+    assert_eq!((width(&first), width(&other)), (Some(103.0), Some(200.0)));
+    editor.stop();
+
+    // `assemblash mcp` without an editor.
+    let mut relay = Relay::start(&link);
+    let update = |relay: &mut Relay, width: f64| {
+        let arguments = json!({ "project": "deck", "width": width });
+        let params = json!({ "name": "update_canvas", "arguments": arguments });
+        relay.request("tools/call", params).to_string()
+    };
+    update(&mut relay, 104.0);
+    assert_eq!(width(&first), Some(104.0));
+    point(&link, &other);
+    for round in 0..2 {
+        let answer = update(&mut relay, 105.0);
+        assert_eq!(files(&other), before, "{answer}");
+        assert!(answer.contains("was replaced"), "{round}: {answer}");
+        std::thread::sleep(Duration::from_millis(1200));
+    }
+    point(&link, &first);
+    update(&mut relay, 106.0);
+    assert_eq!((width(&first), width(&other)), (Some(106.0), Some(200.0)));
+    relay.finish();
+
+    // Another folder with the same path, and not only another path.
+    let editor = Editor::start(&first, true);
+    let away = scratch.path().join("away");
+    let edit = |width: u32| {
+        let body = json!({ "operation": { "op": "updateCanvas", "width": width } });
+        editor.api("POST", "/api/projects/deck/operations", Some(body))
+    };
+    assert_eq!(edit(107).0, 200);
+    std::fs::rename(&first, &away).unwrap();
+    std::fs::rename(&other, &first).unwrap();
+    let before = files(&first);
+    assert_eq!(edit(108).0, 409);
+    assert_eq!(files(&first), before);
+    assert_eq!(width(&away), Some(107.0));
+}
+
+/// A person can put a backup in the place of an open project. No write goes
+/// into it unseen, and the next read opens it: nobody starts anything again.
+/// The commands that make, move and remove folders themselves are not refused.
+#[test]
+fn a_project_folder_that_a_person_replaces_opens_with_the_next_read() {
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.path().is_dir() {
+                copy(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+    let scratch = tempfile::tempdir().unwrap();
+    let root = with_deck(scratch.path(), 100);
+    if assemblash_core::folder::Folder::open(&root).id().is_none() {
+        // A container on Linux can have an overlay. Each other system must
+        // give the number.
+        if cfg!(target_os = "linux") {
+            return;
+        }
+        panic!("this folder has no number");
+    }
+    let deck = root.join("projects/deck");
+    let backup = scratch.path().join("backup");
+    copy(&deck, &backup);
+    let width = |folder: &Path| {
+        let text = std::fs::read_to_string(folder.join("document.json")).unwrap();
+        serde_json::from_str::<Value>(&text).unwrap()["canvas"]["width"].as_f64()
+    };
+
+    let editor = Editor::start(&root, true);
+    let edit = |id: &str, width: u32| {
+        let body = json!({ "operation": { "op": "updateCanvas", "width": width } });
+        editor.api(
+            "POST",
+            &format!("/api/projects/{id}/operations"),
+            Some(body),
+        )
+    };
+    assert_eq!(edit("deck", 101).0, 200);
+    for (round, read) in ["document", "pages"].into_iter().enumerate() {
+        let away = scratch.path().join(format!("away-{round}"));
+        std::fs::rename(&deck, &away).unwrap();
+        copy(&backup, &deck);
+        let before = files(&deck);
+        let (status, answer) = edit("deck", 102);
+        assert_eq!((status, files(&deck)), (409, before), "{answer}");
+        assert_eq!(answer["error"]["code"], "projectReplaced");
+        let read = format!("/api/projects/deck/{read}");
+        let (status, answer) = editor.api("GET", &read, None);
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(width(&deck), Some(100.0));
+        let (status, answer) = edit("deck", 103);
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(width(&deck), Some(103.0));
+        assert_eq!(width(&away), Some([101.0, 103.0][round]));
+    }
+
+    // The commands of the editor, on an open project.
+    let ask = |method: &str, path: &str, body: Value| {
+        let (status, answer) = editor.api(method, path, Some(body));
+        assert!((200..300).contains(&status), "{method} {path}: {answer}");
+    };
+    let new = json!({ "id": "deck", "width": 10.0, "height": 10.0 });
+    for round in 0..3 {
+        ask(
+            "POST",
+            "/api/projects/deck/duplicate",
+            json!({ "id": "copy" }),
+        );
+        ask(
+            "POST",
+            "/api/projects/deck/rename",
+            json!({ "name": "other" }),
+        );
+        for id in ["copy", "other"] {
+            let (status, answer) = edit(id, 200 + round);
+            assert_eq!(status, 200, "{id}: {answer}");
+        }
+        ask("POST", "/api/projects", new.clone());
+        assert_eq!(edit("deck", 300).0, 200);
+        for id in ["copy", "other", "deck"] {
+            ask("DELETE", &format!("/api/projects/{id}"), json!({}));
+        }
+        ask("POST", "/api/projects", new.clone());
+        assert_eq!(edit("deck", 301).0, 200);
+    }
+    editor.stop();
+
+    // `assemblash mcp` without an editor.
+    let mut relay = Relay::start(&root);
+    let update = |relay: &mut Relay, width: f64| {
+        let arguments = json!({ "project": "deck", "width": width });
+        relay
+            .request(
+                "tools/call",
+                json!({ "name": "update_canvas", "arguments": arguments }),
+            )
+            .to_string()
+    };
+    update(&mut relay, 401.0);
+    assert_eq!(width(&deck), Some(401.0));
+    std::fs::rename(&deck, scratch.path().join("away-mcp")).unwrap();
+    copy(&backup, &deck);
+    let before = files(&deck);
+    let answer = update(&mut relay, 402.0);
+    assert_eq!(files(&deck), before);
+    assert!(answer.contains("Read the document again"), "{answer}");
+    relay
+        .call("get_document_state", json!({ "project": "deck" }))
+        .unwrap();
+    update(&mut relay, 403.0);
+    assert_eq!(width(&deck), Some(403.0));
+    relay.finish();
+}
+
+/// The link changes after the head of a request and before its last byte.
+#[cfg(unix)]
+#[test]
+fn a_request_that_arrives_slowly_makes_nothing_in_another_folder() {
+    use std::io::Read as _;
+    let scratch = tempfile::tempdir().unwrap();
+    let first = workspace(&scratch.path().join("one"));
+    let other = workspace(&scratch.path().join("two"));
+    std::fs::create_dir(other.join("projects")).unwrap();
+    let link = scratch.path().join("link");
+    point(&link, &first);
+    let editor = Editor::start(&link, false);
+    let before = files(&other);
+    let address = editor.base.strip_prefix("http://").unwrap();
+    let body = json!({ "id": "slow", "width": 10.0, "height": 10.0 }).to_string();
+    let (start, last) = body.split_at(body.len() - 1);
+    let mut stream = std::net::TcpStream::connect(address).unwrap();
+    write!(
+        stream,
+        "POST /api/projects HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\n\
+         Connection: close\r\nContent-Length: {}\r\n\r\n{start}",
+        body.len()
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    point(&link, &other);
+    stream.write_all(last.as_bytes()).unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    assert!(!other.join("projects/slow").exists(), "{answer}");
+    assert_eq!(files(&other), before);
+    assert!(answer.contains("folderReplaced"), "{answer}");
+}
+
+/// An editor and a relay stay with the folder that they started in, however
+/// each one names it. Both go on when their folder only gets a new name.
 #[cfg(unix)]
 #[test]
 fn a_moved_folder_or_link_never_sends_work_to_another_workspace() {
-    use std::os::unix::fs::symlink;
     let create = |name: &str| json!({ "project": name, "width": 100.0, "height": 100.0 });
-    let has = |root: &Path, name: &str| root.join("projects").join(name).is_dir();
-    let point = |link: &Path, to: &Path| {
-        let _ = std::fs::remove_file(link);
-        symlink(to, link).unwrap();
-    };
-    // How the editor and the relay name the workspace, and whether the
-    // folder gets a new name or the link another target. Then: whether the
-    // relay follows to the other folder.
-    for (editor_given, relay_given, rename, follows) in [
-        (".", ".", true, true),
-        (".", "path", true, false),
-        ("path", ".", true, true),
-        ("link", "path", false, false),
-        ("path", "link", false, true),
-        ("link", "link", false, true),
+    for (editor_given, relay_given, rename) in [
+        (".", ".", true),
+        (".", "path", true),
+        ("path", ".", true),
+        ("link", "path", false),
+        ("path", "link", false),
+        ("link", "link", false),
     ] {
         let case = format!("editor {editor_given}, relay {relay_given}");
         let scratch = tempfile::tempdir().unwrap();
         let first = workspace(&scratch.path().join("one"));
-        let other = scratch.path().join("one/other");
+        let away = scratch.path().join("away");
         let link = scratch.path().join("link");
         point(&link, &first);
         let given = |how: &str| match how {
@@ -842,47 +1128,71 @@ fn a_moved_folder_or_link_never_sends_work_to_another_workspace() {
         let pid = Some(u64::from(editor.child.id()));
         assert_eq!(lock_pid(&first, "before"), pid, "{case}: not the editor");
 
-        // `mine`: where the relay works after this. `strange`: the other one.
-        let (mine, strange) = if rename {
-            std::fs::rename(&first, &other).unwrap();
-            workspace(&scratch.path().join("one"));
-            if follows {
-                (&other, &first)
-            } else {
-                (&first, &other)
-            }
+        // `own`: the folder of both. `strange`: what the path leads to now.
+        let (own, strange) = if rename {
+            std::fs::rename(&first, &away).unwrap();
+            (away, workspace(&scratch.path().join("one")))
         } else {
-            std::fs::create_dir_all(&other).unwrap();
-            point(&link, &other);
-            if follows {
-                (&other, &first)
-            } else {
-                (&first, &other)
-            }
+            let strange = workspace(&away);
+            point(&link, &strange);
+            (first.clone(), strange)
         };
+        let has = |root: &Path, name: &str| root.join("projects").join(name).is_dir();
         // At once, and after the relay looked for its editor again.
-        let mut made = Vec::new();
         for name in ["now", "again", "later"] {
             if name == "later" {
                 std::thread::sleep(Duration::from_millis(1500));
             }
             let answer = relay.call("create_project", create(name));
             assert!(
-                !has(strange, name),
+                !has(&strange, name),
                 "{case}: {name} is in the other folder: {answer:?}"
             );
-            assert_eq!(answer.is_ok(), has(mine, name), "{case}: {answer:?}");
-            made.push(answer);
+            assert_eq!(answer.is_ok(), has(&own, name), "{case}: {answer:?}");
+            if (editor_given, relay_given) == (".", ".") {
+                assert!(answer.is_ok(), "{case}: {answer:?}");
+            } else if let Err(error) = answer {
+                assert!(error.to_string().contains("replaced"), "{case}: {error}");
+            }
         }
-        assert!(made[1].is_ok() && made[2].is_ok(), "{case}: {made:?}");
-        if editor_given == relay_given {
-            assert!(made[0].is_ok(), "{case}: both follow: {made:?}");
-        } else if let Err(error) = &made[0] {
-            let error = error.to_string();
-            assert!(error.contains("Nothing was changed"), "{case}: {error}");
+        if !rename {
+            // The link is right again, and nobody starts anything again.
+            point(&link, &first);
+            wait_until("the relay to work again", || {
+                relay.call("create_project", create("after")).is_ok()
+            });
+            assert!(has(&own, "after"), "{case}");
+            assert_eq!(lock_pid(&first, "before"), pid, "{case}: not the editor");
         }
         relay.finish();
         drop(editor);
+    }
+}
+
+/// A folder name that is no text, with `.` for both.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_workspace_name_that_is_no_text_is_found() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let scratch = tempfile::tempdir().unwrap();
+    let name = std::ffi::OsStr::from_bytes(b"deck-\xff");
+    let root = workspace(&scratch.path().join(name));
+    for given in [Path::new("."), &root] {
+        let mut command = Command::new(binary());
+        command.args(["serve", "--port", "0"]).current_dir(&root);
+        let editor = Editor::start_command(command, given, &root, true, &[], None);
+        let id = format!("p-{}", given.is_absolute());
+        let new = json!({ "id": id, "width": 10.0, "height": 10.0 });
+        assert_eq!(editor.api("POST", "/api/projects", Some(new)).0, 201);
+        let mut command = Command::new(binary());
+        command.current_dir(&root);
+        let mut relay = Relay::spawn(command, given, &[], Stdio::null());
+        relay.initialize();
+        relay
+            .call("get_document_state", json!({ "project": id }))
+            .unwrap();
+        relay.finish();
+        editor.stop();
     }
 }
 
@@ -969,6 +1279,62 @@ fn an_older_editor_with_a_relative_workspace_stops_the_relay() {
     });
     assert!(root.join("projects/later").is_dir());
     relay.finish();
+}
+
+/// The own editor can be too busy for one check. The relay asks it again and
+/// moves to it, and the client starts nothing again.
+#[test]
+fn an_editor_that_was_refused_one_time_is_asked_again() {
+    use std::io::Read as _;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let scratch = tempfile::tempdir().unwrap();
+    let root = workspace(scratch.path());
+    let id = assemblash_core::folder::Folder::open(&root).id();
+    let named = json!({ "workspace": root, "workspaceId": id }).to_string();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (checks, used) = (
+        std::sync::Arc::new(AtomicU32::new(0)),
+        std::sync::Arc::new(AtomicU32::new(0)),
+    );
+    let (checked, uses) = (checks.clone(), used.clone());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut head = [0; 4096];
+            let read = stream.read(&mut head).unwrap_or(0);
+            let head = String::from_utf8_lossy(&head[..read]).into_owned();
+            let (status, answer) = if head.starts_with("GET /api/version") {
+                let version = env!("CARGO_PKG_VERSION");
+                let answer = json!({ "name": "assemblash", "version": version });
+                ("200 OK", answer.to_string())
+            } else if head.starts_with("GET /api/agent-access") {
+                match checked.fetch_add(1, Ordering::Relaxed) {
+                    0 => ("503 Busy", "{}".to_owned()),
+                    _ => ("200 OK", named.clone()),
+                }
+            } else {
+                uses.fetch_add(1, Ordering::Relaxed);
+                ("404 Not Found", "{}".to_owned())
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n{answer}",
+                answer.len()
+            );
+        }
+    });
+    let version = env!("CARGO_PKG_VERSION");
+    let record = json!({ "pid": 1, "url": base, "version": version });
+    std::fs::write(root.join("running.json"), record.to_string()).unwrap();
+    let relay = Relay::start(&root);
+    assert_eq!(checks.load(Ordering::Relaxed), 1);
+    assert_eq!(used.load(Ordering::Relaxed), 0);
+    wait_until("the relay to ask its editor again", || {
+        used.load(Ordering::Relaxed) > 0
+    });
+    drop(relay);
 }
 
 /// The editor ends an idle session (five minutes by default; two seconds

@@ -21,8 +21,9 @@
 //! workspace.
 //!
 //! A folder can get a new name, and a link another target, after that check.
-//! So each request also names the folder of the relay, and the editor refuses
-//! a request for a folder that it does not work in at that moment.
+//! The check stays true all the same: the relay and the editor each keep to
+//! the folder that they started in, and refuse work when their path leads to
+//! another one (`assemblash_core::folder`).
 //!
 //! # The target is chosen again while the client is connected
 //!
@@ -58,11 +59,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write as _};
-use std::path::PathBuf;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use assemblash_core::folder::Folder;
 use assemblash_core::workspace::Workspace;
 use assemblash_server::instance::Unconfirmed;
 use rmcp::ServiceExt as _;
@@ -123,7 +124,7 @@ struct Remote {
 struct RemoteInner {
     base: String,
     /// The workspace that the editor must serve.
-    root: PathBuf,
+    folder: Folder,
     /// The editor of another workspace answers at this address now.
     other_workspace: std::sync::atomic::AtomicBool,
     /// The editor process, so a restart on the same port is a new target.
@@ -269,7 +270,7 @@ pub fn relay(workspace: Workspace, reclaim_stale_locks: bool) -> Result<(), McpE
         .enable_all()
         .build()
         .map_err(|error| McpError::Start(error.to_string()))?;
-    let root = workspace.root().to_path_buf();
+    let folder = workspace.folder().clone();
     let token = workspace
         .config()
         .token
@@ -282,7 +283,7 @@ pub fn relay(workspace: Workspace, reclaim_stale_locks: bool) -> Result<(), McpE
 
     let mut relay = Relay {
         runtime,
-        root,
+        folder,
         token,
         backend,
         output: Output::new(),
@@ -337,7 +338,8 @@ fn read_stdin(send: &mpsc::Sender<Input>) {
 
 struct Relay {
     runtime: tokio::runtime::Runtime,
-    root: PathBuf,
+    /// The folder of the workspace that this relay started in.
+    folder: Folder,
     token: Option<String>,
     backend: Backend,
     output: Output,
@@ -351,8 +353,8 @@ struct Relay {
     last_record: Option<assemblash_server::instance::Running>,
     /// Checks in a row that did not find the current editor.
     failed_checks: u32,
-    /// A server whose record was refused, so it is not checked and reported
-    /// again every second.
+    /// A server whose record was refused, so it is not reported again every
+    /// second.
     rejected: Option<(String, u32)>,
     /// Why the relay works nowhere now: the server of the record can be the
     /// editor of this workspace, but it does not prove it.
@@ -442,7 +444,17 @@ impl Relay {
     ///
     /// Probe the server once per [`CHECK_EVERY`] or when its record changes.
     fn choose_target(&mut self, now: bool) {
-        let record = assemblash_server::instance::read(&self.root).ok().flatten();
+        if let Err(replaced) = self.folder.check() {
+            // The path has the record of another workspace now.
+            self.unclear = Some(replaced.to_string());
+            self.last_check = None;
+            self.editor = None;
+            self.leave();
+            return;
+        }
+        let record = assemblash_server::instance::read(self.folder.path())
+            .ok()
+            .flatten();
         let due = self
             .last_check
             .is_none_or(|last| last.elapsed() >= CHECK_EVERY);
@@ -459,7 +471,7 @@ impl Relay {
         let replaced = matches!(&self.target, Target::Remote(remote) if remote.is_replaced());
 
         let found = self.find_editor();
-        if found.is_none() && assemblash_server::instance::launch_in_progress(&self.root) {
+        if found.is_none() && assemblash_server::instance::launch_in_progress(self.folder.path()) {
             // Never open local sessions or replay writes while the supervisor
             // verifies a new process. Recheck on the next client request.
             self.rejected = None;
@@ -477,7 +489,7 @@ impl Relay {
         if let (Target::Remote(remote), None) = (&self.target, &found) {
             // A busy editor can miss one check. Leave it only when its record
             // is gone or it has missed several checks in a row.
-            let same_record = assemblash_server::instance::read(&self.root)
+            let same_record = assemblash_server::instance::read(self.folder.path())
                 .ok()
                 .flatten()
                 .is_some_and(|running| {
@@ -522,7 +534,8 @@ impl Relay {
                     .as_ref()
                     .map(|running| running.version.clone())
                     .unwrap_or_default();
-                let remote = Remote::new(base, pid, version, self.token.clone(), self.root.clone());
+                let remote =
+                    Remote::new(base, pid, version, self.token.clone(), self.folder.clone());
                 if let Some(initialize) = &self.initialize {
                     remote.set_initialize(initialize);
                 }
@@ -537,7 +550,7 @@ impl Relay {
     /// this workspace.
     fn find_editor(&mut self) -> Option<(String, u32)> {
         let Some(editor) =
-            assemblash_server::instance::recorded_editor(&self.root, self.token.as_deref())
+            assemblash_server::instance::recorded_editor(self.folder.path(), self.token.as_deref())
         else {
             // A busy editor can miss one check. Its record says that it is
             // the same one.
@@ -565,22 +578,22 @@ impl Relay {
                 return Some(candidate);
             }
         }
+        // Asked again each time: it could have been busy, or another one can
+        // answer there now. A person reads the same reason only one time.
         let known = self.rejected.as_ref() == Some(&candidate);
-        // An unclear server is asked again: another one can answer there now.
         let unclear = self.unclear.take();
-        if known && unclear.is_none() {
-            return None;
-        }
         match assemblash_server::instance::serves_workspace(
             &candidate.0,
             self.token.as_deref(),
-            &self.root,
+            &self.folder,
         ) {
             Ok(()) => {
                 self.rejected = None;
                 // Written once for each editor the relay moves to: the next
                 // check returns early for the confirmed editor.
-                if let Some(warning) = assemblash_server::instance::version_warning(&self.root) {
+                if let Some(warning) =
+                    assemblash_server::instance::version_warning(self.folder.path())
+                {
                     eprintln!("{warning}");
                 }
                 Some(candidate)
@@ -595,7 +608,7 @@ impl Relay {
                     Unconfirmed::NoAnswer(_) => unclear.clone(),
                     Unconfirmed::Other(_) => None,
                 };
-                if unclear.is_none() || self.unclear != unclear {
+                if !known || self.unclear != unclear {
                     eprintln!(
                         "assemblash mcp: not using the server at {}: {reason}",
                         candidate.0
@@ -754,12 +767,12 @@ enum PostError {
 }
 
 impl Remote {
-    fn new(base: String, pid: u32, version: String, token: Option<String>, root: PathBuf) -> Self {
+    fn new(base: String, pid: u32, version: String, token: Option<String>, folder: Folder) -> Self {
         Self {
             inner: Arc::new(RemoteInner {
                 endpoint: format!("{base}{MCP_PATH}"),
                 base,
-                root,
+                folder,
                 other_workspace: std::sync::atomic::AtomicBool::new(false),
                 pid,
                 version,
@@ -788,7 +801,7 @@ impl Remote {
         match assemblash_server::instance::serves_workspace(
             &self.inner.base,
             self.inner.token.as_deref(),
-            &self.inner.root,
+            &self.inner.folder,
         ) {
             Ok(()) => Ok(()),
             // The confirmed editor gave a clear answer, so this is another one.
@@ -963,17 +976,8 @@ impl Remote {
                 return Err(PostError::Failed(reason));
             }
         }
-        // An editor from 1.17.7 compares this with the folder that it works in
-        // now, before it does anything. An older one ignores it.
-        let workspace =
-            assemblash_server::instance::workspace_mark(&self.inner.root).map_err(|error| {
-                PostError::Failed(format!(
-                    "the folder of the workspace cannot be read: {error}. Nothing was changed"
-                ))
-            })?;
         let mut request = agent(REQUEST_TIMEOUT)
             .post(&self.inner.endpoint)
-            .header(assemblash_server::instance::WORKSPACE_HEADER, workspace)
             .header("Content-Type", "application/json")
             .header("Accept", "application/json, text/event-stream");
         if let Some(session) = session {
@@ -996,17 +1000,6 @@ impl Remote {
         }
         if status == 404 && session.is_some() {
             return Err(PostError::SessionExpired);
-        }
-        if status == 421 {
-            // The next message chooses again.
-            self.inner
-                .other_workspace
-                .store(true, std::sync::atomic::Ordering::Release);
-            return Err(PostError::Failed(format!(
-                "the editor at {} works in a different folder now, because a folder has a new \
-                 name or a link has another target. Nothing was changed. Send the request again",
-                self.inner.base
-            )));
         }
         let body = response
             .body_mut()
@@ -1165,6 +1158,8 @@ fn answer_error(output: &Output, message: &Value, reason: &str) {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use std::path::PathBuf;
+
     use super::*;
 
     #[test]
@@ -1318,7 +1313,7 @@ mod tests {
         let remote = |roots: &[&PathBuf]| {
             let (base, asked) = editor(roots.iter().map(|root| (*root).clone()).collect());
             let version = env!("CARGO_PKG_VERSION").to_owned();
-            let remote = Remote::new(base, 1, version, None, own.clone());
+            let remote = Remote::new(base, 1, version, None, Folder::open(&own));
             remote.set_initialize(&initialize);
             (remote, asked)
         };
@@ -1355,7 +1350,7 @@ mod tests {
             1,
             "1.0.0".to_owned(),
             Some("relay-secret".to_owned()),
-            PathBuf::new(),
+            Folder::open(std::path::Path::new("")),
         );
         let printed = format!("{remote:?}");
         assert!(!printed.contains("relay-secret"), "{printed}");

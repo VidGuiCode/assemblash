@@ -18,6 +18,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
+    "Win32_Storage_FileSystem",
     "Win32_System_Threading",
     "Win32_System_WindowsProgramming",
 ] }
@@ -32,7 +33,7 @@ libc = "0.2.189"
 # "is this pid alive" and "what is this machine called" needs six kernel calls
 # that have no safe wrapper in std (`OpenProcess`/`GetExitCodeProcess`/
 # `CloseHandle`/`GetComputerNameW` on Windows, `kill(2)`/`gethostname` on
-# Unix). Rather than step `assemblash-core` — the whole document model and
+# Unix). The number of a folder and the kind of its file system need three more. Rather than step `assemblash-core` — the whole document model and
 # operation layer — down to `deny` for the sake of six calls, those calls live
 # here on their own, in a crate small enough to read in one sitting.
 #

@@ -939,7 +939,7 @@ impl Backend {
         page: Option<&str>,
     ) -> Result<DocumentState, ApiError> {
         let name = self.project_name(project);
-        let opened = self.open(project)?;
+        let opened = self.open_to_read(project)?;
         let mut session = lock_project(&opened)?;
         let (document, revision) =
             assemblash_server::pages::read_page_at_revision(&mut session, page)?;
@@ -969,7 +969,7 @@ impl Backend {
         page: Option<&str>,
         id: &str,
     ) -> Result<LayerSummary, ApiError> {
-        let opened = self.open(project)?;
+        let opened = self.open_to_read(project)?;
         let mut session = lock_project(&opened)?;
         let document = assemblash_server::pages::read_page_of_layer(&mut session, page, id)?;
         drop(session);
@@ -1291,6 +1291,30 @@ impl Backend {
         }
     }
 
+    /// [`Backend::open`] for a tool that reads the document: see
+    /// `AppState::project_to_read`.
+    fn open_to_read(
+        &self,
+        project: Option<&str>,
+    ) -> Result<assemblash_server::state::OpenProject, ApiError> {
+        let opened = self.open(project)?;
+        if !assemblash_server::state::is_replaced(&opened) {
+            return Ok(opened);
+        }
+        drop(opened);
+        match (&self.root, project) {
+            (Root::Workspace(state), Some(name)) => {
+                state.project_to_read(&ProjectId::new(name)?, now_millis())
+            }
+            _ => {
+                if let Ok(mut cache) = self.single.lock() {
+                    cache.clear();
+                }
+                self.open(project)
+            }
+        }
+    }
+
     /// Opens the project a tool named, keeping the session for later calls.
     pub fn open(
         &self,
@@ -1418,7 +1442,7 @@ impl Backend {
         page: Option<&str>,
     ) -> Result<(String, Document, PathBuf), ApiError> {
         let name = self.project_name(project);
-        let opened = self.open(project)?;
+        let opened = self.open_to_read(project)?;
         let mut session = lock_project(&opened)?;
         let document = assemblash_server::pages::read_page(&mut session, page)?;
         Ok((name, document, session.project_dir().to_path_buf()))
@@ -1428,7 +1452,7 @@ impl Backend {
     /// read.
     fn read(&self, project: Option<&str>) -> Result<(String, Document), ApiError> {
         let name = self.project_name(project);
-        let opened = self.open(project)?;
+        let opened = self.open_to_read(project)?;
         let session = lock_project(&opened)?;
         Ok((name, session.document().clone()))
     }

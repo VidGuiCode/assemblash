@@ -3735,7 +3735,7 @@ fn run(command: Command) -> Result<(), CliError> {
             let launch_lock = if friendly && receipt.is_none() {
                 let lock = restart::launch_lock(&root)?;
                 let running = assemblash_server::instance::verified_editor(
-                    &root,
+                    workspace.folder(),
                     workspace.config().token.as_deref(),
                 );
                 // It can be the editor of this workspace. Never start a second one.

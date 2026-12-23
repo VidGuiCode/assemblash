@@ -856,6 +856,8 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
     /// without pages: it reads two absent files.
     pub fn attach(mut root: R, project_dir: &Path, now: Option<u64>) -> Result<Self, PagesError> {
         let mut report = OpenReport::default();
+        // This can write a repair, and it reads what a step is made from.
+        root.borrow().writable().map_err(SessionError::from)?;
         // The project is read again: if the disk works again, its state is
         // certain again. If not, the next step tries it once more.
         let _ = root.borrow_mut().settle();
@@ -1269,7 +1271,7 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         // 1. Page files. An interruption leaves orphan folders only.
         for document in documents {
             let dir = page_dir(&self.project_dir, &document.id);
-            Session::create_page(&dir, &self.project_dir, document)?;
+            Session::create_page(&dir, &self.project_dir, document, self.root.borrow())?;
             step("page-files-written")?;
         }
 
@@ -1659,6 +1661,7 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         ids: &mut dyn IdSource,
     ) -> Result<crate::Asset, PagesError> {
         self.require_current(page)?;
+        self.root.borrow().writable().map_err(SessionError::from)?;
         let asset = storage::import_asset(&self.project_dir, file, ids)?;
         let registered = asset.clone();
         self.with_page_session(page, |session| {
@@ -1995,8 +1998,11 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
             }
             result
         } else {
-            let mut session =
-                Session::open_held(&page_dir(&self.project_dir, page), &self.project_dir)?;
+            let mut session = Session::open_held(
+                &page_dir(&self.project_dir, page),
+                &self.project_dir,
+                self.root.borrow(),
+            )?;
             let result = f(&mut session);
             // The next step reads this history again, and adopts what it has.
             self.unsettled |= result.as_ref().is_err_and(is_uncertain);
