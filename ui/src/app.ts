@@ -1998,16 +1998,22 @@ function applyDocument(doc: Document, pagesRead = false): void {
     cancelResizeGesture();
     closeTextEditor?.();
   }
-  // The controls of a layer are drawn again. What the person typed in one of
-  // them was typed for the page as it was, so it is sent for that page. The
-  // canvas panel keeps its fields and the keyboard.
+  const ownNext = ownStep !== null && api.versionOf(doc) === ownStep.version && (ownStep.revision ?? api.revisionOf(doc)) === api.revisionOf(doc);
+  // The controls of a layer are drawn again. After an own step, a field keeps
+  // the keyboard and what the person typed: `drawInspector`. After another
+  // change, the text was typed for the page as it was, so it is sent for that
+  // page, and the field keeps only the keyboard. The canvas panel keeps its fields.
   const typed = document.activeElement;
   // A button has no typed value. During a press on it, it keeps the keyboard:
   // without it, the release of Space makes no click.
   const pressed = panelPress.held() !== null && typed instanceof Element && typed.matches("button, summary, input[type=checkbox], input[type=radio]");
-  if (!pressed && state.selection.length && typed instanceof HTMLElement &&
-      [dom.inspector, dom.advancedInspector, dom.positionFields].some((panel) => panel.contains(typed))) typed.blur();
-  if (ownStep && api.versionOf(doc) === ownStep.version && (ownStep.revision ?? api.revisionOf(doc)) === api.revisionOf(doc)) takeOver(ownStep.from, answerOf(doc));
+  let kept = keptField(doc);
+  if (!(kept && ownNext) && !pressed && state.selection.length && typed instanceof HTMLElement &&
+      [dom.inspector, dom.advancedInspector, dom.positionFields].some((panel) => panel.contains(typed))) {
+    typed.blur();
+    if (kept) kept = { ...kept, text: null };
+  }
+  if (ownNext) takeOver(ownStep!.from, answerOf(doc));
   // Every document the page shows gets a number of its own; see
   // `documentRevision`. This is the one place a document reaches the page.
   if (doc !== revisedDocument) {
@@ -2078,7 +2084,7 @@ function applyDocument(doc: Document, pagesRead = false): void {
   // The canvas form follows the document in place, so typed text and the focus stay.
   if (canvasForm?.form.isConnected && !state.selection.length && canvasForm.target.project === state.project &&
       canvasForm.target.document === doc.id) canvasForm.follow(doc);
-  else drawInspector();
+  else drawInspector(kept);
   refreshDocumentPanels(pagesRead);
 }
 
@@ -3250,7 +3256,69 @@ function layersById(doc: Document): Map<string, Layer> {
   return new Map(api.flatten(api.layersOf(doc)).map(({ layer }) => [layer.id, layer]));
 }
 
-function drawInspector(): void {
+/**
+ * The field of a panel that has the keyboard while the panel is drawn again.
+ * The new field with the same id gets the keyboard and the text.
+ */
+interface KeptField { id: string; text: string | null; all: boolean; start: number | null; end: number | null }
+/** The page and the selection that the panels show. */
+let inspectorShows = "";
+const inspectorKey = (doc = state.document): string => `${state.project}\n${doc?.id}\n${state.selection.join()}`;
+
+function keptField(doc = state.document): KeptField | null {
+  const field = document.activeElement;
+  if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) || !field.id || !state.selection.length ||
+      !field.matches("[data-inspector-field], [data-paint-solid]") || inspectorShows !== inspectorKey(doc) ||
+      ![dom.inspector, dom.advancedInspector, dom.positionFields].some((panel) => panel.contains(field))) return null;
+  const { value } = field;
+  // A value that was sent is not typed text any more.
+  const typed = "inspectorField" in field.dataset ? value !== field.defaultValue && value !== field.dataset["sent"] : typingIn === field;
+  // A number field does not say where its caret is. A selected text does.
+  const all = value !== "" && document.getSelection()?.toString() === value;
+  return { id: field.id, text: typed ? value : null, all, start: field.selectionStart, end: field.selectionEnd };
+}
+
+function giveBack({ id, text, all, start, end }: KeptField): void {
+  const field = document.getElementById(id);
+  if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) || field.disabled) return;
+  field.focus({ preventScroll: true });
+  if (text !== null && field.value !== text) {
+    // Through the setter of the element, so that the control reads the text.
+    const own = field instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+    Object.getOwnPropertyDescriptor(own, "value")!.set!.call(field, text);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  if (all) return field.select();
+  // A number field takes a caret only while it is a text field.
+  const { type } = field;
+  const number = field instanceof HTMLInputElement && type === "number";
+  if (number) field.type = "text";
+  field.setSelectionRange(start ?? field.value.length, end ?? field.value.length);
+  if (number) field.type = type;
+}
+
+/** `kept` is given when the caller read the field before a change of the page. */
+function drawInspector(kept = keptField()): void {
+  const field = kept && document.getElementById(kept.id);
+  if (field && field === document.activeElement) {
+    // The text is not a number yet, such as a minus sign, and the browser does
+    // not give it. The panel waits for the next key.
+    if (field instanceof HTMLInputElement && field.validity.badInput) {
+      const go = (): void => {
+        for (const type of ["input", "focusout"]) field.removeEventListener(type, go);
+        if (field.isConnected) drawInspector();
+      };
+      for (const type of ["input", "focusout"]) field.addEventListener(type, go);
+      return;
+    }
+    // The end of the old field is not the end of the typing.
+    field.addEventListener("focusout", (event) => event.stopPropagation());
+  }
+  drawInspectorNow();
+  if (kept && inspectorShows === inspectorKey()) giveBack(kept);
+}
+
+function drawInspectorNow(): void {
   const press = panelPress.held();
   if (press && targetIsShown(press.basis.target)) {
     inspectorWaits = true;
@@ -3264,6 +3332,7 @@ function drawInspector(): void {
 }
 
 function drawInspectorContent(): void {
+  inspectorShows = inspectorKey();
   canvasForm?.keep();
   canvasForm = null;
   for (const selector of mountedFontSelectors.splice(0)) selector.destroy();
@@ -3464,7 +3533,8 @@ function drawInspectorContent(): void {
   const field = (
     labelKey: MessageKey,
     value: string,
-    apply: (next: string) => Operation | null,
+    /** Answers the edit, or sends it itself. */
+    apply: (next: string) => Operation | void,
     type: "number" | "text" | "textarea" = "number",
     list?: string,
     className?: string,
@@ -3483,7 +3553,7 @@ function drawInspectorContent(): void {
       scrub: labelKey === "properties.fontSize" ? { min: 1 }
         : labelKey === "properties.cornerRadius" || labelKey === "properties.clipRadius" ? { min: 0 } : undefined,
       onCommit(next) {
-        if (next === value) return;
+        // Also the first value again: an edit between can wait to be saved.
         const operation = apply(next);
         if (operation) void send(`change ${translate(labelKey)}`, operation);
       },
@@ -3515,13 +3585,13 @@ function drawInspectorContent(): void {
     labelKey: MessageKey,
     id: string,
     value: api.Color,
-    apply: (next: api.Color) => Operation,
+    apply: (next: api.Color) => Operation | void,
     clear?: { className: string; disabled: boolean; onClear(): void },
   ): void => {
     const wrapper = document.createElement("div");
     wrapper.className = "field paint-field";
     mountPaint(wrapper, id, translate(labelKey), value, why !== null,
-      (next) => void send(`change ${translate(labelKey)}`, apply(next)), id,
+      (next) => { const operation = apply(next); if (operation) void send(`change ${translate(labelKey)}`, operation); }, id,
       clear ? {
         label: translate("canvas.none"),
         className: clear.className,
@@ -3631,9 +3701,9 @@ function drawInspectorContent(): void {
     paintField("properties.colour", "text-fill", layer.color ?? "#000000",
       (next) => ({ op: "update", id: layer.id, color: next }) as Operation);
     paintField("properties.strokeColour", "text-stroke", layer.stroke?.color ?? "#000000",
-      (next) => ({ op: "update", id: layer.id, stroke: { color: next, width: layer.stroke?.width ?? 1 } }) as Operation,
+      (next) => sendPart(`change ${translate("properties.strokeColour")}`, layer.id, (now) => ({ stroke: { width: 1, ...strokeOf(now), color: next } })),
       { className: "text-stroke-none", disabled: !layer.stroke, onClear: () => void send("clear text stroke", { op: "update", id: layer.id, stroke: null } as Operation) });
-    field("properties.strokeWidth", String(layer.stroke?.width ?? 1), (next) => ({ op: "update", id: layer.id, stroke: { color: layer.stroke?.color ?? "#000000", width: Number(next) } }) as Operation);
+    field("properties.strokeWidth", String(layer.stroke?.width ?? 1), (next) => sendPart(`change ${translate("properties.strokeWidth")}`, layer.id, (now) => ({ stroke: { color: "#000000", ...strokeOf(now), width: Number(next) } })));
     if (state.project && state.document) {
       const capture = runsCapture(state.project, state.document, layer);
       const target = document.createElement("div");
@@ -3685,10 +3755,12 @@ function drawInspectorContent(): void {
     grid.append(wrapper);
   };
   const t = layer.transform;
-  appendFieldToGrid("properties.x", String(t.x), (next) => moveTo(layer, Number(next), t.y));
-  appendFieldToGrid("properties.y", String(t.y), (next) => moveTo(layer, t.x, Number(next)));
-  appendFieldToGrid("properties.width", String(t.width), (next) => resizeTo(layer, Number(next), t.height));
-  appendFieldToGrid("properties.height", String(t.height), (next) => resizeTo(layer, t.width, Number(next)));
+  // An own edit that is not saved yet gives the layer a new transform, so the
+  // commands read it from the layer and not from `t`.
+  appendFieldToGrid("properties.x", String(t.x), (next) => moveTo(layer, Number(next), layer.transform.y));
+  appendFieldToGrid("properties.y", String(t.y), (next) => moveTo(layer, layer.transform.x, Number(next)));
+  appendFieldToGrid("properties.width", String(t.width), (next) => resizeTo(layer, Number(next), layer.transform.height));
+  appendFieldToGrid("properties.height", String(t.height), (next) => resizeTo(layer, layer.transform.width, Number(next)));
   appendFieldToGrid("properties.rotation", String(t.rotation ?? 0), (next) => ({ op: "rotate", id: layer.id, degrees: Number(next) }) as Operation);
   appendFieldToGrid("properties.opacity", String(layer.opacity ?? 1), (next) => ({ op: "update", id: layer.id, opacity: Number(next) }) as Operation);
   pane.append(grid);
@@ -3728,22 +3800,26 @@ function drawInspectorContent(): void {
         labelKey: MessageKey,
         name: string,
         value: number,
-        change: (next: number) => Operation | null,
+        change: (next: number) => void,
       ): void => {
         field(labelKey, String(value), (next) => change(Number(next)), "number", undefined, name, !sourceKnown);
       };
       // One crop is four numbers, so every field sends the whole rectangle
       // with the one value the person changed. A crop that is not a positive
       // rectangle is a typed refusal from the engine, so it is not sent.
-      const setCrop = (next: { x: number; y: number; width: number; height: number }): Operation | null => {
-        if (!Number.isFinite(next.x) || !Number.isFinite(next.y)) return null;
-        if (!(next.width > 0) || !(next.height > 0)) return null;
-        return { op: "update", id: layer.id, crop: next } as Operation;
+      const setCrop = (part: "x" | "y" | "width" | "height") => (next: number): void => {
+        if (!Number.isFinite(next) || ((part === "width" || part === "height") && next <= 0)) return;
+        void send(`change ${translate("canvas.cropX")}`, (doc) => {
+          const now = layersById(doc).get(layer.id);
+          if (now?.type !== "image") return null;
+          const crop = { ...shown, ...(cropOf(now) ?? {}), [part]: next };
+          return crop.width > 0 && crop.height > 0 ? { op: "update", id: layer.id, crop } as Operation : null;
+        });
       };
-      cropRow("canvas.cropX", "crop-x", shown.x, (next) => setCrop({ ...shown, x: next }));
-      cropRow("canvas.cropY", "crop-y", shown.y, (next) => setCrop({ ...shown, y: next }));
-      cropRow("canvas.cropWidth", "crop-width", shown.width, (next) => setCrop({ ...shown, width: next }));
-      cropRow("canvas.cropHeight", "crop-height", shown.height, (next) => setCrop({ ...shown, height: next }));
+      cropRow("canvas.cropX", "crop-x", shown.x, setCrop("x"));
+      cropRow("canvas.cropY", "crop-y", shown.y, setCrop("y"));
+      cropRow("canvas.cropWidth", "crop-width", shown.width, setCrop("width"));
+      cropRow("canvas.cropHeight", "crop-height", shown.height, setCrop("height"));
 
       const clearRow = document.createElement("div");
       clearRow.className = "field";
@@ -3827,7 +3903,7 @@ function drawInspectorContent(): void {
       name: string,
       colour: api.Color,
       present: boolean,
-      set: (next: api.Color) => Operation,
+      set: (next: api.Color) => Operation | void,
       clear: () => Operation,
     ): void => {
       const row = document.createElement("div");
@@ -3838,7 +3914,7 @@ function drawInspectorContent(): void {
       const controls = document.createElement("span");
       controls.className = "shape-paint";
       mountPaint(controls, name, translate(labelKey), colour, why !== null,
-        (next) => void send(`change ${translate(labelKey)}`, set(next)), name, {
+        (next) => { const operation = set(next); if (operation) void send(`change ${translate(labelKey)}`, operation); }, name, {
           label: translate("canvas.none"),
           className: `small ${name}-none`,
           title: translate("canvas.removeColor", { label: translate(labelKey).toLowerCase() }),
@@ -3866,17 +3942,13 @@ function drawInspectorContent(): void {
       "shape-stroke",
       strokeColour,
       Boolean(layer.stroke),
-      (next) => ({ op: "update", id: layer.id, stroke: { color: next, width: strokeWidth } }) as Operation,
+      (next) => sendPart(`change ${translate("properties.stroke")}`, layer.id, (now) => ({ stroke: { width: strokeWidth, ...strokeOf(now), color: next } })),
       () => ({ op: "update", id: layer.id, stroke: null }) as Operation,
     );
     field(
       "properties.strokeWidth",
       String(strokeWidth),
-      (next) => ({
-        op: "update",
-        id: layer.id,
-        stroke: { color: strokeColour, width: Number(next) },
-      }) as Operation,
+      (next) => sendPart(`change ${translate("properties.strokeWidth")}`, layer.id, (now) => ({ stroke: { color: strokeColour, ...strokeOf(now), width: Number(next) } })),
       "number",
       undefined,
       "shape-stroke-width",
@@ -3934,7 +4006,7 @@ function drawInspectorContent(): void {
       disabled: why !== null,
       onCommit: (raw) => {
       const d = raw.trim();
-      if (!d || d === pathValue) return;
+      if (!d) return;
       shapeControlErrors.delete("path-d");
       void send("set path data", {
         op: "update",
@@ -3975,11 +4047,9 @@ function drawInspectorContent(): void {
         drawInspector();
         return;
       }
-      const stroke = {
-        ...(layer.stroke ?? { color: strokeColour, width: strokeWidth }),
-        dashArray: numbers.length ? numbers : null,
-      };
-      void send("change dash pattern", { op: "update", id: layer.id, stroke } as Operation, refuseAtControl("dash"));
+      sendPart("change dash pattern", layer.id, (now) => ({
+        stroke: { color: strokeColour, width: strokeWidth, ...strokeOf(now), dashArray: numbers.length ? numbers : null },
+      }), refuseAtControl("dash"));
     },
     }));
     drawControlError(dashRow, "dash");
@@ -4002,11 +4072,9 @@ function drawInspectorContent(): void {
         ? [...choices, current]
         : [...choices];
       choiceField(labelKey, className, current ?? choices[0] ?? "", offered.map((choice) => ({ value: choice, label: choice })), (next) => {
-        const stroke = {
-          ...(layer.stroke ?? { color: strokeColour, width: strokeWidth }),
-          [key]: next,
-        };
-        void send(`change ${translate(labelKey).toLowerCase()}`, { op: "update", id: layer.id, stroke } as Operation);
+        sendPart(`change ${translate(labelKey).toLowerCase()}`, layer.id, (now) => ({
+          stroke: { color: strokeColour, width: strokeWidth, ...strokeOf(now), [key]: next },
+        }));
       });
     };
     strokeChoice("properties.lineCap", "shape-stroke-cap", "lineCap", ["butt", "round", "square"]);
@@ -4137,6 +4205,22 @@ function effectLabel(type: string): string {
   return type.replace(/([A-Z])/g, " $1").replace(/^./, (one) => one.toUpperCase());
 }
 
+function strokeOf(layer: Layer): Record<string, unknown> {
+  return "stroke" in layer && layer.stroke ? { ...layer.stroke } : {};
+}
+
+/**
+ * One part of an object of a layer, such as the width of the stroke. The object
+ * is made when the edit is written, from the layer as it is then. So an own edit
+ * of another part, made just before, stays.
+ */
+function sendPart(what: string, id: string, make: (now: Layer) => Record<string, unknown>, onRefusal?: (error: unknown) => void): void {
+  void send(what, (doc) => {
+    const now = layersById(doc).get(id);
+    return now ? { op: "update", id, ...make(now) } as Operation : null;
+  }, onRefusal);
+}
+
 /**
  * The effect stack, as rows with one number each.
  *
@@ -4151,8 +4235,13 @@ function drawEffects(target: HTMLElement, layer: Layer, guarded: boolean): void 
   const body = dockSection(target, "Effects");
 
   /** Sends the whole stack, because order is part of what it means. */
-  const setStack = (next: api.Effect[]): void => {
-    void send("effects", { op: "update", id: layer.id, effects: next } as Operation);
+  const setStack = (change: (now: api.Effect[]) => api.Effect[]): void => {
+    sendPart("effects", layer.id, (now) => {
+      const stack = (now.effects ?? []) as api.Effect[];
+      // The rows that the person saw must be the rows that are there.
+      if (stack.map(({ type }) => type).join() !== effects.map(({ type }) => type).join()) throw new api.ApiError("versionConflict", "edit not made", null);
+      return { effects: change(stack) };
+    });
   };
 
   for (const [index, effect] of effects.entries()) {
@@ -4188,8 +4277,7 @@ function drawEffects(target: HTMLElement, layer: Layer, guarded: boolean): void 
         onCommit: (raw) => {
           const value = field.kind === "color" ? raw.trim() : Number(raw);
           if (typeof value === "number" && !Number.isFinite(value)) return;
-          if (value === field.value) return;
-          setStack(effects.map((one, at) => (at === index ? { ...one, [field.name]: value } : one)));
+          setStack((now) => now.map((one, at) => (at === index ? { ...one, [field.name]: value } : one)));
         },
       }));
       return host;
@@ -4214,13 +4302,15 @@ function drawEffects(target: HTMLElement, layer: Layer, guarded: boolean): void 
     // picture as a grain before a blur — so the stack can be rearranged
     // without deleting and re-adding, which would lose the numbers.
     const swap = (with_: number): void => {
-      const next = [...effects];
-      const here = next[index];
-      const there = next[with_];
-      if (!here || !there) return;
-      next[index] = there;
-      next[with_] = here;
-      setStack(next);
+      setStack((now) => {
+        const next = [...now];
+        const here = next[index];
+        const there = next[with_];
+        if (!here || !there) return next;
+        next[index] = there;
+        next[with_] = here;
+        return next;
+      });
     };
 
     const actionHost = (className: string, label: string, icon: string, disabled: boolean, onClick: () => void): HTMLElement => {
@@ -4240,14 +4330,14 @@ function drawEffects(target: HTMLElement, layer: Layer, guarded: boolean): void 
     row.append(
       actionHost("small effect-up", translate("effects.moveUp", { effect: effect.type }), "ph-arrow-up", guarded || index === 0, () => swap(index - 1)),
       actionHost("small effect-down", translate("effects.moveDown", { effect: effect.type }), "ph-arrow-down", guarded || index === effects.length - 1, () => swap(index + 1)),
-      actionHost("small effect-remove", translate("effects.remove"), "ph-trash", guarded, () => setStack(effects.filter((_, at) => at !== index))),
+      actionHost("small effect-remove", translate("effects.remove"), "ph-trash", guarded, () => setStack((now) => now.filter((_, at) => at !== index))),
     );
     body.append(row);
   }
 
   const add = document.createElement("div");
   add.className = "effect-add-row";
-  const addEffect = (type: string) => setStack([...effects, api.newEffect(type)]);
+  const addEffect = (type: string) => setStack((now) => [...now, api.newEffect(type)]);
   let chosenEffect = api.EFFECT_TYPES[0] ?? "brightness";
   const chooser = document.createElement("span");
   mountedInspectorWidgets.push(mountInspectorField(chooser, {
@@ -4868,7 +4958,6 @@ function startEdit(target: EditTarget, operations: api.OperationBatchCommand[], 
     // Geometry changes the canvas handles immediately. Rebuild the inspector
     // once, from the authoritative response, so controls do not delay dispatch.
     drawOverlay();
-    if (positionPopoverIsOpen()) renderPositionFields(selectedLayers());
   }
   return edit;
 }
@@ -6349,6 +6438,11 @@ function renderPositionFieldsContent(layers: Layer[], opened: Basis | null): voi
       },
     });
     const commit = (next: number): void => {
+      // The place now, with the own edits that are not saved yet.
+      const geometry = selectionGeometry();
+      const bounds = collectiveBounds(geometry);
+      const layers = selectedLayers();
+      if (!bounds) return;
       if (property === "x" || property === "y") {
         const dx = property === "x" ? next - bounds.x : 0;
         const dy = property === "y" ? next - bounds.y : 0;

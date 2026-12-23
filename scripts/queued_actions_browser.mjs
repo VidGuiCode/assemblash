@@ -1475,6 +1475,159 @@ try {
     check(content(after) !== before && await xOf("b") === 301 && (await spoken()).length === 0, "the move was not saved");
     check(label === "None" ? layer(after, "b").fill == null : after.layers.length === 5, "the press had no effect");
   });
+  // Fields one after another: the save of the first one arrives while the
+  // person types in the next one.
+  const keys = async (text, wait = 0) => { for (const key of text) { await page.send("Input.dispatchKeyEvent", { type: "keyDown", key, text: key, windowsVirtualKeyCode: /\w/.test(key) ? key.toUpperCase().charCodeAt(0) : 0 }); await page.send("Input.dispatchKeyEvent", { type: "keyUp", key, windowsVirtualKeyCode: /\w/.test(key) ? key.toUpperCase().charCodeAt(0) : 0 }); if (wait) await pause(wait); } };
+  const special = async (key, code, extra = {}) => { await page.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key, code: key, windowsVirtualKeyCode: code, ...extra }); await page.send("Input.dispatchKeyEvent", { type: "keyUp", key, code: key, windowsVirtualKeyCode: code }); };
+  const tab = () => special("Tab", 9);
+  const into = (selector) => run(`const field = document.querySelector("${selector}"); field.focus(); field.select();`);
+  const focused = () => page.evaluate(`document.activeElement.id`);
+  const boxOf = async () => { const { x, y, width, height } = layer(await read(), "b").transform; return [x, y, width, height]; };
+  const PAIRS = [["#transform-x", "transform-y", [0, 1]], ["#transform-width", "transform-height", [2, 3]], ["#transform-x", "transform-height", [0, 3], 2],
+    ["#position-x", "position-y", [0, 1]], ["#position-width", "position-height", [2, 3]]];
+  for (const [first, second, [one, two], tabs = 1] of PAIRS) for (const when of ["during the typing", "after the typing", "before the typing"]) {
+    await testCase(`${first} then ${second}, the save arrives ${when}`, async (check) => {
+      await select("b");
+    await page.click("#properties-tab");
+      if (first.startsWith("#position")) { await page.click(".position-button"); await wait(`document.querySelector("${first}")?.getClientRects().length`, "the position panel"); }
+      const start = await boxOf();
+      await into(first);
+      await run("gate.hold = true;");
+      await keys("250");
+      for (let i = 0; i < tabs; i++) await tab();
+      if (tabs > 1) await into(`#${second}`);
+      if (when === "before the typing") { await release("pass", false); await pause(400); }
+      await keys("1");
+      if (when === "during the typing") { await release("pass", false); await pause(400); }
+      await keys("75", 40);
+      const at = await focused();
+      await tab();
+      if (when === "after the typing") await release("pass", false);
+      await quiet();
+      const want = [...start];
+      want[one] = 250; want[two] = 175;
+      const got = await boxOf();
+      check(got.join() === want.join() && at === second && (await spoken()).length === 0, `${got} and not ${want}, the keyboard was in ${at}`);
+    });
+  }
+  for (const [key, code] of [["Backspace", 8], ["Delete", 46]]) await testCase(`a save arrives, then ${key} in the next field`, async (check) => {
+    await select("b");
+    await page.click("#properties-tab");
+    await into("#transform-x");
+    await keys("250");
+    await tab();
+    await quiet();
+    await pause(300);
+    await special(key, code);
+    await quiet();
+    const now = await read();
+    check(now.layers.length === 4 && at(now, "b") !== -1 && await focused() === "transform-y", "the layer was deleted, or the field has not the keyboard");
+    await keys("175");
+    await special("Enter", 13);
+    await quiet();
+    check((await boxOf()).slice(0, 2).join() === "250,175", `the layer is at ${await boxOf()}`);
+    // The caret stays at its place after the save of the same field.
+    await keys("2");
+    await special("Enter", 13);
+    await quiet();
+    check((await boxOf())[1] === 1752, `the second value is ${(await boxOf())[1]}`);
+  });
+  await testCase("another client changes the page while a field has the keyboard", async (check) => {
+    await select("b");
+    await page.click("#properties-tab");
+    await into("#transform-y");
+    await edit({ op: "update", id: id.t, text: "Theirs" });
+    await pause(600);
+    await special("Backspace", 8);
+    await quiet();
+    check((await read()).layers.length === 4 && await focused() === "transform-y", "the layer was deleted, or the field has not the keyboard");
+  });
+  await testCase("the save of one field is refused while the next one is typed", async (check) => {
+    await select("b");
+    await page.click("#properties-tab");
+    const start = await boxOf();
+    await into("#transform-x");
+    await run("gate.hold = true;");
+    await keys("250");
+    await tab();
+    await keys("17");
+    await edit({ op: "update", id: id.b, fill: "#00aa00" });
+    await release("pass", false);
+    await quiet();
+    check((await boxOf()).join() === start.join() && (await spoken()).length > 0, `the layer is at ${await boxOf()}`);
+    check((await read()).layers.length === 4, "a layer is gone");
+  });
+  await testCase("stroke width, then the dash pattern, before the first is saved", async (check) => {
+    await select("b");
+    await page.click("#properties-tab");
+    await edit({ op: "update", id: id.b, stroke: { color: "#112233", width: 2 } });
+    await wait(`document.querySelector("#shape-stroke-width")?.value === "2"`, "the stroke");
+    await into("#shape-stroke-width");
+    await run("gate.hold = true;");
+    await keys("9");
+    await special("Enter", 13);
+    await into("#shape-dash");
+    await keys("4, 2");
+    await special("Enter", 13);
+    await release("pass", false);
+    await quiet();
+    const { stroke } = layer(await read(), "b");
+    check(stroke.width === 9 && JSON.stringify(stroke.dashArray) === "[4,2]" && stroke.color === "#112233" && (await spoken()).length === 0, `the stroke is ${JSON.stringify(stroke)}`);
+  });
+  await testCase("a value and then the first value again, before the first is saved", async (check) => {
+    await select("b");
+    await page.click("#properties-tab");
+    await edit({ op: "update", id: id.b, stroke: { color: "#112233", width: 2, dashArray: [4, 2] } });
+    await wait(`document.querySelector("#shape-stroke-width")?.value === "2"`, "the stroke");
+    const opacity = await page.evaluate(`document.querySelector("#transform-opacity").value`);
+    await run("gate.hold = true;");
+    for (const [field, values] of [["#shape-stroke-width", ["9", "2"]], ["#transform-opacity", ["0.5", opacity]]]) for (const value of values) {
+      await into(field);
+      await keys(value);
+      await special("Enter", 13);
+    }
+    await release("pass", false);
+    await quiet();
+    const { stroke, opacity: now } = layer(await read(), "b");
+    check(stroke.width === 2 && JSON.stringify(stroke.dashArray) === "[4,2]" && (now ?? 1) === Number(opacity) && (await spoken()).length === 0, `the stroke is ${JSON.stringify(stroke)}, the opacity ${now}`);
+  });
+  await testCase("two effect fields and then the order, before the first is saved", async (check) => {
+    await select("b");
+    await page.click("#properties-tab");
+    await edit({ op: "update", id: id.b, effects: [{ type: "brightness", amount: 1 }, { type: "contrast", amount: 1 }] });
+    const fields = `[...document.querySelectorAll(".effect-row input[data-field]")]`;
+    await wait(`${fields}.length === 2`, "the effects");
+    await run(`const section = ${fields}[0].closest(".dock-section").querySelector(".dock-section-control"); if (section.getAttribute("aria-expanded") !== "true") section.click();`);
+    await pause(400);
+    await run("gate.hold = true;");
+    await run(`const field = ${fields}[0]; field.focus(); field.select();`);
+    await keys("1.5");
+    await special("Enter", 13);
+    await page.click(".effect-row:nth-of-type(2) .effect-up, .effect-row + .effect-row .effect-up");
+    await release("pass", false);
+    await quiet();
+    const { effects } = layer(await read(), "b");
+    check(effects.map((one) => `${one.type} ${one.amount}`).join() === "contrast 1,brightness 1.5" && (await spoken()).length === 0, `the effects are ${JSON.stringify(effects)}`);
+  });
+  await testCase("two effect fields before the first is saved", async (check) => {
+    await select("b");
+    await page.click("#properties-tab");
+    await edit({ op: "update", id: id.b, effects: [{ type: "brightness", amount: 1 }, { type: "contrast", amount: 1 }] });
+    const fields = `[...document.querySelectorAll(".effect-row input[data-field]")]`;
+    await wait(`${fields}.length === 2`, "the effects");
+    await run(`const section = ${fields}[0].closest(".dock-section").querySelector(".dock-section-control"); if (section.getAttribute("aria-expanded") !== "true") section.click();`);
+    await pause(400);
+    await run("gate.hold = true;");
+    for (const [index, value] of ["1.5", "0.5"].entries()) {
+      await run(`const field = ${fields}[${index}]; field.focus(); field.select();`);
+      await keys(value);
+      await special("Enter", 13);
+    }
+    await release("pass", false);
+    await quiet();
+    const { effects } = layer(await read(), "b");
+    check(effects[0].amount === 1.5 && effects[1].amount === 0.5 && (await spoken()).length === 0, `the effects are ${JSON.stringify(effects)}`);
+  });
   await testCase("toolbar, another client changes the page during a press", async (check) => {
     await select("b");
     const point = await toolbar("Duplicate");

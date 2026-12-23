@@ -35,11 +35,13 @@ function InspectorField(props: InspectorFieldProps) {
   const title = props.title === undefined ? undefined : labelText(props.title);
   const committed = useRef(props.value);
   const input = useRef<HTMLInputElement | null>(null);
+  const element = useRef<HTMLElement | null>(null);
   const cancelScrub = useRef<(() => void) | null>(null);
   useEffect(() => () => cancelScrub.current?.(), []);
   const commit = (value: string) => {
     if (value === committed.current) return;
     committed.current = value;
+    if (element.current) element.current.dataset["sent"] = value;
     props.onCommit(value);
   };
   if (props.options) {
@@ -49,7 +51,7 @@ function InspectorField(props: InspectorFieldProps) {
       onChange={(event) => commit(event.currentTarget.value)} />;
   }
   if (props.type === "textarea") {
-    return <Textarea ref={(element) => { if (element) props.onMount?.(element); }} id={props.id} label={label} aria-label={label} title={title} size={props.size}
+    return <Textarea ref={(field) => { element.current = field; if (field) props.onMount?.(field); }} id={props.id} data-inspector-field label={label} aria-label={label} title={title} size={props.size}
       defaultValue={props.value} disabled={props.disabled} rows={props.rows} maxLength={props.maxLength}
       placeholder={props.placeholder}
       classNames={props.className ? { input: props.className } : undefined}
@@ -67,7 +69,7 @@ function InspectorField(props: InspectorFieldProps) {
       cancelScrub.current?.();
       cancelScrub.current = startScrub(event.nativeEvent, event.currentTarget, input.current, props.scrub, commit);
     }}>{label}</span> : label;
-  return <TextInput ref={(element) => { input.current = element; if (element) props.onMount?.(element); }} id={props.id} label={caption} aria-label={label} title={title} size={props.size}
+  return <TextInput ref={(field) => { element.current = input.current = field; if (field) props.onMount?.(field); }} id={props.id} data-inspector-field label={caption} aria-label={label} title={title} size={props.size}
     type={props.type ?? "text"} defaultValue={props.value} disabled={props.disabled}
     min={props.min} max={props.max} step={props.step} list={props.list}
     classNames={props.className ? { input: props.className } : undefined}
