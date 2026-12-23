@@ -2277,6 +2277,100 @@ fn a_project_can_be_duplicated_over_http() {
     assert!(!harness.root().join(PROJECTS_DIR).join("other").exists());
 }
 
+/// Every file of a project by its path, without the lock.
+fn project_files(project: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut folders = vec![project.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if !path.ends_with(".assemblash-lock") {
+                out.insert(path.clone(), std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    out
+}
+
+/// A template with a layout is used again and again: no edit of a copy may
+/// reach it.
+#[test]
+fn a_copy_of_a_template_keeps_its_layout_and_its_edits_stay_in_the_copy() {
+    let harness = Harness::start();
+    create_project(&harness, "template");
+    let url = |path: &str| harness.url(&format!("/api/projects/{path}"));
+    let post = |path: &str, body: Value| {
+        let response = http::post_json(&url(path), &body);
+        assert!(response.status < 300, "{path}: {}", response.json());
+        response.json()
+    };
+    let created = add_text(&harness, "template", "Noto Sans");
+    post("template/pages", json!({ "action": "insert" }));
+    let pages = |project: &str| -> Vec<String> {
+        let list = http::get(&url(&format!("{project}/pages"))).json();
+        list["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|page| page["pageId"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let guides = |project: &str| -> Vec<Value> {
+        pages(project)
+            .iter()
+            .map(|page| {
+                let path = url(&format!("{project}/document?pageId={page}"));
+                http::get(&path).json()["canvas"]["guides"].clone()
+            })
+            .collect()
+    };
+    let columns = json!([{ "axis": "vertical", "position": 133.333 }, { "axis": "vertical", "position": 266.667 }]);
+    let rows = json!([{ "axis": "horizontal", "position": 66.667 }]);
+    let ids = pages("template");
+    for (page, list) in ids.iter().zip([&columns, &rows]) {
+        let operation = json!({ "op": "updateCanvas", "guides": list });
+        post(
+            "template/operations",
+            json!({ "pageId": page, "operation": operation }),
+        );
+    }
+    let slot = json!({ "name": "headline", "layer": created["created"][0], "kind": "text", "required": true });
+    post(
+        "template/operations",
+        json!({ "operation": { "op": "defineSlot", "slot": slot } }),
+    );
+
+    let source = harness.root().join(PROJECTS_DIR).join("template");
+    let before = project_files(&source);
+    post(
+        "template/duplicate",
+        json!({ "id": "flyer", "name": "flyer" }),
+    );
+    let copy = http::get(&url("flyer/document")).json();
+    assert_eq!(copy["name"], "flyer");
+    assert_eq!(copy["slots"][0]["name"], "headline");
+    assert_eq!(guides("flyer"), [columns.clone(), rows.clone()]);
+
+    for (index, page) in pages("flyer").iter().enumerate() {
+        let copied = guides("flyer");
+        let list = json!([{ "axis": "vertical", "position": 5.5 }]);
+        let operation = json!({ "op": "updateCanvas", "guides": list });
+        post(
+            "flyer/operations",
+            json!({ "pageId": page, "operation": operation }),
+        );
+        assert_eq!(guides("flyer")[index], list);
+        post("flyer/undo", json!({}));
+        assert_eq!(guides("flyer"), copied);
+        post("flyer/redo", json!({}));
+        assert_eq!(guides("flyer")[index], list);
+    }
+    assert!(project_files(&source) == before, "the template changed");
+    assert_eq!(guides("template"), [columns, rows]);
+}
+
 // --- 1.10.0: project delete/rename, and write warnings (DEF-28) ---------------
 
 #[test]

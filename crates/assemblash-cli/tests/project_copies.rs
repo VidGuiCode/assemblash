@@ -676,3 +676,93 @@ fn a_generated_layer_after_an_interrupted_edit_keeps_the_undo_order() {
         assert_eq!(page_order(&project).len(), 2);
     }
 }
+
+/// Every file of a project by its path, without the lock.
+fn files(project: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut folders = vec![project.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if !path.ends_with(".assemblash-lock") {
+                out.insert(path.clone(), std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    out
+}
+
+/// The canvas of each page, in the order of the pages.
+fn canvases(project: &Path) -> Vec<Value> {
+    let root = document(project)["id"].as_str().unwrap().to_owned();
+    page_order(project)
+        .iter()
+        .map(|page| match *page == root {
+            true => document(project)["canvas"].clone(),
+            false => document(&project.join("pages").join(page))["canvas"].clone(),
+        })
+        .collect()
+}
+
+#[test]
+fn a_copy_has_the_layout_of_each_page_and_never_changes_its_source() {
+    let scratch = tempfile::tempdir().unwrap();
+    let (source, order) = paged_project(scratch.path());
+    let root = document(&source)["id"].as_str().unwrap().to_owned();
+    // Another program wrote more than Studio does: entries that no release
+    // knows, unknown keys, and a guide outside the page.
+    for (index, page) in order.iter().enumerate() {
+        let folder = match *page == root {
+            true => source.clone(),
+            false => source.join("pages").join(page),
+        };
+        let mut json = document(&folder);
+        let number = index as f64 + 1.0;
+        json["canvas"]["margins"] =
+            serde_json::json!({ "top": number, "right": 2.5, "bottom": 3.0, "left": number });
+        json["canvas"]["bleed"] =
+            serde_json::json!({ "top": 9.0, "right": number, "bottom": 9.0, "left": 9.0 });
+        json["canvas"]["guides"] = serde_json::json!([
+            { "axis": "diagonal", "position": 45.0 },
+            { "axis": "vertical", "position": 40.123 * number, "label": "column" },
+            { "axis": "horizontal", "position": 9000.0 },
+            "text",
+        ]);
+        std::fs::write(
+            folder.join("document.json"),
+            serde_json::to_string_pretty(&json).unwrap() + "\n",
+        )
+        .unwrap();
+    }
+    let layouts = canvases(&source);
+    assert_ne!(layouts[0]["guides"], layouts[1]["guides"]);
+    let before = files(&source);
+
+    let copy = scratch.path().join("copy");
+    let copy_arg = copy.to_str().unwrap();
+    run(&["new", copy_arg, "--from", source.to_str().unwrap()]);
+    assert_eq!(canvases(&copy), layouts);
+
+    // A duplicated page has the layout of its page too.
+    let first = page_order(&copy)[0].clone();
+    run(&["page", "duplicate", copy_arg, &first]);
+    assert_eq!(canvases(&copy)[1], layouts[0]);
+    run(&["undo", copy_arg]);
+
+    // Edit, undo and redo on each page of the copy.
+    for page in page_order(&copy) {
+        let copied = canvases(&copy);
+        run(&[
+            "canvas", "set", copy_arg, "--page", &page, "--guides", "v:7",
+        ]);
+        let edited = canvases(&copy);
+        assert_ne!(edited, copied);
+        run(&["undo", copy_arg]);
+        assert_eq!(canvases(&copy), copied);
+        run(&["redo", copy_arg]);
+        assert_eq!(canvases(&copy), edited);
+    }
+    assert!(files(&source) == before, "the source changed");
+}

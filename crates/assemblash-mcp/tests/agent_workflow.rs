@@ -418,6 +418,43 @@ async fn duplicate_project_makes_a_copy_with_fresh_ids() {
     assert_ne!(copy["layers"][0]["id"], shape.as_str());
     assert_ne!(copy["id"], document(&root)["id"]);
 
+    // The guides go with the copy, and an edit of the copy stays in it.
+    let columns = json!([{ "axis": "vertical", "position": 33.333 }, { "axis": "vertical", "position": 66.667 }]);
+    invoke(
+        &client,
+        "update_canvas",
+        json!({ "project": "poster", "guides": columns }),
+    )
+    .await
+    .unwrap();
+    let source = std::fs::read(root.join("projects/poster/document.json")).unwrap();
+    invoke(
+        &client,
+        "duplicate_project",
+        json!({ "project": "poster", "newProject": "poster-3" }),
+    )
+    .await
+    .unwrap();
+    let guides = || -> Value {
+        let path = root.join("projects/poster-3/document.json");
+        let text = std::fs::read_to_string(path).unwrap();
+        serde_json::from_str::<Value>(&text).unwrap()["canvas"]["guides"].clone()
+    };
+    assert_eq!(guides(), columns);
+    let one = json!([{ "axis": "horizontal", "position": 5.0 }]);
+    let edit = json!({ "project": "poster-3", "guides": one });
+    invoke(&client, "update_canvas", edit).await.unwrap();
+    for (tool, wanted) in [("undo", &columns), ("redo", &one)] {
+        invoke(&client, tool, json!({ "project": "poster-3" }))
+            .await
+            .unwrap();
+        assert_eq!(guides(), *wanted, "{tool}");
+    }
+    assert_eq!(
+        std::fs::read(root.join("projects/poster/document.json")).unwrap(),
+        source
+    );
+
     let taken = invoke(
         &client,
         "duplicate_project",

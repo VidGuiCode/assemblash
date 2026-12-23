@@ -1401,6 +1401,21 @@ fn canvas_set_sets_keeps_and_clears_guides_and_no_export_changes() {
         );
     }
 
+    // Neither do the lists of Studio: 3 columns, 12 columns with the edges of
+    // the safe area, and a grid. A fraction of a pixel is a place too.
+    for list in [
+        "v:66.667,v:133.333",
+        "v:4,v:20,v:36,v:52,v:68,v:84,v:100,v:116,v:132,v:148,v:164,v:180,v:196",
+        "v:4.0004,v:68.111,v:132.222,v:195.9996,h:4,h:34.667,h:65.333,h:96",
+    ] {
+        run(&["canvas", "set", project_arg, "--guides", list]);
+        for ((name, more), wanted) in formats.iter().zip(&without) {
+            assert!(export(name, more) == *wanted, "{list} changed {name}");
+        }
+        run(&["undo", project_arg]);
+        assert_eq!(guides().as_array().unwrap().len(), 5);
+    }
+
     // Another canvas change keeps them. A refusal changes nothing.
     run(&["canvas", "set", project_arg, "--margins", "4"]);
     assert_eq!(guides().as_array().unwrap().len(), 5);
@@ -1453,4 +1468,75 @@ fn canvas_set_sets_keeps_and_clears_guides_and_no_export_changes() {
         run(&["undo", project_arg]);
     }
     assert_eq!(bytes(), before);
+}
+
+/// Studio puts the edge guides of a layout exactly on the safe area. A layer
+/// that snaps to one is inside the margins, also on a page with fractions.
+#[test]
+fn a_layer_on_the_edge_guides_of_a_layout_is_inside_the_margins() {
+    let scratch = tempfile::tempdir().unwrap();
+    let project = scratch.path().join("a4");
+    let project_arg = project.to_str().unwrap();
+    // A4 with margins of 10 mm at 96 pixels per inch.
+    let (width, margin) = (793.7007874_f64, 37.7952756_f64);
+    run(&[
+        "new",
+        project_arg,
+        "--width",
+        "793.7007874",
+        "--height",
+        "1122.519685",
+    ]);
+    set_margins(&project, margin);
+    run(&[
+        "canvas",
+        "set",
+        project_arg,
+        "--guides",
+        "v:37.7952756,v:277.165,v:516.535,v:755.9055118",
+    ]);
+    let box_width = 201.3;
+    // One layer starts on the first guide, and one ends on the last guide.
+    for x in [margin, 755.9055118 - box_width] {
+        assert!(x >= margin && x + box_width <= width);
+        run(&[
+            "add-text",
+            project_arg,
+            "--text",
+            "Hi",
+            "--font",
+            "Noto Sans",
+            "--size",
+            "12",
+            "--x",
+            &x.to_string(),
+            "--y",
+            "60",
+            "--width",
+            &box_width.to_string(),
+            "--height",
+            "40",
+        ]);
+    }
+    let warnings = |name: &str| {
+        run_output(&[
+            "export",
+            project_arg,
+            scratch.path().join(name).to_str().unwrap(),
+            "--warnings-json",
+            "--font-dir",
+            font_dir().to_str().unwrap(),
+        ])
+        .0
+    };
+    let printed = warnings("on.png");
+    assert!(!printed.contains("contentOutsideMargins"), "{printed}");
+    // The check looks at these layers: a larger margin gives the warnings.
+    set_margins(&project, margin + 0.001);
+    let printed = warnings("off.png");
+    assert_eq!(
+        printed.matches("contentOutsideMargins").count(),
+        2,
+        "{printed}"
+    );
 }
