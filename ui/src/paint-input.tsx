@@ -4,6 +4,7 @@ import type { Color, Document } from "./api.js";
 import { documentSwatches, recentSwatches } from "./swatches.js";
 import { mountMantinePortal, useLocaleRevision } from "./mantine-root.js";
 import { t } from "./i18n.js";
+import { sentValues } from "./inspector-controls-mantine.js";
 
 // Recents belong to this editor session. Do not copy document colours into browser storage.
 let recent: string[] = [];
@@ -26,6 +27,10 @@ function Swatches({ choose }: { choose(value: string): void }) {
       </Stack>)}
   </ScrollArea.Autosize>;
 }
+
+/** The field that gets the keyboard back after a save. Its picker does not open again by itself. */
+let closedPicker: string | null = null;
+export function keepPickerClosed(id: string | null): void { closedPicker = id; }
 
 export interface PaintInputProps {
   id: string;
@@ -79,7 +84,16 @@ export function PaintInput({ id, label, value, className, compact = false, disab
   const [error, setError] = useState("");
   const [opened, setOpened] = useState(false);
   const [swatches, setSwatches] = useState(false);
+  const [picker, setPicker] = useState(closedPicker !== `${id}-solid`);
   const lastCommitted = useRef<Color>(value);
+  // Typed text is a colour now and then before it is complete. It is sent with
+  // Enter or at the end. A colour of the picker is sent at once.
+  const typing = useRef(false);
+  useEffect(() => {
+    const stop = () => { typing.current = false; };
+    window.addEventListener("pointerdown", stop, true);
+    return () => window.removeEventListener("pointerdown", stop, true);
+  }, []);
   void localeRevision;
   useEffect(() => { onBadText?.(mode === "solid" && !SOLID.test(solid.trim()) ? solid : undefined); }, [mode, solid]);
 
@@ -99,7 +113,8 @@ export function PaintInput({ id, label, value, className, compact = false, disab
       next = next.slice(0, 7);
     }
     setError("");
-    if (samePaint(lastCommitted.current, next)) return;
+    if (samePaint((sentValues.get(id) as Color | undefined) ?? lastCommitted.current, next)) return;
+    sentValues.set(id, next);
     recent = recentSwatches(recent, next);
     lastCommitted.current = next;
     onCommit(next);
@@ -120,7 +135,8 @@ export function PaintInput({ id, label, value, className, compact = false, disab
     setError("");
     const next = parsed as Color;
     setUnapplied(false);
-    if (samePaint(lastCommitted.current, next)) return;
+    if (samePaint((sentValues.get(id) as Color | undefined) ?? lastCommitted.current, next)) return;
+    sentValues.set(id, next);
     lastCommitted.current = next;
     onCommit(next);
   }
@@ -145,9 +161,16 @@ export function PaintInput({ id, label, value, className, compact = false, disab
         value={solid}
         format="hexa"
         fixOnBlur={false}
+        withPicker={picker}
+        onPointerDown={() => setPicker(true)}
         disabled={disabled}
         onChange={(next) => setSolid(next)}
-        onChangeEnd={commitSolid}
+        onChangeEnd={(next) => { if (!typing.current) commitSolid(next); }}
+        onKeyDown={(event) => {
+          typing.current = event.key !== "Enter";
+          if (event.key === "Enter" && !event.nativeEvent.isComposing) commitSolid(event.currentTarget.value);
+        }}
+        onPaste={() => { typing.current = true; }}
         onBlur={(event) => commitSolid(event.currentTarget.value)}
         aria-label={label}
         data-paint-solid={id}

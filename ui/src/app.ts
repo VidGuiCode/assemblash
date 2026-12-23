@@ -93,13 +93,13 @@ import { darkPaper } from "./measure.js";
 import { guidePlace, overlaySwitches, PageOverlays, RULER_SIZE, subscribeOverlays, toggleOverlay } from "./page-overlays.js";
 import { mountCommandPalette, type StudioCommand } from "./command-palette.js";
 import { mountStructurePanel, type DockView, type ReorderPosition, type StructureSnapshot } from "./structure-mantine.js";
-import { mountPaintInput, setPaintDocument } from "./paint-input.js";
+import { keepPickerClosed, mountPaintInput, setPaintDocument } from "./paint-input.js";
 import { mountRunsEditor, type RunsSubmit } from "./text-runs-mantine.js";
 import { newRun, runsKey, runsOperation, startRuns, type RunsCapture, type RunsDraft } from "./text-runs.js";
 import { mountCanvasImageInput } from "./canvas-image-input.js";
 import { mountCanvasAnchorPicker, type CanvasAnchor } from "./canvas-anchor-mantine.js";
 import { batchMantinePortals, registerLocaleRefresh } from "./mantine-root.js";
-import { mountInspectorField, mountInspectorButton, mountInspectorCheckbox } from "./inspector-controls-mantine.js";
+import { mountInspectorField, mountInspectorButton, mountInspectorCheckbox, sentValues } from "./inspector-controls-mantine.js";
 import { mountAppearancePicker } from "./appearance-picker.js";
 import { mountContextMenu, type ContextMenuItem } from "./context-menu-mantine.js";
 import { HOME_PAGE_SIZE, HomeModel, projectListKey, type ProjectList } from "./home.js";
@@ -1999,8 +1999,8 @@ function applyDocument(doc: Document, pagesRead = false): void {
     closeTextEditor?.();
   }
   const ownNext = ownStep !== null && api.versionOf(doc) === ownStep.version && (ownStep.revision ?? api.revisionOf(doc)) === api.revisionOf(doc);
-  // The controls of a layer are drawn again. After an own step, a field keeps
-  // the keyboard and what the person typed: `drawInspector`. After another
+  // The controls of a layer are drawn again. After an own step, that waits for
+  // a field with text that is not sent: `drawInspector`. After another
   // change, the text was typed for the page as it was, so it is sent for that
   // page, and the field keeps only the keyboard. The canvas panel keeps its fields.
   const typed = document.activeElement;
@@ -2011,8 +2011,9 @@ function applyDocument(doc: Document, pagesRead = false): void {
   if (!(kept && ownNext) && !pressed && state.selection.length && typed instanceof HTMLElement &&
       [dom.inspector, dom.advancedInspector, dom.positionFields].some((panel) => panel.contains(typed))) {
     typed.blur();
-    if (kept) kept = { ...kept, text: null };
+    if (kept) kept = { ...kept, typed: false, all: true };
   }
+  if (!pendingEdits.size) sentValues.clear();
   if (ownNext) takeOver(ownStep!.from, answerOf(doc));
   // Every document the page shows gets a number of its own; see
   // `documentRevision`. This is the one place a document reaches the page.
@@ -3258,36 +3259,33 @@ function layersById(doc: Document): Map<string, Layer> {
 
 /**
  * The field of a panel that has the keyboard while the panel is drawn again.
- * The new field with the same id gets the keyboard and the text.
+ * With text that is not sent (`typed`), the panel waits: the field stays as it
+ * is until the person sends the text or leaves the field. Without such text,
+ * the new field with the same id gets the keyboard.
  */
-interface KeptField { id: string; text: string | null; all: boolean; start: number | null; end: number | null }
+interface KeptField { field: HTMLInputElement | HTMLTextAreaElement; typed: boolean; all: boolean; start: number | null; end: number | null }
 /** The page and the selection that the panels show. */
 let inspectorShows = "";
+/** The panels wait for the end of the typing in this field. */
+let inspectorWaitsFor: HTMLElement | null = null;
 const inspectorKey = (doc = state.document): string => `${state.project}\n${doc?.id}\n${state.selection.join()}`;
+const PANEL_FIELDS = "[data-inspector-field], [data-paint-solid]";
 
 function keptField(doc = state.document): KeptField | null {
   const field = document.activeElement;
   if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) || !field.id || !state.selection.length ||
-      !field.matches("[data-inspector-field], [data-paint-solid]") || inspectorShows !== inspectorKey(doc) ||
+      !field.matches(PANEL_FIELDS) || inspectorShows !== inspectorKey(doc) ||
       ![dom.inspector, dom.advancedInspector, dom.positionFields].some((panel) => panel.contains(field))) return null;
   const { value } = field;
-  // A value that was sent is not typed text any more.
-  const typed = "inspectorField" in field.dataset ? value !== field.defaultValue && value !== field.dataset["sent"] : typingIn === field;
   // A number field does not say where its caret is. A selected text does.
   const all = value !== "" && document.getSelection()?.toString() === value;
-  return { id: field.id, text: typed ? value : null, all, start: field.selectionStart, end: field.selectionEnd };
+  return { field, typed: typingIn === field, all, start: field.selectionStart, end: field.selectionEnd };
 }
 
-function giveBack({ id, text, all, start, end }: KeptField): void {
+function giveBack({ field: { id }, all, start, end }: KeptField): void {
   const field = document.getElementById(id);
   if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) || field.disabled) return;
   field.focus({ preventScroll: true });
-  if (text !== null && field.value !== text) {
-    // Through the setter of the element, so that the control reads the text.
-    const own = field instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
-    Object.getOwnPropertyDescriptor(own, "value")!.set!.call(field, text);
-    field.dispatchEvent(new Event("input", { bubbles: true }));
-  }
   if (all) return field.select();
   // A number field takes a caret only while it is a text field.
   const { type } = field;
@@ -3299,24 +3297,28 @@ function giveBack({ id, text, all, start, end }: KeptField): void {
 
 /** `kept` is given when the caller read the field before a change of the page. */
 function drawInspector(kept = keptField()): void {
-  const field = kept && document.getElementById(kept.id);
+  inspectorWaitsFor = null;
+  const field = kept?.field;
   if (field && field === document.activeElement) {
-    // The text is not a number yet, such as a minus sign, and the browser does
-    // not give it. The panel waits for the next key.
-    if (field instanceof HTMLInputElement && field.validity.badInput) {
-      const go = (): void => {
-        for (const type of ["input", "focusout"]) field.removeEventListener(type, go);
-        if (field.isConnected) drawInspector();
-      };
-      for (const type of ["input", "focusout"]) field.addEventListener(type, go);
+    if (kept.typed) {
+      inspectorWaitsFor = field;
+      drawSelectionTools();
+      if (!dom.positionFields.contains(field)) renderPositionFields(selectedLayers());
       return;
     }
-    // The end of the old field is not the end of the typing.
+    // The end of the old field is not an action of the person.
     field.addEventListener("focusout", (event) => event.stopPropagation());
+    if (field.matches("[data-paint-solid]")) keepPickerClosed(field.id);
   }
   drawInspectorNow();
+  keepPickerClosed(null);
   if (kept && inspectorShows === inspectorKey()) giveBack(kept);
 }
+
+// The person left the field. The next field has the keyboard after this event.
+document.addEventListener("focusout", (event) => {
+  if (event.target === inspectorWaitsFor) window.setTimeout(() => { if (inspectorWaitsFor) drawInspector(); }, 0);
+});
 
 function drawInspectorNow(): void {
   const press = panelPress.held();
@@ -3332,6 +3334,8 @@ function drawInspectorNow(): void {
 }
 
 function drawInspectorContent(): void {
+  // Without an own edit on its way, the page is what the fields compare with.
+  if (inspectorShows !== inspectorKey() || !pendingEdits.size) sentValues.clear();
   inspectorShows = inspectorKey();
   canvasForm?.keep();
   canvasForm = null;
@@ -3755,12 +3759,10 @@ function drawInspectorContent(): void {
     grid.append(wrapper);
   };
   const t = layer.transform;
-  // An own edit that is not saved yet gives the layer a new transform, so the
-  // commands read it from the layer and not from `t`.
-  appendFieldToGrid("properties.x", String(t.x), (next) => moveTo(layer, Number(next), layer.transform.y));
-  appendFieldToGrid("properties.y", String(t.y), (next) => moveTo(layer, layer.transform.x, Number(next)));
-  appendFieldToGrid("properties.width", String(t.width), (next) => resizeTo(layer, Number(next), layer.transform.height));
-  appendFieldToGrid("properties.height", String(t.height), (next) => resizeTo(layer, layer.transform.width, Number(next)));
+  appendFieldToGrid("properties.x", String(t.x), (next) => moveTo(layer, { x: Number(next) }));
+  appendFieldToGrid("properties.y", String(t.y), (next) => moveTo(layer, { y: Number(next) }));
+  appendFieldToGrid("properties.width", String(t.width), (next) => resizeTo(layer, { width: Number(next) }));
+  appendFieldToGrid("properties.height", String(t.height), (next) => resizeTo(layer, { height: Number(next) }));
   appendFieldToGrid("properties.rotation", String(t.rotation ?? 0), (next) => ({ op: "rotate", id: layer.id, degrees: Number(next) }) as Operation);
   appendFieldToGrid("properties.opacity", String(layer.opacity ?? 1), (next) => ({ op: "update", id: layer.id, opacity: Number(next) }) as Operation);
   pane.append(grid);
@@ -4633,10 +4635,16 @@ async function drawHistory(): Promise<void> {
 
 // --- editing -----------------------------------------------------------------
 
-function moveTo(layer: Layer, x: number, y: number): Operation | null {
+/** The layer as the page shows it now. A panel that waits was drawn from an older page. */
+function layerNow(layer: Layer): Layer {
+  return state.document ? layersById(state.document).get(layer.id) ?? layer : layer;
+}
+
+function moveTo(layer: Layer, to: { x?: number; y?: number }): Operation | null {
   // The engine moves by a delta; the inspector edits an absolute position.
-  const dx = x - layer.transform.x;
-  const dy = y - layer.transform.y;
+  const { x, y } = layerNow(layer).transform;
+  const dx = (to.x ?? x) - x;
+  const dy = (to.y ?? y) - y;
   // Setting a value to the one it already has is not an edit. Sending it
   // anyway would journal an operation that moved nothing — and, because every
   // send refreshes the inspector, would loop.
@@ -4644,8 +4652,10 @@ function moveTo(layer: Layer, x: number, y: number): Operation | null {
   return { op: "move", id: layer.id, dx, dy } as Operation;
 }
 
-function resizeTo(layer: Layer, width: number, height: number): Operation | null {
-  if (width === layer.transform.width && height === layer.transform.height) return null;
+function resizeTo(layer: Layer, to: { width?: number; height?: number }): Operation | null {
+  const now = layerNow(layer).transform;
+  const { width, height } = { width: now.width, height: now.height, ...to };
+  if (width === now.width && height === now.height) return null;
   return { op: "resize", id: layer.id, width, height } as Operation;
 }
 
@@ -8342,9 +8352,17 @@ window.addEventListener("keydown", (event) => {
     setPanelsHidden(!panelsHidden());
     return;
   }
-  // Never steal a key from someone editing a value. A guide field without a
-  // text of its own has nothing to undo: there, the keys are for the page.
-  const steps = (matches("undo") || matches("redo")) && event.target instanceof Element && event.target.matches("[data-untouched]");
+  // Never steal a key from someone editing a value. A guide field or a field of
+  // a panel without a text of its own has nothing to undo: there, the keys are
+  // for the page.
+  const sent = event.target instanceof Element && event.target.matches(PANEL_FIELDS) && event.target !== typingIn;
+  const steps = (matches("undo") || matches("redo")) && event.target instanceof Element && (sent || event.target.matches("[data-untouched]"));
+  if (event.key === "Escape" && sent && dom.structure.contains(event.target) && !dom.canvas.hidden) {
+    // The person is done with the field: the arrow keys move the layer again.
+    event.preventDefault();
+    dom.canvas.focus({ preventScroll: true });
+    return;
+  }
   if (typingInAField(event.target) && !steps) return;
   // On the canvas, and with no text edit, Tab hides the panels. In every
   // other place Tab moves the focus: a resize handle or the rotation handle
@@ -8926,6 +8944,12 @@ document.addEventListener("change", (event) => {
 document.addEventListener("focusout", (event) => {
   if (event.target === typingIn) typingIn = null;
 }, true);
+// Enter sends the text of a field of a panel. After the handler of the field.
+window.addEventListener("keydown", (event) => {
+  if (event.key !== "Enter" || event.isComposing || event.target !== typingIn || !(typingIn instanceof Element) || !typingIn.matches(PANEL_FIELDS)) return;
+  if (typingIn instanceof HTMLTextAreaElement && !(event.ctrlKey || event.metaKey)) return;
+  typingIn = null;
+});
 
 /** Whether the person is still typing. A field that was removed from the page
  * or hidden does not always report focusout. Without the focus it is not in

@@ -29,19 +29,24 @@ export interface InspectorFieldProps {
   onCommit(value: string): void;
 }
 
+/**
+ * The last value that each field sent, by id, while own edits wait to be saved.
+ * The page can still show an older one, and going back to that is an edit.
+ */
+export const sentValues = new Map<string, unknown>();
+
 function InspectorField(props: InspectorFieldProps) {
   useLocaleRevision();
   const label = labelText(props.label);
   const title = props.title === undefined ? undefined : labelText(props.title);
   const committed = useRef(props.value);
   const input = useRef<HTMLInputElement | null>(null);
-  const element = useRef<HTMLElement | null>(null);
   const cancelScrub = useRef<(() => void) | null>(null);
   useEffect(() => () => cancelScrub.current?.(), []);
   const commit = (value: string) => {
-    if (value === committed.current) return;
+    if (value === (sentValues.get(props.id) ?? committed.current)) return;
     committed.current = value;
-    if (element.current) element.current.dataset["sent"] = value;
+    sentValues.set(props.id, value);
     props.onCommit(value);
   };
   if (props.options) {
@@ -51,7 +56,7 @@ function InspectorField(props: InspectorFieldProps) {
       onChange={(event) => commit(event.currentTarget.value)} />;
   }
   if (props.type === "textarea") {
-    return <Textarea ref={(field) => { element.current = field; if (field) props.onMount?.(field); }} id={props.id} data-inspector-field label={label} aria-label={label} title={title} size={props.size}
+    return <Textarea ref={(element) => { if (element) props.onMount?.(element); }} id={props.id} data-inspector-field label={label} aria-label={label} title={title} size={props.size}
       defaultValue={props.value} disabled={props.disabled} rows={props.rows} maxLength={props.maxLength}
       placeholder={props.placeholder}
       classNames={props.className ? { input: props.className } : undefined}
@@ -69,7 +74,7 @@ function InspectorField(props: InspectorFieldProps) {
       cancelScrub.current?.();
       cancelScrub.current = startScrub(event.nativeEvent, event.currentTarget, input.current, props.scrub, commit);
     }}>{label}</span> : label;
-  return <TextInput ref={(field) => { element.current = input.current = field; if (field) props.onMount?.(field); }} id={props.id} data-inspector-field label={caption} aria-label={label} title={title} size={props.size}
+  return <TextInput ref={(element) => { input.current = element; if (element) props.onMount?.(element); }} id={props.id} data-inspector-field label={caption} aria-label={label} title={title} size={props.size}
     type={props.type ?? "text"} defaultValue={props.value} disabled={props.disabled}
     min={props.min} max={props.max} step={props.step} list={props.list}
     classNames={props.className ? { input: props.className } : undefined}

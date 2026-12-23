@@ -100,6 +100,7 @@ try {
     window.fetch = async (path, init) => {
       if (!["POST", "PUT"].includes(init?.method) || !/\\/(operations|operation-batches|generated-layers|pages|undo|redo)([/?]|$)/.test(String(path))) return real(path, init);
       const fate = gate.hold ? await new Promise((go) => gate.held.push(go)) : "pass";
+      if (gate.slow) await new Promise((go) => setTimeout(go, gate.slow));
       const answer = await real(path, init);
       if (fate === "lose") throw new TypeError("Failed to fetch");
       return answer;
@@ -197,7 +198,7 @@ try {
 
   /** The start of a case: page 1 of 2, with the layers a, b, c and the text t. */
   const fresh = async (own) => {
-    await run(`gate.hold = false; document.activeElement?.blur(); [...document.querySelectorAll("[role=dialog] .mantine-Modal-close")].forEach((one) => { if (one.getClientRects().length) one.click(); });`);
+    await run(`gate.hold = false; gate.slow = 0; document.activeElement?.blur(); [...document.querySelectorAll("[role=dialog] .mantine-Modal-close")].forEach((one) => { if (one.getClientRects().length) one.click(); });`);
     await run(`if (document.querySelector(".inline-text-editor")) document.querySelector(".inline-text-editor").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));`);
     await quiet();
     await wait(`![...document.querySelectorAll("[role=dialog]")].some((one) => one.getClientRects().length)`, "no open dialog");
@@ -1531,6 +1532,90 @@ try {
     await special("Enter", 13);
     await quiet();
     check((await boxOf())[1] === 1752, `the second value is ${(await boxOf())[1]}`);
+  });
+  for (const [name, code] of [["Enter", 13], ["Tab", 9]]) await testCase(`Ctrl+Z after a value and ${name}`, async (check) => {
+    await select("b");
+    await page.click("#properties-tab");
+    const start = await boxOf();
+    await into("#transform-x");
+    await keys("250");
+    await special(name, code);
+    await quiet();
+    await pause(300);
+    check((await boxOf())[0] === 250, "the value was not saved");
+    await special("z", 90, { code: "KeyZ", modifiers: 2 });
+    await quiet();
+    check((await boxOf()).join() === start.join() && !await asks(), `the layer is at ${await boxOf()}`);
+    await special("Escape", 27);
+    await special("ArrowRight", 39);
+    await quiet();
+    check((await boxOf())[0] === start[0] + 1, "after Escape, an arrow key does not move the layer");
+  });
+  for (const [first, then, want] of [["12.", "5", 12.5], ["-", "20", -20], ["1", "75", 175]]) await testCase(`a save arrives after "${first}", then "${then}"`, async (check) => {
+    await select("b");
+    await page.click("#properties-tab");
+    await into("#transform-x");
+    await run("gate.hold = true;");
+    await keys("250");
+    await tab();
+    await keys(first);
+    await release("pass", false);
+    await pause(500);
+    await keys(then);
+    await special("Enter", 13);
+    await quiet();
+    const steps = (await call("/history")).position;
+    check((await boxOf()).slice(0, 2).join() === `250,${want}` && (await spoken()).length === 0, `the layer is at ${await boxOf()}`);
+    check(steps === undefined || steps >= 2, "no steps");
+  });
+  await testCase("the caret stays in the middle of a number while a save arrives", async (check) => {
+    await select("b");
+    await page.click("#properties-tab");
+    await into("#transform-x");
+    await run("gate.hold = true;");
+    await keys("250");
+    await tab();
+    await keys("134");
+    await special("ArrowLeft", 37);
+    await release("pass", false);
+    await pause(500);
+    await keys("9");
+    await special("Enter", 13);
+    await quiet();
+    check((await boxOf()).slice(0, 2).join() === "250,1394", `the layer is at ${await boxOf()}`);
+  });
+  for (const [field, part, values] of [["#shape-stroke-width", (one) => one.stroke.width, ["3", "5", "11", "5"]], ["#transform-opacity", (one) => one.opacity ?? 1, ["0.3", "0.5", "0.9", "0.5"]]]) for (const each of [0, 60]) await testCase(`${field}, back to an earlier value, a key each ${each} ms`, async (check) => {
+    await select("b");
+    await page.click("#properties-tab");
+    await edit({ op: "update", id: id.b, stroke: { color: "#112233", width: 2 } });
+    await wait(`document.querySelector("${field}")`, "the field");
+    await run("gate.slow = 120;");
+    for (const value of values) {
+      await into(field);
+      await keys(value, each);
+      await special("Enter", 13);
+      await pause(each);
+    }
+    await quiet();
+    await pause(600);
+    await quiet();
+    check(part(layer(await read(), "b")) === Number(values.at(-1)) && (await spoken()).length === 0, `the value is ${part(layer(await read(), "b"))}`);
+  });
+  await testCase("a colour and Enter: the picker does not cover the next field after the save", async (check) => {
+    await select("b");
+    await page.click("#properties-tab");
+    await into("[data-paint-solid=shape-fill]");
+    const { position } = await call("/history");
+    await keys("#00aa00", 40);
+    await special("Enter", 13);
+    await quiet();
+    check((await call("/history")).position === position + 1, "a colour that was not complete was saved");
+    await pause(400);
+    check(layer(await read(), "b").fill === "#00aa00", `the colour is ${layer(await read(), "b").fill}`);
+    check(!await page.evaluate(`[...document.querySelectorAll(".mantine-ColorInput-dropdown, .mantine-ColorPicker-wrapper")].some((one) => one.getClientRects().length)`), "the picker is open");
+    await special("Backspace", 8);
+    await quiet();
+    check((await read()).layers.length === 4, "the layer was deleted");
   });
   await testCase("another client changes the page while a field has the keyboard", async (check) => {
     await select("b");
