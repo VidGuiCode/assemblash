@@ -202,7 +202,12 @@ impl Relay {
             lines,
             next_id: 1,
         };
-        let answer = relay.request(
+        relay.initialize();
+        relay
+    }
+
+    fn initialize(&mut self) {
+        let answer = self.request(
             "initialize",
             json!({
                 "protocolVersion": "2025-06-18",
@@ -210,9 +215,11 @@ impl Relay {
                 "clientInfo": { "name": "relay-test", "version": "0" }
             }),
         );
-        assert_eq!(answer["result"]["serverInfo"]["name"], "assemblash");
-        relay.write(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
-        relay
+        assert_eq!(
+            answer["result"]["serverInfo"]["name"], "assemblash",
+            "{answer}"
+        );
+        self.write(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
     }
 
     fn write(&mut self, message: &Value) {
@@ -653,6 +660,49 @@ fn an_editor_of_another_workspace_on_the_same_port_is_not_used() {
     assert!(!workspace_b.join("projects/of-a").exists());
     relay.finish();
     drop(editor_b);
+}
+
+/// As before, but the client starts again with its own `initialize`. It must
+/// get a session in its own workspace, and not one at the editor of B.
+#[test]
+fn a_client_that_starts_again_stays_in_its_workspace() {
+    let scratch = tempfile::tempdir().unwrap();
+    let workspace_a = workspace(&scratch.path().join("a"));
+    let workspace_b = workspace(&scratch.path().join("b"));
+    // At once, and after the relay looked for its editor again.
+    for (round, wait) in [0, 2500].into_iter().enumerate() {
+        let editor_a = Editor::start(&workspace_a, false);
+        let port = editor_a.base.rsplit(':').next().unwrap().to_owned();
+        let mut relay = Relay::start(&workspace_a);
+        relay.call("list_projects", json!({})).unwrap();
+        drop(editor_a);
+        let editor_b = Editor::start_on(&port, &workspace_b, false, &[], None);
+        std::thread::sleep(Duration::from_millis(wait));
+
+        relay.initialize();
+        for number in 0..2 {
+            let name = format!("of-a-{round}-{number}");
+            let made = relay.call(
+                "create_project",
+                json!({ "project": name, "width": 100.0, "height": 100.0 }),
+            );
+            assert!(
+                !workspace_b.join("projects").join(&name).exists(),
+                "the agent for A made a project in B: {made:?}"
+            );
+            made.unwrap_or_else(|error| panic!("the relay did not come back to A: {error}"));
+            assert!(workspace_a.join("projects").join(&name).is_dir());
+        }
+        assert_eq!(
+            editor_b.api("GET", "/api/activity", None).1["agents"],
+            json!([]),
+            "the editor of B has the agent of A"
+        );
+        relay.finish();
+        drop(editor_b);
+        let _ = std::fs::remove_file(workspace_a.join("running.json"));
+        let _ = std::fs::remove_file(workspace_b.join("running.json"));
+    }
 }
 
 /// The editor ends an idle session (five minutes by default; two seconds

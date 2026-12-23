@@ -360,14 +360,23 @@ impl Relay {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_owned();
-        self.choose_target(method == "initialize");
         if method == "initialize" {
-            // Kept after the target is chosen: a replay before the client's
-            // own initialize has reached any target would send it twice.
+            // The client starts again. A replay before its own initialize
+            // has reached any target would send it twice.
+            self.initialize = None;
+            self.initialized = false;
+            self.choose_target(true);
+            // The known editor can be gone, with the editor of another
+            // workspace at its address. Then this chooses again.
+            if matches!(&self.target, Target::Remote(remote) if remote.check_workspace().is_err()) {
+                self.choose_target(true);
+            }
             self.initialize = Some(message.clone());
             if let Target::Remote(remote) = &self.target {
                 remote.set_initialize(&message);
             }
+        } else {
+            self.choose_target(false);
         }
         if method == "notifications/initialized" {
             self.initialized = true;
@@ -379,7 +388,9 @@ impl Relay {
                 if method == "initialize" {
                     // Inline: its answer carries the session every later
                     // request needs.
-                    remote.start_session(&message, &output, false);
+                    if let Err(reason) = remote.start_session(&message, &output, false) {
+                        answer_error(&output, &message, &reason);
+                    }
                 } else if request_id(&message).is_some() {
                     // Requests run side by side, so a long export does not
                     // hold up a ping or a cancellation.
@@ -555,8 +566,10 @@ impl Relay {
         match &mut self.target {
             Target::Remote(remote) => {
                 let remote = remote.clone();
-                remote.start_session(&initialize, &self.output, true);
-                if self.initialized {
+                if let Err(reason) = remote.start_session(&initialize, &self.output, true) {
+                    // The next request tries again.
+                    eprintln!("assemblash mcp: no session at the editor: {reason}");
+                } else if self.initialized {
                     remote.post(&initialized_notification(), &self.output);
                 }
             }
@@ -717,36 +730,72 @@ impl Remote {
         self.inner.session.lock().ok().and_then(|slot| slot.clone())
     }
 
+    /// Whether the editor at the address serves the workspace of this relay.
+    /// The error is for the client.
+    fn check_workspace(&self) -> Result<(), String> {
+        match assemblash_server::instance::other_workspace(
+            &self.inner.base,
+            self.inner.token.as_deref(),
+            &self.inner.root,
+        ) {
+            Ok(None) => Ok(()),
+            Ok(Some(reason)) => {
+                self.inner
+                    .other_workspace
+                    .store(true, std::sync::atomic::Ordering::Release);
+                eprintln!(
+                    "assemblash mcp: not using the server at {}: {reason}",
+                    self.inner.base
+                );
+                Err(format!(
+                    "the editor stopped, and another editor uses its address: {reason}. Nothing \
+                     was changed. Send the request again"
+                ))
+            }
+            Err(reason) => Err(format!(
+                "the editor did not say which workspace it serves: {reason}. Nothing was \
+                 changed. Send the request again"
+            )),
+        }
+    }
+
     /// Posts `initialize` and keeps the session it starts.
     ///
+    /// The only place that makes a session, so no message can go to an
+    /// editor of another workspace: a session belongs to one process, and
+    /// this one is kept only when that process serves the workspace of the
+    /// relay. The check comes first, so that no other editor hears of the
+    /// client, and again after the answer, because the editor can be
+    /// replaced between the two.
+    ///
     /// For the client's own `initialize`, the answer goes to the client. For
-    /// a replay, the request gets a new id and its answer is swallowed.
-    fn start_session(&self, initialize: &Value, output: &Output, replay: bool) -> bool {
+    /// a replay, the request gets a new id and its answer is dropped. With
+    /// an error, the caller answers the client.
+    fn start_session(
+        &self,
+        initialize: &Value,
+        output: &Output,
+        replay: bool,
+    ) -> Result<(), String> {
+        self.check_workspace()?;
         let mut message = initialize.clone();
         if replay {
             let number = self
                 .inner
                 .replays
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let id = json!(format!("assemblash-relay-replay-{number}"));
-            message["id"] = id.clone();
-            output.swallow(&id);
+            message["id"] = json!(format!("assemblash-relay-replay-{number}"));
         }
-        let mut response = match self.send(&message, None) {
-            Ok(response) => response,
-            Err(error) => {
-                // For a replay the error answer is swallowed, which also
-                // removes its entry: no answer to it will ever come.
-                answer_error(output, &message, &error_text(&error));
-                return false;
-            }
-        };
+        let mut response = self
+            .send(&message, None)
+            .map_err(|error| error_text(&error))?;
         let session = response
             .headers()
             .get("mcp-session-id")
             .and_then(|value| value.to_str().ok())
             .map(ToOwned::to_owned);
         let answers = read_response(&mut response, message.get("id"));
+        self.check_workspace()?;
         let mut protocol = FALLBACK_PROTOCOL.to_owned();
         let mut version = self.inner.version.clone();
         for answer in &answers {
@@ -756,27 +805,26 @@ impl Remote {
             if let Some(version) = answer["result"]["protocolVersion"].as_str() {
                 protocol = version.to_owned();
             }
-            output.send(answer);
         }
         if !answered(&answers, message.get("id")) {
-            answer_error(
-                output,
-                &message,
-                "the editor closed the connection before it answered",
-            );
-            return false;
+            return Err("the editor closed the connection before it answered".to_owned());
         }
-        match (session, self.inner.session.lock()) {
-            (Some(id), Ok(mut slot)) => {
-                *slot = Some(Session {
-                    id,
-                    protocol,
-                    version,
-                });
-                true
+        if let (Some(id), Ok(mut slot)) = (session, self.inner.session.lock()) {
+            *slot = Some(Session {
+                id,
+                protocol,
+                version,
+            });
+        } else if replay {
+            return Err("the editor started no session".to_owned());
+        }
+        for answer in &answers {
+            // The client did not send a replay, so it gets no answer to it.
+            if !replay || response_id(answer) != message.get("id") {
+                output.send(answer);
             }
-            _ => false,
         }
+        Ok(())
     }
 
     /// Whether the editor of another workspace took the address.
@@ -803,38 +851,10 @@ impl Remote {
             .ok()
             .and_then(|initialize| initialize.clone())
             .ok_or_else(failed)?;
-        // An unknown session can also mean that the editor is gone and the
-        // editor of another workspace has its port now.
-        match assemblash_server::instance::other_workspace(
-            &self.inner.base,
-            self.inner.token.as_deref(),
-            &self.inner.root,
-        ) {
-            Ok(None) => {}
-            Ok(Some(reason)) => {
-                self.inner
-                    .other_workspace
-                    .store(true, std::sync::atomic::Ordering::Release);
-                eprintln!(
-                    "assemblash mcp: not using the server at {}: {reason}",
-                    self.inner.base
-                );
-                return Err(format!(
-                    "the editor stopped, and another editor uses its address: {reason}. Nothing \
-                     was changed. Send the request again"
-                ));
-            }
-            Err(reason) => {
-                return Err(format!(
-                    "the editor ended the session and did not say which workspace it serves: \
-                     {reason}. Nothing was changed. Send the request again"
-                ));
-            }
+        if expired.is_some() {
+            eprintln!("assemblash mcp: the editor ended the idle session; starting a new one");
         }
-        eprintln!("assemblash mcp: the editor ended the idle session; starting a new one");
-        if !self.start_session(&initialize, output, true) {
-            return Err(failed());
-        }
+        self.start_session(&initialize, output, true)?;
         let notification = initialized_notification();
         let _ = self.send(&notification, self.session().as_ref());
         Ok(())
@@ -844,7 +864,12 @@ impl Remote {
     /// an answer.
     fn post(&self, message: &Value, output: &Output) {
         let session = self.session();
-        let result = match self.send(message, session.as_ref()) {
+        // Without a session, the message would go to whatever answers there.
+        let sent = match &session {
+            Some(session) => self.send(message, Some(session)),
+            None => Err(PostError::SessionExpired),
+        };
+        let result = match sent {
             Err(PostError::SessionExpired) => match self.renew(session.as_ref(), output) {
                 Ok(()) => self.send(message, self.session().as_ref()),
                 Err(reason) => Err(PostError::Failed(reason)),
@@ -1167,6 +1192,89 @@ mod tests {
         );
     }
 
+    /// An editor that answers the workspace check with one root after the
+    /// other, and gives a session. Answers what it was asked.
+    fn editor(roots: Vec<PathBuf>) -> (String, mpsc::Receiver<String>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (send, asked) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut roots = roots.into_iter();
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let (mut head, mut length) = (String::new(), 0);
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if let Some(value) = line.to_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    head.push_str(&line);
+                }
+                let mut body = vec![0; length];
+                std::io::Read::read_exact(&mut reader, &mut body).unwrap();
+                let answer = if head.starts_with("GET") {
+                    json!({ "workspace": roots.next().unwrap() })
+                } else {
+                    let message: Value = serde_json::from_slice(&body).unwrap();
+                    let _ = send.send(message["method"].as_str().unwrap().to_owned());
+                    json!({ "jsonrpc": "2.0", "id": message["id"], "result": {} })
+                }
+                .to_string();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: s\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                    answer.len()
+                );
+            }
+        });
+        (base, asked)
+    }
+
+    #[test]
+    fn no_message_goes_out_without_a_session_in_the_own_workspace() {
+        let (own, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (own, other) = (own.path().to_path_buf(), other.path().to_path_buf());
+        let initialize = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" });
+        let call = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call" });
+        let remote = |roots: &[&PathBuf]| {
+            let (base, asked) = editor(roots.iter().map(|root| (*root).clone()).collect());
+            let version = env!("CARGO_PKG_VERSION").to_owned();
+            let remote = Remote::new(base, 1, version, None, own.clone());
+            remote.set_initialize(&initialize);
+            (remote, asked)
+        };
+        let output = Output::new();
+
+        // The editor of another workspace: it hears nothing.
+        let (replaced, asked) = remote(&[&other, &other]);
+        assert!(replaced.start_session(&initialize, &output, false).is_err());
+        assert!(replaced.is_replaced() && replaced.session().is_none());
+        replaced.post(&call, &output);
+        assert_eq!(asked.try_iter().count(), 0);
+
+        // The editor is replaced while it answers: the session is not kept.
+        let (replaced, asked) = remote(&[&own, &other, &other]);
+        assert!(replaced.start_session(&initialize, &output, true).is_err());
+        assert!(replaced.is_replaced() && replaced.session().is_none());
+        replaced.post(&call, &output);
+        assert_eq!(asked.try_iter().collect::<Vec<_>>(), ["initialize"]);
+
+        // The own editor, with no session yet: it gets one before the call.
+        let (right, asked) = remote(&[&own, &own]);
+        right.post(&call, &output);
+        assert!(right.session().is_some());
+        assert_eq!(
+            asked.try_iter().collect::<Vec<_>>(),
+            ["initialize", "notifications/initialized", "tools/call"]
+        );
+    }
+
     #[test]
     fn the_token_is_not_in_debug_output() {
         let remote = Remote::new(
@@ -1174,6 +1282,7 @@ mod tests {
             1,
             "1.0.0".to_owned(),
             Some("relay-secret".to_owned()),
+            PathBuf::new(),
         );
         let printed = format!("{remote:?}");
         assert!(!printed.contains("relay-secret"), "{printed}");
