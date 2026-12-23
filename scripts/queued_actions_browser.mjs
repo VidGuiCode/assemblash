@@ -72,8 +72,8 @@ try {
     return JSON.stringify([pages, await call("/document", undefined, "other"), (await call("/history", undefined, "other")).position]);
   };
 
-  if (options.ui) front = await serveInterface(resolve(options.ui), server.base);
-  browser = await startBrowser(front?.base ?? server.base, 1500, 1000);
+  front = await serveInterface(options.ui ? resolve(options.ui) : null, server.base);
+  browser = await startBrowser(front.base, 1500, 1000);
   assert.ok(browser, "Chrome or Chromium is required");
   const { page } = browser;
   const run = (script) => page.evaluate(`(() => { ${script} })()`);
@@ -1172,6 +1172,28 @@ try {
     await quiet();
     check(layer(await read(), "t").text === "Styled", "it was not saved");
   });
+  await testCase("styled text that is refused stays, and its editor works", async (check) => {
+    await select("t");
+    await run("gate.hold = true;");
+    await press("ArrowRight");
+    await wait("gate.held.length", "the own move");
+    await run(`document.querySelector("#runs-edit").click();`);
+    await wait(`document.querySelector("#runs-add")`, "the editor for styled text");
+    await run(`document.querySelector("#runs-add").click();`);
+    await wait(`document.querySelector("textarea[data-run-text]")`, "a part of the text");
+    await run(`type(document.querySelector("textarea[data-run-text]"), "Mine");`);
+    // The text is from before the move, so it is refused. The answer is slow,
+    // and the panel draws the editor again while it waits.
+    await release("pass", false);
+    await quiet();
+    await run(`gate.slow = 800; document.querySelector("#runs-apply").click();`);
+    await pause(1200);
+    await quiet();
+    await run("gate.slow = 0;");
+    const now = await page.evaluate(`({ text: document.querySelector("textarea[data-run-text]")?.value, off: document.querySelector("#runs-apply")?.disabled || document.querySelector("#runs-apply")?.hasAttribute("data-loading"), error: document.querySelector("#runs-error")?.textContent ?? "" })`);
+    check(now.text === "Mine" && now.off === false && now.error, `the editor has ${JSON.stringify(now)}`);
+    await run(`document.querySelector("#runs-cancel")?.click();`);
+  });
   await testCase("the browser warns while the undo of an agent step waits", async (check) => {
     await edit({ op: "rename", id: id.b, name: "Agent" });
     await run(`document.querySelector("#activity-tab").click();`);
@@ -1375,6 +1397,53 @@ try {
     await step();
     check(!await asks() && await xOf("b") === 300, `${await asks() ? "a question for a person alone, " : ""}b is at ${await xOf("b")}`);
     if (await asks()) await answerNo();
+  });
+  // The browser itself can send a write again when the connection breaks. The
+  // page does not hear of it.
+  const cutOne = (route) => {
+    const cut = { seen: 0 };
+    front.cut = ({ method, url }) => method === "POST" && route.test(url) && ++cut.seen === 1;
+    return cut;
+  };
+  for (const [what, route, does, ready, there, back] of [
+    ["an edit", /\/operation(s|-batches)\b/, () => moveB(), () => {}, 303, 302],
+    ["an undo", /\/undo$/, () => page.click("#undo"), () => {}, 301, 300],
+    ["a redo", /\/redo$/, () => page.click("#redo"), () => step(), 302, 301],
+  ]) await testCase(`undo: a person alone, the connection breaks after the server did ${what}`, async (check) => {
+    await ownMove();
+    await ownMove();
+    await ready();
+    const cut = cutOne(route);
+    await does();
+    await quiet();
+    check(cut.seen > 0 && await xOf("b") === there, `b is at ${await xOf("b")} after the cut (${cut.seen}), wanted ${there}`);
+    front.cut = null;
+    await step();
+    check(!await asks() && await xOf("b") === back, `${await asks() ? "a question for a person alone, " : ""}b is at ${await xOf("b")}, wanted ${back}`);
+    if (await asks()) await answerNo();
+  });
+  await testCase("a connection breaks: the later quick edits are saved too", async (check) => {
+    await select("a");
+    const cut = cutOne(/\/operation(s|-batches)\b/);
+    for (const [field, value] of [["x", 33], ["width", 150], ["opacity", 0.5]]) {
+      await run(`const input = document.querySelector("#transform-${field}"); type(input, "${value}"); enter(input);`);
+      await pause(40);
+    }
+    await quiet();
+    front.cut = null;
+    const { transform: { x, width }, opacity } = layer(await read(), "a");
+    check(cut.seen > 0 && x === 33 && width === 150 && opacity === 0.5, `a has ${x}, ${width}, ${opacity} (${cut.seen})`);
+  });
+  await testCase("a connection breaks after an upload: the file is there one time, with its layer", async (check) => {
+    const files = (await read()).assets.length;
+    const cut = cutOne(/\/assets\?/);
+    await run(`document.querySelector("#stage-viewport").dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, clientX: 1, clientY: 1, dataTransfer: ${file} }));`);
+    for (let tries = 0; tries < 60 && !(await read()).layers.some((one) => one.type === "image"); tries++) await pause(50);
+    await quiet();
+    front.cut = null;
+    const doc = await read();
+    check(cut.seen > 1, "the browser did not send the file again");
+    check(doc.assets.length === files + 1 && doc.layers.some((one) => one.type === "image"), `${doc.assets.length - files} files, the layer is ${doc.layers.some((one) => one.type === "image")}: ${JSON.stringify(await spoken())}`);
   });
   await testCase("undo: a person alone, quick and with a slow server", async (check) => {
     for (const key of ["ArrowRight", "ArrowDown", "ArrowRight"]) { await select("b"); await press(key); await quiet(); }

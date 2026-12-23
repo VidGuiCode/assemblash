@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button, Group, Select, SimpleGrid, Stack, Table, Text, Textarea, TextInput } from "@mantine/core";
 import type { Color, Layer } from "./api.js";
 import type { FontSelectorHost } from "./fonts.js";
@@ -18,14 +18,24 @@ export interface RunsProps {
   submit(draft: RunsDraft): Promise<RunsSubmit>;
   reload(): Promise<string | null>;
 }
+/** The editors on the screen. The panel can mount a new one while an action of the one before runs. */
+const shown = new Set<() => void>();
+
 function RunsEditor(props: RunsProps) {
   useLocaleRevision();
   const [, redraw] = useState(0);
+  useEffect(() => {
+    const again = () => redraw((value) => value + 1);
+    shown.add(again);
+    // An action can have ended between the drawing and this moment.
+    again();
+    return () => { shown.delete(again); };
+  }, []);
   const root = useRef<HTMLDivElement>(null);
   const key = runsKey(props.capture);
   const draft = props.drafts.get(key);
   const disabled = props.disabled || !!draft?.pending || !!draft?.reconcile;
-  const refresh = () => redraw((value) => value + 1);
+  const refresh = () => { for (const again of shown) again(); };
   const focus = (selector: string) => requestAnimationFrame(() => {
     const target = root.current ?? [...document.querySelectorAll<HTMLElement>("[data-runs-editor]")].find((element) => element.dataset["runsIdentity"] === key);
     target?.querySelector<HTMLElement>(selector)?.focus();
