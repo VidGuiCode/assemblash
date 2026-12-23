@@ -188,6 +188,7 @@ A guide is a line across the page that helps you to position layers. The project
 1. Show the rulers. Drag from the top ruler for a horizontal guide, or from the left ruler for a vertical guide.
 2. Drag a guide to move it. If a selected layer covers the page, drag the end of the guide beside the page. Drag a guide onto its ruler or off the page to remove it. Press **Escape** during the drag to change nothing.
 3. To enter an exact position, select the canvas size beside the zoom controls. Then use **Guides** in the properties. **Remove all guides** is there too. Write the number as the rulers show it in your language.
+4. To get columns or a grid, select **Layout guides…** in **Guides**. Select a layout and look at the preview. Then select **Add guides** or **Replace guides**.
 
 Each change is one undo step. Hide the rulers to make sure that a drag does not move a guide.
 See [Guides](docs/document-model.md#guides).

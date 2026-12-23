@@ -160,6 +160,47 @@ assemblash canvas set ./poster --no-guides
 
 `v` is a vertical guide and `h` is a horizontal guide.
 
+### Layout guides in Studio
+
+**Layout guides…** in the **Guides** section puts the guides of a layout on the page. The command search has the same command.
+
+1. Select a layout: **3 columns**, **12 columns**, or **3 × 3 grid**.
+2. Select an area: **Page** or **Safe area**. The safe area needs margins that are applied.
+3. Look at the preview. The dialog also says how many guides the layout replaces.
+4. Select **Add guides** or **Replace guides**.
+
+The layout replaces all guides of the page that Studio knows. An entry of a different program stays. The change is one `updateCanvas` operation, and one undo brings the old guides back. After it, the lines are usual guides: move, add, or remove each one. The document does not store the layout. If you change the page size, the guides stay in their position. Use the dialog again.
+
+If the page changes while the dialog is open, Studio shows the new page and asks you to check the preview. If it changes before the layout is saved, Studio does not replace the guides.
+
+For each axis, Studio divides the area into equal cells:
+
+```text
+line k = start margin + k × (page size − start margin − end margin) ÷ number of cells
+```
+
+- For **Page**, the two margins are 0, and the page edges get no guide. A layer snaps to a page edge without a guide.
+- For **Safe area**, there is also a guide on each margin line of the axis that has cells. A margin of 0 gets no guide.
+- A line between two cells is rounded to 0.001 px. A margin line has its exact position, so a layer that snaps to it is not outside the safe area.
+- A column layout has no horizontal guides.
+- The cells have no space between them.
+
+Example: 3 columns on a page with a width of 900 give guides at 300 and 600. With a left margin of 30 and a right margin of 90, the guides are at 30, 290, 550, and 810.
+
+A program can send the same list with `updateCanvas`, `update_canvas`, or `canvas set`:
+
+```sh
+assemblash canvas set ./poster --guides v:300,v:600
+```
+
+When the rulers show, a drag that starts on a guide moves the guide, not the layer below it. To move only layers, turn off **Show rulers**. The guides stay visible, and layers still snap to them.
+
+### Guides in copies and templates
+
+**Duplicate**, **Copy project**, **Use template**, and **Duplicate page** copy the guides, the margins, and the bleed of each page. The copy has no link to its source: a change to the copy never changes the source.
+
+A project is a template only when it has a slot. **Copy project** also copies a project that has only a layout. If an edit that you made before the copy is refused, Studio makes no copy and tells you.
+
 ## Pages of a project
 
 From 1.17.1, one project can hold more than one page. Each page is a document with its own canvas, layers, and history. All pages use the same `assets/` folder.
