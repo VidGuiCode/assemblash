@@ -393,14 +393,14 @@ fn a_guide_edit_after_an_undo_replaces_the_snapshot_of_the_old_branch() {
 fn an_entry_that_went_through_javascript_is_still_the_same_entry() {
     let stored = json!([
         { "axis": "diagonal", "position": 45.0 },
-        { "kind": "polar", "deep": { "a": [1.0, { "b": -0.0 }], "c": 1e18 } },
+        { "kind": "polar", "deep": { "a": [1.0, { "b": -0.0 }], "c": 9007199254740991.0 } },
         { "axis": "vertical", "position": 9000.0, "weight": 2.0 },
         7.0,
         { "id": 9007199254740993_u64 }
     ]);
     let sent = json!([
         { "axis": "diagonal", "position": 45 },
-        { "kind": "polar", "deep": { "a": [1, { "b": 0 }], "c": 1000000000000000000_u64 } },
+        { "kind": "polar", "deep": { "a": [1, { "b": 0 }], "c": 9007199254740991_u64 } },
         { "axis": "vertical", "position": 9000, "weight": 2 },
         7,
         { "id": 9007199254740993_u64 },
@@ -426,6 +426,16 @@ fn another_value_is_never_the_same_entry() {
     for (stored, sent) in [
         // What JavaScript makes of this integer is another number.
         (json!(9007199254740993_u64), json!(9007199254740992_u64)),
+        // An integer above 2^53 - 1 comes back as a float near it.
+        (json!(u64::MAX), json!(18446744073709552000.0)),
+        (json!(i64::MIN + 1), json!(-9223372036854775808.0)),
+        (json!(9007199254740993_u64), json!(9007199254740992.0)),
+        (json!(9007199254740992_u64), json!(9007199254740992.0)),
+        (json!(9007199254740992.0), json!(9007199254740993_u64)),
+        (
+            json!([{ "id": u64::MAX }]),
+            json!([{ "id": 18446744073709552000.0 }]),
+        ),
         (json!(45.5), json!(45)),
         (json!(45.0), json!("45")),
         (json!(1.0), json!(true)),

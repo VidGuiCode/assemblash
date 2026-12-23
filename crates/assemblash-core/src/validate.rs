@@ -213,14 +213,12 @@ fn same_entry(kept: &GuideEntry, sent: &GuideEntry) -> bool {
 }
 
 /// Equal JSON values, where a float and an integer can be the same number.
-/// JavaScript writes a large float as an integer, so the integer is read as a
-/// float too. Two integers are the same only when they are equal.
+/// Only an integer that JavaScript has exactly can be one: a larger one comes
+/// back from there as another number near it.
 fn same_json(left: &serde_json::Value, right: &serde_json::Value) -> bool {
     use serde_json::Value;
     match (left, right) {
-        (Value::Number(a), Value::Number(b)) => {
-            a == b || (a.is_f64() || b.is_f64()) && a.as_f64() == b.as_f64()
-        }
+        (Value::Number(a), Value::Number(b)) => a == b || same_number(a, b) || same_number(b, a),
         (Value::Array(a), Value::Array(b)) => {
             a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_json(a, b))
         }
@@ -231,6 +229,16 @@ fn same_json(left: &serde_json::Value, right: &serde_json::Value) -> bool {
         }
         _ => left == right,
     }
+}
+
+/// Whether an integer is exact in JavaScript and has the value of a float.
+fn same_number(integer: &serde_json::Number, float: &serde_json::Number) -> bool {
+    const EXACT: i64 = (1 << 53) - 1;
+    float.is_f64()
+        && integer
+            .as_i64()
+            .is_some_and(|value| (-EXACT..=EXACT).contains(&value))
+        && integer.as_f64() == float.as_f64()
 }
 
 fn check_canvas(document: &Document, errors: &mut Vec<ValidationError>) {
