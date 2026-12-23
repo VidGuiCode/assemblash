@@ -559,11 +559,11 @@ An error has one envelope. The common codes are:
 - `409` for `versionConflict` or `projectLocked`.
 - `409` with `historyStepChanged` (from 1.17.7) when the step to undo or redo is not the one in `expectedTransaction`. `details` has `expected` and `actual`. `actual` is `null` when there is no step.
 - `409` with `requestRepeated` (from 1.17.7) when the server got the same request before and cannot give its answer again. This request changes nothing.
-- `409` with `projectFilesChanged` (from 1.17.5) when another program replaced the history of the project after a failed write. The engine changes nothing. Open the project again.
+- `409` with `projectFilesChanged` (from 1.17.5) when another program changed the files of an open project. From 1.17.7, the engine compares the document and the history of the project with its own before each use. It changes nothing. Read the document or the page list again. The engine then opens the files that are there. Before 1.17.7, the engine saw this only after a failed write.
 - `409` with `folderReplaced` (from 1.17.7) when the path of the workspace leads to a different folder than at the start. The engine changes nothing. Put the folder back, or start Assemblash again.
 - `409` with `projectReplaced` (from 1.17.7) when the folder of an open project was replaced, for example by a backup. The engine changes nothing. Read the document or the page list again. The engine then opens the new folder. The earlier changes are in the old folder.
 
-  The engine examines folders on ext2, ext3, ext4, Btrfs, XFS, F2FS, ZFS, bcachefs, tmpfs, APFS, HFS+ and a local NTFS disk. A different file system, such as a network share, FUSE or an overlay, can change the number of a folder. There is no check there, and the engine works as before.
+  The engine examines the folder before it writes projects, exports, settings, fonts or the tab list. It examines folders on ext2, ext3, ext4, Btrfs, XFS, F2FS, ZFS, bcachefs, tmpfs, APFS, HFS+ and a local NTFS disk. A different file system, such as a network share, FUSE or an overlay, can change the number of a folder. There is no check of the folder there. Do not replace the workspace folder or a link to it while Assemblash runs. Stop Assemblash first.
 - `500` with `saveUncertain` (from 1.17.5) when the disk did not confirm an edit and the engine could not take it back. The edit may have been saved. Do not send it again. Open the project again and read it first.
 - `409` for a project name that is not free: `projectExists` when a project has it, or `projectNameNotFree` when its folder has other files. `details` has the `id` and the `reason`: `leftovers`, `unfinishedCopy`, `claimed`, or `notEmpty`. Choose another name.
 - `404` for `pageSetNotFound` or `noSuchPage`.
@@ -606,6 +606,7 @@ The relay obeys these rules:
 - It uses the server that the workspace records. It does this only when the address is loopback and the server confirms the same workspace. It ignores a record for another workspace.
 - An editor before 1.17.7 can give a relative path for its workspace. The relay cannot know which folder that is. It then refuses each request and changes nothing. Stop that editor. Then start the editor of 1.17.7, or start the older editor with the complete path of the workspace.
 - From 1.17.7, the relay and the editor keep to the folder that they started in. When a link has a new target or another folder has the name now, the program that sees it refuses each request and says that the folder was replaced. The HTTP code is `folderReplaced`. Nothing changes. It continues when the path leads to its folder again. To work in the new folder, start the editor and the agent again. When only one of the two sees a different folder, the agent gets the refusal too.
+- An editor before 1.17.7 follows a link that has a new target. The relay asks such an editor for its workspace before each request. A link that changes after this question is not seen.
 - When the editor does not confirm its workspace, the relay asks again about once a second.
 - It sends the workspace access token when the workspace has one.
 - A server bound to a wider address is not recorded. Connect to its URL directly, with the token.
