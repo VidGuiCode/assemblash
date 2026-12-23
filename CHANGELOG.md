@@ -72,6 +72,7 @@ Each of these faults was also in earlier releases.
 - When Studio says that an edit on an additional page may not be saved, the next **Undo** can ask, also when only you change the project. This also happens when the answer of an edit was lost and the editor started again. The question then names you.
 - The CLI commands `undo` and `redo` take the newest step without a check. The CLI has no option for `expectedTransaction`, `removeUnchanged` or `expectedRevision` of a chart.
 - Studio 1.17.7 in a window that stays open while an earlier editor starts again does not undo, redo, remove a page or add a picture from a file. It says that the editor is older.
+- When you update from Studio and the earlier editor was started with a relative path for its workspace, Studio can say that it could not confirm the restart. The update is complete. Reload the page to continue.
 - When a chart or a picture is refused after its file was imported, the file stays in the assets of the page, as in earlier releases.
 - The draft of styled runs is refused when you opened it before an earlier edit of the layer was saved. This was also in earlier releases.
 - `snapTo`, `assemblash snap` and `snap_layer` have the canvas and other layers as targets, not a guide. Releases before 1.17.6 cannot read a history with a new target.
