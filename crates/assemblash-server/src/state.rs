@@ -446,6 +446,12 @@ impl AppState {
         &self.inner.workspace
     }
 
+    /// The folder of an open project, for one export. The export looks at the
+    /// workspace too before its files get their names.
+    pub fn export_folder(&self, session: &Session) -> assemblash_core::folder::Folder {
+        session.folder().within(self.workspace().folder())
+    }
+
     /// What a client sees in place of the paths of this server.
     pub fn client_paths(&self) -> crate::client_paths::ClientPaths {
         crate::client_paths::ClientPaths::of_workspace(&self.inner.workspace)

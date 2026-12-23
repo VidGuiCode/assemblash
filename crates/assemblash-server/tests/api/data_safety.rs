@@ -590,6 +590,85 @@ fn files_that_another_program_changed_are_not_overwritten() {
     client.width(None, 506, "human");
 }
 
+/// A program can put the old time of a file back. The size is the same too.
+#[cfg(unix)]
+#[test]
+fn a_change_with_the_old_size_and_time_is_not_overwritten() {
+    let harness = Harness::start();
+    create_project(&harness, "p");
+    let client = Client { harness: &harness };
+    client.width(None, 500, "human");
+    let path = harness.root().join("projects/p/document.json");
+    let time = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let put = |text: &str| {
+        let mut file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        std::io::Write::write_all(&mut file, text.as_bytes()).unwrap();
+        file.set_modified(time).unwrap();
+    };
+    // The time of a change has steps of some milliseconds.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let text = std::fs::read_to_string(&path).unwrap();
+    put(&text.replace("500.0", "777.0"));
+    let edit = json!({ "operation": { "op": "updateCanvas", "height": 505 } });
+    let refused = client.post("operations", edit);
+    assert_eq!(refused.status, 409, "{}", refused.json());
+    assert_eq!(error_code(&refused), "projectFilesChanged");
+    assert!(std::fs::read_to_string(&path).unwrap().contains("777.0"));
+
+    // The same content is no change.
+    put(&text);
+    client.width(None, 501, "human");
+}
+
+/// A backup puts back the files of one page only. A repeated request is no
+/// success then, for an edit and for an undo.
+#[test]
+fn a_repeated_write_on_a_restored_page_is_no_success() {
+    let harness = Harness::start();
+    create_project(&harness, "p");
+    let client = Client { harness: &harness };
+    let page = client.done("pages", json!({ "action": "insert" }))["pageIds"][0].clone();
+    let page = page.as_str().unwrap().to_owned();
+    let folder = harness.root().join("projects/p/pages").join(&page);
+    let names = ["document.json", "history/journal.jsonl"];
+    let read = || names.map(|name| std::fs::read(folder.join(name)).unwrap());
+    let put = |files: &[Vec<u8>; 2]| {
+        for (name, bytes) in names.iter().zip(files) {
+            std::fs::write(folder.join(name), bytes).unwrap();
+        }
+    };
+    let send = |route: &str, id: &str, body: &Value| {
+        let head = format!("application/json\r\nX-Assemblash-Request: {id}");
+        let text = body.to_string();
+        http::request(
+            "POST",
+            &client.url(route),
+            Some(&head),
+            Some(text.as_bytes()),
+        )
+    };
+    let edit = |width: u32| json!({ "pageId": page, "operation": { "op": "updateCanvas", "width": width } });
+    client.width(Some(&page), 500, "human");
+    for (route, id, body) in [
+        ("operations", "id-1", edit(501)),
+        ("undo", "id-2", json!({})),
+        ("redo", "id-3", json!({})),
+    ] {
+        let old = read();
+        let first = send(route, id, &body);
+        assert_eq!(first.status, 200, "{route}: {}", first.json());
+        let again = send(route, id, &body);
+        assert_eq!((again.status, again.json()), (200, first.json()), "{route}");
+        let new = read();
+        assert_ne!(old, new, "{route}");
+        put(&old);
+        assert_eq!(repeated(&send(route, id, &body)), 409, "{route}");
+        assert_eq!(read(), old, "{route}");
+        put(&new);
+        assert_eq!(send(route, id, &body).status, 200, "{route}");
+    }
+}
+
 /// The status of an answer that says: this request came before.
 fn repeated(answer: &http::Response) -> u16 {
     assert_eq!(error_code(answer), "requestRepeated", "{}", answer.json());

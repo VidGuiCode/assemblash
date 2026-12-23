@@ -3397,7 +3397,7 @@ async fn export_document(
             request.page_id.as_deref(),
             settings.format() == assemblash_export::ExportFormat::Pdf,
         )?;
-        (documents, session.folder())
+        (documents, state.export_folder(&session))
     };
     if documents.len() > 1 {
         return export_project_pages(
@@ -3458,7 +3458,11 @@ async fn export_selection(
                 let opened = loader.project(&project_id, now_millis())?;
                 let session = lock_project(&opened)?;
                 let sources = selection.read(&session, project_id.as_str())?;
-                (sources, session.folder(), session.document().id.clone())
+                (
+                    sources,
+                    loader.export_folder(&session),
+                    session.document().id.clone(),
+                )
             };
             let output = render::ExportOutput::in_project(
                 &directory,
@@ -3776,7 +3780,7 @@ async fn render_variants(
     let (document, directory) = {
         let project = state.project(&ProjectId::new(id)?, now_millis())?;
         let session = lock_project(&project)?;
-        (session.document().clone(), session.folder())
+        (session.document().clone(), state.export_folder(&session))
     };
     let variants = match (request.variants, request.csv) {
         (Some(variants), None) => variants,
@@ -3815,7 +3819,7 @@ fn project_directory(state: &AppState, id: String) -> Result<Folder, ApiError> {
     let id = ProjectId::new(id)?;
     let project = state.project(&id, now_millis())?;
     let session = lock_project(&project)?;
-    Ok(session.folder())
+    Ok(state.export_folder(&session))
 }
 
 /// The document and its directory, with the lock held only for the read.

@@ -1076,15 +1076,54 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
 
     /// Whether the project has this transaction: an edit, a change of the
     /// page list, an undo or a redo. An undone one is still there.
+    ///
+    /// For a step on a page, the history of that page must have it too: a
+    /// backup can put back the files of one page only.
     pub fn has_transaction(&self, transaction: &str) -> bool {
-        let root = self.root.borrow().history().entries();
-        root.iter()
-            .any(|entry| entry.transaction.as_str() == transaction)
-            || self.journal.iter().any(|entry| {
-                entry.transaction.as_str() == transaction
-                    || matches!(&entry.kind, PageEntryKind::PageEdit { page_transaction, .. }
-                        if page_transaction.as_str() == transaction)
-            })
+        let root = self.root.borrow().history();
+        let is = |one: &TransactionId| one.as_str() == transaction;
+        if root.entries().iter().any(|entry| is(&entry.transaction)) {
+            return true;
+        }
+        let Some(step) = self.journal.iter().find(|entry| {
+            is(&entry.transaction)
+                || matches!(&entry.kind, PageEntryKind::PageEdit { page_transaction, .. }
+                    if is(page_transaction))
+        }) else {
+            return false;
+        };
+        let has = |page: &DocumentId, found: &dyn Fn(&[JournalEntry]) -> bool| {
+            if page == self.root_id() {
+                return found(root.entries());
+            }
+            History::open(&page_dir(&self.project_dir, page))
+                .is_ok_and(|history| found(history.entries()))
+        };
+        match (&step.kind, &step.page_state) {
+            (
+                PageEntryKind::PageEdit {
+                    page,
+                    page_transaction,
+                    ..
+                },
+                _,
+            ) => has(page, &|entries| {
+                let mut entries = entries.iter();
+                entries.any(|entry| entry.transaction == *page_transaction)
+            }),
+            // The page has its own entry for an undo, made with this one.
+            (PageEntryKind::Undone { .. } | PageEntryKind::Redone { .. }, Some(state)) => {
+                has(&state.page, &|entries| {
+                    let last = (state.journal_len as usize).checked_sub(1);
+                    last.and_then(|last| entries.get(last)).is_some_and(|own| {
+                        !own.is_applied()
+                            && own.recorded_at == step.recorded_at
+                            && own.actor == step.actor
+                    })
+                })
+            }
+            _ => true,
+        }
     }
 
     /// Refuses an undo (`undoing`) or a redo when the step that it would

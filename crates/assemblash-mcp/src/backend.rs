@@ -1350,6 +1350,17 @@ impl Backend {
         }
     }
 
+    /// The folder of an open project, for one export.
+    pub(crate) fn export_folder(
+        &self,
+        session: &assemblash_core::session::Session,
+    ) -> assemblash_core::folder::Folder {
+        match &self.root {
+            Root::Workspace(state) => state.export_folder(session),
+            Root::SingleProject { .. } => session.folder(),
+        }
+    }
+
     /// The name of the project a tool named, for reporting it back.
     pub fn project_name(&self, project: Option<&str>) -> String {
         match &self.root {

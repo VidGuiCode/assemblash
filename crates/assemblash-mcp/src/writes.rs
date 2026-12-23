@@ -913,7 +913,7 @@ impl Backend {
                     page,
                     settings.format() == assemblash_server::render::ExportFormat::Pdf,
                 )?;
-                Some((documents, session.folder()))
+                Some((documents, self.export_folder(&session)))
             }
         };
         let (project_dir, bytes, width, height, warnings, page_count) = match (pages, documents) {
@@ -975,7 +975,7 @@ impl Backend {
                 let target = {
                     let opened = self.open(project)?;
                     let session = lock_project(&opened)?;
-                    session.folder()
+                    self.export_folder(&session)
                 };
                 let count = sources.len();
                 let rendered = crate::backend::run_cancellable(self.cancel_token(), move || {
@@ -1047,7 +1047,11 @@ impl Backend {
             let opened = self.open(project)?;
             let session = lock_project(&opened)?;
             let sources = selection.read(&session, &label)?;
-            (sources, session.folder(), session.document().id.clone())
+            (
+                sources,
+                self.export_folder(&session),
+                session.document().id.clone(),
+            )
         };
         let separate = selection.separate();
         let output = render::ExportOutput::in_project(

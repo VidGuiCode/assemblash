@@ -800,10 +800,14 @@ impl Session {
         Ok(())
     }
 
-    /// The folder of the project, for a write that comes later.
+    /// The folder of the project, for one export: it is held until the export
+    /// drops it, so no other folder gets its number.
     pub fn folder(&self) -> Folder {
-        let folder = self._lock.folder.clone();
-        folder.unwrap_or_else(|| Folder::of_project(&self.project_dir))
+        let now = Folder::open(&self.project_dir);
+        match &self._lock.folder {
+            Some(opened) if opened.id() != now.id() => opened.clone(),
+            _ => now,
+        }
     }
 
     /// The project directory.
@@ -1087,8 +1091,10 @@ impl Session {
 }
 
 /// Size, time and number of the document and of the journal. `None` for a file
-/// that is not there. Elsewhere than on Unix the number is 0.
-type Files = [Option<(u64, Option<std::time::SystemTime>, u64)>; 2];
+/// that is not there. On Unix, the number has the time of the last change of
+/// the file with it: a program can put the other time back, but not this one.
+/// Elsewhere there is only the size and the time.
+type Files = [Option<(u64, Option<std::time::SystemTime>, [i64; 3])>; 2];
 
 fn files_of(project_dir: &Path) -> Files {
     let history = project_dir.join(crate::history::HISTORY_DIR);
@@ -1096,9 +1102,12 @@ fn files_of(project_dir: &Path) -> Files {
     [project_dir.join(storage::DOCUMENT_FILE), journal].map(|path| {
         let found = std::fs::metadata(path).ok()?;
         #[cfg(unix)]
-        let number = std::os::unix::fs::MetadataExt::ino(&found);
+        let number = {
+            use std::os::unix::fs::MetadataExt as _;
+            [found.ino().cast_signed(), found.ctime(), found.ctime_nsec()]
+        };
         #[cfg(not(unix))]
-        let number = 0;
+        let number = [0; 3];
         Some((found.len(), found.modified().ok(), number))
     })
 }

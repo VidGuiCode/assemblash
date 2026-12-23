@@ -1090,6 +1090,27 @@ fn an_export_that_ends_after_the_link_changed_writes_nothing() {
     let set = r#"{"pages":[{"project":"deck"}]}"#;
     std::fs::write(first.join("page-sets/all.json"), set).unwrap();
     let variants = json!([{ "name": "v", "values": { "mark": "#993366" } }]);
+    let send = |route: &str, body: &Value, swap: &dyn Fn()| {
+        let path = format!("/api/projects/deck/{route}");
+        let (time, answer) = std::thread::scope(|scope| {
+            let sent = scope.spawn(|| {
+                let start = Instant::now();
+                let answer = editor.api("POST", &path, Some(body.clone()));
+                (start.elapsed(), answer)
+            });
+            std::thread::sleep(Duration::from_millis(60));
+            swap();
+            sent.join().unwrap()
+        });
+        assert!(
+            time > Duration::from_millis(70),
+            "too quick: {body} {time:?} {answer:?}"
+        );
+        assert_eq!(answer.0, 409, "{route} {body}: {answer:?}");
+        answer.1["error"]["code"].as_str().unwrap().to_owned()
+    };
+    let away = scratch.path().join("away");
+    let own = files(&first.join("projects"));
     for (route, body) in [
         ("export", json!({ "scale": 40.0 })),
         ("export", json!({ "scale": 40.0, "pageNumbers": "1" })),
@@ -1100,25 +1121,35 @@ fn an_export_that_ends_after_the_link_changed_writes_nothing() {
         ("export", json!({ "scale": 40.0, "pages": "all" })),
         ("variants", json!({ "scale": 40.0, "variants": variants })),
     ] {
+        send(route, &body, &|| point(&link, &other));
+        assert_eq!(files(&other), before, "{route} {body}");
         point(&link, &first);
-        let path = format!("/api/projects/deck/{route}");
-        let (time, answer) = std::thread::scope(|scope| {
-            let sent = scope.spawn(|| {
-                let start = Instant::now();
-                let answer = editor.api("POST", &path, Some(body.clone()));
-                (start.elapsed(), answer)
-            });
-            std::thread::sleep(Duration::from_millis(60));
-            point(&link, &other);
-            sent.join().unwrap()
+
+        // Another folder with the name of the workspace gets its projects.
+        let code = send(route, &body, &|| {
+            std::fs::rename(&first, &away).unwrap();
+            std::fs::create_dir(&first).unwrap();
+            std::fs::rename(away.join("projects"), first.join("projects")).unwrap();
         });
-        assert!(
-            time > Duration::from_millis(70),
-            "too quick: {body} {time:?} {answer:?}"
-        );
-        assert_eq!(files(&other), before, "{route} {body}: {answer:?}");
-        assert_eq!(answer.0, 409, "{route} {body}: {answer:?}");
+        assert_eq!(code, "folderReplaced", "{route} {body}");
+        assert_eq!(files(&first.join("projects")), own, "{route} {body}");
+        std::fs::rename(first.join("projects"), away.join("projects")).unwrap();
+        std::fs::remove_dir(&first).unwrap();
+        std::fs::rename(&away, &first).unwrap();
     }
+
+    // The project is removed and another one gets its name. The system can
+    // give it the same number.
+    let deck = first.join("projects/deck");
+    let code = send("export", &json!({ "scale": 40.0 }), &|| {
+        std::fs::remove_dir_all(&deck).unwrap();
+        std::fs::create_dir(&deck).unwrap();
+        std::fs::create_dir(deck.join("exports")).unwrap();
+        std::fs::write(deck.join("exports/export.png"), "theirs").unwrap();
+    });
+    assert_eq!(code, "projectReplaced");
+    let left = std::fs::read(deck.join("exports/export.png")).unwrap();
+    assert_eq!(left, b"theirs");
 }
 
 /// An editor before 1.17.7 follows its link. The relay asks it again before

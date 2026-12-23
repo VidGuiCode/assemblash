@@ -40,12 +40,14 @@ pub struct Folder {
     /// `None` when the file system does not say which folder it is, or can
     /// give the same folder another number. Then there is no check.
     id: Option<(u64, u64)>,
-    /// On Unix, the open folder of the workspace: its number belongs to no
-    /// other folder until this is closed. On Windows, an open folder could
-    /// not be removed. A project is not held, because a program can have more
-    /// projects open than the system permits files: its session looks at the
-    /// files too, see `Session::writable`.
+    /// On Unix, the open folder: its number belongs to no other folder until
+    /// this is closed. On Windows, an open folder could not be removed. An
+    /// open project is not held, because a program can have more projects open
+    /// than the system permits files: its session looks at the files too, see
+    /// `Session::writable`. An export holds the project while it runs.
     _open: Option<Arc<File>>,
+    /// The folder of the workspace that this project is in.
+    workspace: Option<Arc<Folder>>,
 }
 
 impl Folder {
@@ -61,10 +63,24 @@ impl Folder {
             path: path.to_path_buf(),
             id,
             _open: open,
+            workspace: None,
         }
     }
 
-    /// [`Folder::open`] for a project, without an open file.
+    /// This project folder, in `workspace`: see [`Folder::check_workspace`].
+    #[must_use]
+    pub fn within(mut self, workspace: &Folder) -> Self {
+        self.workspace = Some(Arc::new(workspace.clone()));
+        self
+    }
+
+    /// Refuses when the path of the workspace leads to another folder now. The
+    /// project folder can be the same one there: it was moved.
+    pub fn check_workspace(&self) -> Result<(), FolderReplaced> {
+        self.workspace.as_ref().map_or(Ok(()), |one| one.check())
+    }
+
+    /// [`Folder::open`] for a project that stays open, without an open file.
     pub(crate) fn of_project(path: &Path) -> Self {
         Self {
             _open: None,
@@ -116,15 +132,15 @@ fn is_local(path: &Path) -> bool {
 }
 
 impl From<&Path> for Folder {
-    /// The folder of a project that `path` leads to now.
+    /// The folder of a project that `path` leads to now, for one export.
     fn from(path: &Path) -> Self {
-        Self::of_project(path)
+        Self::open(path)
     }
 }
 
 impl From<&PathBuf> for Folder {
     fn from(path: &PathBuf) -> Self {
-        Self::of_project(path)
+        Self::open(path)
     }
 }
 
