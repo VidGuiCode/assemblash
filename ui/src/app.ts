@@ -93,13 +93,13 @@ import { darkPaper } from "./measure.js";
 import { guidePlace, overlaySwitches, PageOverlays, RULER_SIZE, subscribeOverlays, toggleOverlay } from "./page-overlays.js";
 import { mountCommandPalette, type StudioCommand } from "./command-palette.js";
 import { mountStructurePanel, type DockView, type ReorderPosition, type StructureSnapshot } from "./structure-mantine.js";
-import { keepPickerClosed, mountPaintInput, setPaintDocument } from "./paint-input.js";
+import { keepPickerClosed, mountPaintInput, equalPaints, setPaintDocument } from "./paint-input.js";
 import { mountRunsEditor, type RunsSubmit } from "./text-runs-mantine.js";
 import { newRun, runsKey, runsOperation, startRuns, type RunsCapture, type RunsDraft } from "./text-runs.js";
 import { mountCanvasImageInput } from "./canvas-image-input.js";
 import { mountCanvasAnchorPicker, type CanvasAnchor } from "./canvas-anchor-mantine.js";
 import { batchMantinePortals, registerLocaleRefresh } from "./mantine-root.js";
-import { mountInspectorField, mountInspectorButton, mountInspectorCheckbox, sentValues } from "./inspector-controls-mantine.js";
+import { mountInspectorField, mountInspectorButton, mountInspectorCheckbox } from "./inspector-controls-mantine.js";
 import { mountAppearancePicker } from "./appearance-picker.js";
 import { mountContextMenu, type ContextMenuItem } from "./context-menu-mantine.js";
 import { HOME_PAGE_SIZE, HomeModel, projectListKey, type ProjectList } from "./home.js";
@@ -2013,7 +2013,6 @@ function applyDocument(doc: Document, pagesRead = false): void {
     typed.blur();
     if (kept) kept = { ...kept, typed: false, all: true };
   }
-  if (!pendingEdits.size) sentValues.clear();
   if (ownNext) takeOver(ownStep!.from, answerOf(doc));
   // Every document the page shows gets a number of its own; see
   // `documentRevision`. This is the one place a document reaches the page.
@@ -3334,8 +3333,6 @@ function drawInspectorNow(): void {
 }
 
 function drawInspectorContent(): void {
-  // Without an own edit on its way, the page is what the fields compare with.
-  if (inspectorShows !== inspectorKey() || !pendingEdits.size) sentValues.clear();
   inspectorShows = inspectorKey();
   canvasForm?.keep();
   canvasForm = null;
@@ -5120,13 +5117,6 @@ async function queueEdit(what: string, edit: PendingEdit, attempt: EditAttempt, 
   return saved;
 }
 
-/**
- * Sends one operation through the queue.
- *
- * `onRefusal` is where a control asks to be told about the engine's own
- * refusal, so a typed error can be shown beside the field that caused it. It
- * never replaces the status-bar report; it adds the control-side message.
- */
 function runsCapture(project: string, doc: Document, layer: Extract<Layer, { type: "text" }>): RunsCapture {
   return { project, document: doc.id, layer: layer.id, version: api.versionOf(doc), revision: api.revisionOf(answerOf(doc)) ?? undefined, text: layer.text, runs: layer.runs ?? [] };
 }
@@ -5156,6 +5146,24 @@ async function submitRuns(draft: RunsDraft): Promise<RunsSubmit> {
   return { status: acknowledged ? "committed" : outcome.error instanceof api.ApiError ? "refused" : "unknown", error: acknowledged ? translate("runs.committed") : outcome.error instanceof api.ApiError ? apiErrorMessage(outcome.error) : `${translate("runs.failed")} ${String(outcome.error)}` };
 }
 
+/** Whether the page has each value of an edit already, so that it changes nothing. */
+function isThere(doc: Document, operation: Operation): boolean {
+  if (operation.op !== "update" && operation.op !== "rotate") return false;
+  const layer = layersById(doc).get(operation.id) as Record<string, unknown> | undefined;
+  if (!layer) return false;
+  if (operation.op === "rotate") return ((layer["transform"] as Layer["transform"]).rotation ?? 0) === operation.degrees;
+  return Object.entries(operation).every(([key, value]) =>
+    key === "op" ||
+    (key === "fill" || key === "color" ? equalPaints(layer[key], value) : JSON.stringify(layer[key]) === JSON.stringify(value)));
+}
+
+/**
+ * Sends one operation through the queue.
+ *
+ * `onRefusal` is where a control asks to be told about the engine's own
+ * refusal, so a typed error can be shown beside the field that caused it. It
+ * never replaces the status-bar report; it adds the control-side message.
+ */
 async function send(
   what: string,
   // A function makes the operation from the document that it goes to: an own
@@ -5173,7 +5181,7 @@ async function send(
   await queueEdit(what, startEdit(target, made ? [] : [operation], basis),
     async (on, doc) => {
       const now = made ? operation(doc) : operation;
-      if (!now) return { version: api.versionOf(doc), revision: api.revisionOf(doc) ?? undefined };
+      if (!now || isThere(doc, now)) return { version: api.versionOf(doc), revision: api.revisionOf(doc) ?? undefined };
       return api.applyOperation(on.project, pageOf(on), now, api.versionOf(doc), false, api.revisionOf(doc));
     },
     { key: made || basis ? null : coalesceKeyOf(operation), onRefusal });
@@ -6453,6 +6461,9 @@ function renderPositionFieldsContent(layers: Layer[], opened: Basis | null): voi
       const bounds = collectiveBounds(geometry);
       const layers = selectedLayers();
       if (!bounds) return;
+      // The field shows a rounded value. That text is the place or the size that is there.
+      const there = property === "rotation" ? layers[0]?.transform.rotation ?? 0 : bounds[property];
+      if (Math.round(there * 10) / 10 === next) return;
       if (property === "x" || property === "y") {
         const dx = property === "x" ? next - bounds.x : 0;
         const dy = property === "y" ? next - bounds.y : 0;

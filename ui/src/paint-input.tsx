@@ -4,7 +4,6 @@ import type { Color, Document } from "./api.js";
 import { documentSwatches, recentSwatches } from "./swatches.js";
 import { mountMantinePortal, useLocaleRevision } from "./mantine-root.js";
 import { t } from "./i18n.js";
-import { sentValues } from "./inspector-controls-mantine.js";
 
 // Recents belong to this editor session. Do not copy document colours into browser storage.
 let recent: string[] = [];
@@ -63,7 +62,8 @@ function canonicalJson(value: unknown): string {
   return JSON.stringify(value);
 }
 
-function samePaint(left: Color, right: Color): boolean {
+/** Whether two paints are the same, also with another spelling of a colour. */
+export function equalPaints(left: unknown, right: unknown): boolean {
   if (typeof left === "string" && typeof right === "string") {
     const rgba = (value: string) => {
       const match = /^#([\da-f]{6})([\da-f]{2})?$/i.exec(value);
@@ -85,7 +85,9 @@ export function PaintInput({ id, label, value, className, compact = false, disab
   const [opened, setOpened] = useState(false);
   const [swatches, setSwatches] = useState(false);
   const [picker, setPicker] = useState(closedPicker !== `${id}-solid`);
-  const lastCommitted = useRef<Color>(value);
+  // The person changed the colour, and it did not go out yet. The control keeps
+  // no colour to compare with: the edit compares with the page when it is written.
+  const changed = useRef(false);
   // Typed text is a colour now and then before it is complete. It is sent with
   // Enter or at the end. A colour of the picker is sent at once.
   const typing = useRef(false);
@@ -107,16 +109,15 @@ export function PaintInput({ id, label, value, className, compact = false, disab
     // Mantine's `hexa` input adds `ff` when a person enters six digits. Keep
     // the established six-digit document spelling when the current colour
     // also uses that spelling; save eight digits when alpha is meaningful.
-    if (typeof lastCommitted.current === "string"
-      && /^#[\da-f]{6}$/i.test(lastCommitted.current)
+    if (typeof value === "string"
+      && /^#[\da-f]{6}$/i.test(value)
       && /^#([\da-f]{6})ff$/i.test(next)) {
       next = next.slice(0, 7);
     }
     setError("");
-    if (samePaint((sentValues.get(id) as Color | undefined) ?? lastCommitted.current, next)) return;
-    sentValues.set(id, next);
+    if (!changed.current) return;
+    changed.current = false;
     recent = recentSwatches(recent, next);
-    lastCommitted.current = next;
     onCommit(next);
   }
 
@@ -135,9 +136,6 @@ export function PaintInput({ id, label, value, className, compact = false, disab
     setError("");
     const next = parsed as Color;
     setUnapplied(false);
-    if (samePaint((sentValues.get(id) as Color | undefined) ?? lastCommitted.current, next)) return;
-    sentValues.set(id, next);
-    lastCommitted.current = next;
     onCommit(next);
   }
 
@@ -164,7 +162,7 @@ export function PaintInput({ id, label, value, className, compact = false, disab
         withPicker={picker}
         onPointerDown={() => setPicker(true)}
         disabled={disabled}
-        onChange={(next) => setSolid(next)}
+        onChange={(next) => { changed.current = true; setSolid(next); }}
         onChangeEnd={(next) => { if (!typing.current) commitSolid(next); }}
         onKeyDown={(event) => {
           typing.current = event.key !== "Enter";
@@ -184,7 +182,7 @@ export function PaintInput({ id, label, value, className, compact = false, disab
       {clear ? <Button type="button" size="sm" variant="light" className={clear.className}
         title={clear.title} disabled={disabled || clear.disabled} onClick={clear.onClear}>{clear.label}</Button> : null}
     </Group>
-    {swatches && !disabled && <Swatches choose={(color) => { setSolid(color); commitSolid(color); setSwatches(false); }} />}
+    {swatches && !disabled && <Swatches choose={(color) => { changed.current = true; setSolid(color); commitSolid(color); setSwatches(false); }} />}
     </> : <>
       <Textarea
         id={`${id}-json`}
@@ -193,7 +191,7 @@ export function PaintInput({ id, label, value, className, compact = false, disab
         value={json}
         onChange={(event) => {
           setJson(event.currentTarget.value);
-          setUnapplied(event.currentTarget.value !== paintText(lastCommitted.current));
+          setUnapplied(event.currentTarget.value !== paintText(value));
         }}
         minRows={4}
         autosize

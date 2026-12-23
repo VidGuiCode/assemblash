@@ -1587,8 +1587,9 @@ try {
   for (const [field, part, values] of [["#shape-stroke-width", (one) => one.stroke.width, ["3", "5", "11", "5"]], ["#transform-opacity", (one) => one.opacity ?? 1, ["0.3", "0.5", "0.9", "0.5"]]]) for (const each of [0, 60]) await testCase(`${field}, back to an earlier value, a key each ${each} ms`, async (check) => {
     await select("b");
     await page.click("#properties-tab");
-    await edit({ op: "update", id: id.b, stroke: { color: "#112233", width: 2 } });
-    await wait(`document.querySelector("${field}")`, "the field");
+    await edit({ op: "update", id: id.b, stroke: { color: "#112233", width: 4 } });
+    // The page must show this change of another client before the typing starts.
+    await wait(`document.querySelector("#shape-stroke-width")?.value === "4" && document.querySelector("${field}")`, "the field");
     await run("gate.slow = 120;");
     for (const value of values) {
       await into(field);
@@ -1600,6 +1601,84 @@ try {
     await pause(600);
     await quiet();
     check(part(layer(await read(), "b")) === Number(values.at(-1)) && (await spoken()).length === 0, `the value is ${part(layer(await read(), "b"))}`);
+  });
+  // A refused value was not sent. The person can type the same one again.
+  await testCase("a number that another client's change stopped, and the same number again", async (check) => {
+    await select("b");
+    await page.click("#properties-tab");
+    await into("#transform-x");
+    await run("gate.hold = true;");
+    await keys("250");
+    await edit({ op: "update", id: id.b, fill: "#00aa00" });
+    await special("Enter", 13);
+    await release("pass", false);
+    await wait(`gate.said.length`, "the message");
+    await quiet();
+    check(layer(await read(), "b").transform.x === 300, "the first try was saved");
+    await into("#transform-x");
+    await keys("250");
+    await special("Enter", 13);
+    await quiet();
+    check(layer(await read(), "b").transform.x === 250, `x is ${layer(await read(), "b").transform.x}`);
+  });
+  await testCase("a number that the server refuses, two times", async (check) => {
+    await select("b");
+    await page.click("#properties-tab");
+    for (const time of [1, 2]) {
+      await run("gate.hold = true;");
+      await into("#transform-opacity");
+      await keys("5");
+      await special("Enter", 13);
+      // Waits for the request. The message of the second try is the same text.
+      await release("pass", false);
+      await quiet();
+      check((await page.evaluate(`document.querySelector("#status").textContent`)).includes("opacity"), `no message, try ${time}`);
+    }
+    await into("#transform-opacity");
+    await keys("0.5");
+    await special("Enter", 13);
+    await quiet();
+    check(layer(await read(), "b").opacity === 0.5, "the good number was not saved");
+  });
+  // A field sends only what the person typed, and the edit compares with the page.
+  for (const field of ["#transform-x", "#transform-opacity", "#shape-stroke-width", "[data-paint-solid=shape-fill]"]) await testCase(`${field}: the same text again, and a field without typing, make no step`, async (check) => {
+    await select("b");
+    await page.click("#properties-tab");
+    await wait(`document.querySelector("${field}")`, "the field");
+    const value = await page.evaluate(`document.querySelector("${field}").value`);
+    if (field === "#transform-opacity") await edit({ op: "update", id: id.b, opacity: 1 });
+    if (field === "#shape-stroke-width") await edit({ op: "update", id: id.b, stroke: { color: "#112233", width: Number(value) } });
+    await quiet();
+    await pause(300);
+    const { position } = await call("/history");
+    await into(field);
+    await special("Enter", 13);
+    await tab();
+    await into(field);
+    await keys(value);
+    await special("Enter", 13);
+    await quiet();
+    check((await call("/history")).position === position && (await spoken()).length === 0, "a step without a change");
+  });
+  // An undo between two equal values: the second one is an edit too.
+  await testCase("a number, an undo that waits, another field, and the number again", async (check) => {
+    await select("b");
+    await page.click("#properties-tab");
+    await into("#transform-x");
+    await keys("250");
+    await special("Enter", 13);
+    await quiet();
+    await run("gate.slow = 150;");
+    await press("z", ", ctrlKey: true");
+    await into("#transform-y");
+    await keys("77");
+    await special("Enter", 13);
+    await quiet();
+    await into("#transform-x");
+    await keys("250");
+    await special("Enter", 13);
+    await quiet();
+    check((await boxOf()).slice(0, 2).join() === "250,77", `the layer is at ${await boxOf()}`);
   });
   await testCase("a colour and Enter: the picker does not cover the next field after the save", async (check) => {
     await select("b");
@@ -1645,8 +1724,8 @@ try {
   await testCase("stroke width, then the dash pattern, before the first is saved", async (check) => {
     await select("b");
     await page.click("#properties-tab");
-    await edit({ op: "update", id: id.b, stroke: { color: "#112233", width: 2 } });
-    await wait(`document.querySelector("#shape-stroke-width")?.value === "2"`, "the stroke");
+    await edit({ op: "update", id: id.b, stroke: { color: "#112233", width: 4 } });
+    await wait(`document.querySelector("#shape-stroke-width")?.value === "4"`, "the stroke");
     await into("#shape-stroke-width");
     await run("gate.hold = true;");
     await keys("9");
@@ -1662,11 +1741,11 @@ try {
   await testCase("a value and then the first value again, before the first is saved", async (check) => {
     await select("b");
     await page.click("#properties-tab");
-    await edit({ op: "update", id: id.b, stroke: { color: "#112233", width: 2, dashArray: [4, 2] } });
-    await wait(`document.querySelector("#shape-stroke-width")?.value === "2"`, "the stroke");
+    await edit({ op: "update", id: id.b, stroke: { color: "#112233", width: 4, dashArray: [4, 2] } });
+    await wait(`document.querySelector("#shape-stroke-width")?.value === "4"`, "the stroke");
     const opacity = await page.evaluate(`document.querySelector("#transform-opacity").value`);
     await run("gate.hold = true;");
-    for (const [field, values] of [["#shape-stroke-width", ["9", "2"]], ["#transform-opacity", ["0.5", opacity]]]) for (const value of values) {
+    for (const [field, values] of [["#shape-stroke-width", ["9", "4"]], ["#transform-opacity", ["0.5", opacity]]]) for (const value of values) {
       await into(field);
       await keys(value);
       await special("Enter", 13);
@@ -1674,7 +1753,7 @@ try {
     await release("pass", false);
     await quiet();
     const { stroke, opacity: now } = layer(await read(), "b");
-    check(stroke.width === 2 && JSON.stringify(stroke.dashArray) === "[4,2]" && (now ?? 1) === Number(opacity) && (await spoken()).length === 0, `the stroke is ${JSON.stringify(stroke)}, the opacity ${now}`);
+    check(stroke.width === 4 && JSON.stringify(stroke.dashArray) === "[4,2]" && (now ?? 1) === Number(opacity) && (await spoken()).length === 0, `the stroke is ${JSON.stringify(stroke)}, the opacity ${now}`);
   });
   await testCase("two effect fields and then the order, before the first is saved", async (check) => {
     await select("b");
