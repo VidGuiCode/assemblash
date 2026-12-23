@@ -409,7 +409,7 @@ A write can be saved although its answer is lost. To find such a write again:
 
 The server shows a value only to a request that names it. It keeps the last 10 000 values of each project in memory, until it stops. The MCP tools do not have these headers.
 
-The HTTP page list also has `readAt`, the time of the server at the reading, in milliseconds since 1970. The first 10 characters after `txn_` are the time of a step, as in each ULID. A step with an earlier time was there before the reading.
+The HTTP page list has `allSteps` when the request is `GET /api/projects/{id}/pages?allSteps=true`. It has the transaction of each step that undo and redo can reach. The order has no meaning. Read it one time to know which steps are older than your work: a step that is not in it came later. Do not compare the times in the transactions for this, because the clock of a computer can go back. A server before 1.17.7 has no `allSteps`.
 
 From 1.17.7, the HTTP answer of undo and redo has `revision`, `undoStep` and `redoStep`. The answer of the MCP tools does not have them: read `list_pages`. The `transaction` of an answer names the undo itself, and not a step. Do not send it as `expectedTransaction`.
 
