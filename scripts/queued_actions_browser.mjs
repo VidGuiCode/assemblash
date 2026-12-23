@@ -189,6 +189,7 @@ try {
       await page.click("#generated-confirm");
     }, (doc) => doc.layers.some((one) => one.type === "svg")],
     "a guide": [async () => { await canvasField("#guide-new-position"); await run(`const input = document.querySelector("#guide-new-position"); type(input, "123"); setTimeout(() => document.querySelector("#guide-add").click(), 30);`); await pause(80); }, (doc) => doc.canvas.guides?.some((one) => one.position === 123)],
+    "a layout of guides": [async () => { await canvasField("#guides-layout"); await page.click("#guides-layout"); await wait(`document.querySelector("[data-layout-apply]")`, "the layout dialog"); await page.click("[data-layout-apply]"); }, (doc) => doc.canvas.guides?.map((one) => one.position).join() === "266.667,533.333"],
     "the page size": [async () => { await canvasField("#canvas-width"); await run(`type(document.querySelector("#canvas-width"), "810"); document.querySelector("#canvas-apply").click();`); }, (doc) => doc.canvas.width === 810],
     "a background image": [async () => { await canvasField("#canvas-background-image"); await run(`const input = [...document.querySelectorAll(".canvas-image-input input[type=file], #advanced-inspector input[type=file]")][0]; input.files = ${file}.files; input.dispatchEvent(new Event("change", { bubbles: true })); setTimeout(() => [...document.querySelectorAll(".canvas-image-input button")].at(-1)?.click(), 50);`); await pause(120); }, (doc) => Boolean(doc.canvas.backgroundImage)],
     undo: [() => page.click("#undo"), null],
