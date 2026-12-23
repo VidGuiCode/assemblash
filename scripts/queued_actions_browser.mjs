@@ -1326,6 +1326,40 @@ try {
     await question();
     await answerNo();
   });
+  await testCase("redo: a person alone, two steps, directly after a reload", async (check) => {
+    await select("b");
+    await press("ArrowRight");
+    await press("ArrowRight");
+    await quiet();
+    await page.click("#undo");
+    await page.click("#undo");
+    await quiet();
+    await page.reload();
+    await wait(`document.querySelector('.layer-hitbox[data-id="${id.a}"]') && !document.querySelector("#redo").disabled`, "the project again");
+    await run(PREPARE);
+    await quiet();
+    for (const x of [301, 302]) {
+      await step("redo");
+      check(!await asks() && await xOf("b") === x, `${await asks() ? "a question for a person alone, " : ""}b is at ${await xOf("b")}`);
+      if (await asks()) await answerNo();
+    }
+  });
+  await testCase("undo: a person alone, the answer was lost, then many edits in another project", async (check) => {
+    await run("gate.hold = true;");
+    await moveB();
+    await release("lose", false);
+    await quiet();
+    const other = await call("/document", undefined, "other");
+    for (let count = 0; count < 260; count++) {
+      const response = await fetch(`${server.base}/api/projects/other/operations`, { method: "POST", headers: { "content-type": "application/json", "x-assemblash-request": `other-${count}` },
+        body: JSON.stringify({ actor, operation: { op: "updateCanvas", width: other.canvas.width } }) });
+      assert.ok(response.ok, await response.text());
+    }
+    check(await xOf("b") === 301, "the edit is not saved");
+    await step();
+    check(!await asks() && await xOf("b") === 300, `${await asks() ? "a question for a person alone, " : ""}b is at ${await xOf("b")}`);
+    if (await asks()) await answerNo();
+  });
   await testCase("undo: a person alone, quick and with a slow server", async (check) => {
     for (const key of ["ArrowRight", "ArrowDown", "ArrowRight"]) { await select("b"); await press(key); await quiet(); }
     const after = layer(await read(), "b").transform;
@@ -1812,7 +1846,7 @@ try {
       await quiet();
       await quietFrames();
       const after = await page.evaluate("markOf(document.activeElement)");
-      if (!foreign && after !== mark) check(false, `${mark}: the keyboard is in ${after}`);
+      if (after !== mark) check(false, `${mark}: the keyboard is in ${after}`);
       if (how === "a typed character" && after === mark) { const value = await page.evaluate("document.activeElement.value"); if (value !== "7") check(false, `${mark}: the text is ${JSON.stringify(value)}`); }
       await special("Backspace", 8);
       await special("Delete", 46);
@@ -1852,6 +1886,16 @@ try {
     await special("Backspace", 8);
     await quiet();
     check(at(await read(), "b") !== -1, "the layer is gone");
+  });
+  await testCase("a field that is taken away: a click without a press on a layer gives the keys back", async (check) => {
+    await select("b");
+    await page.click("#properties-tab");
+    await wait(`document.querySelector("#transform-x")`, "the field");
+    await into("#transform-x");
+    await run(`document.querySelector("#transform-x").closest(".field").remove(); document.querySelector('.layer[data-id="${id.c}"]').click();`);
+    await special("ArrowRight", 39);
+    await quiet();
+    check(await xOf("c") === 501 && await xOf("b") === 300, `c is at ${await xOf("c")}, b is at ${await xOf("b")}`);
   });
   await testCase("the text of a gradient: it stays after a save, and Apply saves it", async (check) => {
     const gradient = { kind: "linear", angle: 90, stops: [{ offset: 0, color: "#ff0000", alpha: 1 }, { offset: 1, color: "#0000ff", alpha: 1 }] };
@@ -1975,6 +2019,47 @@ try {
     await quiet();
     check(at(await read(), "t") !== -1, "the layer is gone");
     check(await page.evaluate("document.activeElement.value") === text.slice(0, -1), "Backspace is not for the field");
+  });
+  for (const inside of ["the end", "a selection"]) await testCase(`the colour in the toolbar: another client changes the page, the caret has ${inside}`, async (check) => {
+    await select("t");
+    await run(`document.querySelector("[data-paint-trigger=text-color]").click();`);
+    await wait(`document.querySelector("[data-paint-popover] input[data-paint-solid]")?.getClientRects().length`, "the colour");
+    await into("[data-paint-popover] input[data-paint-solid]");
+    await keys("#ff0000");
+    await special("Enter", 13);
+    await quiet();
+    const range = inside === "a selection" ? [1, 4] : [7, 7];
+    await run(`document.activeElement.setSelectionRange(${range});`);
+    const { version } = await edit({ op: "move", id: id.b, dx: 1, dy: 0 });
+    await wait(`Number(document.querySelector("#version").textContent.replace(/\\D/g, "")) >= ${version}`, "the change of the other client");
+    await quiet();
+    await pause(400);
+    const now = await page.evaluate(`(() => { const one = document.activeElement; return [Boolean(one.closest("[data-paint-popover]")), one.value, one.selectionStart, one.selectionEnd]; })()`);
+    check(JSON.stringify(now) === JSON.stringify([true, "#ff0000", ...range]), JSON.stringify(now));
+    await keys("7");
+    check(await page.evaluate("document.activeElement.value") === (inside === "a selection" ? "#7000" : "#ff00007"), "the next key is not for the field");
+    await special("Backspace", 8);
+    check(at(await read(), "t") !== -1, "the layer is gone");
+  });
+  await testCase("the form of a slot: the text stays while another client changes the page", async (check) => {
+    await edit({ op: "defineSlot", slot: { name: "title", layer: id.t, kind: "text" } });
+    await select("t");
+    await page.click("#properties-tab");
+    await wait(`document.querySelector(".slot-edit")`, "the slot");
+    await quiet();
+    await openSections();
+    await run(`document.querySelector(".slot-edit").click();`);
+    await wait(`document.querySelector(".slot-edit-name")`, "the form");
+    await into(".slot-edit-name");
+    check(await page.evaluate(`document.activeElement.matches(".slot-edit-name")`), "the name does not take the keyboard");
+    await keys("headline");
+    await tab();
+    await edit({ op: "move", id: id.b, dx: 1, dy: 0 });
+    await pause(600);
+    check(await page.evaluate(`document.querySelector(".slot-edit-name")?.value`) === "headline", `the name is ${await page.evaluate(`document.querySelector(".slot-edit-name")?.value`)}`);
+    // The page follows again when the person leaves the form.
+    await run(`document.querySelector("#canvas").focus();`);
+    await wait(`!document.querySelector(".slot-edit-name")`, "the page follows");
   });
   for (const place of ["another project", "Home"]) await testCase(`undo: the person goes to ${place} before the question`, async (check) => {
     // An own step first, so the page asks the server to take a step.
