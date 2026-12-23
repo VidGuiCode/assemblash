@@ -1131,6 +1131,17 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         load_page(&self.project_dir, page)
     }
 
+    /// The version and the [`Session::revision`] of one page, without a copy
+    /// of its content.
+    pub fn page_revision(&self, page: &DocumentId) -> Result<(u64, String), PagesError> {
+        if page == self.root_id() {
+            let root: &Session = self.root.borrow();
+            return Ok((root.version(), root.revision()));
+        }
+        self.page_at_revision(page)
+            .map(|(document, revision)| (document.version, revision))
+    }
+
     /// Refuses a change that was made for other content than the page has
     /// now. Use it with the project held, before the change.
     pub fn check_revision(
@@ -1141,7 +1152,7 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         let Some(expected) = expected else {
             return Ok(());
         };
-        let (_, actual) = self.page_at_revision(page)?;
+        let (_, actual) = self.page_revision(page)?;
         if actual == expected {
             return Ok(());
         }

@@ -2675,8 +2675,7 @@ async fn history_step(
         } else {
             pages.redo(&actor, now_millis(), &mut UlidIdSource)?
         };
-        let (document, revision) = pages.page_at_revision(&page)?;
-        let version = document.version;
+        let (version, revision) = pages.page_revision(&page)?;
         let paged = pages.is_paged();
         let (undo_step, redo_step) = pages.next_steps();
         let mut undo_step = undo_step.map(crate::pages::StepInfo::from);
