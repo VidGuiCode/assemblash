@@ -875,6 +875,7 @@ const knownApiErrors = {
   versionConflict: "errors.versionConflict",
   layersChanged: "status.layersChanged",
   saveUncertain: "errors.saveUncertain",
+  requestRepeated: "errors.requestRepeated",
   projectFilesChanged: "errors.projectFilesChanged",
   projectLocked: "errors.projectLocked",
   invalidProjectId: "errors.invalidProjectId",
@@ -5049,7 +5050,7 @@ async function takeBack(edit: PendingEdit, error: unknown): Promise<void> {
   drawInspector();
   // No answer does not say that the server did not save it, and a conflict
   // says that the page is old. Only another answer says what the server has.
-  if (api.isRefusal(error) && !(error instanceof api.ApiError && ["versionConflict", "saveUncertain"].includes(error.code))) return;
+  if (api.isRefusal(error) && !api.isUncertain(error) && !(error instanceof api.ApiError && error.code === "versionConflict")) return;
   let now: Document;
   // When this read fails too, the refusal is the message. The page follows the
   // server again with its next answer.
@@ -5197,7 +5198,7 @@ async function submitRuns(draft: RunsDraft): Promise<RunsSubmit> {
   });
   if (outcome.status === "applied") return { status: "applied" };
   report("apply runs", outcome.error);
-  return { status: acknowledged ? "committed" : outcome.error instanceof api.ApiError ? "refused" : "unknown", error: acknowledged ? translate("runs.committed") : outcome.error instanceof api.ApiError ? apiErrorMessage(outcome.error) : `${translate("runs.failed")} ${String(outcome.error)}` };
+  return { status: acknowledged ? "committed" : outcome.error instanceof api.ApiError && !api.isUncertain(outcome.error) ? "refused" : "unknown", error: acknowledged ? translate("runs.committed") : outcome.error instanceof api.ApiError ? apiErrorMessage(outcome.error) : `${translate("runs.failed")} ${String(outcome.error)}` };
 }
 
 /** Whether the page has each value of an edit already, so that it changes nothing. */

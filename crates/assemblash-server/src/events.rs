@@ -125,6 +125,12 @@ struct Activity {
 #[derive(Debug, Clone)]
 pub(crate) struct RequestId(Option<String>);
 
+impl RequestId {
+    pub(crate) fn into_text(self) -> Option<String> {
+        self.0
+    }
+}
+
 /// How many request ids the server keeps for each project.
 const RECENT_REQUESTS: usize = 10_000;
 

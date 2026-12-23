@@ -189,7 +189,12 @@ export function watchWrites(next: WriteWatch): void {
 
 /** Whether a failed write can be on the server all the same. */
 function writeIsLost(error: unknown): boolean {
-  return !isRefusal(error) || (error instanceof ApiError && error.code === "saveUncertain");
+  return !isRefusal(error) || isUncertain(error);
+}
+
+/** A refusal that says: the change may be on the server. */
+export function isUncertain(error: unknown): boolean {
+  return error instanceof ApiError && ["saveUncertain", "requestRepeated"].includes(error.code);
 }
 
 /**
@@ -205,11 +210,19 @@ let requestCount = 0;
 const pageRequestId = Array.from(crypto.getRandomValues(new Uint8Array(12)), (byte) => byte.toString(16).padStart(2, "0")).join("");
 
 /**
+ * A new id for a write. When a connection breaks, the browser can send a write
+ * again by itself: the server knows the id and gives the first answer again.
+ */
+function newRequestId(): string {
+  return `${pageRequestId}-${++requestCount}`;
+}
+
+/**
  * One change of a project that becomes an undo step. The id of the request
  * finds the step again when the answer does not arrive.
  */
 async function write<T extends object>(project: string, path: string, method: "POST" | "PUT", body: unknown): Promise<T> {
-  const id = `${pageRequestId}-${++requestCount}`;
+  const id = newRequestId();
   let result: T;
   try {
     result = await request<T>(`/api/projects/${encodeURIComponent(project)}/${path}`, {
@@ -811,7 +824,7 @@ async function step(project: string, direction: "undo" | "redo", transaction: st
   try {
     result = await request<StepResult>(`/api/projects/${encodeURIComponent(project)}/${direction}`, {
       method: "POST",
-      headers: { "content-type": "application/json", ...findLost(project) },
+      headers: { "content-type": "application/json", "x-assemblash-request": newRequestId(), ...findLost(project) },
       body: JSON.stringify({ actor: { kind: "human", name: "reference UI" }, ...check }),
     });
   } catch (error) {
@@ -1104,7 +1117,7 @@ export async function uploadAsset(
     onPage(page, `/api/projects/${encodeURIComponent(project)}/assets?filename=${encodeURIComponent(file.name)}`),
     {
       method: "POST",
-      headers: { "content-type": file.type || "application/octet-stream" },
+      headers: { "content-type": file.type || "application/octet-stream", "x-assemblash-request": newRequestId() },
       body: file,
     },
   );

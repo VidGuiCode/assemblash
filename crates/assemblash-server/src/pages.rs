@@ -308,6 +308,23 @@ pub fn list(session: &mut Session) -> Result<PageList, ApiError> {
     })
 }
 
+/// Whether a page of the project lists this asset.
+pub(crate) fn has_asset(session: &mut Session, asset: &str) -> Result<bool, ApiError> {
+    let pages = attach(session)?;
+    for page in pages.pages() {
+        let document = pages.page_document(&page)?;
+        if document.assets.iter().any(|one| one.id.as_str() == asset) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether the project has this transaction.
+pub(crate) fn has_transaction(session: &mut Session, transaction: &str) -> Result<bool, ApiError> {
+    Ok(attach(session)?.has_transaction(transaction))
+}
+
 /// The transaction of each step that undo and redo can reach.
 pub(crate) fn all_steps(session: &mut Session) -> Result<Vec<String>, ApiError> {
     let steps = attach(session)?.step_transactions();

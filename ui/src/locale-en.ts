@@ -612,6 +612,7 @@ export const en = {
   "errors.connectionCut": "The connection was cut. The page shows the saved state. Later changes that build on the last change were not saved.",
   "errors.connectionCutUnknown": "The connection was cut. The last change was possibly not saved. Reload the page when the connection is back.",
   "errors.saveUncertain": "The disk did not confirm the save. The change may have been saved. Open the project again to see its state.",
+  "errors.requestRepeated": "The connection broke while Studio saved the change. The change may have been saved. Look at the page before you make it again.",
   "errors.projectFilesChanged": "The project files changed outside Assemblash. Nothing was saved. Close the project and open it again.",
   "errors.projectLocked": "Another process has this project open.",
   "errors.invalidProjectId": "Invalid project name.",

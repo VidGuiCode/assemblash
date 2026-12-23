@@ -614,6 +614,7 @@ export const de: Record<keyof typeof en, string> = {
   "errors.connectionCut": "Die Verbindung wurde unterbrochen. Die Seite zeigt den gespeicherten Stand. Spätere Änderungen, die auf der letzten aufbauen, wurden nicht gespeichert.",
   "errors.connectionCutUnknown": "Die Verbindung wurde unterbrochen. Die letzte Änderung wurde möglicherweise nicht gespeichert. Laden Sie die Seite neu, sobald die Verbindung wieder besteht.",
   "errors.saveUncertain": "Die Festplatte hat das Speichern nicht bestätigt. Die Änderung wurde möglicherweise gespeichert. Öffnen Sie das Projekt erneut, um den Stand zu sehen.",
+  "errors.requestRepeated": "Die Verbindung brach beim Speichern ab. Die Änderung wurde möglicherweise gespeichert. Sehen Sie sich die Seite an, bevor Sie sie wiederholen.",
   "errors.projectFilesChanged": "Die Projektdateien wurden außerhalb von Assemblash geändert. Es wurde nichts gespeichert. Schließen Sie das Projekt und öffnen Sie es erneut.",
   "errors.projectLocked": "Ein anderer Prozess hat dieses Projekt geöffnet.",
   "errors.invalidProjectId": "Ungültiger Projektname.",

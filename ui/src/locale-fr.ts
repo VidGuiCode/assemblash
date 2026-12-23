@@ -613,6 +613,7 @@ export const fr: Record<keyof typeof en, string> = {
   "errors.connectionCut": "La connexion a été coupée. La page montre l’état enregistré. Les modifications suivantes qui dépendent de la dernière n’ont pas été enregistrées.",
   "errors.connectionCutUnknown": "La connexion a été coupée. La dernière modification n’a peut-être pas été enregistrée. Rechargez la page quand la connexion est revenue.",
   "errors.saveUncertain": "Le disque n’a pas confirmé l’enregistrement. La modification a peut-être été enregistrée. Rouvrez le projet pour voir son état.",
+  "errors.requestRepeated": "La connexion s’est interrompue pendant l’enregistrement. La modification a peut-être été enregistrée. Regardez la page avant de la refaire.",
   "errors.projectFilesChanged": "Les fichiers du projet ont changé en dehors d’Assemblash. Rien n’a été enregistré. Fermez le projet, puis rouvrez-le.",
   "errors.projectLocked": "Un autre processus a ouvert ce projet.",
   "errors.invalidProjectId": "Nom de projet non valide.",

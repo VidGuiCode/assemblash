@@ -377,6 +377,311 @@ fn a_step_has_the_request_id_of_its_write_for_the_client_that_names_it() {
     assert!(named("a b").is_null());
 }
 
+/// A browser can send a write again when the connection closed before the
+/// answer. The same request gets the first answer, and there is one step.
+#[test]
+fn the_same_request_again_changes_nothing_and_has_the_same_answer() {
+    let harness = Harness::start();
+    create_project(&harness, "p");
+    let client = Client { harness: &harness };
+    let send = |route: &str, id: &str, body: &Value| {
+        let head = format!("application/json\r\nX-Assemblash-Request: {id}");
+        let body = body.to_string();
+        http::request(
+            "POST",
+            &client.url(route),
+            Some(&head),
+            Some(body.as_bytes()),
+        )
+    };
+    let count = || {
+        let steps = http::get(&client.url("pages?allSteps=true")).json();
+        steps["allSteps"].as_array().unwrap().len()
+    };
+    let edit = |width: u32, version: u64| json!({ "operation": { "op": "updateCanvas", "width": width }, "expectedVersion": version });
+    let first = send("operations", "id-1", &edit(500, 0));
+    let again = send("operations", "id-1", &edit(500, 0));
+    assert_eq!((first.status, again.status), (200, 200));
+    assert_eq!(first.json(), again.json());
+    assert_eq!(count(), 1);
+    // Another content, another id or no id is another write.
+    assert_eq!(send("operations", "id-1", &edit(501, 0)).status, 409);
+    assert_eq!(send("operations", "id-2", &edit(500, 0)).status, 409);
+    assert_eq!(client.post("operations", edit(500, 0)).status, 409);
+    // A refusal is not kept: the same request can succeed later.
+    assert_eq!(send("operations", "id-3", &edit(502, 2)).status, 409);
+    client.width(None, 503, "human");
+    assert_eq!(send("operations", "id-3", &edit(502, 2)).status, 200);
+
+    // Undo and redo, and a page.
+    let top = text(&client.pages()["undoStep"]["transaction"]);
+    for (route, id) in [("undo", "id-4"), ("redo", "id-5")] {
+        let [one, two] = [(); 2].map(|()| send(route, id, &step(&top)));
+        assert_eq!((one.status, two.status), (200, 200), "{}", two.json());
+        assert_eq!(one.json(), two.json());
+    }
+    assert_eq!(client.pages()["undoStep"]["transaction"], json!(top));
+    let before = count();
+    let insert = json!({ "action": "insert" });
+    let answers: Vec<Value> = std::thread::scope(|scope| {
+        let send = &send;
+        let insert = &insert;
+        let work: Vec<_> = (0..4)
+            .map(|_| scope.spawn(move || send("pages", "id-6", insert).json()))
+            .collect();
+        work.into_iter().map(|one| one.join().unwrap()).collect()
+    });
+    assert!(answers.iter().all(|one| *one == answers[0]), "{answers:?}");
+    assert_eq!(count(), before + 1);
+    assert_eq!(client.pages()["pages"].as_array().unwrap().len(), 2);
+}
+
+/// The first answer counts only while the project has its change. What came
+/// between the two requests does not make a second change.
+#[test]
+fn a_repeated_write_answers_for_the_project_of_now() {
+    let harness = Harness::start();
+    create_project(&harness, "p");
+    let client = Client { harness: &harness };
+    let send = |project: &str, route: &str, id: &str, body: &Value| {
+        let head = format!("application/json\r\nX-Assemblash-Request: {id}");
+        let url = harness.url(&format!("/api/projects/{project}/{route}"));
+        http::request("POST", &url, Some(&head), Some(body.to_string().as_bytes()))
+    };
+    let edit = |width: u32, version: u64| json!({ "operation": { "op": "updateCanvas", "width": width }, "expectedVersion": version });
+    let steps = |project: &str| {
+        let url = harness.url(&format!("/api/projects/{project}/pages?allSteps=true"));
+        http::get(&url).json()["allSteps"].as_array().unwrap().len()
+    };
+    let first = send("p", "operations", "id-1", &edit(500, 0));
+    assert_eq!(first.status, 200, "{}", first.json());
+
+    // Closed in between, and undone in between: still one change, and the
+    // undo stays.
+    client.done("close", json!({}));
+    let again = send("p", "operations", "id-1", &edit(500, 0));
+    assert_eq!((again.status, again.json()), (200, first.json()));
+    client.done("undo", json!({}));
+    let again = send("p", "operations", "id-1", &edit(500, 0));
+    assert_eq!((again.status, again.json()), (200, first.json()));
+    assert!(client.pages()["undoStep"].is_null());
+
+    // An undo on the second page of a project with pages.
+    client.done("pages", json!({ "action": "insert" }));
+    let page = page_id(&client.pages(), 1);
+    let top = client.width(Some(&page), 501, "human");
+    let undone = send("p", "undo", "id-2", &step(&top));
+    let again = send("p", "undo", "id-2", &step(&top));
+    assert_eq!((again.status, again.json()), (200, undone.json()));
+
+    // A dry run changes nothing, so it runs again.
+    let mut dry = edit(600, client.pages()["pages"][0]["version"].as_u64().unwrap());
+    dry["dryRun"] = json!(true);
+    for _ in 0..2 {
+        assert_eq!(send("p", "operations", "id-3", &dry).status, 200);
+    }
+
+    // Undo took the step back, and a new edit came. The history still has it,
+    // so the copy gets the first answer, and makes no second change.
+    client.width(None, 502, "human");
+    let edit_top = client.pages()["pages"][0]["version"].as_u64().unwrap();
+    let dropped = send("p", "operations", "id-4", &edit(503, edit_top));
+    assert_eq!(dropped.status, 200, "{}", dropped.json());
+    client.done("undo", json!({}));
+    client.width(None, 504, "human");
+    let there = client.pages();
+    let copy = send("p", "operations", "id-4", &edit(503, edit_top));
+    assert_eq!((copy.status, copy.json()), (200, dropped.json()));
+    assert_eq!(client.pages(), there);
+
+    // Renamed: the old address has no project, and the new one no copy.
+    let before = steps("p");
+    let renamed = http::post_json(
+        &harness.url("/api/projects/p/rename"),
+        &json!({ "name": "q" }),
+    );
+    assert_eq!(renamed.status, 200, "{}", renamed.json());
+    let copy = || send("p", "operations", "id-1", &edit(500, 0));
+    assert_eq!(repeated(&copy()), 409);
+    assert_eq!(steps("q"), before);
+
+    // Another project with the old name never gets the change of the first
+    // one, and the answer is no success.
+    create_project(&harness, "p");
+    assert_eq!(repeated(&copy()), 409);
+    assert_eq!(repeated(&send("p", "undo", "id-2", &step(&top))), 409);
+    assert_eq!(steps("p"), 0);
+
+    // The same after a delete. A new request is not a copy.
+    assert!(http::delete(&harness.url("/api/projects/p")).status < 300);
+    assert_eq!(repeated(&copy()), 409);
+    create_project(&harness, "p");
+    assert_eq!(repeated(&copy()), 409);
+    assert_eq!(steps("p"), 0);
+    let new = send("p", "operations", "id-9", &edit(500, 0));
+    assert_eq!((new.status, steps("p")), (200, 1));
+}
+
+/// The status of an answer that says: this request came before.
+fn repeated(answer: &http::Response) -> u16 {
+    assert_eq!(error_code(answer), "requestRepeated", "{}", answer.json());
+    answer.status
+}
+
+/// Neither refusals nor many other writes make the server forget a write.
+#[test]
+fn a_repeated_write_is_known_while_the_server_runs() {
+    let harness = Harness::start();
+    create_project(&harness, "p");
+    let client = Client { harness: &harness };
+    let send = |id: &str, body: &Value| {
+        let head = format!("application/json\r\nX-Assemblash-Request: {id}");
+        let url = client.url("operations");
+        http::request("POST", &url, Some(&head), Some(body.to_string().as_bytes()))
+    };
+    // No version, so a second change would succeed.
+    let edit = |x: u32| json!({ "operation": { "op": "updateCanvas", "width": x } });
+    let steps = || {
+        let list = http::get(&client.url("pages?allSteps=true")).json();
+        list["allSteps"].as_array().unwrap().len()
+    };
+    let first = send("mine", &edit(500));
+    assert_eq!(first.status, 200);
+    let wrong = json!({ "operation": { "op": "updateCanvas", "width": 1 }, "expectedVersion": 99 });
+    for number in 0..150 {
+        assert_eq!(send(&format!("wrong-{number}"), &wrong).status, 409);
+    }
+    let again = send("mine", &edit(500));
+    assert_eq!((again.status, again.json()), (200, first.json()));
+    assert_eq!(steps(), 1);
+
+    for number in 0..130 {
+        assert_eq!(send(&format!("more-{number}"), &edit(501)).status, 200);
+    }
+    // Its answer is gone, and it is no new write.
+    assert_eq!(repeated(&send("mine", &edit(500))), 409);
+    assert_eq!(steps(), 131);
+}
+
+/// The answer to an undo can name the request of a different client. Only a
+/// reader that asks for the same ids gets it.
+#[test]
+fn a_repeated_undo_shows_no_request_id_to_another_reader() {
+    let harness = Harness::start();
+    create_project(&harness, "p");
+    let client = Client { harness: &harness };
+    let write = |id: &str, width: u32| {
+        with_header(
+            "POST",
+            &client.url("operations"),
+            &format!("X-Assemblash-Request: {id}"),
+            &json!({ "operation": { "op": "updateCanvas", "width": width } }),
+        )
+    };
+    write("secret", 500);
+    let top = text(&write("top", 501)["transaction"]);
+    let undo = |find: &str| {
+        let head = format!("application/json\r\nX-Assemblash-Request: undo-1{find}");
+        let body = step(&top).to_string();
+        http::request(
+            "POST",
+            &client.url("undo"),
+            Some(&head),
+            Some(body.as_bytes()),
+        )
+    };
+    let named = "\r\nX-Assemblash-Find: secret";
+    let first = undo(named);
+    assert_eq!(first.json()["undoStep"]["request"], "secret");
+    assert_eq!(undo(named).json(), first.json());
+    for other in ["", "\r\nX-Assemblash-Find: another"] {
+        let answer = undo(other);
+        assert!(!answer.json().to_string().contains("secret"), "{other}");
+        assert_eq!(repeated(&answer), 409);
+    }
+    assert_eq!(
+        client.pages()["undoStep"]["transaction"],
+        first.json()["undoStep"]["transaction"]
+    );
+}
+
+/// A large write, and an upload, make one change too.
+#[test]
+fn a_large_repeated_request_makes_one_change() {
+    let harness = Harness::start();
+    create_project(&harness, "p");
+    let client = Client { harness: &harness };
+    let head = "application/json\r\nX-Assemblash-Request: id-1";
+    let body = json!({ "expectedVersion": 0, "operation": { "op": "updateCanvas", "width": 500 } });
+    let body = format!("{}{body}", " ".repeat(1_200_000));
+    let send = || {
+        http::request(
+            "POST",
+            &client.url("operations"),
+            Some(head),
+            Some(body.as_bytes()),
+        )
+    };
+    assert_eq!((send().status, send().status), (200, 200));
+    let steps = || http::get(&client.url("pages?allSteps=true")).json()["allSteps"].clone();
+    assert_eq!(steps().as_array().unwrap().len(), 1);
+
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"/>"##;
+    let head = "image/svg+xml\r\nX-Assemblash-Request: id-2";
+    let url = client.url("assets?filename=a.svg");
+    let upload = || http::request("POST", &url, Some(head), Some(svg));
+    let first = upload();
+    assert_eq!(first.status, 201);
+    let after = client.pages();
+    let again = upload();
+    assert!(again.status < 300, "{}", again.json());
+    assert_eq!(client.pages(), after);
+    assert_eq!(again.json(), first.json());
+    // The project is another one now. It does not get the file.
+    assert!(http::delete(&harness.url("/api/projects/p")).status < 300);
+    create_project(&harness, "p");
+    let empty = client.pages();
+    assert_eq!(repeated(&upload()), 409);
+    assert_eq!(client.pages(), empty);
+}
+
+/// The server finishes a write whose client went away, and has its answer.
+#[test]
+fn a_write_whose_connection_closed_has_its_answer_for_the_next_request() {
+    use std::io::Write as _;
+    let harness = Harness::start();
+    create_project(&harness, "p");
+    let client = Client { harness: &harness };
+    let url = client.url("operations");
+    let (address, path) = url
+        .strip_prefix("http://")
+        .unwrap()
+        .split_once('/')
+        .unwrap();
+    let edit = json!({ "operation": { "op": "updateCanvas", "width": 500 }, "expectedVersion": 0 })
+        .to_string();
+    for round in 0..20 {
+        let edit = edit.replace(
+            "\"expectedVersion\":0",
+            &format!("\"expectedVersion\":{round}"),
+        );
+        let mut stream = std::net::TcpStream::connect(address).unwrap();
+        write!(
+            stream,
+            "POST /{path} HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\nX-Assemblash-Request: cut-{round}\r\nContent-Length: {}\r\n\r\n{edit}",
+            edit.len()
+        )
+        .unwrap();
+        // The server has the request when it reads the end of the stream.
+        std::thread::sleep(std::time::Duration::from_millis(round % 5));
+        drop(stream);
+        let head = format!("application/json\r\nX-Assemblash-Request: cut-{round}");
+        let again = http::request("POST", &url, Some(&head), Some(edit.as_bytes()));
+        assert_eq!(again.status, 200, "round {round}: {}", again.json());
+        assert_eq!(again.json()["version"], json!(round + 1));
+    }
+}
+
 /// The ids of one project stay when a different project gets many writes, and
 /// when the project gets a new name.
 #[test]

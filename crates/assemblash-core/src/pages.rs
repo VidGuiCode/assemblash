@@ -1072,6 +1072,19 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         reachable(steps, self.position(), self.head())
     }
 
+    /// Whether the project has this transaction: an edit, a change of the
+    /// page list, an undo or a redo. An undone one is still there.
+    pub fn has_transaction(&self, transaction: &str) -> bool {
+        let root = self.root.borrow().history().entries();
+        root.iter()
+            .any(|entry| entry.transaction.as_str() == transaction)
+            || self.journal.iter().any(|entry| {
+                entry.transaction.as_str() == transaction
+                    || matches!(&entry.kind, PageEntryKind::PageEdit { page_transaction, .. }
+                        if page_transaction.as_str() == transaction)
+            })
+    }
+
     /// Refuses an undo (`undoing`) or a redo when the step that it would
     /// take is not `expected`. Use it with the project held, before the
     /// change.

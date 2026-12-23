@@ -74,6 +74,14 @@ pub fn router_with_limits(
     access: crate::Access,
     limits: BodyLimits,
 ) -> Router {
+    // Each write that is an undo step or takes one, and each upload.
+    let repeats = |largest| crate::repeat::Repeats::new(state.clone(), largest);
+    let once = axum::middleware::from_fn_with_state(
+        repeats(crate::repeat::WRITE_BYTES),
+        crate::repeat::once,
+    );
+    let once_upload =
+        axum::middleware::from_fn_with_state(repeats(limits.asset), crate::repeat::once);
     Router::new()
         // The interface, at the root. Everything under /api is the engine;
         // everything else is one of a fixed list of files (see `crate::ui`).
@@ -148,30 +156,35 @@ pub fn router_with_limits(
         .route("/api/projects/{id}/close", post(close_project))
         .route("/api/projects/{id}/history", get(get_history))
         .route("/api/projects/{id}/validate", get(validate_project))
-        .route("/api/projects/{id}/operations", post(apply_operation))
+        .route(
+            "/api/projects/{id}/operations",
+            post(apply_operation).layer(once.clone()),
+        )
         .route(
             "/api/projects/{id}/operation-batches",
-            post(apply_operation_batch),
+            post(apply_operation_batch).layer(once.clone()),
         )
         .route(
             "/api/projects/{id}/generated-layers",
-            post(add_generated_layer),
+            post(add_generated_layer).layer(once.clone()),
         )
         .route(
             "/api/projects/{id}/generated-layers/{layer}",
-            axum::routing::put(regenerate_layer),
+            axum::routing::put(regenerate_layer).layer(once.clone()),
         )
         .route(
             "/api/projects/{id}/pages",
-            get(list_pages).post(change_pages),
+            get(list_pages).post(change_pages).layer(once.clone()),
         )
-        .route("/api/projects/{id}/undo", post(undo))
-        .route("/api/projects/{id}/redo", post(redo))
+        .route("/api/projects/{id}/undo", post(undo).layer(once.clone()))
+        .route("/api/projects/{id}/redo", post(redo).layer(once))
         // A photograph is megabytes, and axum's default is 2 MB: without
         // this the route refused ordinary uploads (DEF-20).
         .route(
             "/api/projects/{id}/assets",
-            post(upload_asset).layer(DefaultBodyLimit::max(limits.asset)),
+            post(upload_asset)
+                .layer(DefaultBodyLimit::max(limits.asset))
+                .layer(once_upload),
         )
         .route("/api/projects/{id}/thumbnail.png", get(thumbnail))
         .route("/api/projects/{id}/preview.png", get(preview))
