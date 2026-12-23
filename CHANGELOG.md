@@ -47,6 +47,9 @@ Each of these faults was also in earlier releases.
 - Two pages can show the same picture. Before, the copy of a page with a picture was empty in Studio, and the export of all pages failed. The saved project was correct.
 - In the **Properties** and **Position** panels, a field keeps the keyboard and the typed text when an earlier edit is saved. Before, the text was lost, and **Backspace** could delete the layer.
 - Two quick changes of one layer stay, such as X and then Y, the stroke width and then the dash pattern, or two effects. Before, the second change put the old value of the first one back.
+- A typed decimal point and the place of the caret stay when an earlier edit is saved. Before, `12.5` could become `125`.
+- A quick change back to an earlier value is saved. Before, it could be ignored.
+- A colour that you type is saved with **Enter** or when you leave the field. Before, a part of it could be saved as a step of its own.
 - A new width or colour of a stroke keeps its dash pattern and its ends.
 - **Redo** is available while an **Undo** waits for its answer. Before, a quick **Redo** was ignored, and the next **Undo** took one step too many.
 - In the **Layers** panel, a layer that you drag up takes the place above the layer where you drop it. Before, it went one place too high, or the move to the top was refused.
