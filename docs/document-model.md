@@ -171,9 +171,9 @@ assemblash canvas set ./poster --no-guides
 
 The layout replaces all guides of the page that Studio knows. An entry of a different program stays. The change is one `updateCanvas` operation, and one undo brings the old guides back. After it, the lines are usual guides: move, add, or remove each one. The document does not store the layout. If you change the page size, the guides stay in their position. Use the dialog again.
 
-If the size, the margins, or the guides of the page change while the dialog is open, Studio shows the new page and asks you to check the preview. A change of a layer while the dialog is open does not stop the layout. If a different client changes the page after you confirm and before the layout is saved, Studio does not replace the guides, also when only a layer changed. Studio gives the reason.
+If the size, the margins, the guides, the bleed, or the background of the page change while the dialog is open, Studio shows the new page and asks you to check the preview. A change of a layer while the dialog is open does not stop the layout. If a different client changes the page after you confirm and before the layout is saved, Studio does not replace the guides, also when only a layer changed. Studio gives the reason.
 
-If an entry that stays in the list has a whole number above 9007199254740991 or below -9007199254740991, Studio does not change the guides, because a browser cannot keep each such number exactly. You can remove the guide that has the number, if no other entry in the list has such a number.
+If an entry that stays in the list has a whole number above 9007199254740991 or below -9007199254740991, Studio does not change the guides, because a browser cannot keep each such number exactly. You can remove the guide that has the number, if no other entry in the list has such a number. **Layout guides** does nothing while any guide or entry of the page has such a number, also a guide that the layout replaces. Remove this guide first.
 
 For each axis, Studio divides the area into equal cells:
 
@@ -199,7 +199,7 @@ When the rulers show, a drag that starts on a guide moves the guide, not the lay
 
 ### Guides in copies and templates
 
-**Duplicate**, **Copy project**, **Use template**, and **Duplicate page** copy the guides, the margins, and the bleed of each page. The copy has no link to its source: a change to the copy never changes the source.
+**Duplicate**, **Copy project**, and **Use template** copy the guides, the margins, and the bleed of each page. **Duplicate page** copies them for one page. The copy has no link to its source: a change to the copy never changes the source.
 
 A project is a template only when it has a slot. **Copy project** also copies a project that has only a layout. If Studio cannot confirm that an edit that waits before the copy was saved, it makes no copy and gives the reason.
 

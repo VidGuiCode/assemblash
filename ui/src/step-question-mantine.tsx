@@ -40,8 +40,9 @@ function StepQuestionView({ controller }: { controller: Controller }) {
       const now = document.activeElement;
       if (now && now !== document.body && !now.closest("#step-question")) return;
       for (const to of [before.current, document.getElementById("canvas")]) {
-        if (to instanceof HTMLElement && to !== document.body) to.focus({ preventScroll: true });
-        if (to && document.activeElement === to) return;
+        if (!(to instanceof HTMLElement) || to === document.body) continue;
+        to.focus({ preventScroll: true });
+        if (document.activeElement === to) return;
       }
     };
   }, [opened]);

@@ -10567,7 +10567,7 @@ function e1({ canvas: e, lines: t }) {
 }
 function t1({ view: e, opening: t, closing: n, waits: o, apply: r, close: s, focus: a }) {
   const { canvas: i } = e, c = v.useMemo(() => Yw(i), [i]), { key: d } = c, u = Zd(i), [f, h] = v.useState("columns3"), [m, g] = v.useState("page"), [y, x] = v.useState(d), [w, C] = v.useState(null), j = v.useRef(null), k = v.useRef(null);
-  cy(JSON.stringify([t, e.page, d]), n, `${f} ${m}`);
+  cy(JSON.stringify([t, e.page, o, d]), n, `${f} ${m}`);
   const N = ma(i), A = N.filter((D) => !ga(i, D)).length, { layout: O, result: T } = c.of(f, m), L = Zh(i), M = T instanceof Qd ? Bi(T) : null, V = y !== d, z = (D) => (q) => {
     D(q), x(d), C(null);
   };
@@ -10668,7 +10668,8 @@ function r1({ controller: e }) {
         const f = document.activeElement;
         if (!(f && f !== document.body && !f.closest("#step-question"))) {
           for (const h of [c.current, document.getElementById("canvas")])
-            if (h instanceof HTMLElement && h !== document.body && h.focus({ preventScroll: !0 }), h && document.activeElement === h) return;
+            if (!(!(h instanceof HTMLElement) || h === document.body) && (h.focus({ preventScroll: !0 }), document.activeElement === h))
+              return;
         }
       };
   }, [o]), e.show = (f, h = !1) => {

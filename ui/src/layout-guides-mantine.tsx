@@ -96,7 +96,7 @@ function Content({ view, opening, closing, waits, apply, close, focus }: {
   const [refused, setRefused] = useState<GuideProblem | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const alert = useRef<HTMLParagraphElement>(null);
-  useOffer(JSON.stringify([opening, view.page, key]), closing, `${name} ${area}`);
+  useOffer(JSON.stringify([opening, view.page, waits, key]), closing, `${name} ${area}`);
 
   const guides = guidesOf(canvas);
   const outside = guides.filter((guide) => !onPage(canvas, guide)).length;

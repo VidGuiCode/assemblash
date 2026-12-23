@@ -115,9 +115,10 @@ export interface LayoutOffer {
 export interface LayoutOffers {
   of(name: LayoutName, area: LayoutArea): LayoutOffer;
   /**
-   * The text of each operation or refusal, and of what they replace. So it
-   * changes when an offer changes, for any reason. It has all of them, and not
-   * only the selected one: a choice of the person does not change it.
+   * The text of the complete canvas, which the dialog draws, and of each
+   * operation or refusal. So it changes when the drawing or an offer changes,
+   * for any reason. It has all offers, and not only the selected one: a choice
+   * of the person does not change it.
    */
   key: string;
 }
@@ -127,11 +128,15 @@ export function layoutOffers(canvas: Canvas): LayoutOffers {
   for (const name of Object.keys(LAYOUTS) as LayoutName[]) for (const area of ["page", "safe"] as const) all.set(`${name} ${area}`, layoutOffer(canvas, name, area));
   const texts = [...all].map(([choice, { result }]) => [choice, result instanceof GuideProblem ? [result.fault, result.count] : result]);
   // The server writes no empty list, and the page shows an own removal as one.
-  return { of: (name, area) => all.get(`${name} ${area}`)!, key: JSON.stringify([canvas.guides ?? [], texts]) };
+  const { guides, ...rest } = canvas;
+  return { of: (name, area) => all.get(`${name} ${area}`)!, key: JSON.stringify([rest, guides ?? [], texts]) };
 }
 
 function layoutOffer(canvas: Canvas, name: LayoutName, area: LayoutArea): LayoutOffer {
   if (unreadableGuides(canvas)) return { layout: null, result: new GuideProblem("unreadable") };
+  // Also in a guide that would go away: another client can change such a number,
+  // and this page reads the same one. So the person removes this guide first.
+  if (isRounded(canvas.guides)) return { layout: null, result: new GuideProblem("number") };
   if (area === "safe" && !safeMargins(canvas)) return { layout: null, result: new GuideProblem("noArea") };
   const layout = layoutLines(canvas, name, area);
   if (!layout) return { layout, result: new GuideProblem("tooSmall") };

@@ -19,14 +19,14 @@ The checks ran in a headless browser, on Linux. They did not run on a real scree
 ### Added
 
 - Studio: **Layout guides** in the **Guides** section of the page settings and in the command search. It adds the guides of 3 columns, 12 columns or a 3 × 3 grid to the page or to the safe area. The dialog shows the lines, the size of a cell and how many guides it replaces, before it changes the page. One **Undo** brings the old guides back.
-- When the size, the margins or the guides of the page change while the dialog is open, the dialog says so and shows the new preview. Studio does not replace guides that you did not see.
+- When the size, the margins, the guides, the bleed or the background of the page change while the dialog is open, the dialog says so and shows the new preview. Studio does not replace guides that you did not see.
 
 ### Fixed
 
 Each of these faults was also in earlier releases.
 
 - Studio can edit the guides of a page that has an entry of another program with a number such as `45.0`. Before, each edit of the guides was refused.
-- When a guide or an entry that stays in the list has a whole number above 9007199254740991 or below -9007199254740991, Studio does not change the guides and gives the reason. A browser cannot keep each such number exactly. You can still remove the guide that has the number, if it is the only entry with such a number. Before, an edit of the guides could change such a number without a warning: 1.17.7 stored 9007199254740993 as 9007199254740992.
+- When a guide or an entry that stays in the list has a whole number above 9007199254740991 or below -9007199254740991, Studio does not change the guides and gives the reason. A browser cannot keep each such number exactly. You can still remove the guide that has the number, if it is the only entry with such a number. **Layout guides** does nothing until you remove it. Before, an edit of the guides could change such a number without a warning: 1.17.7 stored 9007199254740993 as 9007199254740992.
 - A copy of a project has the name that you type. Before, it had the name of its source.
 - When Studio cannot confirm that an edit that waits was saved, it does not make a copy of the project that waits behind this edit. The message gives the reason. This includes **Undo** of an agent step in the activity list. Before, the copy was made without the edit, and its message replaced the refusal.
 - After the question about the **Undo** or **Redo** of a step of another client, the keyboard is for the page again. Before, no part of the page had it. When the question is above another dialog, **Escape** closes only the question.

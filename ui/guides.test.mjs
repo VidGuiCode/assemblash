@@ -313,12 +313,12 @@ test("a layout goes only to the canvas that the person saw", () => {
   }
   // The operation has the unknown entries too.
   assert.equal(fault(edit, { ...seen, guides: [v(10), "text"] }), "changed");
-  // Bleed and a colour do not change the result of a layout.
-  assert.equal(fault(edit, { ...seen, background: "#fff", bleed: inset(9, 9) }), null);
+  // The dialog compares the complete canvas.
+  assert.equal(fault(edit, { ...seen, bleed: inset(9, 9) }), "changed");
   for (const guides of ["grid", 7, {}]) assert.equal(fault(layoutOf(canvas(guides)), canvas(guides)), "unreadable");
 });
 
-test("the key of the offers names each operation, each refusal and what goes away", () => {
+test("the key of the offers names the canvas, each operation and each refusal", () => {
   const page = { width: 900, height: 600, margins: inset(30, 30) };
   const key = (guides, more) => layoutOffers({ ...page, guides, ...more }).key;
   const others = (count) => Array.from({ length: count }, (_, at) => ({ id: at }));
@@ -329,10 +329,17 @@ test("the key of the offers names each operation, each refusal and what goes awa
   // The new lines are the same, but another guide goes away.
   for (const guides of [[v(45)], [v(44, { label: "a" })], [v(44), v(44)], [], "grid"]) assert.notEqual(key(guides), base, JSON.stringify(guides));
   for (const more of [{ width: 901 }, { height: 601 }, { margins: inset(30, 31) }, { margins: null }]) assert.notEqual(key([v(44)], more), base, JSON.stringify(more));
-  assert.equal(key([v(44)], { background: "#000", bleed: inset(3, 3) }), base);
+  for (const more of [{ background: "#000" }, { bleed: inset(3, 3) }, { later: 1 }]) assert.notEqual(key([v(44)], more), base, JSON.stringify(more));
+  // Finding H2 of the review: no operation changes, but the drawing does.
+  for (const [one, two] of [[{ width: 900, height: 2 }, { width: 900, height: 1 }],
+    [{ width: 900, height: 600, margins: { left: 30, right: 30, top: 299, bottom: 299 } }, { width: 900, height: 600, margins: { left: 30, right: 30, top: 100, bottom: 498 } }]]) {
+    assert.notEqual(layoutOffers(one).key, layoutOffers(two).key);
+  }
   // An own removal shows as an empty list, and the server writes none.
   assert.equal(key([]), key(undefined));
   assert.equal(key([]), key(null));
+  // The list has another place in the object after an own edit.
+  assert.equal(layoutOffers({ guides: [], width: 900, height: 600, margins: inset(30, 30) }).key, layoutOffers({ width: 900, height: 600, margins: inset(30, 30) }).key);
 });
 
 test("the operation that the dialog shows is the one that is sent", () => {
@@ -384,8 +391,9 @@ test("no guide edit sends a whole number that this page rounded", () => {
     const on = read(`[${line(`,"code":${number}`)},${line("", 20)}]`);
     assert.equal(fault({ kind: "move", guide: on.guides[0], position: 7 }, on), "number", "the keys of a guide move with it");
     assert.deepEqual(editedGuides({ kind: "remove", guide: on.guides[0] }, on), [v(20)], "a guide that goes away is not sent");
-    // 200 and 400 are the lines of the layout. The guide at 300 goes away.
-    assert.equal(fault(layoutOf(on), on), null);
+    // 200 and 400 are the lines of the layout. The guide at 300 would go away,
+    // but this page cannot see when another client changes its number.
+    assert.equal(fault(layoutOf(on), on), "number");
     const stays = read(`[${line(`,"code":${number}`, 200)}]`);
     assert.equal(fault(layoutOf(stays), stays), "number", "a guide that stays in its place keeps its keys");
   }

@@ -565,6 +565,8 @@ testCase("the question about an undo: Enter at once cancels, and Tab and Enter a
     await theirs(at, 77);
     await at.page.evaluate("gate.hold = false, gate.held.shift()('pass')");
     await at.wait(`document.activeElement?.matches("[data-step-cancel]")`, "the question");
+    // A key from before the first frame with the question is not an answer to it.
+    await at.page.evaluate("new Promise((go) => requestAnimationFrame(() => setTimeout(() => setTimeout(go, 0), 0)))");
     if (answer === "undo") await at.key("Tab");
     await at.key("Enter");
     await at.wait(`!document.querySelector("[data-step-confirm]")`, "the answer"); await at.quiet(); await pause(200);
@@ -1185,6 +1187,81 @@ testCase("an own removal of the only guide waits, then a layout", { size: [900, 
     await at.mouse("mouseReleased", apply, 1); await at.closed(); await at.quiet();
     at.check(equal(await at.guides(), [v(300), v(600)]), `${how}, a press: ${JSON.stringify(await at.guides())}`);
     await theirs(at, 10); await at.wait(`document.querySelector('[data-guide="vertical:10:0"]')`, "the guide");
+  }
+});
+
+// --- the steps of the fourth review ---------------------------------------------
+
+/** Writes guides as this exact text: JavaScript cannot have each whole number. */
+const exact = async (at, guides) => {
+  const answer = await fetch(`${server.base}/api/projects/${at.id}/operations`, { method: "POST", headers: { "content-type": "application/json" },
+    body: `{"actor":${JSON.stringify(actor)},"operation":{"op":"updateCanvas","guides":${guides}}}` });
+  assert.ok(answer.ok, await answer.text());
+};
+/** Holds a press on Apply, also when the button is off, and answers its end. */
+const hold = async (at, kind) => {
+  const place = await at.place("[data-layout-apply]");
+  if (kind === "touch") await finger(at)("touchStart", [{ ...place, id: 1 }]);
+  else if (kind === "mouse") { await at.mouse("mouseMoved", place); await at.mouse("mousePressed", place, 1); }
+  else { await at.focusApply(); await at.keyDown(" "); }
+  return async () => {
+    if (kind === "touch") await finger(at)("touchEnd"); else if (kind === "mouse") await at.mouse("mouseReleased", await at.place("[data-layout-apply]"), 1); else await at.keyUp(" ");
+    await pause(300); await at.quiet();
+  };
+};
+
+for (const kind of ["touch", "mouse", "Space"]) testCase(`a guide that would go away has a number that the browser cannot have, and another client changes it: ${kind}`, { size: [900, 600] }, async (at) => {
+  const text = () => readFileSync(join(folder(at.id), "document.json"), "utf8");
+  await exact(at, '[{"axis":"vertical","position":44,"code":9007199254740992}]');
+  await at.wait(`document.querySelector('[data-guide="vertical:44:0"]')`, "the guide");
+  await at.openDialog(); await pause(100);
+  const end = await hold(at, kind);
+  const version = await at.page.evaluate(`document.querySelector("#version").textContent`);
+  await exact(at, '[{"axis":"vertical","position":44,"code":9007199254740993}]');
+  await at.wait(`document.querySelector("#version").textContent !== "${version}"`, "the change");
+  await pause(150);
+  await end();
+  at.check(!at.sent.length && await at.isOpen() && text().includes("9007199254740993"), `${at.sent}`);
+  const seen = await at.dialog();
+  at.check(seen.off && /too large for a browser/.test(seen.problem) && !seen.replaces, JSON.stringify(seen));
+  if (await at.isOpen()) { await at.key("Escape"); await at.closed(); }
+  // The person removes this guide, and then the layout can go on the page.
+  await at.page.evaluate(`document.querySelector('[data-guide="vertical:44:0"] .guide-remove').click()`); await at.quiet();
+  await at.openDialog(); await at.tap("[data-layout-apply]"); await at.closed(); await at.quiet();
+  at.check(equal(await at.guides(), [v(300), v(600)]), `after the removal: ${JSON.stringify(await at.guides())}`);
+});
+
+for (const [what, size, canvas, change] of [
+  ["the height, with a guide that is then outside", [900, 600], { guides: [{ ...h(200), code: 9007199254740992 }, h(500)] }, { height: 300 }],
+  ["a height of two pixels", [900, 2], { guides: [v(44)] }, { height: 1 }],
+  ["the place of a low safe area", [900, 600], { guides: [v(44)], margins: { top: 299, bottom: 299, left: 30, right: 30 } }, { margins: { top: 100, bottom: 498, left: 30, right: 30 } }],
+]) testCase(`a press is held, the operation stays the same, and another client changes ${what}`, { size, canvas }, async (at) => {
+  const guides = JSON.stringify(await at.guides());
+  for (const kind of ["touch", "mouse", "Space"]) {
+    await at.openDialog(); await pause(100);
+    const end = await hold(at, kind);
+    await call(at.id, "/operations", { actor, operation: { op: "updateCanvas", ...change } });
+    await pause(500);
+    const alert = (await at.dialog()).alert;
+    at.check(/Check the preview/.test(alert ?? ""), `${kind}: no message`);
+    await end();
+    at.check(!at.sent.length && await at.isOpen() && JSON.stringify(await at.guides()) === guides, `${kind}: ${at.sent}`);
+    if (!await at.isOpen()) return;
+    await at.key("Escape"); await at.closed();
+    await call(at.id, "/undo", { actor }); await at.quiet(); await pause(200);
+  }
+});
+
+testCase("the question about an undo, when no control had the keyboard before it", { size: [900, 600], layer: true }, async (at) => {
+  for (const answer of ["Escape", "cancel", "confirm"]) {
+    await at.select();
+    await at.tap("#save-state");
+    at.check(await at.focus() === "BODY", `before: ${await at.focus()}`);
+    await at.keyDownWith("z", CTRL);
+    await at.wait(`document.querySelector("[data-step-confirm]")?.getClientRects().length`, "the question"); await pause(150);
+    if (answer === "Escape") await at.key("Escape"); else await at.tap(`[data-step-${answer}]`);
+    await at.wait(`!document.querySelector("[data-step-confirm]")`, "the answer"); await at.quiet(); await pause(150);
+    at.check(await at.focus() === "canvas", `${answer}: the focus is at ${await at.focus()}`);
   }
 });
 
