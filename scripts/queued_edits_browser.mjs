@@ -139,7 +139,7 @@ try {
   };
   const quiet = async () => {
     for (let calm = 0, left = 200; calm < 4 && left > 0; left -= 1) {
-      calm = await page.evaluate(`!gate.held.length && document.querySelector("#canvas").dataset.view === "settled" && !document.querySelector("#save-state").textContent.includes("Working")`) ? calm + 1 : 0;
+      calm = await page.evaluate(`!gate.held.length && document.querySelector("#canvas").dataset.view === "settled" && !document.querySelector("#save-state").textContent.match(/Working|Saving/)`) ? calm + 1 : 0;
       await pause(30);
     }
   };
