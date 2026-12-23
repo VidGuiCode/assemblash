@@ -25,6 +25,11 @@ export interface QueuedAction {
   /** Changes nothing on the server. The other actions count as `writing`. */
   reads?: boolean;
   /**
+   * `false` for work that writes but does not edit the project, as a preview
+   * or a copy. Without a word an action is an edit: see `unsettledEdits`.
+   */
+  edits?: boolean;
+  /**
    * Latest-wins coalescing key. Two actions that are queued but not yet
    * dispatched and share a key do not both run: the newer replaces the
    * older, and the older's promise resolves as superseded.
@@ -110,12 +115,13 @@ export class ActionQueue {
   }
 
   /**
-   * Each writing action that is not settled. For an action that needs the
-   * result of all of them: a later one can succeed after an earlier refusal.
+   * Each edit that is not settled. For an action that needs the result of all
+   * of them: a later one can succeed after an earlier refusal.
    */
-  get unsettledWrites(): WriteFate[] {
-    const waiting = this.pending.filter(({ action }) => !action.reads).map(({ fate }) => fate);
-    return this.running && !this.running.reads ? [this.runningFate, ...waiting] : waiting;
+  get unsettledEdits(): WriteFate[] {
+    const edits = (action: QueuedAction): boolean => !action.reads && action.edits !== false;
+    const waiting = this.pending.filter(({ action }) => edits(action)).map(({ fate }) => fate);
+    return this.running && edits(this.running) ? [this.runningFate, ...waiting] : waiting;
   }
 
   /** How many actions are waiting. Exposed for diagnostics, not decisions. */
@@ -124,10 +130,10 @@ export class ActionQueue {
   }
 
   /** Use the same queue without coalescing or treating refusal as success. */
-  async outcome<T>(label: string, run: () => Promise<T>, options: { background?: boolean; reads?: boolean } = {}): Promise<ActionOutcome<T>> {
+  async outcome<T>(label: string, run: () => Promise<T>, options: { background?: boolean; reads?: boolean; edits?: boolean } = {}): Promise<ActionOutcome<T>> {
     let outcome: ActionOutcome<T> | undefined;
     await this.enqueue({
-      label, coalesceKey: null, background: options.background ?? false, reads: options.reads ?? options.background ?? false,
+      label, coalesceKey: null, background: options.background ?? false, reads: options.reads ?? options.background ?? false, edits: options.edits,
       run: async () => { outcome = { status: "applied", value: await run() }; },
       onError: (error) => { outcome = { status: "refused", error }; },
     });

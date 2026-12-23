@@ -14,7 +14,8 @@ export interface Host {
   document(): Document | null;
   say(message: string, kind?: "info" | "error"): void;
   /** Queues an action for the project on the screen now. */
-  guard(what: string, run: (project: string) => Promise<void>): Promise<void>;
+  /** `work` does not edit the project. */
+  guard(what: string, run: (project: string) => Promise<void>, kind?: "write" | "work"): Promise<void>;
   refresh(): Promise<void>;
 }
 
@@ -103,7 +104,7 @@ function TemplatesPanel({ host, projectController }: {
       anchor.click();
       // Kept a moment: a browser can start the download after the click.
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-    });
+    }, "work");
   }
 
   async function render(what: string, variants: api.Variant[]): Promise<void> {
@@ -114,7 +115,7 @@ function TemplatesPanel({ host, projectController }: {
         what,
         version: formatNumber(rendered.templateVersion),
       }));
-    });
+    }, "work");
   }
 
   async function projectChanged(draft: TemplateDraft | null = null): Promise<void> {
@@ -203,7 +204,7 @@ function TemplatesPanel({ host, projectController }: {
       }
       setBatch(loaded);
       host.say(formatCount("templates.loadedVariants", loaded.length, { file: file.name }));
-    });
+    }, "work");
   }
 
   async function uploadImage(event: ChangeEvent<HTMLInputElement>) {

@@ -269,7 +269,7 @@ export const fr: Record<keyof typeof en, string> = {
   "projects.duplicateTitle": "Copier le projet",
   "projects.duplicate": "Copier",
   "projects.duplicated": "{name} copié vers {newName}.",
-  "projects.notDuplicated": "Aucune copie n’a été faite.",
+  "projects.notDuplicated": "Une modification de ce projet n’a pas été enregistrée. Aucune copie n’a été faite.",
   "projects.reloadButton": "Recharger le projet",
   "projects.deleteButton": "Supprimer le projet",
   "settings.workspace": "Espace de travail",

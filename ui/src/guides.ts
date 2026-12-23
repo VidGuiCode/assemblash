@@ -76,8 +76,6 @@ export interface Layout {
 }
 
 const round3 = (value: number): number => Math.round(value * 1000) / 1000;
-/** An edge keeps its exact place. This only removes the rest of a calculation, as in 1112.1100000000001. */
-const edge = (value: number): number => Math.abs(round3(value) - value) < 1e-9 ? round3(value) : value;
 
 /** The lines of one axis with `cells` equal cells between two margins. `null` when a cell is smaller than one pixel. */
 function axisLayout(size: number, start: number, end: number, cells: number): number[] | null {
@@ -85,9 +83,9 @@ function axisLayout(size: number, start: number, end: number, cells: number): nu
   const to = size - end, space = to - start;
   if (!(space >= cells - 1e-6)) return null;
   const lines = Array.from({ length: cells - 1 }, (_, at) => round3(start + ((at + 1) * space) / cells));
-  if (start > 0) lines.unshift(edge(start));
-  if (end > 0) lines.push(edge(to));
-  // A margin of almost nothing is the page edge, which needs no line.
+  if (start > 0) lines.unshift(start);
+  if (end > 0) lines.push(to);
+  // A margin can be too small to move the number of the page edge, which needs no line.
   return lines.filter((line) => line > 0 && line < size);
 }
 

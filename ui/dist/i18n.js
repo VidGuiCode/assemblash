@@ -267,7 +267,7 @@ const o = {
   "projects.duplicateTitle": "Copy project",
   "projects.duplicate": "Copy",
   "projects.duplicated": "Copied {name} to {newName}.",
-  "projects.notDuplicated": "No copy was made.",
+  "projects.notDuplicated": "An edit of this project was not saved. No copy was made.",
   "projects.reloadButton": "Reload project",
   "projects.deleteButton": "Delete project",
   "settings.workspace": "Workspace",
@@ -1361,7 +1361,7 @@ const o = {
   "projects.duplicateTitle": "Copier le projet",
   "projects.duplicate": "Copier",
   "projects.duplicated": "{name} copié vers {newName}.",
-  "projects.notDuplicated": "Aucune copie n’a été faite.",
+  "projects.notDuplicated": "Une modification de ce projet n’a pas été enregistrée. Aucune copie n’a été faite.",
   "projects.reloadButton": "Recharger le projet",
   "projects.deleteButton": "Supprimer le projet",
   "settings.workspace": "Espace de travail",
@@ -2455,7 +2455,7 @@ const o = {
   "projects.duplicateTitle": "Projekt kopieren",
   "projects.duplicate": "Kopieren",
   "projects.duplicated": "{name} nach {newName} kopiert.",
-  "projects.notDuplicated": "Es wurde keine Kopie erstellt.",
+  "projects.notDuplicated": "Eine Änderung an diesem Projekt wurde nicht gespeichert. Es wurde keine Kopie erstellt.",
   "projects.reloadButton": "Projekt neu laden",
   "projects.deleteButton": "Projekt löschen",
   "settings.workspace": "Arbeitsbereich",
@@ -3340,11 +3340,11 @@ function L(e) {
   const { group: t, decimal: n } = p(), r = (/\s/.test(t) ? e.trim().replace(/[ \u00a0\u2009\u202f]/g, t) : e.trim()).replace("−", "-"), i = (d) => d.replace(/[.\s]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`), l = `(?:\\d+|[1-9]\\d{0,2}(?:${i(t)}\\d{3})+)`;
   return new RegExp(`^[+-]?(?:${l}(?:${i(n)}\\d*)?|${i(n)}\\d+)$`).test(r) ? Number(r.replaceAll(t, "").replace(n, ".")) + 0 : null;
 }
-function C(e, t, n = {}) {
+function j(e, t, n = {}) {
   const a = p().plurals.select(t), r = `${e}.${a}`, i = `${e}.other`, l = Object.hasOwn(o, r) ? r : i;
   return g(l, { ...n, count: P(t) });
 }
-const j = /* @__PURE__ */ new Set(["title", "placeholder", "aria-label", "aria-description", "alt"]);
+const C = /* @__PURE__ */ new Set(["title", "placeholder", "aria-label", "aria-description", "alt"]);
 function h(e = document) {
   const t = [];
   e instanceof Element && t.push(e), t.push(...e.querySelectorAll("[data-i18n], [data-i18n-attr], [data-i18n-count]"));
@@ -3352,14 +3352,14 @@ function h(e = document) {
     const a = n.getAttribute("data-i18n");
     a && Object.hasOwn(o, a) && (n.textContent = g(a));
     const r = n.getAttribute("data-i18n-count"), i = Number(n.getAttribute("data-count"));
-    r && Number.isFinite(i) && Object.hasOwn(o, `${r}.other`) && (n.textContent = C(r, i));
+    r && Number.isFinite(i) && Object.hasOwn(o, `${r}.other`) && (n.textContent = j(r, i));
     const l = n.getAttribute("data-i18n-attr");
     if (l)
       for (const d of l.split(";")) {
         const c = d.indexOf(":");
         if (c < 0) continue;
         const m = d.slice(0, c).trim(), f = d.slice(c + 1).trim();
-        j.has(m) && Object.hasOwn(o, f) && n.setAttribute(m, g(f));
+        C.has(m) && Object.hasOwn(o, f) && n.setAttribute(m, g(f));
       }
   }
 }
@@ -3376,7 +3376,7 @@ if (typeof document < "u") {
 }
 export {
   h as bindTranslations,
-  C as formatCount,
+  j as formatCount,
   P as formatNumber,
   z as getLocale,
   D as numberText,

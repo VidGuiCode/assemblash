@@ -268,6 +268,147 @@ testCase("a finger, a second pointer and another key during a press", { size: [9
   at.check(equal(await at.guides(), [v(11)]) && JSON.stringify((await at.document()).layers) === JSON.stringify(JSON.parse(calm).layers), "the first state");
 });
 
+const theirs = (at, position) => call(at.id, "/operations", { actor, operation: { op: "updateCanvas", guides: [v(position)] } });
+const alerted = (at) => at.wait(`document.querySelector('#layout-guides [data-fact="changed"]')`, "the alert");
+
+for (const key of ["Tab", "ArrowRight"]) testCase(`a finger is down, the page changes, then ${key}, then the finger goes up`, { size: [900, 600], canvas: { guides: [v(10)] } }, async (at) => {
+  const touch = (type, touchPoints = []) => at.page.send("Input.dispatchTouchEvent", { type, touchPoints });
+  await at.openDialog();
+  // The message moves the buttons down. The finger stays, and is on the button before and after.
+  const apply = await at.place("[data-layout-apply]");
+  await touch("touchStart", [{ x: apply.x, y: apply.y + 13, id: 1 }]);
+  await theirs(at, 701);
+  await alerted(at);
+  await at.key(key);
+  at.check(await at.page.evaluate(`document.elementFromPoint(${apply.x}, ${apply.y + 13})?.closest("[data-layout-apply]") !== null`), "the finger is not on the button");
+  await touch("touchEnd");
+  await pause(400); await at.quiet();
+  at.check(!at.sent.length && await at.isOpen() && equal(await at.guides(), [v(701)]), `${at.sent} ${JSON.stringify(await at.guides())}`);
+  await at.key("Escape"); await at.closed();
+});
+
+testCase("a press on a choice from before a change chooses nothing", { size: [900, 600], canvas: { guides: [v(10)] } }, async (at) => {
+  const radio = '[data-layout-key] input[value="columns12"]';
+  for (const [at2, kind] of ["mouse", "space", "label"].entries()) {
+    await at.openDialog();
+    const target = kind === "label" ? '[data-layout-key] label[for="' + await at.page.evaluate(`document.querySelector('${radio}').id`) + '"]' : radio;
+    if (kind === "space") { await at.page.evaluate(`document.querySelector('${radio}').focus()`); await at.keyDown(" "); }
+    else { const place = await at.place(target); await at.mouse("mouseMoved", place); await at.mouse("mousePressed", place, 1); }
+    await theirs(at, 701 + at2);
+    await alerted(at);
+    if (kind === "space") await at.keyUp(" "); else await at.mouse("mouseReleased", await at.place(target), 1);
+    await pause(100);
+    const seen = await at.dialog();
+    at.check(seen.name === "columns3" && /Check the preview/.test(seen.alert), `${kind}: ${JSON.stringify(seen)}`);
+    // A new press chooses, and takes the message away.
+    await at.tap(target); await pause(60);
+    const next = await at.dialog();
+    at.check(next.name === "columns12" && !next.alert, `${kind}, again: ${JSON.stringify(next)}`);
+    await at.key("Escape"); await at.closed();
+  }
+  at.check(!at.sent.length, `${at.sent}`);
+});
+
+testCase("a click without a press is for what shows now", { size: [900, 600], canvas: { guides: [v(10)] } }, async (at) => {
+  await at.openDialog();
+  await at.tap('[data-layout-key] input[value="columns12"]');
+  await theirs(at, 701);
+  await alerted(at);
+  await at.page.evaluate(`document.querySelector("[data-layout-apply]").click()`);
+  await at.closed(); await at.quiet();
+  at.check(at.sent.length === 1 && (await at.guides()).length === 11, `${at.sent} ${JSON.stringify(await at.guides())}`);
+});
+
+for (const answer of ["Escape", "confirm"]) testCase(`the question about the undo of another client, and the dialog: ${answer}`, { size: [900, 600] }, async (at) => {
+  await at.openDialog();
+  await at.click("[data-layout-apply]");
+  await at.closed(); await at.quiet();
+  await at.page.evaluate("gate.hold = true");
+  await at.click("#undo");
+  await at.wait("gate.held.length", "the undo");
+  await at.openDialog();
+  await call(at.id, "/operations", { actor, operation: { op: "updateCanvas", guides: [v(77)] } });
+  await at.page.evaluate("gate.hold = false, gate.held.shift()('pass')");
+  await at.wait(`document.querySelector("[data-step-confirm]")?.getClientRects().length`, "the question");
+  await pause(200);
+  const seen = await at.page.evaluate(`(() => { const box = document.querySelector("[data-step-confirm]").getBoundingClientRect();
+    return { top: Boolean(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)?.closest("[data-step-confirm]")), layout: Boolean(layoutDialog()), inside: Boolean(document.activeElement.closest('[role="dialog"]')) }; })()`);
+  at.check(seen.top && !seen.layout && seen.inside, JSON.stringify(seen));
+  if (answer === "Escape") {
+    await at.key("Escape");
+    await at.wait(`!document.querySelector("[data-step-confirm]")`, "the answer");
+    await pause(100);
+    at.check(equal(await at.guides(), [v(77)]) && await at.focus() !== "BODY", `the focus is at ${await at.focus()}`);
+  } else {
+    await at.click("[data-step-confirm]");
+    await at.quiet(); await pause(200);
+    at.check(equal(await at.guides(), [v(300), v(600)]), JSON.stringify(await at.guides()));
+  }
+});
+
+testCase("the question about an undo gives the keyboard back", { size: [900, 600], layer: true }, async (at) => {
+  for (const answer of ["Escape", "confirm"]) {
+    await at.select(); await at.key("ArrowRight"); await at.quiet();
+    await at.page.evaluate("gate.hold = true");
+    await at.keyDownWith("z", CTRL);
+    await at.wait("gate.held.length", "the undo");
+    await theirs(at, answer === "Escape" ? 77 : 78);
+    await at.page.evaluate("gate.hold = false, gate.held.shift()('pass')");
+    await at.wait(`document.querySelector("[data-step-confirm]")?.contains(document.elementFromPoint(...(() => { const box = document.querySelector("[data-step-confirm]").getBoundingClientRect(); return [box.x + box.width / 2, box.y + box.height / 2]; })()))`, "the question");
+    await pause(150);
+    if (answer === "Escape") await at.key("Escape"); else await at.tap("[data-step-confirm]");
+    await at.wait(`!document.querySelector("[data-step-confirm]")`, "the answer");
+    await at.quiet(); await pause(150);
+    at.check(await at.focus() === "canvas", `${answer}: the focus is at ${await at.focus()}`);
+  }
+});
+
+testCase("with hidden panels, the canvas gets the keyboard back", { size: [900, 600] }, async (at) => {
+  await at.page.evaluate(`document.querySelector("#canvas").focus()`);
+  await at.key("Escape", 0, 2);
+  await at.key("Tab");
+  const hidden = `document.querySelector(".panels-hidden") !== null`;
+  await at.wait(hidden, "the hidden panels");
+  for (const close of ["Escape", "apply"]) {
+    await at.command();
+    if (close === "Escape") await at.key("Escape"); else await at.click("[data-layout-apply]");
+    await at.closed(); await at.quiet();
+    at.check(await at.focus() === "canvas", `${close}: the focus is at ${await at.focus()}`);
+  }
+  await at.key("Tab"); await pause(100);
+  at.check(!await at.page.evaluate(hidden), "Tab does not show the panels");
+});
+
+testCase("only an edit that failed stops a copy, and the message has the reason", { size: [900, 600] }, async (at) => {
+  const copy = async (name) => {
+    await at.click("#duplicate-project");
+    await at.wait(`document.querySelector("#name-dialog-input")?.getClientRects().length`, "the name");
+    await at.page.evaluate(`type(document.querySelector("#name-dialog-input"), "${name}")`);
+    await pause(50);
+    await at.click("#name-dialog-confirm");
+    await pause(50);
+  };
+  // An edit waits, then a page is added. The edit is refused.
+  await at.openDialog();
+  await at.page.evaluate("gate.hold = true");
+  await at.click("[data-layout-apply]");
+  await at.closed();
+  await at.wait("gate.held.length", "the layout");
+  await at.click("#page-add");
+  await copy(`${at.id}-no`);
+  await call(at.id, "/operations", { actor, operation: { op: "updateCanvas", background: "#dddddd" } });
+  await at.page.evaluate("gate.hold = false, gate.held.shift()('pass')");
+  await at.quiet(); await pause(500);
+  at.check(!existsSync(folder(`${at.id}-no`)) && await at.status() === "An edit of this project was not saved. No copy was made.", `the message is ${await at.status()}`);
+  // A copy that fails is no edit.
+  await at.page.evaluate("gate.holdCopy = true");
+  await copy(at.id);
+  await at.wait("gate.held.length", "the first copy");
+  await copy(`${at.id}-free`);
+  await at.page.evaluate("gate.holdCopy = false, gate.held.shift()('pass')");
+  await at.wait(`document.querySelector('[role=tab][data-tab-id="${at.id}-free"][aria-selected=true]')`, "the second copy");
+});
+
 testCase("the guides become unreadable while the dialog is open", { size: [900, 600], canvas: { guides: "grid" } }, async (at) => {
   // The other client removes what Studio cannot read, and takes that back later.
   await call(at.id, "/operations", { actor, operation: { op: "updateCanvas", guides: null } });
@@ -759,6 +900,7 @@ try {
     window.gate = { held: [], hold: false, slowReads: 0 };
     window.fetch = async (path, init) => {
       if ((init?.method ?? "GET") === "GET" && gate.slowReads && /\\/document([?]|$)/.test(String(path))) await new Promise((go) => setTimeout(go, gate.slowReads));
+      if (gate.holdCopy && /\\/duplicate([?]|$)/.test(String(path))) await new Promise((go) => gate.held.push(go));
       if (init?.method !== "POST" || !/\\/(operations|operation-batches|undo|redo)([/?]|$)/.test(String(path))) return real(path, init);
       const fate = gate.hold ? await new Promise((go) => gate.held.push(go)) : "pass";
       if (fate === "drop") throw new TypeError("Failed to fetch");
@@ -803,6 +945,8 @@ try {
         for (let turn = 0; turn < times; turn += 1) { await keyEvent("keyDown", key, modifiers); await keyEvent("keyUp", key, modifiers); }
       },
       mouse: (type, { x, y }, clickCount = 0) => page.send("Input.dispatchMouseEvent", { type, x, y, ...(clickCount ? { button: "left", buttons: type === "mousePressed" ? 1 : 0, clickCount } : {}) }),
+      /** A press of the mouse. `click` makes a click without a press. */
+      async tap(selector) { const to = await at.place(selector); await at.mouse("mouseMoved", to); await at.mouse("mousePressed", to, 1); await at.mouse("mouseReleased", to, 1); },
       place: (selector) => page.evaluate(`(() => { const node = document.querySelector(${JSON.stringify(selector)}); node.scrollIntoView({ block: "nearest" }); const box = node.getBoundingClientRect(); return { x: box.left + box.width / 2, y: box.top + box.height / 2 }; })()`),
       focus: () => page.evaluate(`document.activeElement?.dataset?.fact || document.activeElement?.id || document.activeElement?.tagName`),
       isOpen: () => page.evaluate("Boolean(layoutDialog())"),
@@ -847,7 +991,7 @@ try {
       },
     };
     try {
-      await page.evaluate("gate.hold = false, gate.slowReads = 0, gate.held.length = 0");
+      await page.evaluate("gate.hold = false, gate.holdCopy = false, gate.slowReads = 0, gate.held.length = 0");
       if (setup.layer) {
         const text = setup.layer === "text";
         const { created } = await call(id, "/operations", { actor, operation: { op: "create", position: { at: "root" }, transform: { x: 100, y: 100, width: 200, height: 100 },

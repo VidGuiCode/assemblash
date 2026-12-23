@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { Button, Flex, Modal, Stack, Text } from "@mantine/core";
 import { t } from "./i18n.js";
 import { mountMantinePortal, useLocaleRevision } from "./mantine-root.js";
@@ -27,7 +27,22 @@ function StepQuestionView({ controller }: { controller: Controller }) {
   const [opened, setOpened] = useState(false);
   const cancel = useRef<HTMLButtonElement>(null);
   const close = useCallback(() => { controller.closed?.(); setOpened(false); }, [controller]);
+  // What had the keyboard before the question gets it back. It can be gone or
+  // off by then, and a key for the page needs the canvas.
+  const before = useRef<Element | null>(null);
+  useLayoutEffect(() => {
+    if (!opened) return;
+    return () => {
+      const now = document.activeElement;
+      if (now && now !== document.body && !now.closest("#step-question")) return;
+      for (const to of [before.current, document.getElementById("canvas")]) {
+        if (to instanceof HTMLElement && to !== document.body) to.focus({ preventScroll: true });
+        if (to && document.activeElement === to) return;
+      }
+    };
+  }, [opened]);
   controller.show = (next) => {
+    if (next && !opened) before.current = document.activeElement;
     if (next) setQuestion(next);
     setOpened(next !== null);
   };
@@ -44,6 +59,7 @@ function StepQuestionView({ controller }: { controller: Controller }) {
       size="min(30rem, calc(100vw - 2rem))"
       padding="lg"
       closeOnClickOutside={false}
+      returnFocus={false}
       transitionProps={{ duration: 0 }}
       closeButtonProps={{ "aria-label": t("common.close") }}
     >

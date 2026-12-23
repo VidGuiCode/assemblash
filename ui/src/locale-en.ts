@@ -267,7 +267,7 @@ export const en = {
   "projects.duplicateTitle": "Copy project",
   "projects.duplicate": "Copy",
   "projects.duplicated": "Copied {name} to {newName}.",
-  "projects.notDuplicated": "No copy was made.",
+  "projects.notDuplicated": "An edit of this project was not saved. No copy was made.",
   "projects.reloadButton": "Reload project",
   "projects.deleteButton": "Delete project",
   "settings.workspace": "Workspace",

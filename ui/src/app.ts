@@ -747,8 +747,10 @@ dom.projectMenu.addEventListener("focusout", (event) => {
 const namePrompt = mountNamePrompt();
 const stepQuestion = mountStepQuestion();
 const generatedDialog = mountGeneratedDialog();
-const openLayoutGuides = mountLayoutGuides<EditTarget>({
+const layoutGuides = mountLayoutGuides<EditTarget>({
   target() {
+    // One of the two is open: the question has the keyboard.
+    if (stepQuestion.isOpen()) return null;
     const target = shownTarget();
     return target && { target, page: guidePage(target) };
   },
@@ -803,12 +805,16 @@ let shapeControlErrorsSelection = "";
  * earlier ones. Busy chrome and error text are the queue's and `report`'s
  * business now, so nothing here decides whether "now" is a good moment.
  */
-async function guard(what: string, run: () => Promise<void>, kind: "write" | "read" | "background" = "write"): Promise<void> {
+/** `work` writes something, but does not edit the project: a preview, a copy. */
+type GuardKind = "write" | "work" | "read" | "background";
+
+async function guard(what: string, run: () => Promise<void>, kind: GuardKind = "write"): Promise<void> {
   await queue.enqueue({
     label: what,
     coalesceKey: null,
     background: kind === "background",
-    reads: kind !== "write",
+    reads: kind === "read" || kind === "background",
+    edits: kind === "write",
     run: async () => {
       const target = shownTarget();
       try {
@@ -1007,7 +1013,7 @@ const projectCreator = mountProjectCreate({
       await api.createProject(id, width, height, background, id);
       created = true;
       if (await openCreatedProject(id)) say(translate("projects.created", { id }));
-    });
+    }, "work");
     return created;
   },
 });
@@ -1609,7 +1615,7 @@ const pageStack = new PageStackView(dom.pageStack, {
       case "add": return translate("pages.add");
     }
   },
-  show: (page) => void guardProject("show page", () => showPage(page), false),
+  show: (page) => void guardProject("show page", () => showPage(page), "read"),
   duplicate: (page) => { if (!pagesBusy) duplicatePageOf(page); },
   addAt: (at) => { if (!pagesBusy) addPageAfter(at > 0 ? visiblePageIds()[at - 1] ?? null : null); },
   regions: () => regionRendering,
@@ -1821,13 +1827,13 @@ el("rulers").addEventListener("pointerdown", (event) => {
 });
 
 /** Queues an action that belongs to the project on the screen now. */
-async function guardProject(what: string, run: (project: string) => Promise<void>, writes = true): Promise<void> {
+async function guardProject(what: string, run: (project: string) => Promise<void>, kind: GuardKind = "write"): Promise<void> {
   const project = state.project;
   if (!project) return;
   await guard(what, async () => {
     requireProject(project);
     await run(project);
-  }, writes ? "write" : "read");
+  }, kind);
 }
 
 /**
@@ -2004,7 +2010,7 @@ function stepPage(step: number): void {
   void guardProject("show page", async () => {
     const page = visiblePageIds()[visiblePageIds().indexOf(shownPage() ?? "") + step];
     if (page) await showPage(page);
-  }, false);
+  }, "read");
 }
 
 /**
@@ -3450,7 +3456,7 @@ function drawInspectorContent(): void {
         mountedInspectorWidgets.push(mountGuidePanel(dockSection(dom.advancedInspector, "Guides"), (edit) => {
           const problem = editGuides(edit, target);
           return problem && guideProblemMessage(problem);
-        }, (message) => say(message, "error"), openLayoutGuides));
+        }, (message) => say(message, "error"), layoutGuides.open));
       }
     }
     return;
@@ -6818,7 +6824,7 @@ const projectTabs = mountProjectTabs({
   },
   close: (id) => {
     cancelDrag();
-    void guard("close tab", () => closeTab(id));
+    void guard("close tab", () => closeTab(id), "work");
   },
   move: (id, to) => {
     if (!tabs.move(id, to)) return;
@@ -7738,6 +7744,7 @@ function askStep(project: string, direction: Direction, list: api.PageList, chan
     return;
   }
   const index = list.pages.findIndex((page) => page.pageId === step.pageId);
+  layoutGuides.close();
   stepQuestion.ask({
     direction, project, changed, transaction: step.transaction,
     text: () => ({
@@ -8343,7 +8350,7 @@ function showCommands(): void {
       field?.focus();
       field?.scrollIntoView({ block: "center" });
     }, undefined, guideWords);
-    action("layouts.open", "ph-columns", openLayoutGuides, undefined, `${guideWords} grid columns layout ${translate("layouts.words")}`);
+    action("layouts.open", "ph-columns", layoutGuides.open, undefined, `${guideWords} grid columns layout ${translate("layouts.words")}`);
     for (const { name, label, icon } of OVERLAYS) {
       action(label, icon, () => toggleOverlay(name), "view.menu", name === "guides" ? guideWords : undefined);
     }
@@ -8703,7 +8710,7 @@ function renameProjectFlow(id: string, currentName: string | null): void {
         await refresh();
       }
       drawTabs();
-    });
+    }, "work");
   });
 }
 
@@ -8718,14 +8725,14 @@ function duplicateProjectFlow(id: string, currentName: string | null): void {
   // The person copies the project as the page shows it, with the edits that
   // wait. Only the project on the screen can have such edits. One of them can
   // be refused while the person types the name.
-  const waiting = () => id === state.project ? queue.unsettledWrites : [];
+  const waiting = () => id === state.project ? queue.unsettledEdits : [];
   const asked = waiting();
   requestName("projects.duplicateTitle", "common.name", "projects.duplicate", (name) => {
     const edits = [...asked, ...waiting()];
     void guard("copy project", async () => {
       if (edits.some((edit) => edit.failed)) {
-        // The message of the refusal stays: it says what is not in the project.
-        say(`${currentStatusMessage()} ${translate("projects.notDuplicated")}`, "error");
+        // An own message: a later action can have replaced the one of the refusal.
+        say(translate("projects.notDuplicated"), "error");
         return;
       }
       if (!roomForProject()) return;
@@ -8734,7 +8741,7 @@ function duplicateProjectFlow(id: string, currentName: string | null): void {
       // would replace this one at once.
       if (!await openCreatedProject(copy.id)) return;
       say(translate("projects.duplicated", { name: currentName ?? id, newName: copy.id }));
-    });
+    }, "work");
   });
 }
 
@@ -8755,7 +8762,7 @@ function deleteProjectFlow(id: string, name: string | null): void {
     await forgetTab(id);
     say(translate("projects.deleted", { name: label }));
     await loadProjects();
-  });
+  }, "work");
 }
 
 dom.renameProject.addEventListener("click", () => {
@@ -9287,7 +9294,7 @@ dom.shutdown.addEventListener("click", () => {
     dom.shutdown.disabled = true;
     document.body.classList.add("stopped");
     say(translate("app.stopped"));
-  });
+  }, "work");
 });
 
 void guard("start", async () => {

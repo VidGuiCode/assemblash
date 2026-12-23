@@ -245,14 +245,14 @@ test("a layout puts its lines in equal cells of the page or of the safe area", (
     [900, [30, 90], "columns3", [30, 290, 550, 810]],
     [1080, [33.5, 60.25], "columns3", [33.5, 362.25, 691, 1019.75]],
     [1440, [72, 72], "columns12", [72, 180, 288, 396, 504, 612, 720, 828, 936, 1044, 1152, 1260, 1368]],
-    [1150.21, [38.1, 38.1], "columns3", [38.1, 396.103, 754.107, 1112.11]],
+    [1150.21, [38.1, 38.1], "columns3", [38.1, 396.103, 754.107, 1150.21 - 38.1]],
     [793.7007874, [37.7952756, 37.7952756], "columns3", [37.7952756, 277.165, 516.535, 755.9055118]],
-    [100.3, [50.2, 47.1], "columns3", [50.2, 51.2, 52.2, 53.2]],
+    [100.3, [50.2, 47.1], "columns3", [50.2, 51.2, 52.2, 100.3 - 47.1]],
     [10, null, "columns12", undefined],
     // A margin on one side only, and margins of almost nothing.
     [900, [0, 30], "columns3", [290, 580, 870]],
     [900, [0.0004, 0.0004], "columns3", [0.0004, 300, 600, 899.9996]],
-    [900, [1e-12, 1e-12], "columns3", [300, 600]],
+    [900, [1e-12, 1e-14], "columns3", [1e-12, 300, 600]],
   ]) {
     const page = { width, height: 700, ...(margins ? { margins: inset(margins[0], margins[1], 5, 7) } : {}) };
     const layout = layoutLines(page, name, margins ? "safe" : "page");

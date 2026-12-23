@@ -214,7 +214,7 @@ test("an action can know each writing action before it, not only the last one", 
   write("refused", async () => { await first.promise; throw new Error("no"); });
   write("a read", async () => {}, true);
   write("saved", async () => {});
-  const before = queue.unsettledWrites;
+  const before = queue.unsettledEdits;
   assert.equal(before.length, 2);
   const last = queue.lastWrite;
   const copy = write("copy", async () => {});
@@ -222,5 +222,18 @@ test("an action can know each writing action before it, not only the last one", 
   await copy;
   assert.deepEqual(before.map((one) => one.failed), [true, false]);
   assert.equal(last.failed, false, "the last write alone hides the refusal");
-  assert.deepEqual(queue.unsettledWrites, []);
+  assert.deepEqual(queue.unsettledEdits, []);
+});
+
+test("a preview, a read and a copy are no edits, and an action without a word is one", async () => {
+  const queue = new ActionQueue();
+  const gate = deferred();
+  const add = (more) => queue.enqueue({ label: "one", coalesceKey: null, run: () => gate.promise, ...more });
+  const all = [add({ edits: false }), add({ reads: true }), add({ edits: false })];
+  assert.equal(queue.unsettledEdits.length, 0);
+  assert.equal(queue.writing, true, "a copy still holds the page open");
+  all.push(add({}));
+  assert.equal(queue.unsettledEdits.length, 1);
+  gate.resolve();
+  await Promise.all(all);
 });

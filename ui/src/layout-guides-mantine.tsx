@@ -8,6 +8,7 @@
 // While it is open, no key reaches the page behind it: see `keepKeyboard`.
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { Button, Flex, Modal, Radio, Stack, Text } from "@mantine/core";
 import { guideProblemMessage, useGuideView, type GuideView } from "./guides-mantine.js";
 import { guidesOf, layoutKey, layoutLines, LAYOUTS, MAX_GUIDES, onPage, sameLayout, unreadableGuides, editedGuides, GuideProblem,
@@ -15,6 +16,7 @@ import { guidesOf, layoutKey, layoutLines, LAYOUTS, MAX_GUIDES, onPage, sameLayo
 import { formatCount, formatNumber, t, type MessageKey } from "./i18n.js";
 import { mountMantinePortal, useLocaleRevision } from "./mantine-root.js";
 import { safeMargins } from "./measure.js";
+import { judgePresses, type PressEvent } from "./presses.js";
 
 export const LAYOUT_BUTTON = "guides-layout";
 
@@ -77,6 +79,25 @@ function keepKeyboard(focus: () => void, close: () => void): () => void {
   };
 }
 
+/** The canvas that the dialog draws, or `null` when it is closed. */
+const drawing = (): string | null => document.querySelector<HTMLElement>("#layout-guides [data-layout-key]")?.dataset["layoutKey"] ?? null;
+
+/**
+ * The page can change below a press, and a browser gives the click of a finger
+ * to what is there at its end. So no control of the dialog gets a click whose
+ * press began on another drawing. `presses.ts` has the rule.
+ */
+function guardPresses(): void {
+  const counts = judgePresses((run) => { window.setTimeout(run, 0); });
+  for (const type of ["pointerdown", "pointercancel", "keydown", "keyup", "click"]) {
+    window.addEventListener(type, (event) => {
+      if (counts(event as PressEvent, drawing()) || !(event.target instanceof Element) || !event.target.closest("[data-layout-key]")) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }, true);
+  }
+}
+
 function Preview({ canvas, lines }: { canvas: GuideView["canvas"]; lines: readonly { axis: string; position: number }[] }) {
   const { width, height } = canvas;
   const safe = safeMargins(canvas);
@@ -101,12 +122,6 @@ function Content({ view, waits, apply, close, focus }: {
   /** The canvas that the person chose for. Another one gives a message until the next choice. */
   const [chosenFor, setChosenFor] = useState(key);
   const [refused, setRefused] = useState<GuideProblem | null>(null);
-  /**
-   * The canvas that was drawn when the last press began. A press confirms only
-   * the drawing that it began on. New buttons are not enough: a browser gives
-   * the click of a finger to what is below it at the end of the press.
-   */
-  const pressedOn = useRef<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const alert = useRef<HTMLParagraphElement>(null);
 
@@ -144,10 +159,9 @@ function Content({ view, waits, apply, close, focus }: {
   useLayoutEffect(() => { if (!inDialog(document.activeElement)) focus.current(); });
 
   const fact = (id: string, label: ReactNode, value: ReactNode) => <><dt>{label}</dt><dd data-fact={id}>{value}</dd></>;
-  return <Stack ref={root} gap="md" data-layout-key={key} onPointerDownCapture={() => { pressedOn.current = key; }} onKeyDownCapture={(event) => {
+  return <Stack ref={root} gap="md" data-layout-key={key} onKeyDownCapture={(event) => {
     // A key that is still down is not an answer.
     if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
-    if (!event.repeat) pressedOn.current = key;
   }}>
     <Radio.Group name="layout-name" value={name} onChange={choose(setName)} label={t("layouts.layout")}>
       <Flex gap="md" wrap="wrap" mt="xs">
@@ -181,10 +195,6 @@ function Content({ view, waits, apply, close, focus }: {
     <Flex key={`buttons ${key}`} justify="flex-end" gap="sm" wrap="wrap">
       <Button type="button" variant="default" data-layout-cancel onClick={close}>{t("common.cancel")}</Button>
       <Button type="button" data-layout-apply data-once disabled={problem !== null} onClick={() => {
-        // A click without a press, as from a screen reader, has nothing to compare.
-        const old = pressedOn.current !== null && pressedOn.current !== key;
-        pressedOn.current = null;
-        if (old) return;
         const reason = edit && apply(edit);
         if (reason) setRefused(reason);
         else close();
@@ -195,7 +205,7 @@ function Content({ view, waits, apply, close, focus }: {
 
 interface Opened<Target> { target: Target; page: string; count: number }
 
-function LayoutGuides<Target>({ host, controller }: { host: LayoutHost<Target>; controller: { open?: () => void } }) {
+function LayoutGuides<Target>({ host, controller }: { host: LayoutHost<Target>; controller: Partial<LayoutDialog> }) {
   useLocaleRevision();
   const now = useGuideView();
   const [asked, setAsked] = useState<Opened<Target> | null>(null);
@@ -205,6 +215,14 @@ function LayoutGuides<Target>({ host, controller }: { host: LayoutHost<Target>; 
     if (shown) setAsked((before) => ({ ...shown, count: (before?.count ?? 0) + 1 }));
   };
   const close = (): void => setAsked(null);
+  // At once: what opens next gets the keyboard, and gives it back to the canvas.
+  // The panel with the button can be drawn again before that.
+  const other = useRef(false);
+  controller.close = () => {
+    other.current = true;
+    flushSync(close);
+    other.current = false;
+  };
   // Another page, project or no page closes the dialog, and it stays closed.
   const view = asked && now?.page === asked.page ? now : null;
   const opened = asked !== null && view !== null;
@@ -215,8 +233,10 @@ function LayoutGuides<Target>({ host, controller }: { host: LayoutHost<Target>; 
     return () => {
       release();
       if (inDialog(document.activeElement) && !document.activeElement!.closest("#layout-guides")) return;
+      // Hidden panels keep the button, and it does not take the focus.
       const button = document.getElementById(LAYOUT_BUTTON);
-      (button?.getClientRects().length ? button : host.canvas).focus({ preventScroll: true });
+      if (!other.current) button?.focus({ preventScroll: true });
+      if (!button || document.activeElement !== button) host.canvas.focus({ preventScroll: true });
     };
   }, [opened]);
   return <Modal id="layout-guides" data-state={opened ? "open" : "closed"} opened={opened} onClose={close} title={t("layouts.title")}
@@ -226,12 +246,20 @@ function LayoutGuides<Target>({ host, controller }: { host: LayoutHost<Target>; 
   </Modal>;
 }
 
-/** Mounts the dialog one time. The answer opens it for the page on the screen. */
-export function mountLayoutGuides<Target>(host: LayoutHost<Target>): () => void {
+export interface LayoutDialog {
+  /** Opens the dialog for the page on the screen. */
+  open(): void;
+  /** For another dialog that opens now. */
+  close(): void;
+}
+
+/** Mounts the dialog one time. */
+export function mountLayoutGuides<Target>(host: LayoutHost<Target>): LayoutDialog {
   const root = window.document.createElement("div");
   root.dataset["island"] = "layout-guides";
   window.document.body.append(root);
-  const controller: { open?: () => void } = {};
+  const controller: Partial<LayoutDialog> = {};
+  guardPresses();
   mountMantinePortal("layout-guides", root, <LayoutGuides host={host} controller={controller} />);
-  return () => controller.open?.();
+  return { open: () => controller.open?.(), close: () => controller.close?.() };
 }
