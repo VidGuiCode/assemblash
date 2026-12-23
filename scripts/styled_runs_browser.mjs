@@ -139,7 +139,7 @@ try {
   result.checks.atomicUndoRedoAndRaw = true;
   // While an edit waits, the browser asks before it reloads the page.
   await page.waitFor(`window.dispatchEvent(new Event("beforeunload", { cancelable: true }))`, "no edit that waits");
-  await page.send("Page.reload");
+  await page.reload();
   await page.waitFor(`document.querySelector('#status')?.textContent?.toLowerCase().includes('ready')`, "reload");
   await open();
   await page.click("#runs-edit");

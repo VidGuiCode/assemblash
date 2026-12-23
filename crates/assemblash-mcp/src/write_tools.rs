@@ -584,6 +584,9 @@ pub struct AddChartArgs {
     /// Human-facing layer name. Default: the title.
     #[serde(default)]
     pub name: Option<String>,
+    #[serde(default, deserialize_with = "assemblash_server::pages::named_check")]
+    #[schemars(schema_with = "revision_schema", transform = no_default)]
+    pub expected_revision: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -614,6 +617,9 @@ pub struct AddTableArgs {
     /// Human-facing layer name.
     #[serde(default)]
     pub name: Option<String>,
+    #[serde(default, deserialize_with = "assemblash_server::pages::named_check")]
+    #[schemars(schema_with = "revision_schema", transform = no_default)]
+    pub expected_revision: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -636,6 +642,9 @@ pub struct AddQrArgs {
     /// Human-facing layer name.
     #[serde(default)]
     pub name: Option<String>,
+    #[serde(default, deserialize_with = "assemblash_server::pages::named_check")]
+    #[schemars(schema_with = "revision_schema", transform = no_default)]
+    pub expected_revision: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -652,6 +661,9 @@ pub struct RegenerateArgs {
     /// A new chart type, for a chart layer. The data stays.
     #[serde(default)]
     pub chart_type: Option<String>,
+    #[serde(default, deserialize_with = "assemblash_server::pages::named_check")]
+    #[schemars(schema_with = "revision_schema", transform = no_default)]
+    pub expected_revision: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -785,8 +797,35 @@ pub struct UpdateCanvasArgs {
     #[schemars(schema_with = "revision_schema")]
     pub expected_revision: Option<String>,
 }
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryStepArgs {
+    #[serde(flatten)]
+    pub write: WriteEnvelope,
+    /// Take this step (`undoStep` or `redoStep` of `list_pages`) or none.
+    #[serde(default, deserialize_with = "assemblash_server::pages::named_check")]
+    #[schemars(with = "String", transform = no_default)]
+    pub expected_transaction: Option<String>,
+}
+
+impl HistoryStepArgs {
+    fn into_write(self) -> WriteEnvelope {
+        WriteEnvelope {
+            expected_transaction: self.expected_transaction,
+            ..self.write
+        }
+    }
+}
+
 fn revision_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({ "type": "string" })
+}
+
+/// For a check that refuses `null`: the schema must not offer `null` as the
+/// value of a check that is not there.
+fn no_default(schema: &mut schemars::Schema) {
+    schema.remove("default");
 }
 
 /// Written by hand: the schema of the document type repeats long texts, and the
@@ -1024,9 +1063,8 @@ pub struct ChangePagesArgs {
     /// the single project this server holds.
     #[serde(default)]
     pub project: Option<String>,
-    /// The change, tagged by `action`: `insert` (`at`, `width`, `height`,
-    /// all optional), `insertImages` (`assets`, `at`), `duplicate`
-    /// (`pageId`), `move` (`pageId`, `to`) or `remove` (`pageId`).
+    /// The change, tagged by `action`.
+    #[serde(deserialize_with = "assemblash_server::pages::PageChange::checked")]
     pub change: assemblash_server::pages::PageChange,
     /// The page ids, in order, as `list_pages` reported them. If the page
     /// list has changed since, the change is refused (`pageListChanged`).
@@ -1677,7 +1715,11 @@ impl AssemblashMcp {
             }
             spec => parse_spec("chart", spec)?,
         };
-        self.add_generated(&args.write, &args.placement, &args.box_, args.name, &spec)
+        let write = WriteEnvelope {
+            expected_revision: args.expected_revision,
+            ..args.write
+        };
+        self.add_generated(&write, &args.placement, &args.box_, args.name, &spec)
     }
 
     /// Adds a table layer.
@@ -1712,7 +1754,11 @@ impl AssemblashMcp {
             }
             spec => parse_spec("table", spec)?,
         };
-        self.add_generated(&args.write, &args.placement, &args.box_, args.name, &spec)
+        let write = WriteEnvelope {
+            expected_revision: args.expected_revision,
+            ..args.write
+        };
+        self.add_generated(&write, &args.placement, &args.box_, args.name, &spec)
     }
 
     /// Adds a QR code layer.
@@ -1734,7 +1780,11 @@ impl AssemblashMcp {
             ),
             spec => parse_spec("qr", spec)?,
         };
-        self.add_generated(&args.write, &args.placement, &args.box_, args.name, &spec)
+        let write = WriteEnvelope {
+            expected_revision: args.expected_revision,
+            ..args.write
+        };
+        self.add_generated(&write, &args.placement, &args.box_, args.name, &spec)
     }
 
     /// Makes a generated layer again.
@@ -1761,9 +1811,13 @@ impl AssemblashMcp {
                 None,
             ));
         }
+        let write = WriteEnvelope {
+            expected_revision: args.expected_revision,
+            ..args.write
+        };
         self.backend()
             .regenerate(
-                &self.resolved(&args.write),
+                &self.resolved(&write),
                 &LayerId::new(args.layer_id),
                 assemblash_server::generated::Regenerate { spec, chart_type },
             )
@@ -1898,10 +1952,10 @@ impl AssemblashMcp {
     )]
     async fn undo(
         &self,
-        Parameters(args): Parameters<WriteEnvelope>,
+        Parameters(args): Parameters<HistoryStepArgs>,
     ) -> Result<Json<WriteOutcome>, ErrorData> {
         self.backend()
-            .undo(&self.resolved(&args))
+            .undo(&self.resolved(&args.into_write()))
             .map(Json)
             .map_err(to_error)
     }
@@ -1910,10 +1964,10 @@ impl AssemblashMcp {
     #[tool(description = "Redo the change that was last undone.")]
     async fn redo(
         &self,
-        Parameters(args): Parameters<WriteEnvelope>,
+        Parameters(args): Parameters<HistoryStepArgs>,
     ) -> Result<Json<WriteOutcome>, ErrorData> {
         self.backend()
-            .redo(&self.resolved(&args))
+            .redo(&self.resolved(&args.into_write()))
             .map(Json)
             .map_err(to_error)
     }

@@ -28,6 +28,7 @@ pub mod page_selection;
 pub mod pages;
 pub mod preview;
 pub mod render;
+mod repeat;
 pub mod site;
 pub mod state;
 pub mod tabs;
@@ -381,19 +382,27 @@ impl Server {
     /// — the executable path and the workspace — and it sits behind the same
     /// access check as every route. It never contains the token.
     pub fn with_agent_access(mut self, mcp_path: &str) -> Self {
+        let root = self.state.workspace().root().to_path_buf();
         let access = api::AgentAccess {
             mcp_url: format!("{}{mcp_path}", self.url()),
             executable: std::env::current_exe()
                 .map(|path| path.to_string_lossy().into_owned())
                 .unwrap_or_default(),
-            workspace: self.state.workspace().root().to_string_lossy().into_owned(),
+            workspace: String::new(),
+            workspace_id: self.state.workspace().folder().id(),
             token_required: self.access.needs_token(),
         };
         let route = Router::new()
             .route(
                 "/api/agent-access",
                 axum::routing::get(move || {
-                    let access = access.clone();
+                    let mut access = access.clone();
+                    // Read each time: the folder can get a new name. The server
+                    // itself keeps the path that it started with.
+                    access.workspace = std::path::absolute(&root)
+                        .unwrap_or_else(|_| root.clone())
+                        .to_string_lossy()
+                        .into_owned();
                     async move { axum::Json(access) }
                 }),
             )

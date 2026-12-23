@@ -5,12 +5,12 @@
 //! commands and the MCP page tools all call [`list`] and [`change`], so they
 //! cannot disagree about defaults, checks or answers.
 
-use assemblash_core::history::Actor;
+use assemblash_core::history::{Actor, ActorKind};
 use assemblash_core::ids::{AssetId, DocumentId, UlidIdSource};
-use assemblash_core::pages::{PagesError, ProjectPages};
+use assemblash_core::pages::{HistoryStep, PagesError, ProjectPages};
 use assemblash_core::{Document, Session};
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::ApiError;
 
@@ -45,6 +45,75 @@ pub struct PageSummary {
     pub bleed: bool,
 }
 
+/// The step that undo takes back next, or that redo brings back next.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepInfo {
+    /// Give it as `expectedTransaction`, and undo or redo takes this step or
+    /// none. It is the transaction that the answer of the change gave.
+    pub transaction: String,
+    /// The operation name, `batch`, or the label of a change of the page
+    /// list, such as `removePage`. Absent when it is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
+    /// The label of a batch, shortened, for display only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// The page that the edit changed. Absent for a change of the page list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_id: Option<String>,
+    /// Who made the change.
+    pub actor: StepActor,
+    /// The `x-assemblash-request` of the write, for a reader that names it in
+    /// `x-assemblash-find`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
+}
+
+/// The actor of a [`StepInfo`], for display only.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepActor {
+    /// The kind of actor.
+    pub kind: ActorKind,
+    /// The name that the client gave, shortened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+impl From<HistoryStep> for StepInfo {
+    fn from(step: HistoryStep) -> Self {
+        let short = |text: Option<String>| {
+            text.map(|text| crate::events::label(&text))
+                .filter(|text| !text.is_empty())
+        };
+        Self {
+            transaction: step.transaction.to_string(),
+            operation: step.operation,
+            label: short(step.label),
+            page_id: step.page.map(|page| page.as_str().to_owned()),
+            actor: StepActor {
+                kind: step.actor.kind,
+                detail: short(step.actor.detail),
+            },
+            request: None,
+        }
+    }
+}
+
+/// Reads an optional check that a request names. `null` is refused: a check
+/// that is not there must not look like a check that passed.
+pub fn named_check<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(deserializer).map(Some)
+}
+
+/// Reads a field that is there. `null` is a value, and not an absent field.
+fn present<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<StepInfo>>, D::Error> {
+    Option::deserialize(deserializer).map(Some)
+}
+
 /// The pages of a project, in order.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -57,6 +126,29 @@ pub struct PageList {
     pub can_undo: bool,
     /// Whether redo has a step to take.
     pub can_redo: bool,
+    /// The step that undo takes back next, or `null` (1.17.7). Not in the
+    /// schema of the MCP tools: their listing has a size limit. The outer
+    /// `None` is the answer of an earlier editor, which has no such field.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(skip)]
+    pub undo_step: Option<Option<StepInfo>>,
+    /// The step that redo brings back next, or `null` (1.17.7).
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(skip)]
+    pub redo_step: Option<Option<StepInfo>>,
+    /// The transaction of each step that undo and redo can reach, only when
+    /// the reader asks for it with `allSteps` (1.17.7, HTTP).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub all_steps: Option<Vec<String>>,
     /// Pages that the project names but whose files are not there, for
     /// example in a copy made by a build before 1.17.1.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -113,6 +205,37 @@ pub enum PageChange {
         /// The page to remove.
         page_id: String,
     },
+    // A build before 1.17.7 refuses the action and removes nothing. It would
+    // ignore a new field of `Remove`. The texts here are short, because the
+    // listing of the MCP tools has a size limit.
+    /// `remove`, only while the page has this content.
+    RemoveUnchanged {
+        /// The page to remove.
+        page_id: String,
+        /// Its `revision` in the page list.
+        expected_revision: String,
+    },
+}
+
+impl PageChange {
+    /// Refuses `expectedRevision` beside an action that does not compare it.
+    /// Without this, `remove` ignored the field and removed the page.
+    pub fn check_fields(change: &serde_json::Value) -> Result<(), String> {
+        if change.get("expectedRevision").is_some() && change["action"] != "removeUnchanged" {
+            return Err(
+                "expectedRevision goes with the page action removeUnchanged only".to_owned(),
+            );
+        }
+        Ok(())
+    }
+
+    /// Reads a change after [`PageChange::check_fields`].
+    pub fn checked<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let change = serde_json::Value::deserialize(deserializer)?;
+        Self::check_fields(&change).map_err(D::Error::custom)?;
+        serde_json::from_value(change).map_err(D::Error::custom)
+    }
 }
 
 /// What a page list change did.
@@ -172,13 +295,40 @@ pub fn list(session: &mut Session) -> Result<PageList, ApiError> {
             bleed: crate::render::print_geometry(&document).is_some(),
         });
     }
+    let (undo_step, redo_step) = pages.next_steps();
     Ok(PageList {
         root: pages.root_id().as_str().to_owned(),
         pages: summaries,
         can_undo: pages.can_undo(),
         can_redo: pages.can_redo(),
+        undo_step: Some(undo_step.map(StepInfo::from)),
+        redo_step: Some(redo_step.map(StepInfo::from)),
+        all_steps: None,
         missing: strings(&pages.report().missing),
     })
+}
+
+/// Whether a page of the project lists this asset.
+pub(crate) fn has_asset(session: &mut Session, asset: &str) -> Result<bool, ApiError> {
+    let pages = attach(session)?;
+    for page in pages.pages() {
+        let document = pages.page_document(&page)?;
+        if document.assets.iter().any(|one| one.id.as_str() == asset) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether the project has this transaction.
+pub(crate) fn has_transaction(session: &mut Session, transaction: &str) -> Result<bool, ApiError> {
+    Ok(attach(session)?.has_transaction(transaction))
+}
+
+/// The transaction of each step that undo and redo can reach.
+pub(crate) fn all_steps(session: &mut Session) -> Result<Vec<String>, ApiError> {
+    let steps = attach(session)?.step_transactions();
+    Ok(steps.iter().map(|step| step.as_str().to_owned()).collect())
 }
 
 /// Applies one page list change as one undo step.
@@ -250,6 +400,15 @@ pub fn change(
         }
         PageChange::Remove { page_id: page } => {
             let page = page_id(&page)?;
+            let transaction = pages.remove_page(&page, actor, now, &mut UlidIdSource)?;
+            (vec![page], Some(transaction))
+        }
+        PageChange::RemoveUnchanged {
+            page_id: page,
+            expected_revision,
+        } => {
+            let page = require_page(&pages, &page)?;
+            pages.check_revision(&page, Some(&expected_revision))?;
             let transaction = pages.remove_page(&page, actor, now, &mut UlidIdSource)?;
             (vec![page], Some(transaction))
         }
@@ -342,6 +501,15 @@ fn check(
         }
         PageChange::Remove { page_id } => {
             let page = require_page(pages, page_id)?;
+            pages.check_removable(&page)?;
+            Ok(vec![page])
+        }
+        PageChange::RemoveUnchanged {
+            page_id,
+            expected_revision,
+        } => {
+            let page = require_page(pages, page_id)?;
+            pages.check_revision(&page, Some(expected_revision))?;
             pages.check_removable(&page)?;
             Ok(vec![page])
         }

@@ -208,7 +208,7 @@ try {
             localStorage.setItem("mantine-color-scheme-value", "${theme}");
             window.beforeReload = true;
           })()`);
-          await surface.send("Page.reload");
+          await surface.reload();
           await surface.waitFor(`!window.beforeReload && document.readyState === "complete" &&
             document.documentElement.lang === "${locale}" &&
             document.documentElement.dataset.mantineColorScheme === "${theme}" &&

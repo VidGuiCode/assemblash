@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { Button, Checkbox, NativeSelect, Textarea, TextInput, Tooltip } from "@mantine/core";
 import { mountMantinePortal, useLocaleRevision } from "./mantine-root.js";
 import { startScrub, type ScrubRange } from "./scrub.js";
@@ -33,14 +33,20 @@ function InspectorField(props: InspectorFieldProps) {
   useLocaleRevision();
   const label = labelText(props.label);
   const title = props.title === undefined ? undefined : labelText(props.title);
-  const committed = useRef(props.value);
-  const input = useRef<HTMLInputElement | null>(null);
+  // The person typed, and the text did not go out yet. The field keeps no value
+  // to compare with: the edit compares with the page when it is written.
+  const typed = useRef(false);
+  const field = useRef<HTMLInputElement | null>(null);
   const cancelScrub = useRef<(() => void) | null>(null);
   useEffect(() => () => cancelScrub.current?.(), []);
   const commit = (value: string) => {
-    if (value === committed.current) return;
-    committed.current = value;
+    typed.current = false;
     props.onCommit(value);
+  };
+  const end = (value: string) => { if (typed.current) commit(value); };
+  const input = (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+    typed.current = true;
+    if (event.nativeEvent.type === "change") end(event.currentTarget.value);
   };
   if (props.options) {
     return <NativeSelect ref={(element) => { if (element) props.onMount?.(element); }} id={props.id} label={label} aria-label={label} title={title} size={props.size}
@@ -49,34 +55,34 @@ function InspectorField(props: InspectorFieldProps) {
       onChange={(event) => commit(event.currentTarget.value)} />;
   }
   if (props.type === "textarea") {
-    return <Textarea ref={(element) => { if (element) props.onMount?.(element); }} id={props.id} label={label} aria-label={label} title={title} size={props.size}
+    return <Textarea ref={(element) => { if (element) props.onMount?.(element); }} id={props.id} data-inspector-field label={label} aria-label={label} title={title} size={props.size}
       defaultValue={props.value} disabled={props.disabled} rows={props.rows} maxLength={props.maxLength}
       placeholder={props.placeholder}
       classNames={props.className ? { input: props.className } : undefined}
-      onChange={(event) => { if (event.nativeEvent.type === "change") commit(event.currentTarget.value); }}
-      onBlur={(event) => commit(event.currentTarget.value)}
+      onChange={input}
+      onBlur={(event) => end(event.currentTarget.value)}
       onKeyDown={(event) => {
         if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
         event.preventDefault();
-        commit(event.currentTarget.value);
+        end(event.currentTarget.value);
       }} />;
   }
   const caption = props.scrub && !props.disabled ? <span className="scrub-label" data-scrub={props.id}
     title={t("properties.scrub")} onPointerDown={(event) => {
-      if (!input.current || !props.scrub) return;
+      if (!field.current || !props.scrub) return;
       cancelScrub.current?.();
-      cancelScrub.current = startScrub(event.nativeEvent, event.currentTarget, input.current, props.scrub, commit);
+      cancelScrub.current = startScrub(event.nativeEvent, event.currentTarget, field.current, props.scrub, commit);
     }}>{label}</span> : label;
-  return <TextInput ref={(element) => { input.current = element; if (element) props.onMount?.(element); }} id={props.id} label={caption} aria-label={label} title={title} size={props.size}
+  return <TextInput ref={(element) => { field.current = element; if (element) props.onMount?.(element); }} id={props.id} data-inspector-field label={caption} aria-label={label} title={title} size={props.size}
     type={props.type ?? "text"} defaultValue={props.value} disabled={props.disabled}
     min={props.min} max={props.max} step={props.step} list={props.list}
     classNames={props.className ? { input: props.className } : undefined}
-    onChange={(event) => { if (event.nativeEvent.type === "change") commit(event.currentTarget.value); }}
-    onBlur={(event) => commit(event.currentTarget.value)}
+    onChange={input}
+    onBlur={(event) => end(event.currentTarget.value)}
     onKeyDown={(event) => {
       if (event.key !== "Enter") return;
       event.preventDefault();
-      commit(event.currentTarget.value);
+      end(event.currentTarget.value);
     }} />;
 }
 

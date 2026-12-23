@@ -184,6 +184,7 @@ pub async fn put_open_tabs(
     // The write waits for other writes and can retry its rename, so it runs
     // on the blocking pool.
     let stored = tabs.clone();
+    state.workspace().folder().check()?;
     tokio::task::spawn_blocking(move || {
         write_open_tabs(&root, &stored).map_err(|source| {
             ApiError::from(assemblash_core::storage::StorageError::Io {

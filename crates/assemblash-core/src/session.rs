@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use crate::document::Document;
+use crate::folder::{Folder, ProjectReplaced};
 use crate::history::{Actor, History, HistoryError};
 use crate::ids::{DocumentId, IdSource, TransactionId};
 use crate::liveness::{process_is_alive, this_host, Liveness};
@@ -47,6 +48,10 @@ pub enum SessionError {
     /// The operation itself was refused.
     #[error(transparent)]
     Operation(#[from] OpError),
+
+    /// The path of the project leads to another folder now.
+    #[error(transparent)]
+    Replaced(#[from] ProjectReplaced),
 
     /// Another process holds the project.
     ///
@@ -141,11 +146,18 @@ pub(crate) struct ProjectLock {
     contents: String,
     /// The lock file belongs to an enclosing owner, which removes it.
     held_by_caller: bool,
+    /// The folder of the project that this claims. A session writes only
+    /// while the path leads to it. `None` for a session that does not write.
+    folder: Option<Folder>,
+    /// The lock file in that folder, when its path has no link and is not
+    /// relative: the claim can go although the path leads to another folder.
+    real: Option<PathBuf>,
 }
 
 impl ProjectLock {
     pub(crate) fn acquire(project_dir: &Path, now: Option<u64>) -> Result<Self, SessionError> {
         let path = project_dir.join(LOCK_FILE);
+        let folder = Some(Folder::of_project(project_dir));
         let contents = serde_json::to_string(&LockContents {
             pid: std::process::id(),
             since: now,
@@ -164,10 +176,12 @@ impl ProjectLock {
                 use std::io::Write as _;
                 let _ = file.write_all(contents.as_bytes());
                 Ok(Self {
+                    real: std::fs::canonicalize(&path).ok(),
                     path,
                     owned: true,
                     contents,
                     held_by_caller: false,
+                    folder,
                 })
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -191,17 +205,27 @@ impl ProjectLock {
             owned: false,
             contents: String::new(),
             held_by_caller: false,
+            folder: None,
+            real: None,
         }
     }
 
-    /// The caller holds the project lock; this session may write.
-    fn held_by_caller() -> Self {
+    /// The caller holds the project lock, this one; a page session under it
+    /// may write.
+    fn for_page(&self) -> Self {
         Self {
             path: PathBuf::new(),
             owned: true,
             contents: String::new(),
             held_by_caller: true,
+            folder: self.folder.clone(),
+            real: None,
         }
+    }
+
+    fn check(&self) -> Result<(), ProjectReplaced> {
+        let checked = self.folder.as_ref().map_or(Ok(()), Folder::check);
+        checked.map_err(|_| ProjectReplaced)
     }
 }
 
@@ -213,10 +237,10 @@ impl Drop for ProjectLock {
         // Compare, then remove. Another owner can only write a new lock after
         // the file is gone, so a file that holds this lock's bytes is this
         // lock's file.
-        let still_ours =
-            std::fs::read_to_string(&self.path).is_ok_and(|text| text == self.contents);
-        if still_ours {
-            let _ = std::fs::remove_file(&self.path);
+        for path in std::iter::once(&self.path).chain(&self.real) {
+            if std::fs::read_to_string(path).is_ok_and(|text| text == self.contents) {
+                let _ = std::fs::remove_file(path);
+            }
         }
     }
 }
@@ -419,6 +443,8 @@ pub struct Session {
     page: bool,
     document: Document,
     history: History,
+    /// The files as this session read or wrote them last.
+    seen: std::cell::Cell<Files>,
     /// Held for as long as the session is, released on drop.
     _lock: ProjectLock,
     recovered: bool,
@@ -523,6 +549,7 @@ impl Session {
             page: false,
             document,
             history,
+            seen: std::cell::Cell::new(files_of(project_dir)),
             _lock: lock,
             recovered: false,
         })
@@ -536,7 +563,9 @@ impl Session {
         page_dir: &Path,
         assets_root: &Path,
         document: Document,
+        project: &Session,
     ) -> Result<Self, SessionError> {
+        project.writable()?;
         storage::save_page(&document, page_dir)?;
         let mut history = History::open(page_dir)?;
         history.expect_document(document.id.clone());
@@ -547,21 +576,27 @@ impl Session {
             page: true,
             document,
             history,
-            _lock: ProjectLock::held_by_caller(),
+            seen: std::cell::Cell::new(files_of(page_dir)),
+            _lock: project._lock.for_page(),
             recovered: false,
         })
     }
 
-    /// Opens a document folder whose lock the caller already holds.
+    /// Opens a document folder of the project that `project` holds.
     ///
     /// `document_dir` is the project folder for the page in `document.json`,
     /// or a page folder. Assets resolve under `assets_root`.
-    pub(crate) fn open_held(document_dir: &Path, assets_root: &Path) -> Result<Self, SessionError> {
+    pub(crate) fn open_held(
+        document_dir: &Path,
+        assets_root: &Path,
+        project: &Session,
+    ) -> Result<Self, SessionError> {
+        project.writable()?;
         Self::open_with(
             document_dir,
             assets_root,
             document_dir != assets_root,
-            ProjectLock::held_by_caller(),
+            project._lock.for_page(),
         )
     }
 
@@ -629,6 +664,8 @@ impl Session {
         page: bool,
         lock: ProjectLock,
     ) -> Result<Self, SessionError> {
+        // Before the files are read. After a repair, the content decides.
+        let seen = files_of(project_dir);
         let mut document = storage::load_with_assets(project_dir, assets_root)?;
         if page {
             // Before the history of the folder is used, and before a repair
@@ -719,6 +756,7 @@ impl Session {
             page,
             document,
             history,
+            seen: std::cell::Cell::new(seen),
             _lock: lock,
             recovered,
         })
@@ -732,6 +770,44 @@ impl Session {
     /// The document as it currently is.
     pub fn document(&self) -> &Document {
         &self.document
+    }
+
+    /// Refuses when the path of the project leads to another folder now, or
+    /// when another program changed the document or the journal: a backup, a
+    /// `git checkout`, a sync program. The document in memory is the old one
+    /// then, and a write would put it over the new one.
+    ///
+    /// Each write of a session asks this before its first file. A caller that
+    /// writes a file of its own into the project asks it too.
+    pub fn writable(&self) -> Result<(), SessionError> {
+        self._lock.check()?;
+        if !self._lock.owned {
+            return Ok(());
+        }
+        let files = files_of(&self.project_dir);
+        if files != self.seen.get() {
+            // The same content can have another time.
+            let document = storage::load_with_assets(&self.project_dir, &self.assets_root);
+            let same = document.is_ok_and(|mut document| {
+                document.version = self.document.version;
+                document == self.document
+            });
+            if !same || !self.history.is_on_disk() {
+                return Err(HistoryError::Changed.into());
+            }
+            self.seen.set(files);
+        }
+        Ok(())
+    }
+
+    /// The folder of the project, for one export: it is held until the export
+    /// drops it, so no other folder gets its number.
+    pub fn folder(&self) -> Folder {
+        let now = Folder::open(&self.project_dir);
+        match &self._lock.folder {
+            Some(opened) if opened.id() != now.id() => opened.clone(),
+            _ => now,
+        }
     }
 
     /// The project directory.
@@ -800,6 +876,7 @@ impl Session {
         ids: &mut dyn IdSource,
     ) -> Result<(OpOutcome, TransactionId), SessionError> {
         self.check_version(expected_version)?;
+        self.writable()?;
 
         // A project that never went through `create` — assembled by hand, or
         // with its history removed — has no snapshot to rebuild from, so its
@@ -814,6 +891,7 @@ impl Session {
         // Journal first. A crash after this and before the save leaves the
         // document behind the journal, which `open` repairs; the reverse
         // would lose the operation with nothing to repair it from.
+        self.writable()?;
         let transaction = self.history.record_applied(
             operation,
             &outcome,
@@ -842,6 +920,7 @@ impl Session {
         ids: &mut dyn IdSource,
     ) -> Result<(OpOutcome, TransactionId), SessionError> {
         self.check_version(expected_version)?;
+        self.writable()?;
         self.history.ensure_base(&self.document)?;
 
         let mut candidate = self.document.clone();
@@ -854,6 +933,7 @@ impl Session {
         }
         candidate.version = self.history.position() + 1;
 
+        self.writable()?;
         let transaction = self.history.record_applied_batch(
             (label, operations),
             &aggregate,
@@ -881,7 +961,7 @@ impl Session {
     /// mechanism a hand edit uses, for the same reason: history has to be able
     /// to see every change to the document, even the ones it cannot reverse.
     pub fn register_asset(&mut self, asset: crate::Asset) -> Result<(), SessionError> {
-        self.history.settle()?;
+        self.settle()?;
         self.document.assets.push(asset);
         self.persist(&self.document)?;
         self.history.ensure_base(&self.document)?;
@@ -908,6 +988,7 @@ impl Session {
         now: Option<u64>,
         ids: &mut dyn IdSource,
     ) -> Result<TransactionId, SessionError> {
+        self.writable()?;
         let (document, transaction) = self.history.undo(actor, now, ids)?;
         self.save_recorded(document)?;
         Ok(transaction)
@@ -920,6 +1001,7 @@ impl Session {
         now: Option<u64>,
         ids: &mut dyn IdSource,
     ) -> Result<TransactionId, SessionError> {
+        self.writable()?;
         let (document, transaction) = self.history.redo(actor, now, ids)?;
         self.save_recorded(document)?;
         Ok(transaction)
@@ -940,7 +1022,7 @@ impl Session {
         if current == value {
             return Ok(());
         }
-        self.history.settle()?;
+        self.settle()?;
         match value {
             Some(value) => {
                 self.document.extra.insert(key.to_owned(), value);
@@ -963,6 +1045,7 @@ impl Session {
 
     /// Completes a write of the journal that did not work before.
     pub(crate) fn settle(&mut self) -> Result<(), SessionError> {
+        self.writable()?;
         Ok(self.history.settle()?)
     }
 
@@ -975,17 +1058,22 @@ impl Session {
         crate::crash_point("journal-appended");
         if let Err(error) = self.persist(&document) {
             self.history.take_back(error)?;
+            // The step stands, and the document file is behind it.
+            self.seen.set(files_of(&self.project_dir));
         }
         self.document = document;
         Ok(())
     }
 
     fn persist(&self, document: &Document) -> Result<(), SessionError> {
+        // The journal has a new line of this session by now.
+        self._lock.check()?;
         if self.page {
             storage::save_page(document, &self.project_dir)?;
         } else {
             storage::save(document, &self.project_dir)?;
         }
+        self.seen.set(files_of(&self.project_dir));
         Ok(())
     }
 
@@ -1000,6 +1088,28 @@ impl Session {
             _ => Ok(()),
         }
     }
+}
+
+/// Size, time and number of the document and of the journal. `None` for a file
+/// that is not there. On Unix, the number has the time of the last change of
+/// the file with it: a program can put the other time back, but not this one.
+/// Elsewhere there is only the size and the time.
+type Files = [Option<(u64, Option<std::time::SystemTime>, [i64; 3])>; 2];
+
+fn files_of(project_dir: &Path) -> Files {
+    let history = project_dir.join(crate::history::HISTORY_DIR);
+    let journal = history.join(crate::history::JOURNAL_FILE);
+    [project_dir.join(storage::DOCUMENT_FILE), journal].map(|path| {
+        let found = std::fs::metadata(path).ok()?;
+        #[cfg(unix)]
+        let number = {
+            use std::os::unix::fs::MetadataExt as _;
+            [found.ino().cast_signed(), found.ctime(), found.ctime_nsec()]
+        };
+        #[cfg(not(unix))]
+        let number = [0; 3];
+        Some((found.len(), found.modified().ok(), number))
+    })
 }
 
 fn extend_unique<T: PartialEq>(target: &mut Vec<T>, values: Vec<T>) {

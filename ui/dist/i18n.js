@@ -1,4 +1,4 @@
-const s = {
+const o = {
   "updates.title": "Updates",
   "updates.installed": "Installed",
   "updates.available": "Latest stable",
@@ -207,6 +207,22 @@ const s = {
   "dialogs.newProjectTitle": "Start with the right canvas",
   "common.close": "Close",
   "common.cancel": "Cancel",
+  "steps.undoTitle": "Undo this change?",
+  "steps.redoTitle": "Redo this change?",
+  "steps.undoLead": "The project changed outside this window. This is the latest change now. Nothing is undone yet.",
+  "steps.redoLead": "The project changed outside this window. This is the change that comes back. Nothing is redone yet.",
+  "steps.changed": "The project changed again before your answer. Nothing happened. This is the change now:",
+  "steps.change": "Change",
+  "steps.page": "Page",
+  "steps.by": "Made by",
+  "steps.undoThis": "Undo this change",
+  "steps.redoThis": "Redo this change",
+  "steps.pageList": "List of pages",
+  "steps.otherPage": "A page that is not in the list",
+  "steps.studio": "A different Studio window",
+  "steps.person": "A person",
+  "steps.nothingToUndo": "There is nothing to undo.",
+  "steps.nothingToRedo": "There is nothing to redo.",
   "common.done": "Done",
   "common.save": "Save",
   "common.name": "Name",
@@ -531,6 +547,10 @@ const s = {
   "activity.removeSlot": "Removed a slot",
   "activity.applyPreset": "Applied a preset",
   "activity.metadata": "Changed layer metadata",
+  "activity.pageInserted": "Added a page",
+  "activity.pagesInserted": "Added pages",
+  "activity.pageMoved": "Moved a page",
+  "activity.pageRemoved": "Removed a page",
   "canvas.settingsLabel": "Canvas settings",
   "canvas.widthPx": "Width (px)",
   "canvas.heightPx": "Height (px)",
@@ -549,6 +569,7 @@ const s = {
   "paint.solid": "Solid colour",
   "paint.json": "Gradient JSON",
   "paint.jsonHint": "Enter a linear or radial gradient object.",
+  "paint.jsonOlder": "The colour changed after you started this text. The button replaces the new colour.",
   "paint.applyJson": "Use JSON paint",
   "paint.jsonSyntaxError": "Enter valid JSON.",
   "paint.jsonObjectError": "Paint JSON must be an object with a kind field.",
@@ -587,10 +608,14 @@ const s = {
   "errors.noSuchProject": "Project not found.",
   "errors.projectExists": "A project with this name exists.",
   "errors.versionConflict": "The last change was not saved, because the project changed first. The page shows the current state.",
+  "errors.editorTooOld": "The editor that runs is older than this page. Nothing changed. Start Assemblash again, then load the page again.",
   "errors.connectionCut": "The connection was cut. The page shows the saved state. Later changes that build on the last change were not saved.",
   "errors.connectionCutUnknown": "The connection was cut. The last change was possibly not saved. Reload the page when the connection is back.",
   "errors.saveUncertain": "The disk did not confirm the save. The change may have been saved. Open the project again to see its state.",
+  "errors.requestRepeated": "The connection broke while Studio saved the change. The change may have been saved. Look at the page before you make it again.",
   "errors.projectFilesChanged": "The project files changed outside Assemblash. Nothing was saved. Close the project and open it again.",
+  "errors.folderReplaced": "The workspace folder was replaced by another one. Nothing was saved. Put the folder back, or start Assemblash again.",
+  "errors.projectReplaced": "The folder of this project was replaced by another one. Your last change was not saved. Load the page again to open the new folder. Your earlier changes are in the old folder.",
   "errors.projectLocked": "Another process has this project open.",
   "errors.invalidProjectId": "Invalid project name.",
   "errors.malformedRequest": "The request is invalid.",
@@ -1245,6 +1270,22 @@ const s = {
   "dialogs.newProjectTitle": "Choisissez le bon canevas",
   "common.close": "Fermer",
   "common.cancel": "Annuler",
+  "steps.undoTitle": "Annuler cette modification ?",
+  "steps.redoTitle": "Rétablir cette modification ?",
+  "steps.undoLead": "Le projet a changé en dehors de cette fenêtre. Voici la dernière modification. Rien n’est encore annulé.",
+  "steps.redoLead": "Le projet a changé en dehors de cette fenêtre. Voici la modification à rétablir. Rien n’est encore rétabli.",
+  "steps.changed": "Le projet a encore changé avant votre réponse. Rien ne s’est passé. Voici la modification actuelle :",
+  "steps.change": "Modification",
+  "steps.page": "Page",
+  "steps.by": "Faite par",
+  "steps.undoThis": "Annuler cette modification",
+  "steps.redoThis": "Rétablir cette modification",
+  "steps.pageList": "Liste des pages",
+  "steps.otherPage": "Une page qui n’est pas dans la liste",
+  "steps.studio": "Une autre fenêtre de Studio",
+  "steps.person": "Une personne",
+  "steps.nothingToUndo": "Il n’y a rien à annuler.",
+  "steps.nothingToRedo": "Il n’y a rien à rétablir.",
   "common.done": "Terminé",
   "common.save": "Enregistrer",
   "common.name": "Nom",
@@ -1569,6 +1610,10 @@ const s = {
   "activity.removeSlot": "Champ supprimé",
   "activity.applyPreset": "Préréglage appliqué",
   "activity.metadata": "Métadonnées du calque modifiées",
+  "activity.pageInserted": "Page ajoutée",
+  "activity.pagesInserted": "Pages ajoutées",
+  "activity.pageMoved": "Page déplacée",
+  "activity.pageRemoved": "Page supprimée",
   "canvas.widthPx": "Largeur (px)",
   "canvas.heightPx": "Hauteur (px)",
   "canvas.chooseBackground": "Choisir la couleur d’arrière-plan du canevas",
@@ -1586,6 +1631,7 @@ const s = {
   "paint.solid": "Couleur unie",
   "paint.json": "JSON du dégradé",
   "paint.jsonHint": "Saisissez un objet de dégradé linéaire ou radial.",
+  "paint.jsonOlder": "La couleur a changé depuis le début de ce texte. Le bouton remplace la nouvelle couleur.",
   "paint.applyJson": "Utiliser le JSON du dégradé",
   "paint.jsonSyntaxError": "Saisissez un JSON valide.",
   "paint.jsonObjectError": "Le JSON de la peinture doit être un objet avec un champ kind.",
@@ -1624,10 +1670,14 @@ const s = {
   "errors.noSuchProject": "Projet introuvable.",
   "errors.projectExists": "Un projet portant ce nom existe déjà.",
   "errors.versionConflict": "La dernière modification n’a pas été enregistrée, car le projet a changé avant. La page montre l’état actuel.",
+  "errors.editorTooOld": "L’éditeur en cours est plus ancien que cette page. Rien n’a changé. Redémarrez Assemblash, puis rechargez la page.",
   "errors.connectionCut": "La connexion a été coupée. La page montre l’état enregistré. Les modifications suivantes qui dépendent de la dernière n’ont pas été enregistrées.",
   "errors.connectionCutUnknown": "La connexion a été coupée. La dernière modification n’a peut-être pas été enregistrée. Rechargez la page quand la connexion est revenue.",
   "errors.saveUncertain": "Le disque n’a pas confirmé l’enregistrement. La modification a peut-être été enregistrée. Rouvrez le projet pour voir son état.",
+  "errors.requestRepeated": "La connexion s’est interrompue pendant l’enregistrement. La modification a peut-être été enregistrée. Regardez la page avant de la refaire.",
   "errors.projectFilesChanged": "Les fichiers du projet ont changé en dehors d’Assemblash. Rien n’a été enregistré. Fermez le projet, puis rouvrez-le.",
+  "errors.folderReplaced": "Le dossier de l’espace de travail a été remplacé par un autre. Rien n’a été enregistré. Remettez le dossier en place ou redémarrez Assemblash.",
+  "errors.projectReplaced": "Le dossier de ce projet a été remplacé par un autre. Votre dernière modification n’a pas été enregistrée. Rechargez la page pour ouvrir le nouveau dossier. Vos modifications précédentes sont dans l’ancien dossier.",
   "errors.projectLocked": "Un autre processus a ouvert ce projet.",
   "errors.invalidProjectId": "Nom de projet non valide.",
   "errors.malformedRequest": "La requête n’est pas valide.",
@@ -2283,6 +2333,22 @@ const s = {
   "dialogs.newProjectTitle": "Wählen Sie die passende Leinwand",
   "common.close": "Schließen",
   "common.cancel": "Abbrechen",
+  "steps.undoTitle": "Diese Änderung rückgängig machen?",
+  "steps.redoTitle": "Diese Änderung wiederholen?",
+  "steps.undoLead": "Das Projekt wurde außerhalb dieses Fensters geändert. Das ist jetzt die letzte Änderung. Noch ist nichts rückgängig gemacht.",
+  "steps.redoLead": "Das Projekt wurde außerhalb dieses Fensters geändert. Diese Änderung kommt zurück. Noch ist nichts wiederholt.",
+  "steps.changed": "Das Projekt hat sich vor Ihrer Antwort noch einmal geändert. Es ist nichts passiert. Das ist jetzt die Änderung:",
+  "steps.change": "Änderung",
+  "steps.page": "Seite",
+  "steps.by": "Von",
+  "steps.undoThis": "Diese Änderung rückgängig machen",
+  "steps.redoThis": "Diese Änderung wiederholen",
+  "steps.pageList": "Liste der Seiten",
+  "steps.otherPage": "Eine Seite, die nicht in der Liste ist",
+  "steps.studio": "Ein anderes Studio-Fenster",
+  "steps.person": "Eine Person",
+  "steps.nothingToUndo": "Es gibt nichts rückgängig zu machen.",
+  "steps.nothingToRedo": "Es gibt nichts zu wiederholen.",
   "common.done": "Fertig",
   "common.save": "Speichern",
   "common.name": "Name",
@@ -2607,6 +2673,10 @@ const s = {
   "activity.removeSlot": "Feld entfernt",
   "activity.applyPreset": "Voreinstellung angewendet",
   "activity.metadata": "Metadaten der Ebene geändert",
+  "activity.pageInserted": "Seite hinzugefügt",
+  "activity.pagesInserted": "Seiten hinzugefügt",
+  "activity.pageMoved": "Seite verschoben",
+  "activity.pageRemoved": "Seite entfernt",
   "canvas.settingsLabel": "Leinwandgröße und Hintergrund",
   "canvas.widthPx": "Breite (px)",
   "canvas.heightPx": "Höhe (px)",
@@ -2625,6 +2695,7 @@ const s = {
   "paint.solid": "Einfarbig",
   "paint.json": "Verlaufs-JSON",
   "paint.jsonHint": "Geben Sie ein lineares oder radiales Verlaufsobjekt ein.",
+  "paint.jsonOlder": "Die Farbe wurde geändert, nachdem Sie diesen Text begonnen haben. Die Schaltfläche ersetzt die neue Farbe.",
   "paint.applyJson": "JSON-Farbverlauf verwenden",
   "paint.jsonSyntaxError": "Geben Sie gültiges JSON ein.",
   "paint.jsonObjectError": "Das Farb-JSON muss ein Objekt mit einem kind-Feld sein.",
@@ -2663,10 +2734,14 @@ const s = {
   "errors.noSuchProject": "Projekt nicht gefunden.",
   "errors.projectExists": "Ein Projekt mit diesem Namen ist bereits vorhanden.",
   "errors.versionConflict": "Die letzte Änderung wurde nicht gespeichert, weil sich das Projekt vorher geändert hat. Die Seite zeigt den aktuellen Stand.",
+  "errors.editorTooOld": "Der laufende Editor ist älter als diese Seite. Nichts wurde geändert. Starten Sie Assemblash neu und laden Sie dann die Seite neu.",
   "errors.connectionCut": "Die Verbindung wurde unterbrochen. Die Seite zeigt den gespeicherten Stand. Spätere Änderungen, die auf der letzten aufbauen, wurden nicht gespeichert.",
   "errors.connectionCutUnknown": "Die Verbindung wurde unterbrochen. Die letzte Änderung wurde möglicherweise nicht gespeichert. Laden Sie die Seite neu, sobald die Verbindung wieder besteht.",
   "errors.saveUncertain": "Die Festplatte hat das Speichern nicht bestätigt. Die Änderung wurde möglicherweise gespeichert. Öffnen Sie das Projekt erneut, um den Stand zu sehen.",
+  "errors.requestRepeated": "Die Verbindung brach beim Speichern ab. Die Änderung wurde möglicherweise gespeichert. Sehen Sie sich die Seite an, bevor Sie sie wiederholen.",
   "errors.projectFilesChanged": "Die Projektdateien wurden außerhalb von Assemblash geändert. Es wurde nichts gespeichert. Schließen Sie das Projekt und öffnen Sie es erneut.",
+  "errors.folderReplaced": "Der Ordner des Arbeitsbereichs wurde durch einen anderen ersetzt. Es wurde nichts gespeichert. Stellen Sie den Ordner wieder her oder starten Sie Assemblash neu.",
+  "errors.projectReplaced": "Der Ordner dieses Projekts wurde durch einen anderen ersetzt. Ihre letzte Änderung wurde nicht gespeichert. Laden Sie die Seite neu, um den neuen Ordner zu öffnen. Ihre früheren Änderungen sind im alten Ordner.",
   "errors.projectLocked": "Ein anderer Prozess hat dieses Projekt geöffnet.",
   "errors.invalidProjectId": "Ungültiger Projektname.",
   "errors.malformedRequest": "Die Anfrage ist ungültig.",
@@ -3113,7 +3188,7 @@ const s = {
   "guides.gone": "Eine andere Änderung hat diese Hilfslinie verschoben oder entfernt. Ihre Änderung wurde nicht ausgeführt.",
   "guides.unreadable": "Ein anderes Programm hat auf dieser Seite Hilfslinien gespeichert, die Studio nicht lesen kann. Entfernen Sie zuerst alle Hilfslinien, um eine hinzuzufügen."
 }, v = "assemblash.language", x = {
-  en: s,
+  en: o,
   fr: S,
   de: y
 };
@@ -3127,17 +3202,17 @@ function k() {
     return "en";
   }
 }
-let o = typeof window > "u" ? "en" : k();
+let s = typeof window > "u" ? "en" : k();
 function A() {
-  return o;
+  return s;
 }
 function z(e) {
-  o = b(e);
+  s = b(e);
   try {
-    window.localStorage.setItem(v, o);
+    window.localStorage.setItem(v, s);
   } catch {
   }
-  document.documentElement.lang = o === "pseudo" ? "en" : o, h(), window.dispatchEvent(new Event("assemblash:localechange"));
+  document.documentElement.lang = s === "pseudo" ? "en" : s, h(), window.dispatchEvent(new Event("assemblash:localechange"));
 }
 function w(e) {
   return `⟦${e.replace(
@@ -3146,15 +3221,15 @@ function w(e) {
   )}⟧`;
 }
 function g(e, t = {}) {
-  const a = (o === "pseudo" ? s[e] : x[o][e]) ?? s[e] ?? `[${e}]`;
-  return (o === "pseudo" ? w(a) : a).replace(
+  const a = (s === "pseudo" ? o[e] : x[s][e]) ?? o[e] ?? `[${e}]`;
+  return (s === "pseudo" ? w(a) : a).replace(
     /\{([a-zA-Z][a-zA-Z0-9]*)\}/g,
     (r, i) => Object.hasOwn(t, i) ? String(t[i]) : r
   );
 }
 let u;
 function p() {
-  const e = o === "pseudo" ? "en" : o;
+  const e = s === "pseudo" ? "en" : s;
   if (u?.language !== e) {
     const t = new Intl.NumberFormat(e), n = t.formatToParts(12345675e-1), a = (r) => n.find((i) => i.type === r).value;
     u = { language: e, numbers: t, plurals: new Intl.PluralRules(e), group: a("group"), decimal: a("decimal") };
@@ -3172,31 +3247,31 @@ function L(e) {
   const { group: t, decimal: n } = p(), r = (/\s/.test(t) ? e.trim().replace(/[ \u00a0\u2009\u202f]/g, t) : e.trim()).replace("−", "-"), i = (d) => d.replace(/[.\s]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`), l = `(?:\\d+|[1-9]\\d{0,2}(?:${i(t)}\\d{3})+)`;
   return new RegExp(`^[+-]?(?:${l}(?:${i(n)}\\d*)?|${i(n)}\\d+)$`).test(r) ? Number(r.replaceAll(t, "").replace(n, ".")) + 0 : null;
 }
-function C(e, t, n = {}) {
-  const a = p().plurals.select(t), r = `${e}.${a}`, i = `${e}.other`, l = Object.hasOwn(s, r) ? r : i;
+function j(e, t, n = {}) {
+  const a = p().plurals.select(t), r = `${e}.${a}`, i = `${e}.other`, l = Object.hasOwn(o, r) ? r : i;
   return g(l, { ...n, count: P(t) });
 }
-const j = /* @__PURE__ */ new Set(["title", "placeholder", "aria-label", "aria-description", "alt"]);
+const C = /* @__PURE__ */ new Set(["title", "placeholder", "aria-label", "aria-description", "alt"]);
 function h(e = document) {
   const t = [];
   e instanceof Element && t.push(e), t.push(...e.querySelectorAll("[data-i18n], [data-i18n-attr], [data-i18n-count]"));
   for (const n of t) {
     const a = n.getAttribute("data-i18n");
-    a && Object.hasOwn(s, a) && (n.textContent = g(a));
+    a && Object.hasOwn(o, a) && (n.textContent = g(a));
     const r = n.getAttribute("data-i18n-count"), i = Number(n.getAttribute("data-count"));
-    r && Number.isFinite(i) && Object.hasOwn(s, `${r}.other`) && (n.textContent = C(r, i));
+    r && Number.isFinite(i) && Object.hasOwn(o, `${r}.other`) && (n.textContent = j(r, i));
     const l = n.getAttribute("data-i18n-attr");
     if (l)
       for (const d of l.split(";")) {
         const c = d.indexOf(":");
         if (c < 0) continue;
         const m = d.slice(0, c).trim(), f = d.slice(c + 1).trim();
-        j.has(m) && Object.hasOwn(s, f) && n.setAttribute(m, g(f));
+        C.has(m) && Object.hasOwn(o, f) && n.setAttribute(m, g(f));
       }
   }
 }
 if (typeof document < "u") {
-  document.documentElement.lang = o === "pseudo" ? "en" : o;
+  document.documentElement.lang = s === "pseudo" ? "en" : s;
   const e = () => {
     h(), new MutationObserver((t) => {
       for (const n of t)
@@ -3208,7 +3283,7 @@ if (typeof document < "u") {
 }
 export {
   h as bindTranslations,
-  C as formatCount,
+  j as formatCount,
   P as formatNumber,
   A as getLocale,
   D as numberText,

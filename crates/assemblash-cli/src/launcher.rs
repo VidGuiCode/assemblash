@@ -62,7 +62,7 @@ impl Editor {
     }
 
     fn verify(&self) -> bool {
-        matches!(instance::verified_editor(self.workspace.root(), self.workspace.config().token.as_deref()),
+        matches!(instance::verified_editor(self.workspace.folder(), self.workspace.config().token.as_deref()),
             Ok(Some(editor)) if editor.url == self.running.url && editor.pid == self.running.pid)
     }
 

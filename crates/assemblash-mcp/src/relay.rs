@@ -20,6 +20,11 @@
 //! server on the same port — and an agent must never edit the wrong
 //! workspace.
 //!
+//! A folder can get a new name, and a link another target, after that check.
+//! The check stays true all the same: the relay and the editor each keep to
+//! the folder that they started in, and refuse work when their path leads to
+//! another one (`assemblash_core::folder`).
+//!
 //! # The target is chosen again while the client is connected
 //!
 //! The relay checks about once a second whether an editor runs. When one
@@ -54,12 +59,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write as _};
-use std::path::PathBuf;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use assemblash_core::folder::Folder;
 use assemblash_core::workspace::Workspace;
+use assemblash_server::instance::Unconfirmed;
 use rmcp::ServiceExt as _;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
@@ -105,6 +111,8 @@ enum Target {
 struct Session {
     id: String,
     protocol: String,
+    /// The version that the editor of this session gave.
+    version: String,
 }
 
 /// A running editor's endpoint, shared by the threads that post to it.
@@ -115,6 +123,12 @@ struct Remote {
 
 struct RemoteInner {
     base: String,
+    /// The workspace that the editor must serve.
+    folder: Folder,
+    /// The editor of another workspace answers at this address now.
+    other_workspace: std::sync::atomic::AtomicBool,
+    /// The editor names its folder, and refuses when its path leads away.
+    keeps_folder: std::sync::atomic::AtomicBool,
     /// The editor process, so a restart on the same port is a new target.
     pid: u32,
     /// The Assemblash version that the editor recorded.
@@ -258,7 +272,7 @@ pub fn relay(workspace: Workspace, reclaim_stale_locks: bool) -> Result<(), McpE
         .enable_all()
         .build()
         .map_err(|error| McpError::Start(error.to_string()))?;
-    let root = workspace.root().to_path_buf();
+    let folder = workspace.folder().clone();
     let token = workspace
         .config()
         .token
@@ -271,7 +285,7 @@ pub fn relay(workspace: Workspace, reclaim_stale_locks: bool) -> Result<(), McpE
 
     let mut relay = Relay {
         runtime,
-        root,
+        folder,
         token,
         backend,
         output: Output::new(),
@@ -282,6 +296,8 @@ pub fn relay(workspace: Workspace, reclaim_stale_locks: bool) -> Result<(), McpE
         last_record: None,
         failed_checks: 0,
         rejected: None,
+        unclear: None,
+        unclear_misses: 0,
         editor: None,
         in_flight: Vec::new(),
     };
@@ -324,7 +340,8 @@ fn read_stdin(send: &mpsc::Sender<Input>) {
 
 struct Relay {
     runtime: tokio::runtime::Runtime,
-    root: PathBuf,
+    /// The folder of the workspace that this relay started in.
+    folder: Folder,
     token: Option<String>,
     backend: Backend,
     output: Output,
@@ -338,9 +355,14 @@ struct Relay {
     last_record: Option<assemblash_server::instance::Running>,
     /// Checks in a row that did not find the current editor.
     failed_checks: u32,
-    /// A server whose record was refused, so it is not checked and reported
-    /// again every second.
+    /// A server whose record was refused, so it is not reported again every
+    /// second.
     rejected: Option<(String, u32)>,
+    /// Why the relay works nowhere now: the server of the record can be the
+    /// editor of this workspace, but it does not prove it.
+    unclear: Option<String>,
+    /// Checks in a row in which that server did not answer.
+    unclear_misses: u32,
     /// The editor URL in use, for messages on stderr.
     editor: Option<String>,
     /// Requests posted to the editor and not answered yet.
@@ -354,14 +376,23 @@ impl Relay {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_owned();
-        self.choose_target(method == "initialize");
         if method == "initialize" {
-            // Kept after the target is chosen: a replay before the client's
-            // own initialize has reached any target would send it twice.
+            // The client starts again. A replay before its own initialize
+            // has reached any target would send it twice.
+            self.initialize = None;
+            self.initialized = false;
+            self.choose_target(true);
+            // The known editor can be gone, with the editor of another
+            // workspace at its address. Then this chooses again.
+            if matches!(&self.target, Target::Remote(remote) if remote.check_workspace().is_err()) {
+                self.choose_target(true);
+            }
             self.initialize = Some(message.clone());
             if let Target::Remote(remote) = &self.target {
                 remote.set_initialize(&message);
             }
+        } else {
+            self.choose_target(false);
         }
         if method == "notifications/initialized" {
             self.initialized = true;
@@ -370,17 +401,12 @@ impl Relay {
             Target::Remote(remote) => {
                 let remote = remote.clone();
                 let output = self.output.clone();
-                // The editor of this same build knows every argument.
-                if remote.inner.version != env!("CARGO_PKG_VERSION") {
-                    if let Some(reason) = needs_newer_editor(&message, &remote.inner.version) {
-                        answer_error(&output, &message, &reason);
-                        return;
-                    }
-                }
                 if method == "initialize" {
                     // Inline: its answer carries the session every later
                     // request needs.
-                    remote.start_session(&message, &output, false);
+                    if let Err(reason) = remote.start_session(&message, &output, false) {
+                        answer_error(&output, &message, &reason);
+                    }
                 } else if request_id(&message).is_some() {
                     // Requests run side by side, so a long export does not
                     // hold up a ping or a cancellation.
@@ -408,7 +434,9 @@ impl Relay {
             Target::None => answer_error(
                 &self.output,
                 &message,
-                "the editor is starting or restarting. Try again when it is ready",
+                self.unclear
+                    .as_deref()
+                    .unwrap_or("the editor is starting or restarting. Try again when it is ready"),
             ),
         }
     }
@@ -418,34 +446,58 @@ impl Relay {
     ///
     /// Probe the server once per [`CHECK_EVERY`] or when its record changes.
     fn choose_target(&mut self, now: bool) {
-        let record = assemblash_server::instance::read(&self.root).ok().flatten();
+        if let Err(replaced) = self.folder.check() {
+            // The path has the record of another workspace now.
+            self.unclear = Some(replaced.to_string());
+            self.last_check = None;
+            self.editor = None;
+            self.leave();
+            return;
+        }
+        let record = assemblash_server::instance::read(self.folder.path())
+            .ok()
+            .flatten();
         let due = self
             .last_check
             .is_none_or(|last| last.elapsed() >= CHECK_EVERY);
-        if !now && !due && record == self.last_record && !matches!(self.target, Target::None) {
+        let settled = match &self.target {
+            Target::None => false,
+            Target::Remote(remote) => !remote.is_replaced(),
+            Target::Local(_) => true,
+        };
+        if !now && !due && record == self.last_record && settled {
             return;
         }
         self.last_record = record;
         self.last_check = Some(Instant::now());
+        let replaced = matches!(&self.target, Target::Remote(remote) if remote.is_replaced());
 
         let found = self.find_editor();
-        if found.is_none() && assemblash_server::instance::launch_in_progress(&self.root) {
+        if found.is_none() && assemblash_server::instance::launch_in_progress(self.folder.path()) {
             // Never open local sessions or replay writes while the supervisor
             // verifies a new process. Recheck on the next client request.
             self.rejected = None;
+            self.unclear = None;
+            self.leave();
+            return;
+        }
+        if self.unclear.is_some() {
+            // Never work on the files beside an editor that can be ours.
+            self.failed_checks = 0;
+            self.editor = None;
             self.leave();
             return;
         }
         if let (Target::Remote(remote), None) = (&self.target, &found) {
             // A busy editor can miss one check. Leave it only when its record
             // is gone or it has missed several checks in a row.
-            let same_record = assemblash_server::instance::read(&self.root)
+            let same_record = assemblash_server::instance::read(self.folder.path())
                 .ok()
                 .flatten()
                 .is_some_and(|running| {
                     running.url == remote.inner.base && running.pid == remote.inner.pid
                 });
-            if same_record {
+            if same_record && !replaced {
                 self.failed_checks += 1;
                 if self.failed_checks < FAILED_CHECKS_TO_LEAVE {
                     return;
@@ -484,7 +536,8 @@ impl Relay {
                     .as_ref()
                     .map(|running| running.version.clone())
                     .unwrap_or_default();
-                let remote = Remote::new(base, pid, version, self.token.clone());
+                let remote =
+                    Remote::new(base, pid, version, self.token.clone(), self.folder.clone());
                 if let Some(initialize) = &self.initialize {
                     remote.set_initialize(initialize);
                 }
@@ -498,38 +551,71 @@ impl Relay {
     /// The editor recorded for this workspace, when it answers and serves
     /// this workspace.
     fn find_editor(&mut self) -> Option<(String, u32)> {
-        let editor =
-            assemblash_server::instance::recorded_editor(&self.root, self.token.as_deref())?;
+        let Some(editor) =
+            assemblash_server::instance::recorded_editor(self.folder.path(), self.token.as_deref())
+        else {
+            // A busy editor can miss one check. Its record says that it is
+            // the same one.
+            let same = self.last_record.as_ref().is_some_and(|running| {
+                self.rejected.as_ref() == Some(&(running.url.clone(), running.pid))
+            });
+            if self.unclear.is_some() {
+                self.unclear_misses += 1;
+                if !same || self.unclear_misses >= FAILED_CHECKS_TO_LEAVE {
+                    self.unclear = None;
+                    self.rejected = None;
+                }
+            }
+            return None;
+        };
+        self.unclear_misses = 0;
         let candidate = (editor.url, editor.pid);
 
         if let Target::Remote(remote) = &self.target {
-            if remote.inner.base == candidate.0 && remote.inner.pid == candidate.1 {
+            if remote.inner.base == candidate.0
+                && remote.inner.pid == candidate.1
+                && !remote.is_replaced()
+            {
                 // Already confirmed when the relay moved to it.
                 return Some(candidate);
             }
         }
-        if self.rejected.as_ref() == Some(&candidate) {
-            return None;
-        }
+        // Asked again each time: it could have been busy, or another one can
+        // answer there now. A person reads the same reason only one time.
+        let known = self.rejected.as_ref() == Some(&candidate);
+        let unclear = self.unclear.take();
         match assemblash_server::instance::serves_workspace(
             &candidate.0,
             self.token.as_deref(),
-            &self.root,
+            &self.folder,
         ) {
-            Ok(()) => {
+            Ok(_) => {
                 self.rejected = None;
                 // Written once for each editor the relay moves to: the next
                 // check returns early for the confirmed editor.
-                if let Some(warning) = assemblash_server::instance::version_warning(&self.root) {
+                if let Some(warning) =
+                    assemblash_server::instance::version_warning(self.folder.path())
+                {
                     eprintln!("{warning}");
                 }
                 Some(candidate)
             }
             Err(reason) => {
-                eprintln!(
-                    "assemblash mcp: not using the server at {}: {reason}",
-                    candidate.0
-                );
+                self.unclear = match &reason {
+                    Unconfirmed::Unclear(reason) => Some(format!(
+                        "the editor at {} cannot be used: {reason}. Nothing was changed",
+                        candidate.0
+                    )),
+                    // No answer changes nothing about an unclear server.
+                    Unconfirmed::NoAnswer(_) => unclear.clone(),
+                    Unconfirmed::Other(_) => None,
+                };
+                if !known || self.unclear != unclear {
+                    eprintln!(
+                        "assemblash mcp: not using the server at {}: {reason}",
+                        candidate.0
+                    );
+                }
                 self.rejected = Some(candidate);
                 None
             }
@@ -547,8 +633,10 @@ impl Relay {
         match &mut self.target {
             Target::Remote(remote) => {
                 let remote = remote.clone();
-                remote.start_session(&initialize, &self.output, true);
-                if self.initialized {
+                if let Err(reason) = remote.start_session(&initialize, &self.output, true) {
+                    // The next request tries again.
+                    eprintln!("assemblash mcp: no session at the editor: {reason}");
+                } else if self.initialized {
                     remote.post(&initialized_notification(), &self.output);
                 }
             }
@@ -681,11 +769,14 @@ enum PostError {
 }
 
 impl Remote {
-    fn new(base: String, pid: u32, version: String, token: Option<String>) -> Self {
+    fn new(base: String, pid: u32, version: String, token: Option<String>, folder: Folder) -> Self {
         Self {
             inner: Arc::new(RemoteInner {
                 endpoint: format!("{base}{MCP_PATH}"),
                 base,
+                folder,
+                other_workspace: std::sync::atomic::AtomicBool::new(false),
+                keeps_folder: std::sync::atomic::AtomicBool::new(false),
                 pid,
                 version,
                 token,
@@ -707,96 +798,169 @@ impl Remote {
         self.inner.session.lock().ok().and_then(|slot| slot.clone())
     }
 
+    /// Whether the editor at the address serves the workspace of this relay.
+    /// The error is for the client.
+    fn check_workspace(&self) -> Result<(), String> {
+        match assemblash_server::instance::serves_workspace(
+            &self.inner.base,
+            self.inner.token.as_deref(),
+            &self.inner.folder,
+        ) {
+            Ok(keeps) => {
+                self.inner
+                    .keeps_folder
+                    .store(keeps, std::sync::atomic::Ordering::Release);
+                Ok(())
+            }
+            // The confirmed editor gave a clear answer, so this is another one.
+            Err(reason @ (Unconfirmed::Other(_) | Unconfirmed::Unclear(_))) => {
+                self.inner
+                    .other_workspace
+                    .store(true, std::sync::atomic::Ordering::Release);
+                eprintln!(
+                    "assemblash mcp: not using the server at {}: {reason}",
+                    self.inner.base
+                );
+                Err(format!(
+                    "the editor stopped, and another editor uses its address: {reason}. Nothing \
+                     was changed. Send the request again"
+                ))
+            }
+            Err(Unconfirmed::NoAnswer(reason)) => Err(format!(
+                "the editor did not say which workspace it serves: {reason}. Nothing was \
+                 changed. Send the request again"
+            )),
+        }
+    }
+
+    /// An editor before 1.17.7 works in the folder that its path leads to at
+    /// each moment, so its answer is only good for one request.
+    fn check_older_editor(&self) -> Result<(), String> {
+        let keeps = &self.inner.keeps_folder;
+        if keeps.load(std::sync::atomic::Ordering::Acquire) {
+            return Ok(());
+        }
+        self.check_workspace()
+    }
+
     /// Posts `initialize` and keeps the session it starts.
     ///
+    /// The only place that makes a session, so no message can go to an
+    /// editor of another workspace: a session belongs to one process, and
+    /// this one is kept only when that process serves the workspace of the
+    /// relay. The check comes first, so that no other editor hears of the
+    /// client, and again after the answer, because the editor can be
+    /// replaced between the two.
+    ///
     /// For the client's own `initialize`, the answer goes to the client. For
-    /// a replay, the request gets a new id and its answer is swallowed.
-    fn start_session(&self, initialize: &Value, output: &Output, replay: bool) -> bool {
+    /// a replay, the request gets a new id and its answer is dropped. With
+    /// an error, the caller answers the client.
+    fn start_session(
+        &self,
+        initialize: &Value,
+        output: &Output,
+        replay: bool,
+    ) -> Result<(), String> {
+        self.check_workspace()?;
         let mut message = initialize.clone();
         if replay {
             let number = self
                 .inner
                 .replays
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let id = json!(format!("assemblash-relay-replay-{number}"));
-            message["id"] = id.clone();
-            output.swallow(&id);
+            message["id"] = json!(format!("assemblash-relay-replay-{number}"));
         }
-        let mut response = match self.send(&message, None) {
-            Ok(response) => response,
-            Err(error) => {
-                // For a replay the error answer is swallowed, which also
-                // removes its entry: no answer to it will ever come.
-                answer_error(output, &message, &error_text(&error));
-                return false;
-            }
-        };
+        let mut response = self
+            .send(&message, None)
+            .map_err(|error| error_text(&error))?;
         let session = response
             .headers()
             .get("mcp-session-id")
             .and_then(|value| value.to_str().ok())
             .map(ToOwned::to_owned);
         let answers = read_response(&mut response, message.get("id"));
+        self.check_workspace()?;
         let mut protocol = FALLBACK_PROTOCOL.to_owned();
+        let mut version = self.inner.version.clone();
         for answer in &answers {
+            if let Some(editor) = answer["result"]["serverInfo"]["version"].as_str() {
+                version = editor.to_owned();
+            }
             if let Some(version) = answer["result"]["protocolVersion"].as_str() {
                 protocol = version.to_owned();
             }
-            output.send(answer);
         }
         if !answered(&answers, message.get("id")) {
-            answer_error(
-                output,
-                &message,
-                "the editor closed the connection before it answered",
-            );
-            return false;
+            return Err("the editor closed the connection before it answered".to_owned());
         }
-        match (session, self.inner.session.lock()) {
-            (Some(id), Ok(mut slot)) => {
-                *slot = Some(Session { id, protocol });
-                true
+        if let (Some(id), Ok(mut slot)) = (session, self.inner.session.lock()) {
+            *slot = Some(Session {
+                id,
+                protocol,
+                version,
+            });
+        } else if replay {
+            return Err("the editor started no session".to_owned());
+        }
+        for answer in &answers {
+            // The client did not send a replay, so it gets no answer to it.
+            if !replay || response_id(answer) != message.get("id") {
+                output.send(answer);
             }
-            _ => false,
         }
+        Ok(())
     }
 
-    /// Starts a new session when `expired` is still the current one.
-    fn renew(&self, expired: Option<&Session>, output: &Output) -> bool {
-        let Ok(_renewing) = self.inner.renewing.lock() else {
-            return false;
-        };
+    /// Whether the editor of another workspace took the address.
+    fn is_replaced(&self) -> bool {
+        self.inner
+            .other_workspace
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Starts a new session when `expired` is still the current one. The
+    /// error says why there is none.
+    fn renew(&self, expired: Option<&Session>, output: &Output) -> Result<(), String> {
+        let failed =
+            || "the editor ended the session and a new one could not be started".to_owned();
+        let _renewing = self.inner.renewing.lock().map_err(|_| failed())?;
         if self.session().as_ref() != expired {
             // Another request renewed it while this one waited.
-            return true;
+            return Ok(());
         }
-        let Some(initialize) = self.inner.initialize.lock().ok().and_then(|i| i.clone()) else {
-            return false;
-        };
-        eprintln!("assemblash mcp: the editor ended the idle session; starting a new one");
-        if !self.start_session(&initialize, output, true) {
-            return false;
+        let initialize = self
+            .inner
+            .initialize
+            .lock()
+            .ok()
+            .and_then(|initialize| initialize.clone())
+            .ok_or_else(failed)?;
+        if expired.is_some() {
+            eprintln!("assemblash mcp: the editor ended the idle session; starting a new one");
         }
+        self.start_session(&initialize, output, true)?;
         let notification = initialized_notification();
         let _ = self.send(&notification, self.session().as_ref());
-        true
+        Ok(())
     }
 
     /// Posts one message and passes every answer on. A request always gets
     /// an answer.
     fn post(&self, message: &Value, output: &Output) {
         let session = self.session();
-        let result = match self.send(message, session.as_ref()) {
-            Err(PostError::SessionExpired) => {
-                if self.renew(session.as_ref(), output) {
-                    self.send(message, self.session().as_ref())
-                } else {
-                    Err(PostError::Failed(
-                        "the editor ended the session and a new one could not be started"
-                            .to_owned(),
-                    ))
-                }
-            }
+        // Without a session, the message would go to whatever answers there.
+        let sent = match &session {
+            Some(session) => match self.check_older_editor() {
+                Ok(()) => self.send(message, Some(session)),
+                Err(reason) => Err(PostError::Failed(reason)),
+            },
+            None => Err(PostError::SessionExpired),
+        };
+        let result = match sent {
+            Err(PostError::SessionExpired) => match self.renew(session.as_ref(), output) {
+                Ok(()) => self.send(message, self.session().as_ref()),
+                Err(reason) => Err(PostError::Failed(reason)),
+            },
             other => other,
         };
         match result {
@@ -823,6 +987,16 @@ impl Remote {
         message: &Value,
         session: Option<&Session>,
     ) -> Result<ureq::http::Response<ureq::Body>, PostError> {
+        // Here, and not only when the client sent the message: another
+        // editor can answer at the same address after a session ended. A
+        // session belongs to one process, so its version is the right one.
+        let version = session.map_or(&self.inner.version, |session| &session.version);
+        // The editor of this same build knows every argument.
+        if version != env!("CARGO_PKG_VERSION") {
+            if let Some(reason) = needs_newer_editor(message, version) {
+                return Err(PostError::Failed(reason));
+            }
+        }
         let mut request = agent(REQUEST_TIMEOUT)
             .post(&self.inner.endpoint)
             .header("Content-Type", "application/json")
@@ -879,20 +1053,38 @@ impl Remote {
     }
 }
 
-/// The first release whose `update_canvas` tool reads `guides`.
-const GUIDES_SINCE: [u64; 3] = [1, 17, 5];
-
 /// Why an older editor cannot run this call, when it cannot.
 ///
 /// The tools of an editor ignore an argument that they do not know. So an
 /// `update_canvas` with `guides` would change no guide and report success, and
-/// a change with `expectedRevision` would not be checked.
+/// a change with `expectedRevision` or `expectedTransaction` would not be
+/// checked. An argument with the value `null` counts too.
 fn needs_newer_editor(message: &Value, editor: &str) -> Option<String> {
     let params = message.get("params")?;
     let has = |argument: &str| params["arguments"].get(argument).is_some();
-    let new = match params["name"].as_str()? {
-        "update_canvas" if has("guides") => "guides need",
-        "update_canvas" | "apply_operations" if has("expectedRevision") => "expectedRevision needs",
+    let (new, since) = match params["name"].as_str()? {
+        "update_canvas" if has("guides") => ("guides need", [1, 17, 5]),
+        "update_canvas" | "apply_operations" if has("expectedRevision") => {
+            ("expectedRevision needs", [1, 17, 5])
+        }
+        "add_chart_layer" | "add_table_layer" | "add_qr_layer" | "regenerate_layer"
+            if has("expectedRevision") =>
+        {
+            ("expectedRevision needs", [1, 17, 7])
+        }
+        "undo" | "redo" if has("expectedTransaction") => ("expectedTransaction needs", [1, 17, 7]),
+        // Such an editor refuses the action. This says why.
+        "change_pages" if params["arguments"]["change"]["action"] == "removeUnchanged" => {
+            ("removeUnchanged needs", [1, 17, 7])
+        }
+        // An older editor ignores the field and removes the page.
+        "change_pages"
+            if params["arguments"]["change"]
+                .get("expectedRevision")
+                .is_some() =>
+        {
+            ("expectedRevision needs", [1, 17, 7])
+        }
         _ => return None,
     };
     if message["method"] != "tools/call" {
@@ -902,10 +1094,12 @@ fn needs_newer_editor(message: &Value, editor: &str) -> Option<String> {
         .split(['.', '-', '+'])
         .map_while(|part| part.parse::<u64>().ok());
     let version = [(); 3].map(|()| parts.next().unwrap_or(0));
-    (version < GUIDES_SINCE).then(|| {
+    (version < since).then(|| {
+        let [major, minor, patch] = since;
         format!(
-            "the running editor is Assemblash {editor}, and {new} 1.17.5 or newer. Nothing \
-             was changed. Close the editor, start the newer version, and send the request again"
+            "the running editor is Assemblash {editor}, and {new} {major}.{minor}.{patch} or \
+             newer. Nothing was changed. Close the editor, start the newer version, and send \
+             the request again"
         )
     })
 }
@@ -985,6 +1179,8 @@ fn answer_error(output: &Output, message: &Value, reason: &str) {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use std::path::PathBuf;
+
     use super::*;
 
     #[test]
@@ -1050,11 +1246,121 @@ mod tests {
             assert!(reason.is_some_and(|text| text.contains("expectedRevision needs 1.17.5")));
             assert_eq!(needs_newer_editor(&checked, "1.17.5"), None);
         }
+        // From 1.17.7. `null` is not "no check": the editor would ignore it.
+        for (tool, argument) in [
+            ("undo", "expectedTransaction"),
+            ("redo", "expectedTransaction"),
+            ("add_chart_layer", "expectedRevision"),
+            ("add_table_layer", "expectedRevision"),
+            ("add_qr_layer", "expectedRevision"),
+            ("regenerate_layer", "expectedRevision"),
+        ] {
+            for value in [json!("x"), Value::Null] {
+                let mut checked = call(json!({ argument: value }));
+                checked["params"]["name"] = json!(tool);
+                let reason = needs_newer_editor(&checked, "1.17.6");
+                assert!(reason.is_some_and(|text| text.contains("1.17.7")), "{tool}");
+                assert_eq!(needs_newer_editor(&checked, "1.17.7"), None);
+            }
+            let mut plain = call(json!({}));
+            plain["params"]["name"] = json!(tool);
+            assert_eq!(needs_newer_editor(&plain, "1.17.6"), None);
+        }
+        let mut remove = call(json!({ "change": { "action": "removeUnchanged" } }));
+        remove["params"]["name"] = json!("change_pages");
+        assert!(needs_newer_editor(&remove, "1.17.6").is_some());
+        remove["params"]["arguments"]["change"]["action"] = json!("remove");
+        assert_eq!(needs_newer_editor(&remove, "1.17.6"), None);
+        remove["params"]["arguments"]["change"]["expectedRevision"] = json!("1-a");
+        assert!(needs_newer_editor(&remove, "1.17.6").is_some());
         let width = call(json!({ "project": "poster", "width": 100 }));
         assert_eq!(needs_newer_editor(&width, "1.17.4"), None);
         assert_eq!(
             needs_newer_editor(&json!({ "method": "ping" }), "1.0.0"),
             None
+        );
+    }
+
+    /// An editor that answers the workspace check with one root after the
+    /// other, and gives a session. Answers what it was asked.
+    fn editor(roots: Vec<PathBuf>) -> (String, mpsc::Receiver<String>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (send, asked) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut roots = roots.into_iter();
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let (mut head, mut length) = (String::new(), 0);
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if let Some(value) = line.to_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    head.push_str(&line);
+                }
+                let mut body = vec![0; length];
+                std::io::Read::read_exact(&mut reader, &mut body).unwrap();
+                let answer = if head.starts_with("GET") {
+                    json!({ "workspace": roots.next().unwrap() })
+                } else {
+                    let message: Value = serde_json::from_slice(&body).unwrap();
+                    let _ = send.send(message["method"].as_str().unwrap().to_owned());
+                    json!({ "jsonrpc": "2.0", "id": message["id"], "result": {} })
+                }
+                .to_string();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: s\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                    answer.len()
+                );
+            }
+        });
+        (base, asked)
+    }
+
+    #[test]
+    fn no_message_goes_out_without_a_session_in_the_own_workspace() {
+        let (own, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (own, other) = (own.path().to_path_buf(), other.path().to_path_buf());
+        let initialize = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" });
+        let call = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call" });
+        let remote = |roots: &[&PathBuf]| {
+            let (base, asked) = editor(roots.iter().map(|root| (*root).clone()).collect());
+            let version = env!("CARGO_PKG_VERSION").to_owned();
+            let remote = Remote::new(base, 1, version, None, Folder::open(&own));
+            remote.set_initialize(&initialize);
+            (remote, asked)
+        };
+        let output = Output::new();
+
+        // The editor of another workspace: it hears nothing.
+        let (replaced, asked) = remote(&[&other, &other]);
+        assert!(replaced.start_session(&initialize, &output, false).is_err());
+        assert!(replaced.is_replaced() && replaced.session().is_none());
+        replaced.post(&call, &output);
+        assert_eq!(asked.try_iter().count(), 0);
+
+        // The editor is replaced while it answers: the session is not kept.
+        let (replaced, asked) = remote(&[&own, &other, &other]);
+        assert!(replaced.start_session(&initialize, &output, true).is_err());
+        assert!(replaced.is_replaced() && replaced.session().is_none());
+        replaced.post(&call, &output);
+        assert_eq!(asked.try_iter().collect::<Vec<_>>(), ["initialize"]);
+
+        // The own editor, with no session yet: it gets one before the call.
+        let (right, asked) = remote(&[&own, &own]);
+        right.post(&call, &output);
+        assert!(right.session().is_some());
+        assert_eq!(
+            asked.try_iter().collect::<Vec<_>>(),
+            ["initialize", "notifications/initialized", "tools/call"]
         );
     }
 
@@ -1065,6 +1371,7 @@ mod tests {
             1,
             "1.0.0".to_owned(),
             Some("relay-secret".to_owned()),
+            Folder::open(std::path::Path::new("")),
         );
         let printed = format!("{remote:?}");
         assert!(!printed.contains("relay-secret"), "{printed}");

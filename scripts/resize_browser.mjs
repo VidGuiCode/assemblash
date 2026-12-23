@@ -17,7 +17,7 @@ mkdirSync(dirname(output),{recursive:true});
 const hash=bytes=>createHash("sha256").update(bytes).digest("hex");
 const env={...process.env};for(const key of ["ASSEMBLASH_WORKSPACE","ASSEMBLASH_FONT_STORE","ASSEMBLASH_BIND","ASSEMBLASH_TOKEN"])delete env[key];
 function cli(...args){const r=spawnSync(binary,args,{env,encoding:"utf8",windowsHide:true,timeout:30000});assert.equal(r.status,0,r.stderr??String(r.error));return r.stdout.trim();}
-const binaryVersion=cli("--version");assert.equal(binaryVersion,"assemblash 1.17.6");
+const binaryVersion=cli("--version");assert.equal(binaryVersion,"assemblash 1.17.7");
 cli("workspace","--workspace",workspace);
 writeFileSync(join(workspace,"config.toml"),"port = 8787\nopen-browser = false\nbind = '127.0.0.1'\n");
 for(const font of ["NotoSans-Subset.ttf","NotoSans-Bold-Subset.ttf"])cli("font","add",join(repo,"crates/assemblash-renderer/tests/fonts",font),"--license","OFL-1.1","--font-store",join(workspace,"fonts"));
@@ -105,7 +105,7 @@ try{
  await select([shapeId,childId]);assert.equal(await page.evaluate("document.querySelectorAll('.resize-handle').length"),0);
  await select([groupId,childId]);assert.equal(await page.evaluate("document.querySelectorAll('.resize-handle').length"),0);
  await select([lockedId]);assert.equal(await page.evaluate("document.querySelectorAll('.resize-handle').length"),0);result.checks.coherentBoundariesAndGuards=true;
- await page.send("Page.reload");await page.waitFor("document.querySelector('#status')?.textContent?.toLowerCase().includes('ready')","reload ready");await open();await select([shapeId]);
+ await page.reload();await page.waitFor("document.querySelector('#status')?.textContent?.toLowerCase().includes('ready')","reload ready");await open();await select([shapeId]);
  for(const locale of ["en","fr","de","pseudo"]){await page.evaluate(`import('/i18n.js').then(m=>m.setLocale('${locale}'))`);await page.send("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:1,mobile:false});const title=await page.evaluate("document.querySelector('[data-resize-handle]').title");assert.ok(title.length>20);result[locale]=title;}
  result.checks.reloadLocalizedHelp=true;
  result.glyphCorePixels=glyphBefore.core.length;result.glyphCoreSha256=hash(JSON.stringify(glyphBefore.core));result.ok=true;

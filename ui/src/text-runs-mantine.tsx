@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button, Group, Select, SimpleGrid, Stack, Table, Text, Textarea, TextInput } from "@mantine/core";
 import type { Color, Layer } from "./api.js";
 import type { FontSelectorHost } from "./fonts.js";
@@ -18,16 +18,29 @@ export interface RunsProps {
   submit(draft: RunsDraft): Promise<RunsSubmit>;
   reload(): Promise<string | null>;
 }
+/** The editors on the screen. The panel can mount a new one while an action of the one before runs. */
+const shown = new Set<() => void>();
+
 function RunsEditor(props: RunsProps) {
   useLocaleRevision();
   const [, redraw] = useState(0);
+  useEffect(() => {
+    const again = () => redraw((value) => value + 1);
+    shown.add(again);
+    // An action can have ended between the drawing and this moment.
+    again();
+    return () => { shown.delete(again); };
+  }, []);
   const root = useRef<HTMLDivElement>(null);
   const key = runsKey(props.capture);
   const draft = props.drafts.get(key);
   const disabled = props.disabled || !!draft?.pending || !!draft?.reconcile;
-  const refresh = () => redraw((value) => value + 1);
-  const focus = (selector: string) => requestAnimationFrame(() => {
+  const refresh = () => { for (const again of shown) again(); };
+  const focus = (selector: string, answer = false) => requestAnimationFrame(() => {
     const target = root.current ?? [...document.querySelectorAll<HTMLElement>("[data-runs-editor]")].find((element) => element.dataset["runsIdentity"] === key);
+    // An answer comes later. The person can type in a different field then.
+    const now = document.activeElement;
+    if (answer && now && now !== document.body && !target?.contains(now)) return;
     target?.querySelector<HTMLElement>(selector)?.focus();
   });
   const save = (next: RunsDraft) => { props.drafts.set(key, next); refresh(); };
@@ -48,14 +61,14 @@ function RunsEditor(props: RunsProps) {
     if (result.status === "applied") props.drafts.delete(key);
     else { draft.error = result.error; draft.reconcile = result.status === "committed" || result.status === "unknown"; }
     refresh();
-    focus(result.status === "applied" ? "#runs-edit" : "#runs-error");
+    focus(result.status === "applied" ? "#runs-edit" : "#runs-error", true);
   }
   async function reload() {
     if (!draft || draft.pending) return;
     draft.pending = true; save(draft);
     const error = await props.reload();
-    if (error) { draft.pending = false; draft.error = error; save(draft); focus("#runs-error"); }
-    else focus("textarea[data-run-text], #runs-add");
+    if (error) { draft.pending = false; draft.error = error; save(draft); focus("#runs-error", true); }
+    else focus("textarea[data-run-text], #runs-add", true);
   }
   function override(row: RunObject, index: number, field: Exclude<RunField, "text" | "color">, label: MessageKey, inherited: string | number) {
     const value = row[field];

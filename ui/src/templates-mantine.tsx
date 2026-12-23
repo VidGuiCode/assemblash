@@ -52,6 +52,7 @@ function TemplatesPanel({ host, projectController }: {
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
   const imageFile = useRef<HTMLInputElement>(null);
+  const chosenProject = useRef<string | null>(null);
   const valuesFile = useRef<HTMLInputElement>(null);
 
   function releaseGallery() {
@@ -168,10 +169,19 @@ function TemplatesPanel({ host, projectController }: {
   }, [projectController]);
   void localeTick;
 
+  /** The file is for the project from the moment when the person opened the file dialog. */
+  function sameProject(chosenFor: string | null): boolean {
+    if (chosenFor === null || chosenFor === host.project()) return true;
+    host.say(t("status.editNotSent"), "error");
+    return false;
+  }
+
   async function loadValues(event: ChangeEvent<HTMLInputElement>) {
     const file = event.currentTarget.files?.[0];
     event.currentTarget.value = "";
-    if (!file) return;
+    const chosenFor = chosenProject.current;
+    chosenProject.current = null;
+    if (!file || !sameProject(chosenFor)) return;
     await host.guard(t("templates.loadValues"), async (project) => {
       // A CSV file is read by the engine, so the panel uses the same rules
       // as the CLI, HTTP and MCP; a column that is not a slot is refused.
@@ -201,7 +211,9 @@ function TemplatesPanel({ host, projectController }: {
     event.currentTarget.value = "";
     const slot = uploadingFor;
     setUploadingFor(null);
-    if (!file || !slot) return;
+    const chosenFor = chosenProject.current;
+    chosenProject.current = null;
+    if (!file || !slot || !sameProject(chosenFor)) return;
     await host.guard(t("templates.importImage"), async (project) => {
       // A template is the root page of its project, so the image goes there.
       const uploaded = await api.uploadAsset(project, null, file);
@@ -228,7 +240,7 @@ function TemplatesPanel({ host, projectController }: {
               return <Stack key={slot.name} gap={4} data-slot={slot.name}>
                 {kind === "image" ? <>
                   <Select label={`${slot.name}${slot.required ? " *" : ""}`} title={slot.description ?? undefined} data-slot={slot.name} value={values.get(slot.name) ?? ""} onChange={(value) => setSlotValue(slot.name, value ?? "")} data={[{ value: "", label: t(assets.length ? "templates.leaveAsIs" : "templates.noImages") }, ...assets.map((asset) => ({ value: asset.id, label: asset.path }))]} />
-                  <Button type="button" size="xs" variant="default" onClick={() => { setUploadingFor(slot.name); imageFile.current?.click(); }}>{t("templates.importButton")}</Button>
+                  <Button type="button" size="xs" variant="default" onClick={() => { setUploadingFor(slot.name); chosenProject.current = host.project(); imageFile.current?.click(); }}>{t("templates.importButton")}</Button>
                 </> : kind === "color" ? <TextInput type="color" label={`${slot.name}${slot.required ? " *" : ""}`} title={slot.description ?? undefined} data-slot={slot.name} value={current} onChange={(event) => setSlotValue(slot.name, event.currentTarget.value)} />
                   : <TextInput label={`${slot.name}${slot.required ? " *" : ""}`} title={slot.description ?? undefined} data-slot={slot.name} value={current} onChange={(event) => setSlotValue(slot.name, event.currentTarget.value)} />}
                 {slot.description && <Text size="xs" c="dimmed">{slot.description}</Text>}
@@ -261,7 +273,7 @@ function TemplatesPanel({ host, projectController }: {
           </Stack>
           <input ref={valuesFile} id="values-file" type="file" accept="application/json,.json,text/csv,.csv" hidden onChange={(event) => void loadValues(event)} />
           <Group wrap="wrap">
-            <Button id="load-values" type="button" variant="default" onClick={() => valuesFile.current?.click()}>{t("templates.loadJson")}</Button>
+            <Button id="load-values" type="button" variant="default" onClick={() => { chosenProject.current = host.project(); valuesFile.current?.click(); }}>{t("templates.loadJson")}</Button>
             <Button id="render-batch" type="button" disabled={!batch.length} onClick={() => void render(t("templates.renderBatch"), batch)}>{batch.length ? formatCount("templates.renderVariants", batch.length) : t("templates.renderBatch")}</Button>
             <Button id="clear-batch" type="button" variant="default" disabled={!batch.length} onClick={() => setBatch([])}>{t("templates.clear")}</Button>
           </Group>

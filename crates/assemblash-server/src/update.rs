@@ -113,6 +113,8 @@ pub async fn post_update_consent(
     Json(request): Json<ConsentRequest>,
 ) -> Result<Json<UpdateStatus>, ApiError> {
     let root = state.workspace().root().to_path_buf();
+    // This opens the path again, so it would not see another folder.
+    state.workspace().folder().check()?;
     let mut workspace = Workspace::open_or_create(&root)?;
     let mut config = workspace.config().clone();
     config.update_check = Some(request.update_check);

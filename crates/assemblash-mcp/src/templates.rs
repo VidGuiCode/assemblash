@@ -108,7 +108,7 @@ impl Backend {
         let opened = self.open(project)?;
         let session = assemblash_server::state::lock_project(&opened)?;
         let document = session.document().clone();
-        let directory = session.project_dir().to_path_buf();
+        let directory = self.export_folder(&session);
         drop(session);
 
         let variants = assemblash_server::render::variants_from_csv(csv, &document)?;
@@ -132,7 +132,7 @@ impl Backend {
         let opened = self.open(project)?;
         let session = assemblash_server::state::lock_project(&opened)?;
         let document = session.document().clone();
-        let directory = session.project_dir().to_path_buf();
+        let directory = self.export_folder(&session);
         drop(session);
 
         let fonts = assemblash_server::render::fonts_for(&document, &self.font_store()?)?;

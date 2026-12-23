@@ -49,14 +49,14 @@
 //! someone else's work.
 
 use std::borrow::BorrowMut;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::document::{Document, Extras};
-use crate::history::{Actor, HistoryError};
+use crate::history::{Actor, EntryKind, History, HistoryError, JournalEntry};
 use crate::ids::{DocumentId, IdSource, LayerId, TransactionId};
 use crate::journal_file::{AppendError, Fate, JournalFile};
 use crate::ops::{OpOutcome, Operation};
@@ -185,6 +185,49 @@ impl PageJournalEntry {
     }
 }
 
+/// One step that undo takes back or redo brings back.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HistoryStep {
+    /// The transaction that the answer of the change gave: the transaction
+    /// of the page for an edit, the one of the project journal for a change
+    /// of the page list. It stays the same after an undo and a redo, and when
+    /// a project gets its second page. No other step gets it.
+    pub transaction: TransactionId,
+    /// The page that the edit changed. `None` for a change of the page list.
+    pub page: Option<DocumentId>,
+    /// The operation name, `batch`, or the label of a change of the page
+    /// list, such as `removePage`. `None` when the history of the page
+    /// cannot be read.
+    pub operation: Option<String>,
+    /// The label of a batch.
+    pub label: Option<String>,
+    /// Who made the change.
+    pub actor: Actor,
+}
+
+impl HistoryStep {
+    /// A step from the history of one page.
+    fn of_page(page: &DocumentId, entry: &JournalEntry) -> Self {
+        let (operation, label) = named(entry);
+        Self {
+            transaction: entry.transaction.clone(),
+            page: Some(page.clone()),
+            operation,
+            label,
+            actor: entry.actor.clone(),
+        }
+    }
+}
+
+/// The operation name of a journal entry, and the label of a batch.
+fn named(entry: &JournalEntry) -> (Option<String>, Option<String>) {
+    match &entry.kind {
+        EntryKind::Applied { operation, .. } => (Some(operation.name().to_owned()), None),
+        EntryKind::BatchApplied { label, .. } => (Some("batch".to_owned()), Some(label.clone())),
+        _ => (None, None),
+    }
+}
+
 /// What [`ProjectPages::open`] found and repaired.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct OpenReport {
@@ -283,6 +326,14 @@ pub enum PagesError {
     /// There is nothing to redo.
     #[error("nothing to redo")]
     NothingToRedo,
+    /// Undo or redo would take another step than the caller expected.
+    #[error("the next step is not the expected step {expected:?}; nothing was changed")]
+    StepChanged {
+        /// The transaction that the caller expected.
+        expected: String,
+        /// The step that is next now. `None` when there is none.
+        actual: Option<Box<HistoryStep>>,
+    },
     /// A page was edited outside this project journal since the entry.
     #[error(
         "page {page} was changed outside this project's history; \
@@ -662,6 +713,24 @@ fn effective(entries: &[PageJournalEntry], position: u64) -> Option<&PageJournal
         .find(|entry| entry.position == position && entry.is_applied())
 }
 
+/// The steps that undo reaches from `position`, and redo up to `head`.
+/// `steps` has the applied entries in the order of the journal: a later one
+/// replaces an earlier one at its position. Undo stops at a `None`.
+fn reachable<'a>(
+    steps: impl Iterator<Item = (u64, Option<&'a TransactionId>)>,
+    position: u64,
+    head: u64,
+) -> Vec<TransactionId> {
+    let steps: BTreeMap<u64, Option<&TransactionId>> = steps.collect();
+    let below = steps.range(..=position).rev();
+    let below = below.map_while(|(_, transaction)| *transaction);
+    let above = steps
+        .iter()
+        .filter(|(at, _)| **at > position && **at <= head)
+        .filter_map(|(_, transaction)| *transaction);
+    below.chain(above).cloned().collect()
+}
+
 /// The page index the project journal stands for. The journal is the
 /// authority, because it is written first; without one, the index as it is.
 fn index_of_journal(
@@ -759,7 +828,7 @@ pub struct ProjectPages<R = Session> {
     /// Which page each layer of the other pages is on. Built when an
     /// operation without a page names a layer the root page does not have,
     /// and dropped when another page changes.
-    layer_pages: Option<std::collections::BTreeMap<LayerId, DocumentId>>,
+    layer_pages: Option<BTreeMap<LayerId, DocumentId>>,
     /// `None` while the project has never had a second page.
     index: Option<PageIndex>,
     journal: Vec<PageJournalEntry>,
@@ -787,6 +856,8 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
     /// without pages: it reads two absent files.
     pub fn attach(mut root: R, project_dir: &Path, now: Option<u64>) -> Result<Self, PagesError> {
         let mut report = OpenReport::default();
+        // This can write a repair, and it reads what a step is made from.
+        root.borrow().writable()?;
         // The project is read again: if the disk works again, its state is
         // certain again. If not, the next step tries it once more.
         let _ = root.borrow_mut().settle();
@@ -913,6 +984,184 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         effective(&self.journal, self.position() + 1)
     }
 
+    /// The steps that [`ProjectPages::undo`] and [`ProjectPages::redo`]
+    /// would take next, in this order.
+    pub fn next_steps(&self) -> (Option<HistoryStep>, Option<HistoryStep>) {
+        if self.index.is_none() {
+            let history = self.root.borrow().history();
+            let step = |entry: Option<&JournalEntry>| {
+                entry.map(|entry| HistoryStep::of_page(self.root_id(), entry))
+            };
+            return (
+                step(history.current_transaction()),
+                step(history.next_redo()),
+            );
+        }
+        // Undo and redo are often on the same page: read its history once.
+        let mut read: Option<(DocumentId, Option<History>)> = None;
+        let mut step = |entry: Option<&PageJournalEntry>| {
+            entry.map(|entry| match &entry.kind {
+                PageEntryKind::PageEdit {
+                    page,
+                    page_transaction,
+                    ..
+                } => {
+                    let find = |history: &History| {
+                        history
+                            .entries()
+                            .iter()
+                            .rev()
+                            .find(|one| one.transaction == *page_transaction)
+                            .map(named)
+                    };
+                    let found = if page == self.root_id() {
+                        find(self.root.borrow().history())
+                    } else {
+                        if read.as_ref().is_none_or(|(known, _)| known != page) {
+                            let history = History::open(&page_dir(&self.project_dir, page));
+                            read = Some((page.clone(), history.ok()));
+                        }
+                        read.as_ref()
+                            .and_then(|(_, history)| history.as_ref())
+                            .and_then(find)
+                    };
+                    let (operation, label) = found.unwrap_or_default();
+                    HistoryStep {
+                        transaction: page_transaction.clone(),
+                        page: Some(page.clone()),
+                        operation,
+                        label,
+                        actor: entry.actor.clone(),
+                    }
+                }
+                kind => HistoryStep {
+                    transaction: entry.transaction.clone(),
+                    page: None,
+                    operation: match kind {
+                        PageEntryKind::Structure { label } => Some(label.clone()),
+                        _ => None,
+                    },
+                    label: None,
+                    actor: entry.actor.clone(),
+                },
+            })
+        };
+        let undo = step(self.latest_entry());
+        let redo = step(self.next_redo_entry());
+        (undo, redo)
+    }
+
+    /// The transaction of each step that undo and redo can reach, as
+    /// [`ProjectPages::next_steps`] names it. The order has no meaning.
+    pub fn step_transactions(&self) -> Vec<TransactionId> {
+        if self.index.is_none() {
+            let history = self.root.borrow().history();
+            let steps = history.entries().iter().filter(|entry| entry.is_applied());
+            let steps = steps.map(|entry| (entry.position, Some(&entry.transaction)));
+            return reachable(steps, history.position(), history.head());
+        }
+        let steps = self.journal.iter().filter(|entry| entry.is_applied());
+        let steps = steps.map(|entry| {
+            let transaction = match &entry.kind {
+                PageEntryKind::Base => None,
+                PageEntryKind::PageEdit {
+                    page_transaction, ..
+                } => Some(page_transaction),
+                _ => Some(&entry.transaction),
+            };
+            (entry.position, transaction)
+        });
+        reachable(steps, self.position(), self.head())
+    }
+
+    /// Whether the project has this transaction: an edit, a change of the
+    /// page list, an undo or a redo. An undone one is still there.
+    ///
+    /// For a step on a page, the history of that page must have it too: a
+    /// backup can put back the files of one page only.
+    pub fn has_transaction(&self, transaction: &str) -> bool {
+        let root = self.root.borrow().history();
+        let is = |one: &TransactionId| one.as_str() == transaction;
+        if root.entries().iter().any(|entry| is(&entry.transaction)) {
+            return true;
+        }
+        let Some(step) = self.journal.iter().find(|entry| {
+            is(&entry.transaction)
+                || matches!(&entry.kind, PageEntryKind::PageEdit { page_transaction, .. }
+                    if is(page_transaction))
+        }) else {
+            return false;
+        };
+        let has = |page: &DocumentId, found: &dyn Fn(&[JournalEntry]) -> bool| {
+            if page == self.root_id() {
+                return found(root.entries());
+            }
+            History::open(&page_dir(&self.project_dir, page))
+                .is_ok_and(|history| found(history.entries()))
+        };
+        match (&step.kind, &step.page_state) {
+            (
+                PageEntryKind::PageEdit {
+                    page,
+                    page_transaction,
+                    ..
+                },
+                _,
+            ) => has(page, &|entries| {
+                let mut entries = entries.iter();
+                entries.any(|entry| entry.transaction == *page_transaction)
+            }),
+            // The page has its own entry for an undo, made with this one.
+            (PageEntryKind::Undone { .. } | PageEntryKind::Redone { .. }, Some(state)) => {
+                has(&state.page, &|entries| {
+                    let last = (state.journal_len as usize).checked_sub(1);
+                    last.and_then(|last| entries.get(last)).is_some_and(|own| {
+                        !own.is_applied()
+                            && own.recorded_at == step.recorded_at
+                            && own.actor == step.actor
+                    })
+                })
+            }
+            _ => true,
+        }
+    }
+
+    /// Refuses an undo (`undoing`) or a redo when the step that it would
+    /// take is not `expected`. Use it with the project held, before the
+    /// change.
+    ///
+    /// The same transaction on top means the same steps below it: no step
+    /// gets the transaction of another one, and a step stays on the steps
+    /// that it was made on.
+    pub fn check_step(&self, undoing: bool, expected: &str) -> Result<(), PagesError> {
+        let project_entry = if undoing {
+            self.latest_entry()
+        } else {
+            self.next_redo_entry()
+        };
+        let history = self.root.borrow().history();
+        let actual = match project_entry.map(|entry| (&entry.kind, &entry.transaction)) {
+            Some((
+                PageEntryKind::PageEdit {
+                    page_transaction, ..
+                },
+                _,
+            )) => Some(page_transaction),
+            Some((_, transaction)) => Some(transaction),
+            None if self.index.is_some() => None,
+            None if undoing => history.current_transaction().map(|e| &e.transaction),
+            None => history.next_redo().map(|e| &e.transaction),
+        };
+        if actual.is_some_and(|actual| actual.as_str() == expected) {
+            return Ok(());
+        }
+        let (undo, redo) = self.next_steps();
+        Err(PagesError::StepChanged {
+            expected: expected.to_owned(),
+            actual: if undoing { undo } else { redo }.map(Box::new),
+        })
+    }
+
     /// The root page: the one in `document.json`.
     pub fn root_id(&self) -> &DocumentId {
         &self.root.borrow().document().id
@@ -977,6 +1226,17 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         load_page(&self.project_dir, page)
     }
 
+    /// The version and the [`Session::revision`] of one page, without a copy
+    /// of its content.
+    pub fn page_revision(&self, page: &DocumentId) -> Result<(u64, String), PagesError> {
+        if page == self.root_id() {
+            let root: &Session = self.root.borrow();
+            return Ok((root.version(), root.revision()));
+        }
+        self.page_at_revision(page)
+            .map(|(document, revision)| (document.version, revision))
+    }
+
     /// Refuses a change that was made for other content than the page has
     /// now. Use it with the project held, before the change.
     pub fn check_revision(
@@ -987,7 +1247,7 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         let Some(expected) = expected else {
             return Ok(());
         };
-        let (_, actual) = self.page_at_revision(page)?;
+        let (_, actual) = self.page_revision(page)?;
         if actual == expected {
             return Ok(());
         }
@@ -1050,7 +1310,7 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         // 1. Page files. An interruption leaves orphan folders only.
         for document in documents {
             let dir = page_dir(&self.project_dir, &document.id);
-            Session::create_page(&dir, &self.project_dir, document)?;
+            Session::create_page(&dir, &self.project_dir, document, self.root.borrow())?;
             step("page-files-written")?;
         }
 
@@ -1299,7 +1559,7 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
             return Ok(Some(root));
         }
         if self.layer_pages.is_none() {
-            let mut map = std::collections::BTreeMap::new();
+            let mut map = BTreeMap::new();
             for page in self.pages() {
                 if page == root {
                     continue;
@@ -1440,6 +1700,7 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         ids: &mut dyn IdSource,
     ) -> Result<crate::Asset, PagesError> {
         self.require_current(page)?;
+        self.root.borrow().writable()?;
         let asset = storage::import_asset(&self.project_dir, file, ids)?;
         let registered = asset.clone();
         self.with_page_session(page, |session| {
@@ -1776,8 +2037,11 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
             }
             result
         } else {
-            let mut session =
-                Session::open_held(&page_dir(&self.project_dir, page), &self.project_dir)?;
+            let mut session = Session::open_held(
+                &page_dir(&self.project_dir, page),
+                &self.project_dir,
+                self.root.borrow(),
+            )?;
             let result = f(&mut session);
             // The next step reads this history again, and adopts what it has.
             self.unsettled |= result.as_ref().is_err_and(is_uncertain);

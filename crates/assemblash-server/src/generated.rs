@@ -51,9 +51,13 @@ pub struct Placement {
 ///
 /// Call it before the write. It also completes an interrupted earlier step
 /// in the project journal, so that undo takes the steps in their order.
+///
+/// With `expected_revision`, it also refuses the write when the page has
+/// other content than the caller read.
 pub fn check_page(
     session: &mut Session,
     page: Option<&assemblash_core::DocumentId>,
+    expected_revision: Option<&str>,
 ) -> Result<(), ApiError> {
     let directory = session.project_dir().to_path_buf();
     let pages = assemblash_core::pages::ProjectPages::attach(
@@ -67,7 +71,7 @@ pub fn check_page(
     } else if !pages.pages().contains(root) {
         "chart, table and QR code layers go to the root page only, and this project removed it"
     } else {
-        return Ok(());
+        return Ok(pages.check_revision(root, expected_revision)?);
     };
     Err(ApiError::new(
         StatusCode::UNPROCESSABLE_ENTITY,
@@ -96,6 +100,9 @@ pub struct GeneratedOutcome {
     pub transaction: String,
     /// The document version after the write.
     pub version: u64,
+    /// The page revision after the write, for the `expectedRevision` of the
+    /// next one (1.17.7).
+    pub revision: String,
 }
 
 /// What to change when a generated layer is made again.
@@ -219,6 +226,7 @@ pub fn add(
         outcome,
         transaction: transaction.to_string(),
         version: session.version(),
+        revision: session.revision(),
     })
 }
 
@@ -261,6 +269,7 @@ pub fn regenerate(
         outcome,
         transaction: transaction.to_string(),
         version: session.version(),
+        revision: session.revision(),
     })
 }
 

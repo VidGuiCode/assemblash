@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::folder::Folder;
 use crate::page_sets::{PageSet, PageSetError, PageSetName, PageSetSource, ResolvedPageSet};
 
 /// Settings file at the root of a workspace.
@@ -60,6 +61,10 @@ pub enum WorkspaceError {
     /// No workspace location could be determined for this machine.
     #[error("cannot find a data directory for this user; set {WORKSPACE_ENV}")]
     NoDataDirectory,
+
+    /// The path of the workspace leads to another folder now.
+    #[error(transparent)]
+    Replaced(#[from] crate::folder::FolderReplaced),
 
     /// A file could not be read or written.
     #[error("{operation} {path}: {source}")]
@@ -310,6 +315,8 @@ impl Default for Config {
 #[derive(Debug, Clone)]
 pub struct Workspace {
     root: PathBuf,
+    /// Which folder it is. The path can lead to another one later.
+    folder: Folder,
     config: Config,
 }
 
@@ -352,7 +359,12 @@ impl Workspace {
             config
         };
 
-        Ok(Self { root, config })
+        let folder = Folder::open(&root);
+        Ok(Self {
+            root,
+            folder,
+            config,
+        })
     }
 
     /// Opens a workspace that is already there, and creates nothing.
@@ -377,7 +389,12 @@ impl Workspace {
         } else {
             Config::default()
         };
-        Ok(Self { root, config })
+        let folder = Folder::open(&root);
+        Ok(Self {
+            root,
+            folder,
+            config,
+        })
     }
 
     /// Opens the workspace this machine uses by default.
@@ -388,6 +405,13 @@ impl Workspace {
     /// The workspace directory.
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// The folder of the workspace. Each function here that can refuse and
+    /// that uses projects or writes asks [`Folder::check`] first. A caller
+    /// that writes to a path from here does the same.
+    pub fn folder(&self) -> &Folder {
+        &self.folder
     }
 
     /// The font store directory.
@@ -466,6 +490,7 @@ impl Workspace {
 
     /// Replaces the settings and writes them back.
     pub fn set_config(&mut self, config: Config) -> Result<(), WorkspaceError> {
+        self.folder.check()?;
         write_config(&self.root.join(CONFIG_FILE), &config)?;
         self.config = config;
         Ok(())
@@ -491,6 +516,7 @@ impl Workspace {
     /// A plain directory scan. An index is a v1.x optimisation, and one that
     /// can be deleted at any time — the directories stay the truth.
     pub fn projects(&self) -> Result<Vec<ProjectId>, WorkspaceError> {
+        self.folder.check()?;
         let directory = self.projects_dir();
         if !directory.is_dir() {
             return Ok(Vec::new());
@@ -517,6 +543,7 @@ impl Workspace {
 
     /// Creates a project directory for a new project, refusing to overwrite.
     pub fn create_project_dir(&self, id: &ProjectId) -> Result<PathBuf, WorkspaceError> {
+        self.folder.check()?;
         let directory = self.project_dir(id);
         if directory.join(crate::storage::DOCUMENT_FILE).is_file() {
             return Err(WorkspaceError::ProjectExists { id: id.to_string() });
@@ -528,6 +555,7 @@ impl Workspace {
 
     /// The directory of an existing project.
     pub fn existing_project_dir(&self, id: &ProjectId) -> Result<PathBuf, WorkspaceError> {
+        self.folder.check()?;
         if !self.has_project(id) {
             return Err(WorkspaceError::NoSuchProject {
                 id: id.to_string(),

@@ -187,8 +187,12 @@ try {
   assert.equal(await page.evaluate(`window.__tabsJourneyNoReload`), true, "no page reload happened");
   result.checks.backgroundMarkerAndSwitch = true;
 
-  // Undo in alpha reverts alpha only.
+  // Undo in alpha reverts alpha only. The step is the step of the agent, so
+  // Studio asks first, and nothing changes before the answer.
   await undo();
+  await page.waitFor(`document.querySelector("#step-question [data-step-confirm]")?.getClientRects().length`, "the question about the step of the agent");
+  assert.equal(await version("alpha"), alphaBefore + 1, "the question changes nothing");
+  await page.click("#step-question [data-step-confirm]");
   // Undo moves the version back to the one before the agent's write.
   await until(async () => (await version("alpha")) === alphaBefore && (await api("/api/projects/alpha/document")).layers.length === 1, "alpha undo");
   assert.equal(await version("beta"), betaBefore, "undo in alpha leaves beta alone");
@@ -197,6 +201,7 @@ try {
   await switchTo("beta");
   await page.evaluate(`document.querySelector("#canvas").focus({ preventScroll: true })`);
   const betaLayer = (await api("/api/projects/beta/document")).layers[0].id;
+  await page.waitFor(`document.querySelector('#layers .layer[data-id="${betaLayer}"]')`, "the layer of beta in the list");
   await page.click(`#layers .layer[data-id="${betaLayer}"]`);
   await page.waitFor(`document.querySelector('#layers .layer.selected[data-id="${betaLayer}"]')`, "the beta layer selected");
   await page.evaluate(`document.querySelector("#canvas").focus({ preventScroll: true })`);

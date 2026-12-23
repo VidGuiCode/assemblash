@@ -15,6 +15,7 @@ pub mod color_space;
 pub mod copy;
 pub mod document;
 pub mod error;
+pub mod folder;
 pub mod history;
 pub mod ids;
 pub mod image_size;

@@ -446,6 +446,12 @@ impl AppState {
         &self.inner.workspace
     }
 
+    /// The folder of an open project, for one export. The export looks at the
+    /// workspace too before its files get their names.
+    pub fn export_folder(&self, session: &Session) -> assemblash_core::folder::Folder {
+        session.folder().within(self.workspace().folder())
+    }
+
     /// What a client sees in place of the paths of this server.
     pub fn client_paths(&self) -> crate::client_paths::ClientPaths {
         crate::client_paths::ClientPaths::of_workspace(&self.inner.workspace)
@@ -457,6 +463,7 @@ impl AppState {
 
     /// The font store, over the workspace's `fonts/` directory.
     pub fn font_store(&self) -> Result<FontStore, ApiError> {
+        self.inner.workspace.folder().check()?;
         Ok(FontStore::open(self.inner.workspace.fonts_dir())?)
     }
 
@@ -632,6 +639,7 @@ impl AppState {
     /// opens the project again. It never opens a second session while the
     /// first one is still alive.
     pub fn project(&self, id: &ProjectId, now: Option<u64>) -> Result<OpenProject, ApiError> {
+        self.inner.workspace.folder().check()?;
         // The close itself is bounded by CLOSE_TIMEOUT plus one second, so
         // this wait ends after the close does.
         let deadline =
@@ -669,6 +677,26 @@ impl AppState {
         let session = Arc::new(Mutex::new(session));
         open.open.insert(id.to_string(), Arc::clone(&session));
         Ok(session)
+    }
+
+    /// [`AppState::project`] for a request that reads what the client works
+    /// on next.
+    ///
+    /// A person can put another folder in the place of an open project, for
+    /// example from a backup. A write then refuses, because its client saw
+    /// the old folder. This read closes the project and opens the new folder.
+    pub fn project_to_read(
+        &self,
+        id: &ProjectId,
+        now: Option<u64>,
+    ) -> Result<OpenProject, ApiError> {
+        let project = self.project(id, now)?;
+        if !is_replaced(&project) {
+            return Ok(project);
+        }
+        drop(project);
+        self.close_project(id)?;
+        self.project(id, now)
     }
 
     /// A project's current document and directory, read without a lock.
@@ -1153,6 +1181,13 @@ pub fn wait_until_locks_released(
     }
 }
 
+/// The path of this open project leads to another folder now.
+pub fn is_replaced(project: &OpenProject) -> bool {
+    project
+        .lock()
+        .is_ok_and(|session| session.writable().is_err())
+}
+
 /// Locks one open project for the duration of a request.
 ///
 /// A poisoned mutex means a previous request panicked while holding a
@@ -1160,14 +1195,18 @@ pub fn wait_until_locks_released(
 /// honest option: the in-memory document can no longer be trusted, though the
 /// journal on disk still can.
 pub fn lock_project(project: &OpenProject) -> Result<std::sync::MutexGuard<'_, Session>, ApiError> {
-    project.lock().map_err(|_| {
+    let session = project.lock().map_err(|_| {
         ApiError::new(
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
             "poisoned",
             "a previous request failed while holding this project; restart the server \
              (the journal on disk is intact)",
         )
-    })
+    })?;
+    // Under the lock, because the wait for it can be long. The session is of
+    // the folder that it opened, also when the path leads to another one now.
+    session.writable()?;
+    Ok(session)
 }
 
 #[cfg(test)]

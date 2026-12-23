@@ -35,8 +35,7 @@ pub struct WriteEnvelope {
     pub project: Option<String>,
     /// The document version this change was written against.
     ///
-    /// If the document has moved on since it was read, the change is refused
-    /// rather than overwriting work that was never seen.
+    /// If the document has changed since, the change is refused.
     #[serde(default)]
     pub expected_version: Option<u64>,
     /// Report what would happen and change nothing.
@@ -57,6 +56,9 @@ pub struct WriteEnvelope {
     /// of each tool: only the tools that replace a whole list take it.
     #[serde(skip)]
     pub expected_revision: Option<String>,
+    /// The step that undo or redo must take. Only these two tools take it.
+    #[serde(skip)]
+    pub expected_transaction: Option<String>,
 }
 
 impl WriteEnvelope {
@@ -794,6 +796,11 @@ impl Backend {
             _ => pages.root_id().clone(),
         };
         let paged = pages.is_paged();
+        // Before the answer of a dry run: it must not report success for a
+        // step that the call does not expect.
+        if let Some(expected) = &envelope.expected_transaction {
+            pages.check_step(undoing, expected)?;
+        }
         envelope.check_version(pages.page_document(&page)?.version)?;
 
         if envelope.dry_run {
@@ -906,7 +913,7 @@ impl Backend {
                     page,
                     settings.format() == assemblash_server::render::ExportFormat::Pdf,
                 )?;
-                Some((documents, session.project_dir().to_path_buf()))
+                Some((documents, self.export_folder(&session)))
             }
         };
         let (project_dir, bytes, width, height, warnings, page_count) = match (pages, documents) {
@@ -918,7 +925,7 @@ impl Backend {
                         page: None,
                         project: name.clone(),
                         document,
-                        directory: directory.clone(),
+                        directory: directory.path().to_path_buf(),
                     })
                     .collect();
                 let count = sources.len();
@@ -946,7 +953,8 @@ impl Backend {
                 )
             }
             (None, Some((mut documents, directory))) => {
-                let loaded = self.loaded_document(documents.remove(0), directory)?;
+                let loaded =
+                    self.loaded_document(documents.remove(0), directory.path().to_path_buf())?;
                 let (bytes, width, height, fallback_warnings) = if settings.is_default() {
                     let preview = loaded.preview(scale, self.cancel_token())?;
                     (preview.png, preview.width, preview.height, Vec::new())
@@ -957,7 +965,7 @@ impl Backend {
                 };
                 let mut warnings = loaded.warnings(warning_scale);
                 warnings.extend(fallback_warnings);
-                (loaded.directory, bytes, width, height, warnings, None)
+                (directory, bytes, width, height, warnings, None)
             }
             (None, None) => {
                 return Err(ApiError::bad_request("the project export read no page"));
@@ -967,7 +975,7 @@ impl Backend {
                 let target = {
                     let opened = self.open(project)?;
                     let session = lock_project(&opened)?;
-                    session.project_dir().to_path_buf()
+                    self.export_folder(&session)
                 };
                 let count = sources.len();
                 let rendered = crate::backend::run_cancellable(self.cancel_token(), move || {
@@ -993,7 +1001,7 @@ impl Backend {
         // The write can wait for another export, and can be cancelled then.
         let turn = self.export_turn(client_cancelled);
         let last = turn.clone();
-        let folder = ExportFolder::in_project(&project_dir).keep_existing(!overwrite);
+        let folder = ExportFolder::of_folder(&project_dir).keep_existing(!overwrite);
         let name = file.clone();
         let replaced =
             turn.run(move || folder.write_when(&name, &bytes, || last.start_writing()))?;
@@ -1041,7 +1049,7 @@ impl Backend {
             let sources = selection.read(&session, &label)?;
             (
                 sources,
-                session.project_dir().to_path_buf(),
+                self.export_folder(&session),
                 session.document().id.clone(),
             )
         };
@@ -1079,7 +1087,7 @@ impl Backend {
                 settings,
                 separate,
                 || {
-                    selection.check_before_write(&directory, &root)?;
+                    selection.check_before_write(directory.path(), &root)?;
                     last.start_writing()
                 },
             )?;
@@ -1295,7 +1303,11 @@ fn actor_of(envelope: &WriteEnvelope) -> Actor {
 
 /// Generated layers go to the root page only in this release.
 fn refuse_other_page(envelope: &WriteEnvelope, session: &mut Session) -> Result<(), ApiError> {
-    assemblash_server::generated::check_page(session, envelope.page()?.as_ref())
+    assemblash_server::generated::check_page(
+        session,
+        envelope.page()?.as_ref(),
+        envelope.expected_revision.as_deref(),
+    )
 }
 
 /// The report of a dry run on one page.

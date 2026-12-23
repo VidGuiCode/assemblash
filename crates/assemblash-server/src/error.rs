@@ -15,6 +15,7 @@
 //! The `code` is the part a client should branch on: it is a closed set,
 //! and it does not change when a message is reworded.
 
+use assemblash_core::folder::{FolderReplaced, ProjectReplaced};
 use assemblash_core::history::HistoryError;
 use assemblash_core::page_sets::PageSetError;
 use assemblash_core::pages::PagesError;
@@ -157,6 +158,18 @@ where
     }
 }
 
+impl From<FolderReplaced> for ApiError {
+    fn from(error: FolderReplaced) -> Self {
+        Self::new(StatusCode::CONFLICT, "folderReplaced", error.to_string())
+    }
+}
+
+impl From<ProjectReplaced> for ApiError {
+    fn from(error: ProjectReplaced) -> Self {
+        Self::new(StatusCode::CONFLICT, "projectReplaced", error.to_string())
+    }
+}
+
 impl From<WorkspaceError> for ApiError {
     fn from(error: WorkspaceError) -> Self {
         let message = error.to_string();
@@ -175,6 +188,7 @@ impl From<WorkspaceError> for ApiError {
                 Self::new(StatusCode::CONFLICT, "projectExists", message)
                     .with_details(json!({ "id": id }))
             }
+            WorkspaceError::Replaced(replaced) => replaced.into(),
             _ => Self::new(StatusCode::INTERNAL_SERVER_ERROR, "workspace", message),
         }
     }
@@ -340,6 +354,7 @@ impl From<SessionError> for ApiError {
                 message,
             ),
             SessionError::Storage(storage) => Self::from(storage),
+            SessionError::Replaced(replaced) => replaced.into(),
             // Not a refusal: the edit may be there after the next open.
             SessionError::History(HistoryError::Uncertain { .. }) => {
                 Self::new(StatusCode::INTERNAL_SERVER_ERROR, "saveUncertain", message)
@@ -352,6 +367,18 @@ impl From<SessionError> for ApiError {
             }
             _ => Self::new(StatusCode::INTERNAL_SERVER_ERROR, "session", message),
         }
+    }
+}
+
+impl ApiError {
+    /// Undo or redo would take another step than the caller expected.
+    pub(crate) fn step_changed(
+        message: String,
+        expected: &str,
+        actual: Option<&crate::pages::StepInfo>,
+    ) -> Self {
+        Self::new(StatusCode::CONFLICT, "historyStepChanged", message)
+            .with_details(json!({ "expected": expected, "actual": actual }))
     }
 }
 
@@ -392,6 +419,10 @@ impl From<PagesError> for ApiError {
             PagesError::PageHistoryChanged { page } => {
                 Self::new(StatusCode::CONFLICT, "pageHistoryChanged", message)
                     .with_details(json!({ "pageId": page.as_str() }))
+            }
+            PagesError::StepChanged { expected, actual } => {
+                let actual = actual.map(|step| crate::pages::StepInfo::from(*step));
+                Self::step_changed(message, &expected, actual.as_ref())
             }
             PagesError::NothingToUndo | PagesError::NothingToRedo => {
                 Self::new(StatusCode::UNPROCESSABLE_ENTITY, "historyRefused", message)
@@ -559,6 +590,8 @@ impl From<OutputError> for ApiError {
     fn from(error: OutputError) -> Self {
         let message = error.to_string();
         match error {
+            OutputError::Replaced(replaced) => replaced.into(),
+            OutputError::WorkspaceReplaced(replaced) => replaced.into(),
             OutputError::OutsideProject { .. } => {
                 Self::new(StatusCode::CONFLICT, "exportOutsideProject", message)
             }

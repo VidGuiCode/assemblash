@@ -2425,3 +2425,65 @@ fn a_page_step_without_its_project_entry_stands_and_can_be_undone() {
         }
     }
 }
+
+// --- the name of a step (1.17.7) --------------------------------------------
+
+/// The steps that an older build or an interruption left are adopted. Each
+/// keeps the transaction that its writer answered with.
+#[test]
+fn an_adopted_step_keeps_its_transaction() {
+    let dir = tempfile::tempdir().unwrap();
+    let (root, second) = two_pages(dir.path());
+    let ids = &mut UlidIdSource;
+    let transaction = {
+        // A build without pages edits `document.json`.
+        let mut session = Session::open(dir.path(), None).unwrap();
+        let (_, transaction) = session
+            .apply(&rect(1.0), &agent(), None, None, ids)
+            .unwrap();
+        transaction
+    };
+    let mut pages = ProjectPages::open(dir.path(), None).unwrap();
+    let step = pages.next_steps().0.unwrap();
+    assert_eq!(step.transaction, transaction);
+    assert_eq!(step.page, Some(root));
+    assert_eq!(step.operation.as_deref(), Some("create"));
+    pages.check_step(true, transaction.as_str()).unwrap();
+
+    add_rect(&mut pages, &second, 1.0);
+    let (undo, redo) = pages.next_steps();
+    let edit = undo.unwrap();
+    assert_eq!((edit.page.as_ref(), redo), (Some(&second), None));
+    assert!(matches!(
+        pages.check_step(true, transaction.as_str()),
+        Err(PagesError::StepChanged { actual: Some(actual), .. }) if *actual == edit
+    ));
+    assert!(matches!(
+        pages.check_step(false, transaction.as_str()),
+        Err(PagesError::StepChanged { actual: None, .. })
+    ));
+    pages.undo(&human(), None, ids).unwrap();
+    let (undo, redo) = pages.next_steps();
+    assert_eq!(undo.unwrap().transaction, transaction);
+    assert_eq!(redo.unwrap(), edit);
+    pages.check_step(false, edit.transaction.as_str()).unwrap();
+}
+
+/// A step whose page history cannot be read still has its name and page.
+#[test]
+fn a_step_without_a_readable_history_has_a_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, second) = two_pages(dir.path());
+    let mut pages = ProjectPages::open(dir.path(), None).unwrap();
+    add_rect(&mut pages, &second, 1.0);
+    let whole = pages.next_steps().0.unwrap();
+    let history = page_dir(dir.path(), &second).join("history");
+    std::fs::rename(&history, history.with_extension("away")).unwrap();
+    std::fs::write(&history, "not a folder").unwrap();
+    let step = pages.next_steps().0.unwrap();
+    assert_eq!(step.operation, None);
+    assert_eq!(
+        (step.transaction, step.page),
+        (whole.transaction, whole.page)
+    );
+}

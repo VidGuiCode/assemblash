@@ -7,6 +7,7 @@
 //! and version checks all sit at that one choke point (PRD §7.2), and a
 //! transport that reached around it would quietly lose every one of them.
 
+use assemblash_core::folder::Folder;
 use assemblash_core::history::{Actor, ActorKind};
 use assemblash_core::ids::{DocumentId, UlidIdSource};
 use assemblash_core::index::ProjectOrder;
@@ -31,7 +32,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::batch::{apply_compiled, insert_layer_tree, RecordingIds, ReplayThenUlid};
 use crate::error::{ApiError, ApiJson};
-use crate::events::Source;
+use crate::events::{FindRequests, RequestId, Source};
 use crate::page_selection::{PageFields, PageSelection};
 use crate::render;
 use crate::state::{lock_project, AppState};
@@ -74,6 +75,14 @@ pub fn router_with_limits(
     access: crate::Access,
     limits: BodyLimits,
 ) -> Router {
+    // Each write that is an undo step or takes one, and each upload.
+    let repeats = |largest| crate::repeat::Repeats::new(state.clone(), largest);
+    let once = axum::middleware::from_fn_with_state(
+        repeats(crate::repeat::WRITE_BYTES),
+        crate::repeat::once,
+    );
+    let once_upload =
+        axum::middleware::from_fn_with_state(repeats(limits.asset), crate::repeat::once);
     Router::new()
         // The interface, at the root. Everything under /api is the engine;
         // everything else is one of a fixed list of files (see `crate::ui`).
@@ -148,30 +157,35 @@ pub fn router_with_limits(
         .route("/api/projects/{id}/close", post(close_project))
         .route("/api/projects/{id}/history", get(get_history))
         .route("/api/projects/{id}/validate", get(validate_project))
-        .route("/api/projects/{id}/operations", post(apply_operation))
+        .route(
+            "/api/projects/{id}/operations",
+            post(apply_operation).layer(once.clone()),
+        )
         .route(
             "/api/projects/{id}/operation-batches",
-            post(apply_operation_batch),
+            post(apply_operation_batch).layer(once.clone()),
         )
         .route(
             "/api/projects/{id}/generated-layers",
-            post(add_generated_layer),
+            post(add_generated_layer).layer(once.clone()),
         )
         .route(
             "/api/projects/{id}/generated-layers/{layer}",
-            axum::routing::put(regenerate_layer),
+            axum::routing::put(regenerate_layer).layer(once.clone()),
         )
         .route(
             "/api/projects/{id}/pages",
-            get(list_pages).post(change_pages),
+            get(list_pages).post(change_pages).layer(once.clone()),
         )
-        .route("/api/projects/{id}/undo", post(undo))
-        .route("/api/projects/{id}/redo", post(redo))
+        .route("/api/projects/{id}/undo", post(undo).layer(once.clone()))
+        .route("/api/projects/{id}/redo", post(redo).layer(once))
         // A photograph is megabytes, and axum's default is 2 MB: without
         // this the route refused ordinary uploads (DEF-20).
         .route(
             "/api/projects/{id}/assets",
-            post(upload_asset).layer(DefaultBodyLimit::max(limits.asset)),
+            post(upload_asset)
+                .layer(DefaultBodyLimit::max(limits.asset))
+                .layer(once_upload),
         )
         .route("/api/projects/{id}/thumbnail.png", get(thumbnail))
         .route("/api/projects/{id}/preview.png", get(preview))
@@ -224,8 +238,13 @@ pub(crate) struct AgentAccess {
     pub(crate) mcp_url: String,
     /// The running executable, for a stdio configuration.
     pub(crate) executable: String,
-    /// The workspace this server serves.
+    /// The workspace this server serves, as an absolute path. An absolute
+    /// path from the start of the server keeps its text.
     pub(crate) workspace: String,
+    /// Which folder that was when the server started, for a program that
+    /// compares it with its own (1.17.7). It has no meaning for people.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) workspace_id: Option<String>,
     /// Whether a client must send the access token.
     pub(crate) token_required: bool,
 }
@@ -1440,7 +1459,7 @@ async fn project_summary(
     Path(id): Path<String>,
 ) -> Result<Json<ProjectSummary>, ApiError> {
     let id = ProjectId::new(id)?;
-    let project = state.project(&id, now_millis())?;
+    let project = state.project_to_read(&id, now_millis())?;
     let session = lock_project(&project)?;
     let mut summary = summarise(&id, session.document());
     // Taken, not read: this is the one delivery of the notice. Opening the
@@ -1566,7 +1585,7 @@ async fn get_document(
 ) -> Result<impl IntoResponse, ApiError> {
     let id = ProjectId::new(id)?;
     let page = parse_page_id(query.page_id)?;
-    let project = state.project(&id, now_millis())?;
+    let project = state.project_to_read(&id, now_millis())?;
     let mut session = lock_project(&project)?;
     let Some(page) = page else {
         let revision = session.revision();
@@ -1822,6 +1841,7 @@ async fn apply_operation(
     State(state): State<AppState>,
     Path(id): Path<String>,
     source: Source,
+    sent: RequestId,
     Query(write): Query<WriteQuery>,
     ApiJson(request): ApiJson<OperationRequest>,
 ) -> Result<Json<OperationResponse>, ApiError> {
@@ -1879,6 +1899,9 @@ async fn apply_operation(
             expected_version,
             &mut UlidIdSource,
         )?;
+        state
+            .events()
+            .note_request(id.as_str(), &sent, transaction.as_str());
         let (document, revision) = written_page(&pages, &page, include_document)?;
         let reported = report_page(&pages, &page);
         let on_root = page == *pages.root_id();
@@ -2035,6 +2058,7 @@ async fn apply_operation_batch(
     State(state): State<AppState>,
     Path(id): Path<String>,
     source: Source,
+    sent: RequestId,
     Query(write): Query<WriteQuery>,
     ApiJson(request): ApiJson<OperationBatchRequest>,
 ) -> Result<Json<OperationBatchResponse>, ApiError> {
@@ -2152,6 +2176,9 @@ async fn apply_operation_batch(
                 Some(expected_version),
                 &mut replay,
             )?;
+            state
+                .events()
+                .note_request(id.as_str(), &sent, transaction.as_str());
             let (document, revision) = written_page(&pages, &page, include_document)?;
             let reported = (named || pages.is_paged()).then(|| page.as_str().to_owned());
             let on_root = page == *pages.root_id();
@@ -2205,6 +2232,9 @@ struct AddGeneratedRequest {
     actor: ActorRequest,
     #[serde(default)]
     expected_version: Option<u64>,
+    /// The page revision that the change was written against (1.17.7).
+    #[serde(default, deserialize_with = "crate::pages::named_check")]
+    expected_revision: Option<String>,
 }
 
 /// `PUT /api/projects/{id}/generated-layers/{layer}`: make it again.
@@ -2224,6 +2254,9 @@ struct RegenerateRequest {
     actor: ActorRequest,
     #[serde(default)]
     expected_version: Option<u64>,
+    /// The page revision that the change was written against (1.17.7).
+    #[serde(default, deserialize_with = "crate::pages::named_check")]
+    expected_revision: Option<String>,
 }
 
 /// CSV text for a chart or a table.
@@ -2324,6 +2357,7 @@ async fn add_generated_layer(
     State(state): State<AppState>,
     Path(id): Path<String>,
     source: Source,
+    sent: RequestId,
     ApiJson(request): ApiJson<AddGeneratedRequest>,
 ) -> Result<(StatusCode, Json<crate::generated::GeneratedOutcome>), ApiError> {
     let id = ProjectId::new(id)?;
@@ -2334,7 +2368,11 @@ async fn add_generated_layer(
         let project = state.project(&id, now_millis())?;
         let mut session = lock_project(&project)?;
         let page = request.page_id.map(assemblash_core::DocumentId::new);
-        crate::generated::check_page(&mut session, page.as_ref())?;
+        crate::generated::check_page(
+            &mut session,
+            page.as_ref(),
+            request.expected_revision.as_deref(),
+        )?;
         let outcome = crate::generated::with_asset_notice(
             &mut session,
             Some((&state, id.as_str())),
@@ -2355,6 +2393,9 @@ async fn add_generated_layer(
                 )
             },
         )?;
+        state
+            .events()
+            .note_request(id.as_str(), &sent, &outcome.transaction);
         // A generated layer goes to the root page. In a project with several
         // pages, attaching adopts this one edit into the project journal, so
         // project undo reaches it.
@@ -2372,6 +2413,7 @@ async fn regenerate_layer(
     State(state): State<AppState>,
     Path((id, layer)): Path<(String, String)>,
     source: Source,
+    sent: RequestId,
     ApiJson(request): ApiJson<RegenerateRequest>,
 ) -> Result<Json<crate::generated::GeneratedOutcome>, ApiError> {
     let id = ProjectId::new(id)?;
@@ -2381,7 +2423,11 @@ async fn regenerate_layer(
         let project = state.project(&id, now_millis())?;
         let mut session = lock_project(&project)?;
         let page = request.page_id.map(assemblash_core::DocumentId::new);
-        crate::generated::check_page(&mut session, page.as_ref())?;
+        crate::generated::check_page(
+            &mut session,
+            page.as_ref(),
+            request.expected_revision.as_deref(),
+        )?;
         // The fonts follow the spec that will be drawn, which may be the
         // recorded one.
         let spec = match &request.spec {
@@ -2406,6 +2452,9 @@ async fn regenerate_layer(
                 )
             },
         )?;
+        state
+            .events()
+            .note_request(id.as_str(), &sent, &outcome.transaction);
         // A generated layer goes to the root page. In a project with several
         // pages, attaching adopts this one edit into the project journal, so
         // project undo reaches it.
@@ -2421,16 +2470,32 @@ async fn regenerate_layer(
 
 // Reject incomplete or null guards. A malformed agent undo must never
 // fall through to an unconditional undo.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PageListQuery {
+    /// Name each step that undo and redo can reach, too.
+    #[serde(default)]
+    all_steps: bool,
+}
+
 /// `GET /api/projects/{id}/pages`: the pages, in order.
 async fn list_pages(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(query): Query<PageListQuery>,
+    find: FindRequests,
 ) -> Result<Json<crate::pages::PageList>, ApiError> {
     let id = ProjectId::new(id)?;
     let list = tokio::task::spawn_blocking(move || -> Result<_, ApiError> {
-        let project = state.project(&id, now_millis())?;
+        let project = state.project_to_read(&id, now_millis())?;
         let mut session = lock_project(&project)?;
-        crate::pages::list(&mut session)
+        let mut list = crate::pages::list(&mut session)?;
+        let steps = [&mut list.undo_step, &mut list.redo_step];
+        state.name_requests(id.as_str(), &find, steps.into_iter().flatten().flatten());
+        if query.all_steps {
+            list.all_steps = Some(crate::pages::all_steps(&mut session)?);
+        }
+        Ok(list)
     })
     .await
     .map_err(join_error)??;
@@ -2457,9 +2522,15 @@ struct PageChangeRequest {
 async fn change_pages(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    sent: RequestId,
     body: axum::body::Bytes,
 ) -> Result<Json<crate::pages::PageChangeOutcome>, ApiError> {
     let id = ProjectId::new(id)?;
+    let fields: serde_json::Value = serde_json::from_slice(&body)
+        .map_err(|source| ApiError::bad_request(source.to_string()))?;
+    crate::pages::PageChange::check_fields(&fields).map_err(ApiError::bad_request)?;
+    // From the bytes and not from `fields`: a value keeps the last one of two
+    // equal keys, and has no line and column for the message.
     let request: PageChangeRequest = serde_json::from_slice(&body)
         .map_err(|source| ApiError::bad_request(source.to_string()))?;
     let actor = request.actor.actor()?;
@@ -2475,6 +2546,9 @@ async fn change_pages(
             request.dry_run,
         )?;
         if !outcome.dry_run {
+            if let Some(transaction) = &outcome.transaction {
+                state.events().note_request(id.as_str(), &sent, transaction);
+            }
             state.notify_workspace();
         }
         Ok(outcome)
@@ -2497,6 +2571,13 @@ enum HistoryStepRequest {
         expected_version: u64,
         agent_transaction: String,
     },
+    /// Take this step or none (1.17.7). A string, so that `null` stays a
+    /// refusal and never becomes an undo without a check.
+    Checked {
+        #[serde(default)]
+        actor: ActorRequest,
+        expected_transaction: String,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -2508,30 +2589,39 @@ struct HistoryStepResponse {
     /// list change reports the root page.
     #[serde(skip_serializing_if = "Option::is_none")]
     page_id: Option<String>,
+    /// The revision of that page after the step (1.17.7).
+    revision: String,
+    /// The step that undo takes back next, or `null` (1.17.7).
+    undo_step: Option<crate::pages::StepInfo>,
+    /// The step that redo brings back next, or `null` (1.17.7).
+    redo_step: Option<crate::pages::StepInfo>,
 }
 
 async fn undo(
     State(state): State<AppState>,
     Path(id): Path<String>,
     source: Source,
+    find: FindRequests,
     body: axum::body::Bytes,
 ) -> Result<Json<HistoryStepResponse>, ApiError> {
-    history_step(state, id, source, &body, true).await
+    history_step(state, id, source, find, &body, true).await
 }
 
 async fn redo(
     State(state): State<AppState>,
     Path(id): Path<String>,
     source: Source,
+    find: FindRequests,
     body: axum::body::Bytes,
 ) -> Result<Json<HistoryStepResponse>, ApiError> {
-    history_step(state, id, source, &body, false).await
+    history_step(state, id, source, find, &body, false).await
 }
 
 async fn history_step(
     state: AppState,
     id: String,
     source: Source,
+    find: FindRequests,
     body: &[u8],
     undoing: bool,
 ) -> Result<Json<HistoryStepResponse>, ApiError> {
@@ -2544,13 +2634,21 @@ async fn history_step(
     } else {
         serde_json::from_slice(body).map_err(|source| ApiError::bad_request(source.to_string()))?
     };
-    let (actor, guard) = match request {
-        HistoryStepRequest::Plain { actor } => (actor.actor()?, None),
+    let (actor, guard, expected) = match request {
+        HistoryStepRequest::Plain { actor } => (actor.actor()?, None, None),
+        HistoryStepRequest::Checked {
+            actor,
+            expected_transaction,
+        } => (actor.actor()?, None, Some(expected_transaction)),
         HistoryStepRequest::Agent {
             actor,
             expected_version,
             agent_transaction,
-        } if undoing => (actor.actor()?, Some((expected_version, agent_transaction))),
+        } if undoing => (
+            actor.actor()?,
+            Some((expected_version, agent_transaction)),
+            None,
+        ),
         HistoryStepRequest::Agent { .. } => {
             return Err(ApiError::bad_request(
                 "agentTransaction applies only to undo",
@@ -2581,6 +2679,13 @@ async fn history_step(
         // The activity feed follows the root page's own history: a root
         // page edit, or any step of a project without pages.
         let root_history_step = !pages.is_paged() || (page_edit && page == *pages.root_id());
+
+        // Compared and changed under the same lock.
+        if let Some(expected) = expected {
+            pages
+                .check_step(undoing, &expected)
+                .map_err(|error| state.step_refusal(error))?;
+        }
 
         // Check the journal and undo under the same lock. Versions can be
         // reused after an undo. A version match alone is insufficient.
@@ -2616,8 +2721,16 @@ async fn history_step(
         } else {
             pages.redo(&actor, now_millis(), &mut UlidIdSource)?
         };
-        let version = pages.page_document(&page)?.version;
+        let (version, revision) = pages.page_revision(&page)?;
         let paged = pages.is_paged();
+        let (undo_step, redo_step) = pages.next_steps();
+        let mut undo_step = undo_step.map(crate::pages::StepInfo::from);
+        let mut redo_step = redo_step.map(crate::pages::StepInfo::from);
+        state.name_requests(
+            id.as_str(),
+            &find,
+            undo_step.iter_mut().chain(&mut redo_step),
+        );
         drop(pages);
         if root_history_step {
             state.notify_write(id.as_str(), &session, source);
@@ -2628,6 +2741,9 @@ async fn history_step(
             transaction: transaction.to_string(),
             version,
             page_id: paged.then(|| page.as_str().to_owned()),
+            revision,
+            undo_step,
+            redo_step,
         })
     })
     .await
@@ -2650,6 +2766,11 @@ struct AssetUpload {
 struct AssetResponse {
     asset: assemblash_core::Asset,
     version: u64,
+    /// The revision of the page directly before and after the import
+    /// (1.17.7). An import changes the revision, so a client that read the
+    /// page before it compares the first and continues with the second.
+    previous_revision: String,
+    revision: String,
 }
 
 /// Imports an uploaded file into a project's `assets/` directory.
@@ -2705,20 +2826,31 @@ async fn upload_asset(
     let _ = std::fs::remove_file(&scratch);
 
     let asset = import?;
-    let version = match page_id {
+    let (version, previous_revision, revision) = match page_id {
         None => {
+            let previous = session.revision();
             session.register_asset(asset.clone())?;
-            session.version()
+            (session.version(), previous, session.revision())
         }
         Some(page) => {
             let directory = session.project_dir().to_path_buf();
             let mut pages = ProjectPages::attach(&mut *session, &directory, now_millis())?;
+            let (_, previous) = pages.page_at_revision(&page)?;
             pages.register_asset(&page, asset.clone())?;
-            pages.page_document(&page)?.version
+            let (document, revision) = pages.page_at_revision(&page)?;
+            (document.version, previous, revision)
         }
     };
     state.notify_assets(id.as_str(), &session);
-    Ok((StatusCode::CREATED, Json(AssetResponse { asset, version })))
+    Ok((
+        StatusCode::CREATED,
+        Json(AssetResponse {
+            asset,
+            version,
+            previous_revision,
+            revision,
+        }),
+    ))
 }
 
 /// The extension of an uploaded name, with anything path-shaped refused.
@@ -3265,7 +3397,7 @@ async fn export_document(
             request.page_id.as_deref(),
             settings.format() == assemblash_export::ExportFormat::Pdf,
         )?;
-        (documents, session.project_dir().to_path_buf())
+        (documents, state.export_folder(&session))
     };
     if documents.len() > 1 {
         return export_project_pages(
@@ -3281,7 +3413,7 @@ async fn export_document(
     }
     let document = documents.remove(0);
     let fonts = state.fonts_for(&document)?;
-    let hrefs = state.asset_hrefs(&document, &directory)?;
+    let hrefs = state.asset_hrefs(&document, directory.path())?;
     let scale = request.scale;
     let name = request.name;
     let mut exported =
@@ -3328,7 +3460,7 @@ async fn export_selection(
                 let sources = selection.read(&session, project_id.as_str())?;
                 (
                     sources,
-                    session.project_dir().to_path_buf(),
+                    loader.export_folder(&session),
                     session.document().id.clone(),
                 )
             };
@@ -3346,7 +3478,7 @@ async fn export_selection(
                 scale,
                 settings,
                 selection.separate(),
-                || selection.check_before_write(&directory, &root),
+                || selection.check_before_write(directory.path(), &root),
             )?;
             Ok(render::exported_selection(&sources, written))
         })
@@ -3363,7 +3495,7 @@ async fn export_project_pages(
     state: &AppState,
     id: String,
     documents: Vec<Document>,
-    directory: std::path::PathBuf,
+    directory: Folder,
     settings: render::ExportSettings,
     scale: f32,
     name: Option<String>,
@@ -3379,7 +3511,7 @@ async fn export_project_pages(
                     page: None,
                     project: id.clone(),
                     document,
-                    directory: directory.clone(),
+                    directory: directory.path().to_path_buf(),
                 })
                 .collect();
             render::export_pages_into_project(
@@ -3483,7 +3615,7 @@ async fn get_export(
     let stem = render::safe_stem(stem)?;
 
     let directory = project_directory(&state, id)?;
-    let bytes = crate::export_files::ExportFolder::in_project(&directory)
+    let bytes = crate::export_files::ExportFolder::of_folder(&directory)
         .read(&format!("{stem}.{extension}"))?
         .ok_or_else(|| {
             ApiError::new(
@@ -3645,7 +3777,11 @@ async fn render_variants(
         request.page_size.as_deref(),
     )?;
     let name = render::variants_pdf_name(settings, request.name)?;
-    let (document, directory) = read_for_render(&state, id)?;
+    let (document, directory) = {
+        let project = state.project(&ProjectId::new(id)?, now_millis())?;
+        let session = lock_project(&project)?;
+        (session.document().clone(), state.export_folder(&session))
+    };
     let variants = match (request.variants, request.csv) {
         (Some(variants), None) => variants,
         (None, Some(csv)) => render::variants_from_csv(&csv, &document)?,
@@ -3679,11 +3815,11 @@ async fn render_variants(
 ///
 /// Going through the session rather than joining a path onto the workspace is
 /// what keeps the project id validated in one place.
-fn project_directory(state: &AppState, id: String) -> Result<std::path::PathBuf, ApiError> {
+fn project_directory(state: &AppState, id: String) -> Result<Folder, ApiError> {
     let id = ProjectId::new(id)?;
     let project = state.project(&id, now_millis())?;
     let session = lock_project(&project)?;
-    Ok(session.project_dir().to_path_buf())
+    Ok(state.export_folder(&session))
 }
 
 /// The document and its directory, with the lock held only for the read.

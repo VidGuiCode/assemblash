@@ -261,7 +261,7 @@ try {
   await until(async () => JSON.stringify(await tabs()) === JSON.stringify(expected), "saved tab order");
   await home();
   assert.deepEqual(await tabs(), expected);
-  await page.send("Page.reload");
+  await page.reload();
   await opened(ids[199]);
   assert.deepEqual(await page.evaluate(`[...document.querySelectorAll("[data-tab-id]")].map(tab => tab.dataset.tabId)`), expected.projects);
   assert.equal(await page.evaluate("homeProbe.requests.length"), 0, "a restored project starts no gallery requests");
@@ -380,7 +380,7 @@ try {
     method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(full),
   });
   assert.ok(saved.ok);
-  await page.send("Page.reload");
+  await page.reload();
   await opened(ids[0]);
   assert.equal(await page.evaluate(`document.querySelectorAll("[data-tab-id]").length`), 64);
   await home();

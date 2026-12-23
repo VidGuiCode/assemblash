@@ -96,6 +96,9 @@ and its place in the tree. One undo restores the layer as it was.
 
 - A spec of another kind is refused with `generatorKindMismatch`.
 - A layer with no record is refused with `notGeneratedLayer`.
+- From 1.17.7, `expectedRevision` refuses the change when the page is not the
+  one that you read. A version number can come back after an undo and a new
+  edit. A revision does not.
 
 ## Equal input gives equal bytes
 

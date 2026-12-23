@@ -71,8 +71,70 @@ pub fn this_host() -> Option<String> {
     imp::hostname()
 }
 
+/// Which folder this is, whatever its path: the volume and the number of the
+/// folder there. `None` when the file system gives no number.
+///
+/// The number can be used again when the folder is gone. On Unix, an open
+/// `folder` prevents that. Windows does not use it again soon.
+pub fn folder_id(folder: &std::fs::File) -> std::io::Result<Option<(u64, u64)>> {
+    let (volume, number) = imp::folder_id(folder)?;
+    Ok((number != 0).then_some((volume, number)))
+}
+
+/// The number of a folder stays the same on this file system, and no two
+/// folders have the same one.
+///
+/// The answer is yes only for the file systems that are known for it. A
+/// network share, FUSE (`sshfs`, `rclone`, cloud folders), an overlay and FAT
+/// can give a folder a new number while it stays the same folder.
+pub fn folder_ids_last(folder: &std::fs::File) -> bool {
+    imp::folder_ids_last(folder)
+}
+
 #[cfg(windows)]
 mod imp {
+    /// A share of an NTFS disk also says NTFS. The caller looks for that.
+    #[allow(unsafe_code)]
+    pub(super) fn folder_ids_last(folder: &std::fs::File) -> bool {
+        use std::os::windows::io::AsRawHandle as _;
+        use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationByHandleW;
+        let mut name = [0u16; 32];
+        // SAFETY: the handle is open for as long as `folder` is borrowed.
+        // `name` is a live array and its length goes with it. Each other
+        // pointer can be null, and the call then writes nothing there.
+        let read = unsafe {
+            GetVolumeInformationByHandleW(
+                folder.as_raw_handle(),
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                name.as_mut_ptr(),
+                name.len() as u32,
+            )
+        };
+        read != 0 && String::from_utf16_lossy(&name).trim_end_matches('\0') == "NTFS"
+    }
+
+    /// `File::metadata` does not give these numbers in stable Rust.
+    #[allow(unsafe_code)]
+    pub(super) fn folder_id(folder: &std::fs::File) -> std::io::Result<(u64, u64)> {
+        use std::os::windows::io::AsRawHandle as _;
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+        };
+        let mut found = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: the handle is open for as long as `folder` is borrowed, and
+        // `found` is a valid, initialised struct that outlives the call.
+        let read = unsafe { GetFileInformationByHandle(folder.as_raw_handle(), &mut found) };
+        if read == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let number = (u64::from(found.nFileIndexHigh) << 32) | u64::from(found.nFileIndexLow);
+        Ok((u64::from(found.dwVolumeSerialNumber), number))
+    }
+
     use super::Liveness;
 
     use windows_sys::Win32::Foundation::{
@@ -157,6 +219,56 @@ mod imp {
 mod imp {
     use super::Liveness;
 
+    pub(super) fn folder_id(folder: &std::fs::File) -> std::io::Result<(u64, u64)> {
+        use std::os::unix::fs::MetadataExt as _;
+        let found = folder.metadata()?;
+        Ok((found.dev(), found.ino()))
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[allow(unsafe_code)]
+    fn file_system(folder: &std::fs::File) -> Option<libc::statfs> {
+        use std::os::fd::AsRawFd as _;
+        // SAFETY: `statfs` has only numbers and arrays of numbers, so zero is
+        // a valid value for each of its fields.
+        let mut found: libc::statfs = unsafe { std::mem::zeroed() };
+        // SAFETY: the descriptor is open for as long as `folder` is borrowed,
+        // and `found` is a valid, initialised struct that outlives the call.
+        let read = unsafe { libc::fstatfs(folder.as_raw_fd(), &mut found) };
+        (read == 0).then_some(found)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn folder_ids_last(folder: &std::fs::File) -> bool {
+        // ext2 to ext4, btrfs, XFS, tmpfs, F2FS, ZFS, bcachefs. The type of
+        // the field is not the same on each processor.
+        file_system(folder).is_some_and(|found| {
+            matches!(
+                found.f_type as u32,
+                0xEF53
+                    | 0x9123_683E
+                    | 0x5846_5342
+                    | 0x0102_1994
+                    | 0xF2F5_2010
+                    | 0x2FC1_2FC1
+                    | 0xCA45_1A4E
+            )
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn folder_ids_last(folder: &std::fs::File) -> bool {
+        file_system(folder).is_some_and(|found| {
+            let name = found.f_fstypename.map(|unit| unit as u8);
+            name.starts_with(b"apfs\0") || name.starts_with(b"hfs\0")
+        })
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    pub(super) fn folder_ids_last(_folder: &std::fs::File) -> bool {
+        false
+    }
+
     /// Signal 0 asks `kill(2)` for the existence-and-permission check without
     /// delivering anything, which is the portable liveness probe.
     #[allow(unsafe_code)]
@@ -216,6 +328,14 @@ mod imp {
 #[cfg(not(any(windows, unix)))]
 mod imp {
     use super::Liveness;
+
+    pub(super) fn folder_id(_folder: &std::fs::File) -> std::io::Result<(u64, u64)> {
+        Ok((0, 0))
+    }
+
+    pub(super) fn folder_ids_last(_folder: &std::fs::File) -> bool {
+        false
+    }
 
     pub(super) fn probe(_pid: u32) -> Liveness {
         Liveness::Unknown

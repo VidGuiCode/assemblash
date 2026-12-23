@@ -28,6 +28,10 @@ export interface StructureCommands {
   /** The field for a new name opens. */
   renameStarts?(id: string): void;
   rename(id: string, name: string): void;
+  /** A drag starts. The drop is for the list that the person sees now. */
+  dragStarts?(id: string): void;
+  /** The drag is over, also without a drop. */
+  dragEnds?(): void;
   reorder(draggedId: string, targetId: string, position: ReorderPosition): void;
   /** Group and Delete, for the selection. */
   presses: Pick<Presses, "down" | "click">;
@@ -153,8 +157,8 @@ function LayerRow({ layer, depth, parent, offset, inheritedGuard, snapshot, comm
     onPointerMove={(event) => {
       if (touch.current && Math.hypot(event.clientX - touch.current.x, event.clientY - touch.current.y) > 8) stopTouch();
     }} onPointerUp={stopTouch} onPointerCancel={stopTouch}
-    onDragStart={(event) => { event.dataTransfer.setData("text/plain", layer.id); setDragging(true); }}
-    onDragEnd={() => { setDragging(false); setDropTarget(false); }}
+    onDragStart={(event) => { event.dataTransfer.setData("text/plain", layer.id); setDragging(true); commands.dragStarts?.(layer.id); }}
+    onDragEnd={() => { setDragging(false); setDropTarget(false); commands.dragEnds?.(); }}
     onDragOver={(event) => { event.preventDefault(); setDropTarget(true); }}
     onDragLeave={() => setDropTarget(false)}
     onDrop={(event) => {
@@ -164,7 +168,8 @@ function LayerRow({ layer, depth, parent, offset, inheritedGuard, snapshot, comm
       const flat = api.flatten(api.layersOf(snapshot.document));
       const container = parent ? flat.find((row) => row.layer.id === parent)?.layer : null;
       const siblings = container?.type === "group" ? container.children ?? [] : api.layersOf(snapshot.document);
-      const index = Math.max(0, siblings.findIndex((one) => one.id === layer.id) + 1);
+      // The index counts the list without the moved layer.
+      const index = siblings.filter((one) => one.id !== moved).findIndex((one) => one.id === layer.id) + 1;
       commands.reorder(moved, layer.id, layer.type === "group" ? { at: "in", parent: layer.id } : parent ? { at: "in", parent, index } : { at: "root", index });
     }}>
     <Group gap={6} wrap="nowrap">
@@ -364,9 +369,9 @@ export function StructurePanel({ snapshot, commands }: { snapshot: StructureSnap
         <Group className="structure-actions" gap="xs" wrap="nowrap" hidden={!editable}
           onPointerDown={(event) => commands.presses.down(event.nativeEvent)}
           onKeyDown={(event) => commands.presses.down(event.nativeEvent)}>
-          <Button id="group-layers" variant="default" size="xs" hidden={!canGroup} disabled={!canGroup}
+          <Button id="group-layers" data-once variant="default" size="xs" hidden={!canGroup} disabled={!canGroup}
             leftSection={icon("ph-stack")} data-selection-action="context.group" onClick={(event) => commands.presses.click(event.nativeEvent)}>{t("layers.groupButton")}</Button>
-          <Button id="delete-layer" variant="subtle" color="red" size="xs" hidden={!editable} disabled={!editable}
+          <Button id="delete-layer" data-once variant="subtle" color="red" size="xs" hidden={!editable} disabled={!editable}
             leftSection={icon("ph-trash")} data-selection-action="context.delete" onClick={(event) => commands.presses.click(event.nativeEvent)}>{t("layers.deleteButton")}</Button>
         </Group>
       </Stack>

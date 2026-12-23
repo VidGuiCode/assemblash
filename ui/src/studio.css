@@ -1277,3 +1277,14 @@ ol#history { display: grid; min-width: 0; margin: 0; padding: var(--space-3); ga
 @media (max-width: 1280px) {
   .toolbar-font input { width: 8rem; }
 }
+
+/* The facts of a step in the undo question. */
+.step-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0.35rem 1rem;
+  margin: 0;
+  font-size: var(--mantine-font-size-sm);
+}
+.step-facts dt { color: var(--mantine-color-dimmed); }
+.step-facts dd { margin: 0; overflow-wrap: anywhere; font-weight: 500; }

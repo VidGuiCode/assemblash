@@ -71,6 +71,8 @@ function projectFiles(project) {
   const files = {};
   const walk = (folder) => {
     for (const entry of readdirSync(folder, { withFileTypes: true })) {
+      // The editor writes a file beside the old one, then renames it: it can be gone now.
+      if (entry.name.endsWith(".tmp")) continue;
       const path = join(folder, entry.name);
       if (entry.isDirectory()) { if (entry.name !== "exports") walk(path); }
       else files[relative(root, path)] = createHash("sha256").update(readFileSync(path)).digest("hex");
@@ -241,8 +243,8 @@ try {
   };
   check("marginsAreEqualOverHttpCliAndMcp", Object.values(reads).every((one) => JSON.stringify(one) === JSON.stringify(MARGINS[0])), reads);
   check("marginsAreOneStep", (await history()) === steps + 1, { before: steps, after: await history() });
-  await page.send("Page.reload");
-  await page.waitFor(`document.readyState === "complete" && document.querySelector("#canvas") && !document.querySelector("#canvas").hidden`, "the project after a reload", 20000);
+  await page.reload();
+  await page.waitFor(`document.querySelector("#canvas") && !document.querySelector("#canvas").hidden`, "the project after a reload", 20000);
   await still("after a reload");
   await page.waitFor(`document.querySelector("#canvas-margins-left")`, "the margin fields");
   const reloaded = { fields: await typed("margins"), seen: await measure(await canvasOf(ids[0])),

@@ -140,6 +140,16 @@ class CdpPage {
     }
   }
 
+  /**
+   * Loads the page again. The old document can satisfy each later check, so
+   * this waits until the new one is complete.
+   */
+  async reload() {
+    await this.evaluate("window.beforeReload = true");
+    await this.send("Page.reload");
+    await this.waitFor(`!window.beforeReload && document.readyState === "complete"`, "the new document after a reload", STARTUP_MS);
+  }
+
   click(selector) {
     return this.evaluate(`(() => { const node = document.querySelector(${JSON.stringify(selector)}); if (!node) throw new Error(${JSON.stringify(`missing ${selector}`)}); node.click(); return true; })()`);
   }

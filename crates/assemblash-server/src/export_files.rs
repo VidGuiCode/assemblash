@@ -55,6 +55,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use assemblash_core::copy::{move_entry, EXPORTS_DIR};
+use assemblash_core::folder::{Folder as ProjectFolder, FolderReplaced, ProjectReplaced};
 
 use crate::export_lock::FolderLock;
 use crate::export_target::{first_of_a_project, names_folder, Folder, Target, There};
@@ -102,6 +103,12 @@ pub enum OutputError {
         /// Why the export stopped.
         cause: Box<OutputError>,
     },
+    /// The project folder was replaced during the export.
+    #[error(transparent)]
+    Replaced(#[from] ProjectReplaced),
+    /// The workspace folder was replaced during the export.
+    #[error(transparent)]
+    WorkspaceReplaced(#[from] FolderReplaced),
     /// The file system refused.
     #[error("{operation} {}: {source}", path.display())]
     Io {
@@ -140,12 +147,23 @@ pub struct ExportFolder {
     owner: Owner,
     /// Never replace a file that is there.
     keep: bool,
+    /// The project folder that the export was read from. The render can take
+    /// minutes, and the path can lead to another folder after it.
+    project: Option<ProjectFolder>,
 }
 
 impl ExportFolder {
     /// `exports/` of a project, for HTTP and MCP.
     pub fn in_project(project_dir: &Path) -> Self {
+        Self::of_folder(&project_dir.into())
+    }
+
+    /// [`ExportFolder::in_project`] for the folder that a session read. No
+    /// file is written when the path leads to another folder by then.
+    pub fn of_folder(folder: &ProjectFolder) -> Self {
+        let project_dir = folder.path();
         Self {
+            project: Some(folder.clone()),
             path: project_dir.join(EXPORTS_DIR),
             owner: Owner::Project(project_dir.to_path_buf()),
             keep: false,
@@ -174,6 +192,7 @@ impl ExportFolder {
                         projects: projects.to_vec(),
                     },
                     keep: false,
+                    project: None,
                 },
                 name,
             )),
@@ -337,6 +356,16 @@ impl ExportFolder {
         Ok(replaced)
     }
 
+    /// Refuses when the path of the workspace or of the project leads to
+    /// another folder now.
+    fn is_same_project(&self) -> Result<()> {
+        let Some(project) = &self.project else {
+            return Ok(());
+        };
+        project.check_workspace()?;
+        project.check().map_err(|_| ProjectReplaced.into())
+    }
+
     /// The error for a file that did not get its name.
     fn not_put(&self, path: &Path, error: Error) -> OutputError {
         if self.keep && error.kind() == ErrorKind::AlreadyExists {
@@ -350,6 +379,7 @@ impl ExportFolder {
     /// Starts an export with the files `names`. They must pass
     /// [`ExportFolder::check`] first.
     pub fn start_set<N: AsRef<OsStr>>(&self, names: &[N]) -> Result<FileSet<'_>> {
+        self.is_same_project()?;
         Ok(FileSet {
             folder: self,
             real: self.make()?,
@@ -567,6 +597,7 @@ impl FileSet<'_> {
             }
         }
         before()?;
+        self.folder.is_same_project()?;
         for (index, file) in staged.iter().enumerate() {
             if let Err(error) = file.put(self.folder.keep) {
                 let error = self.folder.not_put(&shown(file), error);
@@ -740,6 +771,98 @@ mod tests {
         folder.write("a.png", b"new").unwrap();
         assert_eq!(read(&folder, "a.png"), b"new");
         assert_eq!(names(&folder), ["a.png"]);
+    }
+
+    /// The path leads to another project before the write, or directly before
+    /// the file gets its name.
+    #[cfg(unix)]
+    #[test]
+    fn an_export_does_not_go_into_a_folder_that_came_later() {
+        let ((first, _), (other, theirs)) = (project(), project());
+        if ProjectFolder::open(first.path()).id().is_none() {
+            return;
+        }
+        let scratch = tempfile::tempdir().unwrap();
+        let link = scratch.path().join("link");
+        let point = |to: &Path| {
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(to, &link).unwrap();
+        };
+        point(first.path());
+        let folder = ExportFolder::in_project(&link);
+        let late = || {
+            point(other.path());
+            Ok::<_, OutputError>(())
+        };
+        for name in ["a.png", "b.png"] {
+            point(first.path());
+            let refused = folder.write_when(name, b"new", late).unwrap_err();
+            assert!(matches!(refused, OutputError::Replaced(_)), "{refused}");
+            let refused = folder.write(name, b"new").unwrap_err();
+            assert!(matches!(refused, OutputError::Replaced(_)), "{refused}");
+        }
+        assert_eq!(names(&theirs), ["a.png"]);
+        assert_eq!(read(&theirs, "a.png"), b"old");
+        point(first.path());
+        assert!(folder.write("a.png", b"new").unwrap());
+        assert_eq!(names(&folder), ["a.png"]);
+    }
+
+    /// The system can give the number of a removed folder to a new one. The
+    /// folder is held during an export, so this one does not get it.
+    #[cfg(unix)]
+    #[test]
+    fn an_export_does_not_go_into_a_project_with_the_number_of_a_removed_one() {
+        let scratch = tempfile::tempdir().unwrap();
+        let deck = scratch.path().join("deck");
+        if ProjectFolder::open(scratch.path()).id().is_none() {
+            return;
+        }
+        for _ in 0..20 {
+            std::fs::create_dir(&deck).unwrap();
+            let ids = &mut assemblash_core::SequentialIdSource::new();
+            let document = assemblash_core::Document::new(ids, 10.0, 10.0);
+            let session = assemblash_core::session::Session::create(&deck, document, None);
+            let session = session.unwrap();
+            let of_session = || ExportFolder::of_folder(&session.folder());
+            let of_path = || ExportFolder::in_project(&deck);
+            for folder in [&of_session as &dyn Fn() -> ExportFolder, &of_path] {
+                let folder = folder();
+                std::fs::remove_dir_all(&deck).unwrap();
+                std::fs::create_dir(&deck).unwrap();
+                let refused = folder.write("a.png", b"new").unwrap_err();
+                assert!(matches!(refused, OutputError::Replaced(_)), "{refused}");
+                assert_eq!(std::fs::read_dir(&deck).unwrap().count(), 0);
+            }
+            drop(session);
+            std::fs::remove_dir_all(&deck).unwrap();
+        }
+    }
+
+    /// Another folder has the name of the workspace, and the projects of the
+    /// first one were moved into it.
+    #[test]
+    fn an_export_does_not_go_into_another_workspace_with_the_same_projects() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (root, away) = (scratch.path().join("data"), scratch.path().join("away"));
+        std::fs::create_dir_all(root.join("projects/deck")).unwrap();
+        let workspace = ProjectFolder::open(&root);
+        if workspace.id().is_none() {
+            return;
+        }
+        let deck = ProjectFolder::from(&root.join("projects/deck")).within(&workspace);
+        let folder = ExportFolder::of_folder(&deck);
+        drop(deck);
+        assert!(!folder.write("a.png", b"old").unwrap());
+        std::fs::rename(&root, &away).unwrap();
+        std::fs::create_dir(&root).unwrap();
+        std::fs::rename(away.join("projects"), root.join("projects")).unwrap();
+        let refused = folder.write("a.png", b"new").unwrap_err();
+        assert!(
+            matches!(refused, OutputError::WorkspaceReplaced(_)),
+            "{refused}"
+        );
+        assert_eq!(read(&folder, "a.png"), b"old");
     }
 
     /// Each of the two finds no `exports/` folder, and one makes it while the

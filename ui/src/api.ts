@@ -8,6 +8,7 @@
 import type { Asset, BackgroundImage, Color, Document, ImageFit, Slot } from "../../schema/document.js";
 import type { Operation } from "../../schema/operation.js";
 import type { ServerEvent } from "../../schema/event.js";
+import { readings } from "./steps.js";
 import { goToLogin } from "./token.js";
 
 export type { Asset, BackgroundImage, Color, Document, ImageFit, Operation, Slot };
@@ -150,6 +151,95 @@ async function reach(path: string, init?: RequestInit): Promise<Response> {
   }
 }
 
+/** A step that undo takes back next, or that redo brings back next. */
+export interface StepInfo {
+  /** Undo and redo take this name, so they take this step or none. */
+  transaction: string;
+  /** The operation, `batch`, or a change of the page list. */
+  operation?: string;
+  /** The label of a batch. */
+  label?: string;
+  /** Absent for a change of the page list. */
+  pageId?: string;
+  actor: { kind: string; detail?: string };
+  /** The id that the client gave the request of the change. */
+  request?: string;
+}
+
+/** The steps that an answer names. `null`: there is none. Absent before 1.17.7. */
+export interface StepState {
+  undoStep?: StepInfo | null;
+  redoStep?: StepInfo | null;
+}
+
+/** Hears what became of each own change of a project, before anything else happens. */
+export interface WriteWatch {
+  wrote(project: string, transaction: string): void;
+  took(project: string, direction: "undo" | "redo", transaction: string, state: StepState): void;
+  /** No answer came, or none that says whether the change was saved. */
+  lostWrite(project: string, request: string): void;
+  /** The ids of the writes without an answer that are not found yet. */
+  looksFor(project: string): string[];
+  lostStep(project: string, direction: "undo" | "redo", transaction: string): void;
+}
+let watch: WriteWatch | null = null;
+export function watchWrites(next: WriteWatch): void {
+  watch = next;
+}
+
+/** Whether a failed write can be on the server all the same. */
+function writeIsLost(error: unknown): boolean {
+  return !isRefusal(error) || isUncertain(error);
+}
+
+/** A refusal that says: the change may be on the server. */
+export function isUncertain(error: unknown): boolean {
+  return error instanceof ApiError && ["saveUncertain", "requestRepeated"].includes(error.code);
+}
+
+/**
+ * Names the lost writes, and the server says which step one of them made. It
+ * shows an id to no other client, so no other client can send it again.
+ */
+function findLost(project: string, ids = readings(watch?.looksFor(project) ?? [])[0] ?? []): Record<string, string> {
+  return ids.length ? { "x-assemblash-find": ids.join(",") } : {};
+}
+
+let requestCount = 0;
+/** An id of this page for a request. No other page of Studio makes the same. */
+const pageRequestId = Array.from(crypto.getRandomValues(new Uint8Array(12)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+
+/**
+ * A new id for a write. When a connection breaks, the browser can send a write
+ * again by itself: the server knows the id and gives the first answer again.
+ */
+function newRequestId(): string {
+  return `${pageRequestId}-${++requestCount}`;
+}
+
+/**
+ * One change of a project that becomes an undo step. The id of the request
+ * finds the step again when the answer does not arrive.
+ */
+async function write<T extends object>(project: string, path: string, method: "POST" | "PUT", body: unknown): Promise<T> {
+  const id = newRequestId();
+  let result: T;
+  try {
+    result = await request<T>(`/api/projects/${encodeURIComponent(project)}/${path}`, {
+      method,
+      headers: { "content-type": "application/json", "x-assemblash-request": id },
+      body: JSON.stringify(body),
+    });
+  } catch (error) {
+    if (writeIsLost(error)) watch?.lostWrite(project, id);
+    throw error;
+  }
+  const { transaction, transactionId } = result as { transaction?: string; transactionId?: string };
+  const saved = transaction ?? transactionId;
+  if (saved) watch?.wrote(project, saved);
+  return result;
+}
+
 async function request<T>(path: string, init?: RequestInit, answered?: (response: Response) => void): Promise<T> {
   const response = await reach(path, init);
   if (response.status === 401) {
@@ -181,7 +271,13 @@ async function request<T>(path: string, init?: RequestInit, answered?: (response
   if (response.status === 204) {
     return undefined as T;
   }
-  return (await response.json()) as T;
+  try {
+    return (await response.json()) as T;
+  } catch (error) {
+    if (isAbort(error)) throw error;
+    // The answer started and was cut.
+    throw new ConnectionError(error instanceof Error ? error.message : String(error));
+  }
 }
 
 /**
@@ -335,13 +431,15 @@ export interface PageSummary {
 }
 
 /** The pages of a project, in order. */
-export interface PageList {
+export interface PageList extends StepState {
   /** The root page: the page in `document.json`, which older builds open. */
   root: string;
   pages: PageSummary[];
   canUndo: boolean;
   canRedo: boolean;
   missing?: string[];
+  /** The transaction of each step that undo and redo can reach, when asked for (1.17.7). */
+  allSteps?: string[];
 }
 
 /** One change to the page list. Each one is one undo step. */
@@ -350,7 +448,8 @@ export type PageChange =
   | { action: "insertImages"; assets: string[]; at?: number }
   | { action: "duplicate"; pageId: string }
   | { action: "move"; pageId: string; to: number }
-  | { action: "remove"; pageId: string };
+  /** Only while the page has this revision. A server before 1.17.7 refuses it. */
+  | { action: "removeUnchanged"; pageId: string; expectedRevision: string };
 
 /** What a page list change did. */
 export interface PageChangeResult {
@@ -389,8 +488,21 @@ function withPage<T extends Record<string, unknown>>(page: string | null, body: 
 }
 
 /** The pages of a project. An older server, which has no pages, reads as `null`. */
-export async function listPages(project: string): Promise<PageList | null> {
-  return optionalRoute<PageList | null>(`/api/projects/${encodeURIComponent(project)}/pages`, undefined, null);
+export async function listPages(project: string, allSteps = false): Promise<PageList | null> {
+  return optionalRoute<PageList | null>(`/api/projects/${encodeURIComponent(project)}/pages${allSteps ? "?allSteps=true" : ""}`, { headers: findLost(project) }, null);
+}
+
+/**
+ * The page list, to decide about a step. A reading looks for some ids only, so
+ * it reads until one of them is the id of the next undo step, or none is left.
+ */
+export async function listSteps(project: string): Promise<PageList | null> {
+  let list: PageList | null = null;
+  for (const ids of readings(watch?.looksFor(project) ?? [])) {
+    list = await optionalRoute<PageList | null>(`/api/projects/${encodeURIComponent(project)}/pages`, { headers: findLost(project, ids) }, null);
+    if (list?.undoStep?.request !== undefined || list?.undoStep?.actor.kind !== "human") break;
+  }
+  return list;
 }
 
 /** Applies one change to the page list of a project. */
@@ -399,14 +511,10 @@ export async function changePages(
   change: PageChange,
   expectedPages?: readonly string[],
 ): Promise<PageChangeResult> {
-  return request<PageChangeResult>(`/api/projects/${encodeURIComponent(project)}/pages`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      ...change,
-      ...(expectedPages ? { expectedPages } : {}),
-      actor: { kind: "human", name: "reference UI" },
-    }),
+  return write<PageChangeResult>(project, "pages", "POST", {
+    ...change,
+    ...(expectedPages ? { expectedPages } : {}),
+    actor: { kind: "human", name: "reference UI" },
   });
 }
 
@@ -572,20 +680,13 @@ export async function applyOperation(
   dryRun = false,
   expectedRevision: string | null = null,
 ): Promise<OperationResult> {
-  const result = await request<OperationResult>(
-    `/api/projects/${encodeURIComponent(project)}/operations?includeDocument=true`,
-    {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(withPage(page, {
-        operation,
-        expectedVersion,
-        ...(expectedRevision === null ? {} : { expectedRevision }),
-        dryRun,
-        actor: { kind: "human", name: "reference UI" },
-      })),
-    },
-  );
+  const result = await write<OperationResult>(project, "operations?includeDocument=true", "POST", withPage(page, {
+    operation,
+    expectedVersion,
+    ...(expectedRevision === null ? {} : { expectedRevision }),
+    dryRun,
+    actor: { kind: "human", name: "reference UI" },
+  }));
   noteRevision(result.document, result.revision);
   return result;
 }
@@ -599,20 +700,13 @@ export async function applyOperationBatch(
   expectedVersion: number,
   expectedRevision: string | null = null,
 ): Promise<OperationBatchResult> {
-  const result = await request<OperationBatchResult>(
-    `/api/projects/${encodeURIComponent(project)}/operation-batches?includeDocument=true`,
-    {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(withPage(page, {
-        expectedVersion,
-        ...(expectedRevision === null ? {} : { expectedRevision }),
-        label,
-        commands,
-        actor: { kind: "human", name: "reference UI" },
-      })),
-    },
-  );
+  const result = await write<OperationBatchResult>(project, "operation-batches?includeDocument=true", "POST", withPage(page, {
+    expectedVersion,
+    ...(expectedRevision === null ? {} : { expectedRevision }),
+    label,
+    commands,
+    actor: { kind: "human", name: "reference UI" },
+  }));
   noteRevision(result.document, result.revision);
   return result;
 }
@@ -641,6 +735,8 @@ export interface GeneratedResult {
   height: number;
   transaction: string;
   version: number;
+  /** The revision of the page after the write. Absent before 1.17.7. */
+  revision?: string;
 }
 
 /** The source of a new generated layer: a whole spec, or CSV text with default settings. */
@@ -654,21 +750,16 @@ export async function addGeneratedLayer(
   page: string | null,
   source: GeneratedSource,
   expectedVersion: number | null,
+  expectedRevision: string | null = null,
 ): Promise<GeneratedResult> {
   refuseGeneratedOffRoot(project, page);
-  return request<GeneratedResult>(
-    `/api/projects/${encodeURIComponent(project)}/generated-layers`,
-    {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        ...source,
-        centered: true,
-        expectedVersion,
-        actor: { kind: "human", name: "reference UI" },
-      }),
-    },
-  );
+  return write<GeneratedResult>(project, "generated-layers", "POST", {
+    ...source,
+    centered: true,
+    expectedVersion,
+    ...(expectedRevision === null ? {} : { expectedRevision }),
+    actor: { kind: "human", name: "reference UI" },
+  });
 }
 
 /** Makes a generated layer again, from a new spec or with another chart type. */
@@ -678,20 +769,15 @@ export async function regenerateLayer(
   layer: string,
   change: { spec?: Record<string, unknown>; chartType?: ChartType },
   expectedVersion: number | null,
+  expectedRevision: string | null = null,
 ): Promise<GeneratedResult> {
   refuseGeneratedOffRoot(project, page);
-  return request<GeneratedResult>(
-    `/api/projects/${encodeURIComponent(project)}/generated-layers/${encodeURIComponent(layer)}`,
-    {
-      method: "PUT",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        ...change,
-        expectedVersion,
-        actor: { kind: "human", name: "reference UI" },
-      }),
-    },
-  );
+  return write<GeneratedResult>(project, `generated-layers/${encodeURIComponent(layer)}`, "PUT", {
+    ...change,
+    expectedVersion,
+    ...(expectedRevision === null ? {} : { expectedRevision }),
+    actor: { kind: "human", name: "reference UI" },
+  });
 }
 
 /**
@@ -717,23 +803,38 @@ export function generatedRecordOf(
   return null;
 }
 
-export async function undo(
-  project: string,
-  guard?: { agentTransaction: string; expectedVersion: number },
-): Promise<OperationResult> {
-  return request<OperationResult>(`/api/projects/${encodeURIComponent(project)}/undo`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ actor: { kind: "human", name: "reference UI" }, ...guard }),
-  });
+/** What an undo or a redo did, and which steps are next. */
+export interface StepResult extends OperationResult, StepState {}
+
+/**
+ * Takes back or brings back one step: the one with this name, or none. When
+ * another step is next, the server answers `historyStepChanged`.
+ */
+export async function takeStep(project: string, direction: "undo" | "redo", transaction: string): Promise<StepResult> {
+  return step(project, direction, transaction, { expectedTransaction: transaction });
 }
 
-export async function redo(project: string): Promise<OperationResult> {
-  return request<OperationResult>(`/api/projects/${encodeURIComponent(project)}/redo`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ actor: { kind: "human", name: "reference UI" } }),
-  });
+/** Takes back the newest step when it is this edit of an agent. */
+export async function undoAgentStep(project: string, transaction: string, expectedVersion: number): Promise<StepResult> {
+  return step(project, "undo", transaction, { agentTransaction: transaction, expectedVersion });
+}
+
+async function step(project: string, direction: "undo" | "redo", transaction: string, check: object): Promise<StepResult> {
+  let result: StepResult;
+  try {
+    result = await request<StepResult>(`/api/projects/${encodeURIComponent(project)}/${direction}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-assemblash-request": newRequestId(), ...findLost(project) },
+      body: JSON.stringify({ actor: { kind: "human", name: "reference UI" }, ...check }),
+    });
+  } catch (error) {
+    if (writeIsLost(error)) watch?.lostStep(project, direction, transaction);
+    // A server before 1.17.7 does not know the check. It changes nothing.
+    if (error instanceof ApiError && error.code === "badRequest") throw new ApiError("editorTooOld", error.message, null, error.status);
+    throw error;
+  }
+  watch?.took(project, direction, transaction, result);
+  return result;
 }
 
 /** How a PDF export writes its pages. */
@@ -896,6 +997,20 @@ export async function serverInfo(): Promise<ServerInfo> {
   return request<ServerInfo>("/api/version");
 }
 
+/**
+ * Refuses when the editor that runs now is older than `since`. A page can stay
+ * open while the editor is replaced, so the answer is never kept.
+ */
+export async function requireEditor(since: readonly [number, number, number]): Promise<void> {
+  const { version } = await serverInfo();
+  const parts = version.split(/[.+-]/).map(Number);
+  for (const [index, least] of since.entries()) {
+    const part = parts[index] ?? 0;
+    if (part > least) return;
+    if (!(part >= least)) throw new ApiError("editorTooOld", `the editor is Assemblash ${version}`, null);
+  }
+}
+
 /** What an AI agent needs to connect to this editor. Never the token. */
 export interface AgentAccess {
   /** The MCP endpoint this process serves. */
@@ -977,6 +1092,16 @@ export async function setUpdateConsent(consent: UpdateConsent): Promise<UpdateSt
   });
 }
 
+/** What an import did. It changes the revision of the page, not its version. */
+export interface UploadResult {
+  asset: Asset;
+  version: number;
+  /** The revision directly before the import. Absent before 1.17.7. */
+  previousRevision?: string;
+  /** The revision directly after it. */
+  revision?: string;
+}
+
 /**
  * Uploads a file into a project's assets, and lists the asset on `page`.
  *
@@ -987,12 +1112,12 @@ export async function uploadAsset(
   project: string,
   page: string | null,
   file: File,
-): Promise<{ asset: Asset; version: number }> {
+): Promise<UploadResult> {
   const response = await reach(
     onPage(page, `/api/projects/${encodeURIComponent(project)}/assets?filename=${encodeURIComponent(file.name)}`),
     {
       method: "POST",
-      headers: { "content-type": file.type || "application/octet-stream" },
+      headers: { "content-type": file.type || "application/octet-stream", "x-assemblash-request": newRequestId() },
       body: file,
     },
   );
@@ -1012,7 +1137,7 @@ export async function uploadAsset(
     }
     throw new ApiError(code, message, null);
   }
-  return (await response.json()) as { asset: Asset; version: number };
+  return (await response.json()) as UploadResult;
 }
 
 /** The fit modes the engine draws an image or SVG asset with. */

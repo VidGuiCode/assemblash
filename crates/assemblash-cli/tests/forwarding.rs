@@ -448,6 +448,31 @@ fn succeeds_without_font_store(args: &[&str]) -> (String, String) {
 /// The other commands that go to the editor: an image import, a chart and a
 /// table from CSV, regenerate, canvas set, presets, and the layout commands.
 #[test]
+fn a_project_with_a_space_and_an_accent_in_its_name_is_changed_in_the_editor() {
+    let scratch = tempfile::tempdir().unwrap();
+    let (workspace, project) = workspace(scratch.path());
+    let named = project.with_file_name("Solo ün 50%");
+    std::fs::rename(&project, &named).unwrap();
+    let editor = Editor::start(&workspace);
+    editor.document("Solo%20%C3%BCn%2050%25");
+    assert!(named.join(".assemblash-lock").is_file());
+    let (_, stderr) = succeeds(&[
+        "add-rect",
+        named.to_str().unwrap(),
+        "--width",
+        "50",
+        "--height",
+        "40",
+    ]);
+    assert!(
+        stderr.contains("the change is sent there"),
+        "not forwarded: {stderr}"
+    );
+    let document = editor.document("Solo%20%C3%BCn%2050%25");
+    assert_eq!(document["layers"].as_array().map(Vec::len), Some(1));
+}
+
+#[test]
 fn the_other_forwarded_commands_change_the_project_in_the_editor() {
     let scratch = tempfile::tempdir().unwrap();
     let (workspace, project) = workspace(scratch.path());

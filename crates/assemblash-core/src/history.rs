@@ -201,7 +201,7 @@ impl JournalEntry {
         }
     }
 
-    fn is_applied(&self) -> bool {
+    pub(crate) fn is_applied(&self) -> bool {
         !self.operations().is_empty()
     }
 }
@@ -482,6 +482,14 @@ impl History {
         self.effective(self.position())
     }
 
+    /// The entry that [`History::redo`] would bring back, if any.
+    pub fn next_redo(&self) -> Option<&JournalEntry> {
+        if !self.can_redo() {
+            return None;
+        }
+        self.effective(self.position() + 1)
+    }
+
     /// The last applied entry at a position — later entries replace earlier
     /// ones, which is how a branch after an undo works.
     fn effective(&self, position: u64) -> Option<&JournalEntry> {
@@ -623,6 +631,15 @@ impl History {
             .max()
             .unwrap_or(0);
         Err(error)
+    }
+
+    /// Whether the journal on the disk has the steps that this history has.
+    /// While a failed write is not taken out yet, [`crate::journal_file`]
+    /// looks at the journal itself.
+    pub(crate) fn is_on_disk(&self) -> bool {
+        self.file.owes()
+            || read_journal(&self.dir.join(JOURNAL_FILE))
+                .is_ok_and(|(entries, _)| entries == self.entries)
     }
 
     /// Completes a cut of the journal that did not work before.

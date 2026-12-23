@@ -13,11 +13,13 @@
 use std::path::{Path, PathBuf};
 
 use assemblash_core::session::SessionError;
-use assemblash_core::Document;
+use assemblash_core::{AssetId, Document};
 use assemblash_renderer::raster::PngMetadata;
 use assemblash_renderer::{doc_to_svg, document_to_png, ExportWarning, FontStore, LoadedFonts};
 
 use crate::error::ApiError;
+use assemblash_core::folder::Folder as ProjectFolder;
+
 use crate::export_files::{ExportFolder, OutputError};
 use crate::page_selection;
 
@@ -139,9 +141,12 @@ const HREF_CACHE_PROJECTS: usize = 16;
 /// A data URI is a pure function of the file's bytes. Reading the bytes to
 /// compare them would defeat the cache, so the entry is keyed by what a stat
 /// can tell about them: the path, the length, and the mtime. A file replaced
-/// between two renders changes at least one of the three.
+/// between two renders changes at least one of the three. The built strings are
+/// stored for each asset id, so the id is part of the identity too.
 #[derive(Clone, PartialEq)]
 struct AssetIdentity {
+    /// Two pages can name the same file with different ids.
+    id: AssetId,
     file: PathBuf,
     len: u64,
     modified: Option<std::time::SystemTime>,
@@ -216,6 +221,7 @@ impl HrefCache {
                 }
             })?;
             fingerprint.push(AssetIdentity {
+                id: asset.id.clone(),
                 file,
                 len: metadata.len(),
                 modified: metadata.modified().ok(),
@@ -366,15 +372,17 @@ pub fn export_into_project_loaded(
 /// the same file name, and the same response.
 pub fn export_into_project_as(
     document: &Document,
-    project_dir: &Path,
+    project: impl Into<ProjectFolder>,
     fonts: &LoadedFonts,
     hrefs: &assemblash_renderer::AssetHrefs,
     scale: f32,
     name: Option<&str>,
     settings: ExportSettings,
 ) -> Result<Exported, ApiError> {
+    let folder = project.into();
+    let project_dir = folder.path();
     let stem = export_stem(name)?;
-    check_export(project_dir, &stem, settings.format())?;
+    check_export(&folder, &stem, settings.format())?;
     let (rendered, fallback_warnings) = encode_document_with_warnings(
         document,
         fonts,
@@ -384,7 +392,7 @@ pub fn export_into_project_as(
         // No timestamp: two renders of an unchanged document are identical.
         &PngMetadata::for_document(document),
     )?;
-    let path = write_export(project_dir, &stem, settings.format(), &rendered.bytes)?;
+    let path = write_export(&folder, &stem, settings.format(), &rendered.bytes)?;
     let mut warnings = assemblash_renderer::export_warnings_at(
         document,
         fonts.font_set(),
@@ -415,7 +423,7 @@ pub fn export_into_project_as(
 /// the fonts and assets of one page; it runs on the thread that renders the
 /// page (see [`render_page_sources`]).
 pub fn export_pages_into_project<L>(
-    target_dir: &Path,
+    project: impl Into<ProjectFolder>,
     pages: &[PageSource],
     load: L,
     scale: f32,
@@ -425,15 +433,11 @@ pub fn export_pages_into_project<L>(
 where
     L: Fn(&PageSource) -> Result<PageAssets, ApiError> + Sync,
 {
+    let folder = project.into();
     let stem = export_stem(name)?;
-    check_export(target_dir, &stem, settings.format())?;
+    check_export(&folder, &stem, settings.format())?;
     let rendered = render_page_sources(pages, load, scale, settings)?;
-    let path = write_export(
-        target_dir,
-        &stem,
-        settings.format(),
-        &rendered.rendered.bytes,
-    )?;
+    let path = write_export(&folder, &stem, settings.format(), &rendered.rendered.bytes)?;
     Ok(Exported {
         path,
         hash: assemblash_core::storage::hash_bytes(&rendered.rendered.bytes),
@@ -458,24 +462,24 @@ pub fn export_stem(name: Option<&str>) -> Result<String, ApiError> {
 /// Writes export bytes to `exports/<stem>.<extension>` in a project, and
 /// gives the `/`-separated path inside the project.
 pub fn write_export(
-    project_dir: &Path,
+    project: &ProjectFolder,
     stem: &str,
     format: ExportFormat,
     bytes: &[u8],
 ) -> Result<String, ApiError> {
     let file = export_file_name(stem, format);
-    ExportFolder::in_project(project_dir).write(&file, bytes)?;
+    ExportFolder::of_folder(project).write(&file, bytes)?;
     Ok(format!("{EXPORTS_DIR}/{file}"))
 }
 
 /// Refuses an export of one file that [`write_export`] could not write by its
 /// rules, before a long render.
 pub fn check_export(
-    project_dir: &Path,
+    project: &ProjectFolder,
     stem: &str,
     format: ExportFormat,
 ) -> Result<(), OutputError> {
-    ExportFolder::in_project(project_dir).check(&[export_file_name(stem, format)])
+    ExportFolder::of_folder(project).check(&[export_file_name(stem, format)])
 }
 
 /// The file name of an export: `<stem>.<extension>`, `jpg` for JPEG.
@@ -1460,7 +1464,7 @@ impl ExportOutput {
     /// The `exports/` folder of a project. The name is checked: a numbered
     /// name must also be one that this engine reads back.
     pub fn in_project(
-        project_dir: &Path,
+        project: impl Into<ProjectFolder>,
         name: Option<&str>,
         format: ExportFormat,
         pages: &[PageSource],
@@ -1468,7 +1472,7 @@ impl ExportOutput {
     ) -> Result<Self, ApiError> {
         let stem = export_stem(name)?;
         let output = Self {
-            folder: ExportFolder::in_project(project_dir),
+            folder: ExportFolder::of_folder(&project.into()),
             file: export_file_name(&stem, format),
             stem,
             extension: format.extension().to_owned(),
@@ -2424,7 +2428,7 @@ pub const VARIANTS_PDF_STEM: &str = "variants";
 /// variants as one page set. `name` is used only for PDF.
 pub fn render_variants_as(
     template: &Document,
-    project_dir: &Path,
+    project: impl Into<ProjectFolder>,
     fonts: &LoadedFonts,
     scale: f32,
     variants: &[Variant],
@@ -2432,14 +2436,7 @@ pub fn render_variants_as(
     name: Option<&str>,
 ) -> Result<RenderedVariants, ApiError> {
     render_variants_previewed(
-        template,
-        project_dir,
-        fonts,
-        scale,
-        variants,
-        settings,
-        name,
-        None,
+        template, project, fonts, scale, variants, settings, name, None,
     )
     .map(|(rendered, _)| rendered)
 }
@@ -2460,7 +2457,7 @@ pub const INVALID_PREVIEW: &str = "invalidPreview";
 #[allow(clippy::too_many_arguments)]
 pub fn render_variants_previewed(
     template: &Document,
-    project_dir: &Path,
+    project: impl Into<ProjectFolder>,
     fonts: &LoadedFonts,
     scale: f32,
     variants: &[Variant],
@@ -2468,6 +2465,8 @@ pub fn render_variants_previewed(
     name: Option<&str>,
     preview: Option<u32>,
 ) -> Result<(RenderedVariants, Option<Vec<String>>), ApiError> {
+    let folder = project.into();
+    let project_dir = folder.path();
     if let Some(side) = preview {
         if settings.format() == ExportFormat::Pdf {
             return Err(ApiError::new(
@@ -2520,7 +2519,7 @@ pub fn render_variants_previewed(
             .collect()
     };
     for stem in &stems {
-        check_export(project_dir, stem, settings.format())?;
+        check_export(&folder, stem, settings.format())?;
     }
 
     // Filling edits layers, never assets, so every variant renders from the
@@ -2545,7 +2544,7 @@ pub fn render_variants_previewed(
             })
             .collect();
         let (pdf, warnings) = pages_to_pdf_as(&inputs, scale, settings)?;
-        let path = write_export(project_dir, &pdf_stem, ExportFormat::Pdf, &pdf.bytes)?;
+        let path = write_export(&folder, &pdf_stem, ExportFormat::Pdf, &pdf.bytes)?;
         let hash = assemblash_core::storage::hash_bytes(&pdf.bytes);
         let rendered = variants
             .iter()
@@ -2590,7 +2589,7 @@ pub fn render_variants_previewed(
             settings,
             &PngMetadata::for_document(&filled),
         )?;
-        let path = write_export(project_dir, &stem, settings.format(), &output.bytes)?;
+        let path = write_export(&folder, &stem, settings.format(), &output.bytes)?;
         if let (Some(previews), Some(preview_scale)) = (previews.as_mut(), preview_scale) {
             let small = document_to_png(
                 &filled,

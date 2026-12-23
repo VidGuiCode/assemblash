@@ -1,6 +1,7 @@
 import { startBrowser } from "./browser-harness.mjs";
 import { checkDisabledChoices, checkSelectedContrast } from "./export-contrast.mjs";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -302,6 +303,10 @@ async function startFixtureServer() {
   const sessionCookieReads = [];
   // Documents as they were before each write, so one undo restores one write.
   const undoStack = [];
+  // What the server says about the content of the page, and the undo steps.
+  const revision = () => `r-${createHash("sha256").update(JSON.stringify(document)).digest("hex").slice(0, 12)}`;
+  const steps = () => ({ undoStep: historyPosition > 0 ? { transaction: `tx_${historyPosition}`, pageId: document.id, actor: { kind: "human", detail: "reference UI" } } : null, redoStep: null });
+  const allSteps = () => Array.from({ length: historyPosition }, (_, at) => `tx_${at + 1}`);
   // A typed engine refusal for the next write, in the engine's own words.
   let failWrite = null;
   const fontFamilies = () => [...new Set(fontFaces.map((face) => face.family))].sort();
@@ -447,23 +452,33 @@ async function startFixtureServer() {
     }
     if (request.method === "GET" && isDemo && segments[3] === "document") {
       if (homeScenario.locked) return send(409, { error: { code: "projectLocked", message: "in use" } });
+      response.setHeader("x-assemblash-revision", revision());
       return send(200, structuredClone(document));
+    }
+    if (request.method === "GET" && isDemo && segments[3] === "pages") {
+      return send(200, { root: document.id, canUndo: historyPosition > 0, canRedo: false, ...steps(),
+        ...(url.searchParams.has("allSteps") ? { allSteps: allSteps() } : {}),
+        pages: [{ pageId: document.id, width: document.canvas.width, height: document.canvas.height, version: document.version, revision: revision(), layers: document.layers.length }] });
     }
     if (request.method === "GET" && isDemo && segments[3] === "history") {
       return send(200, { position: historyPosition, head: historyPosition, entries: [] });
     }
     if (request.method === "POST" && /^\/api\/projects\/[^/]+\/undo$/.test(url.pathname)) {
       const project = url.pathname.split("/")[3];
-      request.resume();
+      let raw = "";
+      request.setEncoding("utf8");
+      request.on("data", (chunk) => { raw += chunk; });
       request.on("end", () => {
         undos.push(project);
         setTimeout(() => {
+          const expected = JSON.parse(raw || "{}").expectedTransaction;
+          if (expected !== undefined && expected !== steps().undoStep?.transaction) return send(409, { error: { code: "historyStepChanged", message: "another step is next" } });
           // One undo restores one write, the way the journal does.
           if (decodeURIComponent(project) === demoId && undoStack.length) {
             document = undoStack.pop();
-          historyPosition = Math.max(0, historyPosition - 1);
           }
-          send(200, { version: document.version, dryRun: false });
+          historyPosition = Math.max(0, historyPosition - 1);
+          send(200, { version: document.version, dryRun: false, revision: revision(), ...steps() });
         }, undoDelayMs);
       });
       return;
@@ -763,8 +778,9 @@ async function startFixtureServer() {
           width: 800,
           height: 400,
         };
+        const previousRevision = revision();
         document.assets.push(asset);
-        send(201, { asset, version: document.version });
+        send(201, { asset, version: document.version, previousRevision, revision: revision() });
       });
       return;
     }
@@ -804,8 +820,8 @@ async function startFixtureServer() {
         for (const operation of operations) applyMockOperation(document, operation, created);
         document.version += 1;
         send(200, url.pathname.endsWith("operation-batches")
-          ? { version: document.version, transactionId: `tx_${document.version}`, created, changed: [], removed: [] }
-          : { version: document.version, dryRun: false, transaction: `tx_${document.version}`, created, changed: [], removed: [] });
+          ? { version: document.version, revision: revision(), transactionId: `tx_${historyPosition}`, created, changed: [], removed: [] }
+          : { version: document.version, dryRun: false, revision: revision(), transaction: `tx_${historyPosition}`, created, changed: [], removed: [] });
       });
       return;
     }
@@ -1779,6 +1795,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     await page.evaluate(`(() => {
       const transfer = new DataTransfer();
       transfer.setData("text/plain", "layer_text");
+      document.querySelector('.layer[data-id="layer_text"]').dispatchEvent(new DragEvent("dragstart", { dataTransfer: transfer, bubbles: true }));
       document.querySelector('.layer[data-id="group_outer"]').dispatchEvent(new DragEvent("drop", { dataTransfer: transfer, bubbles: true }));
     })()`);
     await waitForWrites(fixture);
@@ -3443,7 +3460,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     assert.equal(await page.evaluate(`localStorage.getItem("mantine-color-scheme-value")`), "dark");
     await page.evaluate(`document.querySelector("#settings-dialog").close("cancel")`);
     await waitForSettingsClose(page);
-    await page.evaluate(`location.reload()`);
+    await page.reload();
     await page.waitFor(
       `document.readyState === "complete" && document.querySelector("#status")?.textContent?.toLowerCase().includes("ready")`,
       "editor startup after appearance reload",
@@ -3481,7 +3498,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     assert.equal(await page.evaluate(`localStorage.getItem("assemblash-follow-v1")`), "off");
     await page.evaluate(`document.querySelector("#settings-dialog").close("cancel")`);
 
-    await page.evaluate(`location.reload()`);
+    await page.reload();
     await page.waitFor(
       `document.readyState === "complete" && document.querySelector("#status")?.textContent?.toLowerCase().includes("ready")`,
       "editor startup after reload",
@@ -3519,7 +3536,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
   await t.test("the update consent is asked once, recorded, and the toggle survives a reload", async () => {
     fixture.reset();
     // No answer recorded: the question shows once, at start-up.
-    await page.evaluate(`location.reload()`);
+    await page.reload();
     await page.waitFor(
       `document.readyState === "complete" && document.querySelector("#status")?.textContent?.toLowerCase().includes("ready")`,
       "editor startup after reload",
@@ -3532,7 +3549,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
 
     // The answer is recorded, so a reload asks no second time, and the
     // Settings toggle reads the same answer.
-    await page.evaluate(`location.reload()`);
+    await page.reload();
     await page.waitFor(
       `document.readyState === "complete" && document.querySelector("#status")?.textContent?.toLowerCase().includes("ready")`,
       "editor startup after the second reload",
@@ -3552,7 +3569,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     );
     await page.evaluate(`document.querySelector("#settings-dialog").close("cancel")`);
     assert.deepEqual(fixture.consentCalls(), ["notify", "off"]);
-    await page.evaluate(`location.reload()`);
+    await page.reload();
     await page.waitFor(
       `document.readyState === "complete" && document.querySelector("#status")?.textContent?.toLowerCase().includes("ready")`,
       "editor startup after the third reload",
@@ -3568,7 +3585,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
   await t.test("a newer version shows a banner that never blocks work, and off shows none", async () => {
     fixture.reset();
     fixture.setUpdate("notify", "9.9.9");
-    await page.evaluate(`location.reload()`);
+    await page.reload();
     await page.waitFor(
       `document.readyState === "complete" && document.querySelector("#status")?.textContent?.toLowerCase().includes("ready")`,
       "editor startup with a newer version armed",
@@ -3595,7 +3612,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     // Check off, nothing cached: no banner and no question.
     fixture.reset();
     fixture.setUpdate("off", null);
-    await page.evaluate(`location.reload()`);
+    await page.reload();
     await page.waitFor(
       `document.readyState === "complete" && document.querySelector("#status")?.textContent?.toLowerCase().includes("ready")`,
       "editor startup with the check off",
@@ -4793,6 +4810,8 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     fixture.reset();
     fixture.useSecondProject(true);
     fixture.setHistoryPosition(2);
+    // A new page: these steps were there when the project opened.
+    await page.reload();
     await openProject(page);
     await waitForSaved(page);
     await waitForWorkspacePoll(page, fixture);
@@ -5259,7 +5278,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
   await t.test("the Mantine template panel sends filled slots to the variants API", async () => {
     fixture.reset();
     fixture.useTemplate(true);
-    await page.evaluate(`location.reload()`);
+    await page.reload();
     await page.waitFor(`document.readyState === "complete" && document.querySelector("#status")?.textContent?.toLowerCase().includes("ready")`, "editor reload");
     await openProject(page);
     await page.click("#templates-toggle");
@@ -5290,7 +5309,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
   await t.test("delete names the project, refuses a locked one, and closes before the files go", async () => {
     fixture.reset();
     fixture.useSecondProject(true);
-    await page.evaluate(`location.reload()`);
+    await page.reload();
     await page.waitFor(`document.readyState === "complete" && document.querySelector("#status")?.textContent?.toLowerCase().includes("ready")`, "editor reload");
     await openProject(page);
     await waitForSaved(page);
@@ -5509,7 +5528,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     await page.click("#add-shape");
     await page.click("#dock-toggle");
     await page.click("#panels-toggle");
-    await page.send("Page.reload");
+    await page.reload();
     await page.waitFor(`!document.querySelector("#canvas")?.getClientRects().length && document.querySelector("#status")?.textContent?.toLowerCase().includes("ready")`, "reload");
     await openProject(page);
     assert.equal(await page.evaluate(`document.querySelector("#workspace").classList.contains("panels-hidden")`), true);
@@ -6793,6 +6812,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
       print: true,
       pdfMode: "vector",
       pageSize: "letter",
+      expectedPages: ["doc_ui_test"],
     });
     const warningItems = await page.evaluate(`[...document.querySelectorAll('#export-warnings li[data-warning-code="pdfVectorFallback"]')].map((li) => ({
       page: li.dataset.warningPage,
@@ -6832,7 +6852,8 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
         ["de", "PDF-Modus", "Seitengröße"],
         ["en", "PDF mode", "Page size"],
       ]) {
-        await page.evaluate(`localStorage.setItem("assemblash.language", ${JSON.stringify(lang)}); window.location.reload()`);
+        await page.evaluate(`localStorage.setItem("assemblash.language", ${JSON.stringify(lang)})`);
+        await page.reload();
         await page.waitFor(`document.readyState === "complete" && document.documentElement.lang === ${JSON.stringify(lang)}`, `${lang} reloaded`);
         await page.waitFor(`document.querySelector("#export")`, `export button in ${lang}`);
         if (!await page.evaluate(`document.querySelector("#canvas-image")?.naturalWidth > 0`)) {
@@ -6891,7 +6912,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     assert.equal(await page.evaluate(`!location.href.includes("valid-test-token") && location.search === "" && location.hash === ""`), true);
     assert.ok(fixture.sessionCookieReads().includes("assemblash-session=fixture"), "the browser sends the HttpOnly session cookie to the editor");
 
-    await page.evaluate(`location.reload()`);
+    await page.reload();
     await page.waitFor(
       `document.readyState === "complete" && document.querySelector("#status")?.textContent?.toLowerCase().includes("ready")`,
       "the authenticated editor after reload",

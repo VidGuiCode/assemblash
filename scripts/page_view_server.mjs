@@ -52,14 +52,19 @@ export async function serve(binary, workspace) {
 
 // --- another interface build --------------------------------------------------
 
-/** Serves `folder` in front of the engine: same API, another interface. */
+/**
+ * Serves `folder` in front of the engine: same API, another interface. With
+ * `null`, the interface is the one of the engine too. While `cut` in the
+ * answer accepts a request, the engine does it and the connection then closes
+ * with no answer.
+ */
 export async function serveInterface(folder, engine) {
   const target = new URL(engine);
   const types = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".json": "application/json", ".woff2": "font/woff2", ".txt": "text/plain" };
   const server = createServer((incoming, outgoing) => {
     const { pathname } = new URL(incoming.url, "http://localhost");
-    const file = join(folder, normalize(pathname === "/" ? "/index.html" : pathname));
-    if (!pathname.startsWith("/api/") && file.startsWith(folder) && existsSync(file) && statSync(file).isFile()) {
+    const file = folder && join(folder, normalize(pathname === "/" ? "/index.html" : pathname));
+    if (file && !pathname.startsWith("/api/") && file.startsWith(folder) && existsSync(file) && statSync(file).isFile()) {
       outgoing.writeHead(200, { "content-type": types[extname(file)] ?? "application/octet-stream", "cache-control": "no-cache" });
       outgoing.end(readFileSync(file));
       return;
@@ -67,6 +72,11 @@ export async function serveInterface(folder, engine) {
     const headers = { ...incoming.headers, host: target.host };
     if (headers.origin) headers.origin = target.origin;
     const upstream = httpRequest({ host: target.hostname, port: target.port, path: incoming.url, method: incoming.method, headers }, (answer) => {
+      if (front.cut?.(incoming)) {
+        answer.resume();
+        answer.on("end", () => incoming.socket.destroy());
+        return;
+      }
       outgoing.writeHead(answer.statusCode, answer.headers);
       answer.pipe(outgoing);
     });
@@ -77,5 +87,6 @@ export async function serveInterface(folder, engine) {
   });
   const port = await freePort();
   await new Promise((done) => server.listen(port, "127.0.0.1", done));
-  return { base: `http://127.0.0.1:${port}`, stop: () => { server.closeAllConnections(); server.close(); } };
+  const front = { base: `http://127.0.0.1:${port}`, cut: null, stop: () => { server.closeAllConnections(); server.close(); } };
+  return front;
 }
