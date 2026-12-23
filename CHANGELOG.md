@@ -25,7 +25,7 @@ The checks ran in a headless browser, on Linux. They did not run on a real scree
 - HTTP and MCP: the page action `removeUnchanged` removes a page only while its content is the content that you read.
 - HTTP and MCP: `expectedRevision` for charts, tables and QR codes. The HTTP answer has the new `revision`.
 - HTTP: the answer of an upload has `previousRevision` and `revision`.
-- HTTP: the headers `x-assemblash-request` and `x-assemblash-find` find a write again when its answer was lost. The page list has `readAt`, the time of the server.
+- HTTP: the headers `x-assemblash-request` and `x-assemblash-find` find a write again when its answer was lost. With `?allSteps=true`, the page list has each step that undo and redo can reach.
 
 ### Changed
 
