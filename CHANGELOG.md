@@ -25,7 +25,7 @@ The checks ran in a headless browser, on Linux. They did not run on a real scree
 - HTTP and MCP: the page action `removeUnchanged` removes a page only while its content is the content that you read.
 - HTTP and MCP: `expectedRevision` for charts, tables and QR codes. The HTTP answer has the new `revision`.
 - HTTP: the answer of an upload has `previousRevision` and `revision`.
-- HTTP: the header `x-assemblash-request` finds a write again when its answer was lost.
+- HTTP: the headers `x-assemblash-request` and `x-assemblash-find` find a write again when its answer was lost. The page list has `readAt`, the time of the server.
 
 ### Changed
 
@@ -47,7 +47,7 @@ Each of these faults was also in earlier releases.
 - A press on a button of the toolbar above the page or of the **Properties** panel has its effect when an own edit is saved during the press. Before, the press was lost.
 - A press of Space on such a button has its effect when an own edit is saved during the press.
 - Two pages can show the same picture. Before, the copy of a page with a picture was empty in Studio, and the export of all pages failed. The saved project was correct.
-- In the **Properties** and **Position** panels and in the toolbar, each control keeps the keyboard, and a field keeps the typed text, when an earlier edit is saved. This includes styled text, the form of a slot, the font and the text colour. Before, the text was lost, and **Backspace** could delete the layer.
+- In the **Properties** and **Position** panels and in the toolbar, each control keeps the keyboard, and a field keeps the typed text, when an earlier edit is saved. This includes styled text, the form of a slot, the font and the text colour. The keyboard also stays when a different client changes the page. Before, the text was lost, and **Backspace** could delete the layer.
 - Two quick changes of one layer stay, such as X and then Y, the stroke width and then the dash pattern, or two effects. Before, the second change put the old value of the first one back.
 - A typed decimal point and the place of the caret stay when an earlier edit is saved. Before, `12.5` could become `125`.
 - A quick change back to an earlier value is saved. Before, it could be ignored. The same value again makes no undo step.
