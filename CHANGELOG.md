@@ -64,8 +64,8 @@ Each of these faults was also in earlier releases.
 - **Undo** and **Redo** do not look disabled when they are available.
 - When styled text is refused while you type in a different field, the keyboard stays in that field.
 - When a link to the workspace has a new target, or a different folder has its name, the editor, `assemblash mcp` and the CLI do not save projects, exports, settings, fonts or the tab list there. They say that the folder was replaced. Before, the next edit could write an open project over the project with the same name in the other folder. A workspace that you started as `.` continues to work when its folder gets a new name.
-- When you put a backup in the place of an open project, or a different program changes its document or its history, an edit is refused. It does not go over the new files. Load the page again to open them.
-- An export that ends after its project folder was replaced is not written into the new folder.
+- When you put a backup in the place of an open project, or a different program changes the document or the history of its first page, an edit of this project is refused. It does not go over the new files. Load the page again to open them.
+- When the workspace folder or the project folder is replaced during an export, the export is not written into the new folder.
 - `assemblash mcp` finds its editor when the name of the workspace folder is not valid UTF-8 text.
 - An agent that uses `assemblash mcp` does not work in a different workspace when its editor was killed and the editor of that workspace has the same port. Before, it could change projects there. An editor always reports the complete path of its workspace now. When an older editor gives a relative path, the agent gets an error that says what to do, and nothing changes. A second editor for this workspace does not start.
 - The second click of a double click on **Group**, on **Delete** or on the confirmation of an undo does nothing.
@@ -85,6 +85,7 @@ Each of these faults was also in earlier releases.
 - When you rename the folder of an open project outside Assemblash, its lock file stays in the folder. Close the project first. Earlier releases do the same.
 - On a file system without fixed folder numbers, `assemblash mcp` does not always find its editor when the folder name is not valid UTF-8 text. Use a name that is valid text. Earlier releases do the same.
 - There is no check of the folder on a network share, on FUSE, on an overlay and on FAT, because the number of a folder can change there. The check of the document and the history works there too.
+- On Windows, a change of the document or the history that keeps the size and the time of the file is not seen, and an edit can go over it. Close the project before you put files back. Earlier releases do the same.
 - When a backup or a sync program replaces the files of an open project, wait until it is ready before you load the page again.
 - When a chart or a picture is refused after its file was imported, the file stays in the assets of the page, as in earlier releases.
 - The draft of styled runs is refused when you opened it before an earlier edit of the layer was saved. This was also in earlier releases.
