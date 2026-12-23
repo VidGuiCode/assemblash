@@ -391,7 +391,7 @@ From 1.17.7, `undoStep` and `redoStep` describe a step:
 - `operation` is the name of the operation, `batch`, or a change of the page list, such as `removePage`. A batch can also have a `label`. `operation` is absent when the server does not know it.
 - `pageId` is the page that the edit changed. It is absent for a change of the page list.
 - `actor` is for display only. Do not use it for access control.
-- `request` is the value of the header `x-assemblash-request` of the write. The header has 1 to 64 ASCII letters, digits or hyphens. The server ignores each other value. It keeps the value in memory for the last 256 requests. Use it to find your own write when its answer was lost. Use a new value for each write. `request` is only in the HTTP answers. The MCP tool `list_pages` does not have it.
+- `request` is there only when you look for a write of your own. See below.
 
 Send the transaction to undo or redo this step, or none:
 
@@ -400,6 +400,16 @@ Send the transaction to undo or redo this step, or none:
 ```
 
 When another step is next, the server answers `409` with `historyStepChanged` and changes nothing. Read the page list again. Do not send the request again without the check. Do not send `expectedTransaction` and `agentTransaction` together. A server before 1.17.7 refuses `expectedTransaction` with `400` and changes nothing. A request without it works as before.
+
+A write can be saved although its answer is lost. To find such a write again:
+
+1. Send the header `x-assemblash-request` with each write. The value has 1 to 64 ASCII letters, digits or hyphens. The server ignores each other value. Use a new random value for each write, and tell it to no other client.
+2. When an answer is lost, read the page list with the header `x-assemblash-find`. It takes a maximum of 100 values with commas between them. Undo and redo take it too.
+3. When one of these writes made the `undoStep` or the `redoStep`, this step has the value in `request`.
+
+The server shows a value only to a request that names it. It keeps the last 10 000 values of each project in memory, until it stops. The MCP tools do not have these headers.
+
+The HTTP page list also has `readAt`, the time of the server at the reading, in milliseconds since 1970. The first 10 characters after `txn_` are the time of a step, as in each ULID. A step with an earlier time was there before the reading.
 
 From 1.17.7, the HTTP answer of undo and redo has `revision`, `undoStep` and `redoStep`. The answer of the MCP tools does not have them: read `list_pages`. The `transaction` of an answer names the undo itself, and not a step. Do not send it as `expectedTransaction`.
 
