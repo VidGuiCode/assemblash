@@ -592,6 +592,7 @@ Clients that take a URL can connect to `http://127.0.0.1:8787/mcp` (Streamable H
 The relay obeys these rules:
 
 - It uses the server that the workspace records. It does this only when the address is loopback and the server confirms the same workspace. It ignores a record for another workspace.
+- An editor before 1.17.7 can give a relative path for its workspace. The relay cannot know which folder that is. It then refuses each request and changes nothing. Stop that editor. Then start the editor of 1.17.7, or start the older editor with the complete path of the workspace.
 - It sends the workspace access token when the workspace has one.
 - A server bound to a wider address is not recorded. Connect to its URL directly, with the token.
 - The editor ends an MCP session after five minutes without activity. The relay starts a new session. A client that connects to the URL directly must start a new session.
