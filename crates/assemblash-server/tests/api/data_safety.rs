@@ -581,6 +581,9 @@ fn files_that_another_program_changed_are_not_overwritten() {
     let text = String::from_utf8(document)
         .unwrap()
         .replace("500.0", "777.0");
+    // The size is the same. On Windows, only the time tells of the change, and
+    // the clock has steps of some milliseconds.
+    std::thread::sleep(std::time::Duration::from_millis(50));
     std::fs::write(folder.join("new"), &text).unwrap();
     std::fs::rename(folder.join("new"), folder.join(names[0])).unwrap();
     let refused = client.post("operations", edit(505));
