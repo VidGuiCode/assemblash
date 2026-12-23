@@ -386,3 +386,64 @@ fn a_guide_edit_after_an_undo_replaces_the_snapshot_of_the_old_branch() {
     project.redo();
     assert_eq!(project.guides(), json!([v(3.0)]));
 }
+
+/// JavaScript has one kind of number. It reads `45.0` and writes `45`, so a
+/// client that sends the list back must not be refused for that.
+#[test]
+fn an_entry_that_went_through_javascript_is_still_the_same_entry() {
+    let stored = json!([
+        { "axis": "diagonal", "position": 45.0 },
+        { "kind": "polar", "deep": { "a": [1.0, { "b": -0.0 }], "c": 1e18 } },
+        { "axis": "vertical", "position": 9000.0, "weight": 2.0 },
+        7.0,
+        { "id": 9007199254740993_u64 }
+    ]);
+    let sent = json!([
+        { "axis": "diagonal", "position": 45 },
+        { "kind": "polar", "deep": { "a": [1, { "b": 0 }], "c": 1000000000000000000_u64 } },
+        { "axis": "vertical", "position": 9000, "weight": 2 },
+        7,
+        { "id": 9007199254740993_u64 },
+        v(10.0)
+    ]);
+    let mut project = Project::new(json!({ "guides": stored }));
+    let before = project.bytes();
+    project.apply(&guides(sent.clone())).unwrap();
+    // The entries are stored as they were sent: a replay does the same.
+    assert_eq!(project.guides()[0], sent[0]);
+    assert_eq!(project.guides()[1], sent[1]);
+    assert_eq!(project.guides()[2]["weight"], json!(2));
+    assert_eq!(project.guides()[5], v(10.0));
+    let with = project.bytes();
+    project.undo();
+    assert_eq!(project.bytes(), before);
+    project.redo();
+    assert_eq!(project.bytes(), with);
+}
+
+#[test]
+fn another_value_is_never_the_same_entry() {
+    for (stored, sent) in [
+        // What JavaScript makes of this integer is another number.
+        (json!(9007199254740993_u64), json!(9007199254740992_u64)),
+        (json!(45.5), json!(45)),
+        (json!(45.0), json!("45")),
+        (json!(1.0), json!(true)),
+        (json!([1.0]), json!([1, 1])),
+        (json!({ "a": 1.0 }), json!({ "a": 1, "b": 2 })),
+        (json!({ "a": 1.0 }), json!({ "b": 1 })),
+    ] {
+        let entry = |value: &Value| json!({ "axis": "diagonal", "position": value });
+        let mut project = Project::new(json!({ "guides": [entry(&stored)] }));
+        assert!(
+            matches!(
+                project.refused(json!([entry(&sent)])).as_slice(),
+                [ValidationError::InvalidCanvasGuide { number: 1 }]
+            ),
+            "{stored} and {sent}"
+        );
+    }
+    // One stored entry permits one entry of the list.
+    let mut project = Project::new(json!({ "guides": [{ "x": 1.0 }] }));
+    project.refused(json!([{ "x": 1 }, { "x": 1.0 }]));
+}
