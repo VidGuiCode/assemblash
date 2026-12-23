@@ -201,6 +201,7 @@ try {
   await switchTo("beta");
   await page.evaluate(`document.querySelector("#canvas").focus({ preventScroll: true })`);
   const betaLayer = (await api("/api/projects/beta/document")).layers[0].id;
+  await page.waitFor(`document.querySelector('#layers .layer[data-id="${betaLayer}"]')`, "the layer of beta in the list");
   await page.click(`#layers .layer[data-id="${betaLayer}"]`);
   await page.waitFor(`document.querySelector('#layers .layer.selected[data-id="${betaLayer}"]')`, "the beta layer selected");
   await page.evaluate(`document.querySelector("#canvas").focus({ preventScroll: true })`);
