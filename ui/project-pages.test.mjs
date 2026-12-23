@@ -173,7 +173,7 @@ async function startPageServer() {
         if (route === "document") return send(200, plain);
         if (route === "history") return send(200, { position: 0, head: 0, entries: [] });
         if (route === "pages") {
-          return send(200, { root: plain.id, pages: [{ pageId: plain.id, width: 640, height: 700, version: 1, layers: 0, revision: revisionOf(plain) }], canUndo: false, canRedo: false, undoStep: null, redoStep: null });
+          return send(200, { root: plain.id, pages: [{ pageId: plain.id, width: 640, height: 700, version: 1, layers: 0, revision: revisionOf(plain) }], canUndo: false, canRedo: false, undoStep: null, redoStep: null, allSteps: [] });
         }
       }
       if (route === "history") return send(200, { ...rootHistory, entries: [] });
@@ -183,6 +183,7 @@ async function startPageServer() {
           root: ONE,
           pages: pages.map((page) => ({ pageId: page.id, width: page.canvas.width, height: page.canvas.height, version: page.version, revision: revisionOf(page), layers: page.layers.length })),
           canUndo: done.length > 0, canRedo: undone.length > 0, ...steps(),
+          ...(url.searchParams.has("allSteps") ? { allSteps: [...done, ...undone].map((step) => step.name) } : {}),
         });
       }
       if (route === "document") {

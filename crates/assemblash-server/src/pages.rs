@@ -144,12 +144,11 @@ pub struct PageList {
     )]
     #[schemars(skip)]
     pub redo_step: Option<Option<StepInfo>>,
-    /// The time of the server when it read the list, in milliseconds since
-    /// the Unix epoch (1.17.7, HTTP). A step whose id has an earlier time was
-    /// made before.
+    /// The transaction of each step that undo and redo can reach, only when
+    /// the reader asks for it with `allSteps` (1.17.7, HTTP).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
-    pub read_at: Option<u64>,
+    pub all_steps: Option<Vec<String>>,
     /// Pages that the project names but whose files are not there, for
     /// example in a copy made by a build before 1.17.1.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -304,9 +303,15 @@ pub fn list(session: &mut Session) -> Result<PageList, ApiError> {
         can_redo: pages.can_redo(),
         undo_step: Some(undo_step.map(StepInfo::from)),
         redo_step: Some(redo_step.map(StepInfo::from)),
-        read_at: None,
+        all_steps: None,
         missing: strings(&pages.report().missing),
     })
+}
+
+/// The transaction of each step that undo and redo can reach.
+pub(crate) fn all_steps(session: &mut Session) -> Result<Vec<String>, ApiError> {
+    let steps = attach(session)?.step_transactions();
+    Ok(steps.iter().map(|step| step.as_str().to_owned()).collect())
 }
 
 /// Applies one page list change as one undo step.

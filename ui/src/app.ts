@@ -1368,7 +1368,7 @@ async function syncPages(project: string, wanted: string | null = null): Promise
   const ended = pageListReads.start(project);
   let answer: api.PageList | null;
   try {
-    answer = await api.listPages(project);
+    answer = await api.listPages(project, !stepLedgers.has(project));
   } catch (error) {
     ended(false);
     throw error;
@@ -1378,7 +1378,7 @@ async function syncPages(project: string, wanted: string | null = null): Promise
   if (ended(true)) {
     pageLists.set(project, answer);
     // The first list is read before the document, so the page shows these steps.
-    if (answer?.undoStep !== undefined && !stepLedgers.has(project)) stepLedgers.set(project, new StepLedger(answer, answer.readAt));
+    if (answer?.allSteps && !stepLedgers.has(project)) stepLedgers.set(project, new StepLedger(answer, answer.allSteps));
     api.setPageRoot(project, answer?.root ?? null);
     if (answer && shown) pageStack.note(project, answer.pages, shown, true);
   }

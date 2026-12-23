@@ -5644,8 +5644,8 @@ function In(e, t) {
 function Ai(e, t) {
   return e ? { ...t, pageId: e } : t;
 }
-async function zf(e) {
-  return Yt(`/api/projects/${encodeURIComponent(e)}/pages`, { headers: Di(e) }, null);
+async function zf(e, t = !1) {
+  return Yt(`/api/projects/${encodeURIComponent(e)}/pages${t ? "?allSteps=true" : ""}`, { headers: Di(e) }, null);
 }
 async function Bf(e, t, n) {
   return qt(e, "pages", "POST", {

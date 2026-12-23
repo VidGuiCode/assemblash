@@ -2451,10 +2451,19 @@ async fn regenerate_layer(
 
 // Reject incomplete or null guards. A malformed agent undo must never
 // fall through to an unconditional undo.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PageListQuery {
+    /// Name each step that undo and redo can reach, too.
+    #[serde(default)]
+    all_steps: bool,
+}
+
 /// `GET /api/projects/{id}/pages`: the pages, in order.
 async fn list_pages(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(query): Query<PageListQuery>,
     find: FindRequests,
 ) -> Result<Json<crate::pages::PageList>, ApiError> {
     let id = ProjectId::new(id)?;
@@ -2464,9 +2473,9 @@ async fn list_pages(
         let mut list = crate::pages::list(&mut session)?;
         let steps = [&mut list.undo_step, &mut list.redo_step];
         state.name_requests(id.as_str(), &find, steps.into_iter().flatten().flatten());
-        // Read while no other client can write: each step from before has an
-        // earlier time in its id, and each later step has not.
-        list.read_at = now_millis();
+        if query.all_steps {
+            list.all_steps = Some(crate::pages::all_steps(&mut session)?);
+        }
         Ok(list)
     })
     .await

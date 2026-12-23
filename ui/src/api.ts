@@ -425,8 +425,8 @@ export interface PageList extends StepState {
   canUndo: boolean;
   canRedo: boolean;
   missing?: string[];
-  /** The time of the server when it read this list, in ms (1.17.7). */
-  readAt?: number;
+  /** The transaction of each step that undo and redo can reach, when asked for (1.17.7). */
+  allSteps?: string[];
 }
 
 /** One change to the page list. Each one is one undo step. */
@@ -475,8 +475,8 @@ function withPage<T extends Record<string, unknown>>(page: string | null, body: 
 }
 
 /** The pages of a project. An older server, which has no pages, reads as `null`. */
-export async function listPages(project: string): Promise<PageList | null> {
-  return optionalRoute<PageList | null>(`/api/projects/${encodeURIComponent(project)}/pages`, { headers: findLost(project) }, null);
+export async function listPages(project: string, allSteps = false): Promise<PageList | null> {
+  return optionalRoute<PageList | null>(`/api/projects/${encodeURIComponent(project)}/pages${allSteps ? "?allSteps=true" : ""}`, { headers: findLost(project) }, null);
 }
 
 /** Applies one change to the page list of a project. */

@@ -12,8 +12,8 @@
  * - `known` has the steps that the person made, or confirmed one time.
  * - `opening` has the steps that were there when the project opened. The person
  *   sees their result from the start, so the steps of a person need no question.
- *   The step of an agent does: it is the step of somebody else. The step below
- *   one of them was there too, and so was each step with an earlier time.
+ *   The step of an agent does: it is the step of somebody else. The server names
+ *   each of them one time. No clock is in this: the clock of a computer can go back.
  *
  * A request id finds a write without an answer. Only this window knows the id:
  * the server shows it to a reader that names it, and to nobody else.
@@ -24,18 +24,11 @@ export type Direction = "undo" | "redo";
 /** What the next undo or redo does: takes this step, or looks at the server first. */
 export type NextStep = { take: string } | { look: true };
 
-/** When a step was made, in ms, from its id: the first part of an ULID is the time. */
-export function madeAt(transaction: string): number | null {
-  const time = /^txn_([0-9A-HJKMNP-TV-Z]{10})[0-9A-HJKMNP-TV-Z]{16}$/.exec(transaction)?.[1];
-  if (!time) return null;
-  return [...time].reduce((sum, digit) => sum * 32 + "0123456789ABCDEFGHJKMNPQRSTVWXYZ".indexOf(digit), 0);
-}
-
 export class StepLedger {
   private undo: StepInfo | null;
   private redo: StepInfo | null;
   private readonly known = new Set<string>();
-  private readonly opening = new Set<string>();
+  private readonly opening: ReadonlySet<string>;
   /** Request ids of writes without an answer. The server can have made them. */
   private readonly lostWrites = new Set<string>();
   /** The steps of an undo and a redo without an answer. Both can be open: a second one can go out before the first is found. */
@@ -43,18 +36,18 @@ export class StepLedger {
 
   /**
    * `state` is what the server had before the page showed the project, and
-   * `openedAt` is the time of the server then. Without it, only `state` counts.
+   * `steps` has the transaction of each step that undo and redo reached then.
    */
-  constructor(state: StepState, private readonly openedAt: number | null = null) {
+  constructor(state: StepState, steps: Iterable<string>) {
     this.undo = state.undoStep ?? null;
     this.redo = state.redoStep ?? null;
-    for (const step of [this.undo, this.redo]) if (step) this.opening.add(step.transaction);
+    this.opening = new Set(steps);
   }
 
   private trusts(step: StepInfo): boolean {
     return this.known.has(step.transaction) ||
       this.isLostWrite(step) ||
-      (step.actor.kind === "human" && (this.opening.has(step.transaction) || this.isOlder(step)));
+      (step.actor.kind === "human" && this.opening.has(step.transaction));
   }
 
   /** Whether this is the person's own write that got no answer. An agent can copy an id. */
@@ -66,12 +59,6 @@ export class StepLedger {
   private knows(transaction: string, ...steps: (StepInfo | null | undefined)[]): void {
     this.known.add(transaction);
     for (const step of steps) if (step?.transaction === transaction && step.request !== undefined) this.lostWrites.delete(step.request);
-  }
-
-  /** Whether the step was made before the project opened. */
-  private isOlder(step: StepInfo): boolean {
-    const made = madeAt(step.transaction);
-    return made !== null && this.openedAt !== null && made < this.openedAt;
   }
 
   /** Whether the person made this step in this window, or confirmed it. */
@@ -100,9 +87,6 @@ export class StepLedger {
     this.undo = state.undoStep ?? null;
     this.redo = state.redoStep ?? null;
     this.lostSteps = {};
-    // Below a step from the opening is the next step from the opening. Above it,
-    // another client can have made a step since then, and taken it back.
-    if (direction === "undo" && this.undo && this.opening.has(transaction)) this.opening.add(this.undo.transaction);
   }
 
   /** A change went out and no answer came. */

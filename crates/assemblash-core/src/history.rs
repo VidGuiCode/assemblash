@@ -201,7 +201,7 @@ impl JournalEntry {
         }
     }
 
-    fn is_applied(&self) -> bool {
+    pub(crate) fn is_applied(&self) -> bool {
         !self.operations().is_empty()
     }
 }

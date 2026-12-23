@@ -23,10 +23,7 @@ impl Client<'_> {
     }
     /// Every page, with its revision, and both history steps.
     fn pages(&self) -> Value {
-        let mut list = http::get(&self.url("pages")).json();
-        // The time is new in each answer. The rest compares.
-        assert!(list["readAt"].take().is_u64());
-        list
+        http::get(&self.url("pages")).json()
     }
     /// One edit. Answers its transaction.
     fn width(&self, page: Option<&str>, width: u32, kind: &str) -> String {
@@ -418,26 +415,54 @@ fn request_ids_belong_to_one_project() {
     assert_eq!(named(&project), "mine");
 }
 
-/// `readAt` divides the steps: an earlier one has an earlier time in its id.
+/// `allSteps` names each step that undo and redo can reach, and no other one.
 #[test]
-fn the_page_list_has_the_time_of_its_reading() {
+fn the_page_list_names_each_step_only_when_asked() {
     let harness = Harness::start();
     create_project(&harness, "p");
     let client = Client { harness: &harness };
-    let time = |transaction: &str| {
-        transaction["txn_".len()..][..10]
-            .bytes()
-            .fold(0u64, |time, digit| {
-                let digits = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-                time * 32 + digits.iter().position(|one| *one == digit).unwrap() as u64
-            })
+    let all = || {
+        let mut steps: Vec<String> = http::get(&client.url("pages?allSteps=true")).json()
+            ["allSteps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(text)
+            .collect();
+        steps.sort();
+        steps
     };
+    let sorted = |steps: &[&String]| {
+        let mut steps: Vec<String> = steps.iter().map(|step| (*step).clone()).collect();
+        steps.sort();
+        steps
+    };
+    assert_eq!(all(), sorted(&[]));
     let first = client.width(None, 500, "human");
-    std::thread::sleep(std::time::Duration::from_millis(2));
-    let list = http::get(&client.url("pages")).json();
-    let read = list["readAt"].as_u64().unwrap();
-    let second = client.width(None, 501, "human");
-    assert!(time(&first) < read && read <= time(&second));
+    let second = client.width(None, 501, "agent");
+    let third = client.width(None, 502, "human");
+    assert!(client.pages().get("allSteps").is_none());
+    client.done("undo", json!({}));
+    assert_eq!(all(), sorted(&[&first, &second, &third]));
+    // A change after an undo ends the steps to redo.
+    let fourth = client.width(None, 503, "human");
+    assert_eq!(all(), sorted(&[&first, &second, &fourth]));
+    // A second page gives the project its own list of steps.
+    let insert = text(&client.done("pages", json!({ "action": "insert" }))["transaction"]);
+    let page = page_id(&client.pages(), 1);
+    let edit = client.width(Some(&page), 504, "human");
+    client.done("undo", json!({}));
+    let now = all();
+    assert_eq!(now, sorted(&[&first, &second, &fourth, &insert, &edit]));
+    // The names are the names that undo and redo give.
+    let mut reached = vec![text(&client.pages()["redoStep"]["transaction"])];
+    while let Some(step) = client.pages()["undoStep"]["transaction"].as_str() {
+        reached.push(step.to_owned());
+        client.done("undo", json!({}));
+    }
+    reached.sort();
+    assert_eq!(reached, now);
+    assert_eq!(all(), now);
 }
 
 /// Two equal keys in a page change are refused, as in 1.17.6, and a fault in

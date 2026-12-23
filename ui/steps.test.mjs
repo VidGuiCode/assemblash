@@ -1,26 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { madeAt, StepLedger } from "./.test-dist/steps.js";
+import { StepLedger } from "./.test-dist/steps.js";
 
 const step = (transaction, kind = "human", request) => ({ transaction, actor: { kind }, ...(request ? { request } : {}) });
 const state = (undo, redo = null) => ({ undoStep: undo, redoStep: redo });
 const take = (transaction) => ({ take: transaction });
 const look = { look: true };
 
-/** An id as the engine makes it, `second` seconds after the start of 2026. */
-const START = Date.parse("2026-01-01T00:00:00Z");
-function id(second) {
-  let time = START + second * 1000, digits = "";
-  for (let count = 0; count < 10; count++) { digits = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"[time % 32] + digits; time = Math.floor(time / 32); }
-  return `txn_${digits}${"0".repeat(16)}`;
-}
-
 /** A server with one stack, as the engine keeps it. */
 class Server {
   done = [];
   undone = [];
   constructor(...steps) { this.done = steps; }
+  /** Each step that undo and redo can reach. */
+  all() { return [...this.done, ...this.undone].map((one) => one.transaction); }
   state() { return state(this.done.at(-1) ?? null, this.undone.at(-1) ?? null); }
   write(one) { this.done.push(one); this.undone = []; }
   move(direction) {
@@ -42,13 +36,13 @@ function run(ledger, server, direction) {
 }
 
 test("a person alone goes back and forward through everything, also after a reload", () => {
-  const server = new Server(step(id(1)), step(id(2)), step(id(3)));
-  let ledger = new StepLedger(server.state(), START + 4000);
-  server.write(step(id(5)));
-  ledger.wrote(id(5));
+  const server = new Server(step("s1"), step("s2"), step("s3"));
+  let ledger = new StepLedger(server.state(), server.all());
+  server.write(step("s5"));
+  ledger.wrote("s5");
   assert.equal(run(ledger, server, "undo"), 4);
   // A reload with every step undone.
-  ledger = new StepLedger(server.state(), START + 6000);
+  ledger = new StepLedger(server.state(), server.all());
   assert.equal(run(ledger, server, "redo"), 4);
   assert.equal(run(ledger, server, "undo"), 4);
   assert.equal(run(ledger, server, "redo"), 4);
@@ -57,14 +51,14 @@ test("a person alone goes back and forward through everything, also after a relo
 test("a reload in the middle keeps both directions free of questions", () => {
   const server = new Server(step("a"), step("b"), step("c"));
   server.move("undo");
-  const ledger = new StepLedger(server.state());
+  const ledger = new StepLedger(server.state(), server.all());
   assert.equal(run(ledger, server, "redo"), 1);
   assert.equal(run(ledger, server, "undo"), 3);
 });
 
 test("the step of an agent is asked, on top and below the person's own", () => {
   const server = new Server(step("a"), step("x", "agent"));
-  const ledger = new StepLedger(server.state());
+  const ledger = new StepLedger(server.state(), server.all());
   assert.deepEqual(ledger.next("undo"), look);
   server.write(step("b"));
   ledger.wrote("b");
@@ -79,7 +73,7 @@ test("the step of an agent is asked, on top and below the person's own", () => {
 
 test("a later step of another client is never expected", () => {
   const server = new Server(step("a"));
-  const ledger = new StepLedger(server.state());
+  const ledger = new StepLedger(server.state(), server.all());
   server.write(step("other"));
   // The ledger names the step that the person saw, and the server refuses it.
   assert.deepEqual(ledger.next("undo"), take("a"));
@@ -93,7 +87,7 @@ test("a later step of another client is never expected", () => {
 
 test("when another client took back the person's step, the older one is not taken", () => {
   const server = new Server(step("a"));
-  const ledger = new StepLedger(server.state());
+  const ledger = new StepLedger(server.state(), server.all());
   server.write(step("b"));
   ledger.wrote("b");
   server.move("undo");
@@ -105,7 +99,7 @@ test("when another client took back the person's step, the older one is not take
 
 test("a write without an answer is found by its request id only", () => {
   const server = new Server(step("a"));
-  const ledger = new StepLedger(server.state());
+  const ledger = new StepLedger(server.state(), server.all());
   ledger.lostWrite("r1");
   assert.equal(ledger.find(server.state()), false);
   // Another Studio window makes the same kind of change.
@@ -118,7 +112,7 @@ test("a write without an answer is found by its request id only", () => {
 
 test("a lost write below a saved one is still the person's own", () => {
   const server = new Server(step("a"));
-  const ledger = new StepLedger(server.state());
+  const ledger = new StepLedger(server.state(), server.all());
   ledger.lostWrite("r1");
   server.write(step("b", "human", "r1"));
   server.write(step("c"));
@@ -129,7 +123,7 @@ test("a lost write below a saved one is still the person's own", () => {
 test("an undo without an answer counts one time", () => {
   for (const arrived of [true, false]) {
     const server = new Server(step("a"), step("b"), step("c"));
-    const ledger = new StepLedger(server.state());
+    const ledger = new StepLedger(server.state(), server.all());
     ledger.lost("undo", "c");
     if (arrived) server.move("undo");
     assert.equal(ledger.find(server.state()), arrived);
@@ -145,7 +139,7 @@ test("an undo without an answer counts one time", () => {
 
 test("an own change ends the redo steps, and no step is no question about one", () => {
   const server = new Server(step("a"));
-  const ledger = new StepLedger(server.state());
+  const ledger = new StepLedger(server.state(), server.all());
   ledger.took("undo", "a", server.move("undo"));
   assert.deepEqual(ledger.next("redo"), take("a"));
   ledger.wrote("b");
@@ -154,30 +148,34 @@ test("an own change ends the redo steps, and no step is no question about one", 
   assert.deepEqual(ledger.next("undo"), look);
 });
 
-test("the time of a step comes from its id", () => {
-  assert.equal(madeAt(id(7)), START + 7000);
-  for (const other of ["a", "txn_", "txn_01", `${id(7)}0`]) assert.equal(madeAt(other), null);
+test("a step that another client made after the opening is asked, also when the clock went back", () => {
+  // The ids sort by time. The new step has the lowest one.
+  const server = new Server(step("txn_5"), step("txn_6"));
+  const ledger = new StepLedger(server.state(), server.all());
+  server.write(step("txn_1"));
+  server.write(step("txn_7"));
+  ledger.wrote("txn_7");
+  assert.equal(run(ledger, server, "undo"), 1);
+  assert.deepEqual(ledger.next("undo"), look);
 });
 
 test("a step that another client made and took back after the opening is asked before a redo", () => {
-  for (const openedAt of [START + 5000, null]) {
-    const server = new Server(step(id(1)), step(id(2)));
-    const ledger = new StepLedger(server.state(), openedAt);
-    server.write(step(id(8)));
-    server.move("undo");
-    // The person takes back the last step and brings it back.
-    for (const direction of ["undo", "redo"]) {
-      assert.deepEqual(ledger.next(direction), take(id(2)));
-      ledger.took(direction, id(2), server.move(direction));
-    }
-    assert.deepEqual(ledger.next("redo"), look);
+  const server = new Server(step("a"), step("b"));
+  const ledger = new StepLedger(server.state(), server.all());
+  server.write(step("other"));
+  server.move("undo");
+  // The person takes back the last step and brings it back.
+  for (const direction of ["undo", "redo"]) {
+    assert.deepEqual(ledger.next(direction), take("b"));
+    ledger.took(direction, "b", server.move(direction));
   }
+  assert.deepEqual(ledger.next("redo"), look);
 });
 
 test("a request id finds a lost write one time", () => {
   for (const found of ["by a read", "by an undo of the step above"]) {
     const server = new Server(step("a"));
-    const ledger = new StepLedger(server.state());
+    const ledger = new StepLedger(server.state(), server.all());
     ledger.lostWrite("r1");
     server.write(step("w", "human", "r1"));
     if (found === "by a read") assert.equal(ledger.find(server.state()), true);
@@ -196,7 +194,7 @@ test("a request id finds a lost write one time", () => {
 
 test("an agent that copies a request id is not the person", () => {
   const server = new Server(step("a"));
-  const ledger = new StepLedger(server.state());
+  const ledger = new StepLedger(server.state(), server.all());
   ledger.lostWrite("r1");
   server.write(step("x", "agent", "r1"));
   assert.equal(ledger.find(server.state()), false);
@@ -209,7 +207,7 @@ test("an agent that copies a request id is not the person", () => {
 
 test("a lost undo above a lost edit that was saved: the redo is not asked", () => {
   const server = new Server();
-  const ledger = new StepLedger(server.state());
+  const ledger = new StepLedger(server.state(), server.all());
   ledger.lostWrite("r1");
   server.write(step("w", "human", "r1"));
   server.write(step("b"));
@@ -232,8 +230,6 @@ test("a lost undo above a lost edit that was saved: the redo is not asked", () =
  *   there when it opened, or that the person confirmed.
  * - A person alone never gets a question.
  *
- * Several steps come in one millisecond. A reading of the page list is later
- * than each step before it, because the step was written and answered first.
  * The other clients, people and agents, send again each request id that the
  * server shows them. `shown` is a server that shows the ids to everybody.
  */
@@ -249,7 +245,7 @@ function play(seed, { alone, shown = false, count = 40 }) {
   const pick = (...all) => all[Math.floor(random() * all.length)];
   const server = new Server();
   const log = [];
-  let clock = 0, made = 0, requests = 0, ledger, allowed, ids = [];
+  let made = 0, requests = 0, ledger, allowed, ids = [];
   const seen = (find = []) => {
     const named = (one) => {
       const id = one && ids.find(([transaction]) => transaction === one.transaction)?.[1];
@@ -260,8 +256,7 @@ function play(seed, { alone, shown = false, count = 40 }) {
   };
   const own = () => seen(ledger.looksFor());
   const make = (kind, request) => {
-    clock += pick(0, 0, 1);
-    const one = step(id(clock / 1000).slice(0, -6) + String(++made).padStart(6, "0"), kind);
+    const one = step(`t${++made}`, kind);
     server.write(one);
     if (request) ids.push([one.transaction, request]);
     // The server keeps some ids only. A person alone does not reach the limit.
@@ -270,7 +265,7 @@ function play(seed, { alone, shown = false, count = 40 }) {
   };
   const open = () => {
     allowed = new Set([...server.done, ...server.undone].filter((one) => one.actor.kind === "human").map((one) => one.transaction));
-    ledger = new StepLedger(seen(), START + ++clock);
+    ledger = new StepLedger(seen(), server.all());
   };
   const fail = (what) => assert.fail(`${what}, seed ${seed}: ${log.join(", ")}`);
   const take = (direction, transaction, fate) => {

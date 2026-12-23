@@ -49,7 +49,7 @@
 //! someone else's work.
 
 use std::borrow::BorrowMut;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -713,6 +713,24 @@ fn effective(entries: &[PageJournalEntry], position: u64) -> Option<&PageJournal
         .find(|entry| entry.position == position && entry.is_applied())
 }
 
+/// The steps that undo reaches from `position`, and redo up to `head`.
+/// `steps` has the applied entries in the order of the journal: a later one
+/// replaces an earlier one at its position. Undo stops at a `None`.
+fn reachable<'a>(
+    steps: impl Iterator<Item = (u64, Option<&'a TransactionId>)>,
+    position: u64,
+    head: u64,
+) -> Vec<TransactionId> {
+    let steps: BTreeMap<u64, Option<&TransactionId>> = steps.collect();
+    let below = steps.range(..=position).rev();
+    let below = below.map_while(|(_, transaction)| *transaction);
+    let above = steps
+        .iter()
+        .filter(|(at, _)| **at > position && **at <= head)
+        .filter_map(|(_, transaction)| *transaction);
+    below.chain(above).cloned().collect()
+}
+
 /// The page index the project journal stands for. The journal is the
 /// authority, because it is written first; without one, the index as it is.
 fn index_of_journal(
@@ -810,7 +828,7 @@ pub struct ProjectPages<R = Session> {
     /// Which page each layer of the other pages is on. Built when an
     /// operation without a page names a layer the root page does not have,
     /// and dropped when another page changes.
-    layer_pages: Option<std::collections::BTreeMap<LayerId, DocumentId>>,
+    layer_pages: Option<BTreeMap<LayerId, DocumentId>>,
     /// `None` while the project has never had a second page.
     index: Option<PageIndex>,
     journal: Vec<PageJournalEntry>,
@@ -1029,6 +1047,29 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
         let undo = step(self.latest_entry());
         let redo = step(self.next_redo_entry());
         (undo, redo)
+    }
+
+    /// The transaction of each step that undo and redo can reach, as
+    /// [`ProjectPages::next_steps`] names it. The order has no meaning.
+    pub fn step_transactions(&self) -> Vec<TransactionId> {
+        if self.index.is_none() {
+            let history = self.root.borrow().history();
+            let steps = history.entries().iter().filter(|entry| entry.is_applied());
+            let steps = steps.map(|entry| (entry.position, Some(&entry.transaction)));
+            return reachable(steps, history.position(), history.head());
+        }
+        let steps = self.journal.iter().filter(|entry| entry.is_applied());
+        let steps = steps.map(|entry| {
+            let transaction = match &entry.kind {
+                PageEntryKind::Base => None,
+                PageEntryKind::PageEdit {
+                    page_transaction, ..
+                } => Some(page_transaction),
+                _ => Some(&entry.transaction),
+            };
+            (entry.position, transaction)
+        });
+        reachable(steps, self.position(), self.head())
     }
 
     /// Refuses an undo (`undoing`) or a redo when the step that it would
@@ -1464,7 +1505,7 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
             return Ok(Some(root));
         }
         if self.layer_pages.is_none() {
-            let mut map = std::collections::BTreeMap::new();
+            let mut map = BTreeMap::new();
             for page in self.pages() {
                 if page == root {
                     continue;

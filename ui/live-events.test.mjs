@@ -185,7 +185,7 @@ test("each undo and redo names the step that it takes", async (t) => {
     return Response.json({ version: 1, undoStep: null, redoStep: null });
   });
   const took = [];
-  watchWrites({ took: (...step) => took.push(step.slice(0, 3)) });
+  watchWrites({ looksFor: () => [], took: (...step) => took.push(step.slice(0, 3)) });
   const guard = { agentTransaction: "tx", expectedVersion: 2 };
   await undoAgentStep("a b", "tx", 2);
   await takeStep("a b", "redo", "other");

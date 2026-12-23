@@ -306,6 +306,7 @@ async function startFixtureServer() {
   // What the server says about the content of the page, and the undo steps.
   const revision = () => `r-${createHash("sha256").update(JSON.stringify(document)).digest("hex").slice(0, 12)}`;
   const steps = () => ({ undoStep: historyPosition > 0 ? { transaction: `tx_${historyPosition}`, pageId: document.id, actor: { kind: "human", detail: "reference UI" } } : null, redoStep: null });
+  const allSteps = () => Array.from({ length: historyPosition }, (_, at) => `tx_${at + 1}`);
   // A typed engine refusal for the next write, in the engine's own words.
   let failWrite = null;
   const fontFamilies = () => [...new Set(fontFaces.map((face) => face.family))].sort();
@@ -456,6 +457,7 @@ async function startFixtureServer() {
     }
     if (request.method === "GET" && isDemo && segments[3] === "pages") {
       return send(200, { root: document.id, canUndo: historyPosition > 0, canRedo: false, ...steps(),
+        ...(url.searchParams.has("allSteps") ? { allSteps: allSteps() } : {}),
         pages: [{ pageId: document.id, width: document.canvas.width, height: document.canvas.height, version: document.version, revision: revision(), layers: document.layers.length }] });
     }
     if (request.method === "GET" && isDemo && segments[3] === "history") {
