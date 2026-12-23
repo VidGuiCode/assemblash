@@ -1272,6 +1272,17 @@ try {
     await answerYes();
     check(await named("a") === "Theirs", "the shown step did not come back");
   });
+  await testCase("redo: another client undid the own step", async (check) => {
+    await ownMove();
+    await call("/undo", { actor });
+    await wait(`!document.querySelector("#redo").disabled`, "a step to redo");
+    await quiet();
+    await step("redo");
+    await question();
+    check((await facts()).by === "You", `the question says ${JSON.stringify(await facts())}`);
+    await answerYes();
+    check(await xOf("b") === 301, "the own step did not come back");
+  });
   await testCase("undo: the project opened with a step of an agent", async (check) => {
     await edit({ op: "rename", id: id.a, name: "Theirs" });
     await quiet();

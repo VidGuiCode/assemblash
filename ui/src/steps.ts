@@ -43,6 +43,11 @@ export class StepLedger {
       (this.opening.has(step.transaction) && step.actor.kind === "human");
   }
 
+  /** Whether the person made this step in this window, or confirmed it. */
+  isOwn(transaction: string): boolean {
+    return this.known.has(transaction);
+  }
+
   /** The step that the person expects, when it needs no question. */
   next(direction: Direction): NextStep {
     const step = this[direction];

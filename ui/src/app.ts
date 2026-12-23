@@ -7524,7 +7524,7 @@ function askStep(project: string, direction: Direction, list: api.PageList, chan
       change: stepLabel(step),
       page: step.pageId === undefined ? translate("steps.pageList")
         : index < 0 ? translate("steps.otherPage") : translate("pages.pageName", { index: index + 1 }),
-      by: stepActor(step),
+      by: stepLedgers.get(project)?.isOwn(step.transaction) ? translate("activity.you") : stepActor(step),
     }),
     confirm: () => void guardProject(direction, async () => {
       try {
