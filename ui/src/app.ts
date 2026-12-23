@@ -1376,7 +1376,7 @@ async function syncPages(project: string, wanted: string | null = null): Promise
   if (ended(true)) {
     pageLists.set(project, answer);
     // The first list is read before the document, so the page shows these steps.
-    if (answer?.undoStep !== undefined && !stepLedgers.has(project)) stepLedgers.set(project, new StepLedger(answer));
+    if (answer?.undoStep !== undefined && !stepLedgers.has(project)) stepLedgers.set(project, new StepLedger(answer, answer.readAt));
     api.setPageRoot(project, answer?.root ?? null);
     if (answer && shown) pageStack.note(project, answer.pages, shown, true);
   }
@@ -6935,6 +6935,8 @@ function releaseCanvasImage(): void {
 
 /** Points the page at one tab's record, or at no project when `entry` is null. */
 function adoptTab(entry: TabEntry<TabRecord> | null): void {
+  // A question about a step belongs to the project on the screen.
+  if (entry?.id !== state.project) stepQuestion.close();
   tabs.activate(entry?.id ?? null);
   // A project that closed gets thumbnails again when it opens again.
   if (entry) {
@@ -7680,7 +7682,9 @@ function askStep(project: string, direction: Direction, list: api.PageList, chan
         : index < 0 ? translate("steps.otherPage") : translate("pages.pageName", { index: index + 1 }),
       by: stepLedgers.get(project)?.isOwn(step.transaction) ? translate("activity.you") : stepActor(step),
     }),
-    confirm: () => void guardProject(direction, async () => {
+    confirm: () => void guardProject(direction, async (shown) => {
+      // The answer is for the project that the person sees.
+      if (shown !== project) return;
       try {
         await takeStep(project, direction, step.transaction);
       } catch (error) {

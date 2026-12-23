@@ -414,6 +414,8 @@ export interface PageList extends StepState {
   canUndo: boolean;
   canRedo: boolean;
   missing?: string[];
+  /** The time of the server when it made this answer, in ms. Not a part of the answer. */
+  readAt?: number | null;
 }
 
 /** One change to the page list. Each one is one undo step. */
@@ -463,7 +465,11 @@ function withPage<T extends Record<string, unknown>>(page: string | null, body: 
 
 /** The pages of a project. An older server, which has no pages, reads as `null`. */
 export async function listPages(project: string): Promise<PageList | null> {
-  return optionalRoute<PageList | null>(`/api/projects/${encodeURIComponent(project)}/pages`, undefined, null);
+  let date: string | null = null;
+  const list = await optionalRoute<PageList | null>(`/api/projects/${encodeURIComponent(project)}/pages`, undefined, null,
+    (response) => { date = response.headers.get("date"); });
+  const readAt = Date.parse(date ?? "");
+  return list && { ...list, readAt: Number.isNaN(readAt) ? null : readAt };
 }
 
 /** Applies one change to the page list of a project. */
@@ -548,7 +554,7 @@ export interface OpenTabsList {
  * Runs a request to a route an older server does not have. Such a server
  * answers 404 or 405, and `missing` stands in for the answer.
  */
-async function optionalRoute<T>(path: string, init: RequestInit | undefined, missing: T): Promise<T> {
+async function optionalRoute<T>(path: string, init: RequestInit | undefined, missing: T, answered?: (response: Response) => void): Promise<T> {
   const response = await fetch(path, { ...init, method: init?.method ?? "GET" });
   if (response.status === 404 || response.status === 405) return missing;
   if (response.status === 401) {
@@ -569,6 +575,7 @@ async function optionalRoute<T>(path: string, init: RequestInit | undefined, mis
     }
     throw new ApiError(code, message, details, response.status);
   }
+  answered?.(response);
   return (await response.json()) as T;
 }
 

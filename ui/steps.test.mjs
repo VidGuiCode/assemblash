@@ -1,12 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { StepLedger } from "./.test-dist/steps.js";
+import { madeAt, StepLedger } from "./.test-dist/steps.js";
 
 const step = (transaction, kind = "human", request) => ({ transaction, actor: { kind }, ...(request ? { request } : {}) });
 const state = (undo, redo = null) => ({ undoStep: undo, redoStep: redo });
 const take = (transaction) => ({ take: transaction });
 const look = { look: true };
+
+/** An id as the engine makes it, `second` seconds after the start of 2026. */
+const START = Date.parse("2026-01-01T00:00:00Z");
+function id(second) {
+  let time = START + second * 1000, digits = "";
+  for (let count = 0; count < 10; count++) { digits = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"[time % 32] + digits; time = Math.floor(time / 32); }
+  return `txn_${digits}${"0".repeat(16)}`;
+}
 
 /** A server with one stack, as the engine keeps it. */
 class Server {
@@ -34,13 +42,13 @@ function run(ledger, server, direction) {
 }
 
 test("a person alone goes back and forward through everything, also after a reload", () => {
-  const server = new Server(step("a"), step("b"), step("c"));
-  let ledger = new StepLedger(server.state());
-  server.write(step("d"));
-  ledger.wrote("d");
+  const server = new Server(step(id(1)), step(id(2)), step(id(3)));
+  let ledger = new StepLedger(server.state(), START + 4000);
+  server.write(step(id(5)));
+  ledger.wrote(id(5));
   assert.equal(run(ledger, server, "undo"), 4);
   // A reload with every step undone.
-  ledger = new StepLedger(server.state());
+  ledger = new StepLedger(server.state(), START + 6000);
   assert.equal(run(ledger, server, "redo"), 4);
   assert.equal(run(ledger, server, "undo"), 4);
   assert.equal(run(ledger, server, "redo"), 4);
@@ -144,4 +152,162 @@ test("an own change ends the redo steps, and no step is no question about one", 
   assert.deepEqual(ledger.next("redo"), look);
   ledger.none("undo");
   assert.deepEqual(ledger.next("undo"), look);
+});
+
+test("the time of a step comes from its id", () => {
+  assert.equal(madeAt(id(7)), START + 7000);
+  for (const other of ["a", "txn_", "txn_01", `${id(7)}0`]) assert.equal(madeAt(other), null);
+});
+
+test("a step that another client made and took back after the opening is asked before a redo", () => {
+  for (const openedAt of [START + 5000, null]) {
+    const server = new Server(step(id(1)), step(id(2)));
+    const ledger = new StepLedger(server.state(), openedAt);
+    server.write(step(id(8)));
+    server.move("undo");
+    // The person takes back the last step and brings it back.
+    for (const direction of ["undo", "redo"]) {
+      assert.deepEqual(ledger.next(direction), take(id(2)));
+      ledger.took(direction, id(2), server.move(direction));
+    }
+    assert.deepEqual(ledger.next("redo"), look);
+  }
+});
+
+test("a request id finds a lost write one time", () => {
+  for (const found of ["by a read", "by an undo of the step above"]) {
+    const server = new Server(step("a"));
+    const ledger = new StepLedger(server.state());
+    ledger.lostWrite("r1");
+    server.write(step("w", "human", "r1"));
+    if (found === "by a read") assert.equal(ledger.find(server.state()), true);
+    else {
+      server.write(step("b"));
+      ledger.wrote("b");
+      ledger.took("undo", "b", server.move("undo"));
+    }
+    ledger.took("undo", "w", server.move("undo"));
+    // Another client brings it back. The person did not see that.
+    server.move("redo");
+    assert.equal(ledger.find(server.state()), false);
+    assert.deepEqual(ledger.next("undo"), take("a"));
+  }
+});
+
+test("an agent that copies a request id is not the person", () => {
+  const server = new Server(step("a"));
+  const ledger = new StepLedger(server.state());
+  ledger.lostWrite("r1");
+  server.write(step("x", "agent", "r1"));
+  assert.equal(ledger.find(server.state()), false);
+  ledger.lostWrite("r2");
+  server.write(step("w", "human", "r2"));
+  assert.equal(ledger.find(server.state()), true);
+  server.write(step("y", "human", "r2"));
+  assert.equal(ledger.find(server.state()), false);
+});
+
+test("a lost undo above a lost edit that was saved: the redo is not asked", () => {
+  const server = new Server();
+  const ledger = new StepLedger(server.state());
+  ledger.lostWrite("r1");
+  server.write(step("w", "human", "r1"));
+  server.write(step("b"));
+  ledger.wrote("b");
+  ledger.lost("undo", "b");
+  server.move("undo");
+  assert.deepEqual(ledger.next("redo"), look);
+  assert.equal(ledger.find(server.state()), true);
+  assert.deepEqual(ledger.next("redo"), take("b"));
+  ledger.took("redo", "b", server.move("redo"));
+  assert.equal(run(ledger, server, "undo"), 2);
+});
+
+/**
+ * A model of one window, the server and the other clients. Each project is a
+ * random row of actions from a fixed seed, so a failure comes again.
+ *
+ * The rules:
+ * - Without a question, the window takes only a step that it made, that was
+ *   there when it opened, or that the person confirmed.
+ * - A person alone never gets a question.
+ */
+function play(seed, alone, count = 40) {
+  // mulberry32
+  let at = seed;
+  const random = () => {
+    at = at + 0x6d2b79f5 | 0;
+    let mix = Math.imul(at ^ at >>> 15, 1 | at);
+    mix = mix + Math.imul(mix ^ mix >>> 7, 61 | mix) ^ mix;
+    return ((mix ^ mix >>> 14) >>> 0) / 4294967296;
+  };
+  const pick = (...all) => all[Math.floor(random() * all.length)];
+  const server = new Server();
+  const log = [];
+  let clock = 0, requests = 0, ledger, allowed;
+  const make = (kind, request) => { const one = step(id(++clock), kind, request); server.write(one); return one.transaction; };
+  const open = () => {
+    allowed = new Set([...server.done, ...server.undone].filter((one) => one.actor.kind === "human").map((one) => one.transaction));
+    ledger = new StepLedger(server.state(), START + ++clock * 1000);
+  };
+  const fail = (what) => assert.fail(`${what}, seed ${seed}: ${log.join(", ")}`);
+  const ask = (direction) => {
+    const next = server.state()[`${direction}Step`];
+    if (!next) return ledger.none(direction);
+    if (alone) fail(`a question for a person alone about ${direction}`);
+    if (random() < 0.5) return;
+    log.push("yes");
+    allowed.add(next.transaction);
+    ledger.took(direction, next.transaction, server.move(direction));
+  };
+  // The same rounds as in the Studio page.
+  const press = (direction, fate) => {
+    for (let round = 0; round < 2; round++) {
+      const next = ledger.next(direction);
+      if (next.take) {
+        if (fate === "not sent") return ledger.lost(direction, next.take);
+        if (server.state()[`${direction}Step`]?.transaction === next.take) {
+          if (!allowed.has(next.take)) fail(`${direction} takes the step of another client`);
+          const state = server.move(direction);
+          return fate === "no answer" ? ledger.lost(direction, next.take) : ledger.took(direction, next.take, state);
+        }
+      }
+      if (!ledger.find(server.state())) break;
+    }
+    ask(direction);
+  };
+  for (let first = Math.floor(random() * 4); first > 0; first--) make(alone ? "human" : pick("human", "agent"));
+  if (random() < 0.5 && server.done.length) server.move("undo");
+  open();
+  for (let done = 0; done < count; done++) {
+    const who = alone || random() < 0.6 ? "own" : pick("human", "agent");
+    const what = pick("write", "write", "undo", "undo", "redo", "redo", "open");
+    if (who !== "own") {
+      if (what === "open") continue;
+      log.push(`${who} ${what}`);
+      if (what === "write") {
+        // An agent can read the request ids and send one of them again.
+        const seen = [...server.done, ...server.undone].map((one) => one.request).filter(Boolean);
+        make(who, who === "agent" && seen.length && random() < 0.5 ? pick(...seen) : undefined);
+      } else if (server.state()[`${what}Step`]) server.move(what);
+      continue;
+    }
+    const fate = pick("answer", "answer", "no answer", "not sent");
+    if (what === "open") { if (random() < 0.2) { log.push("open"); open(); } continue; }
+    log.push(`${what} ${fate}`);
+    if (what !== "write") { press(what, fate); continue; }
+    const request = `r${++requests}`;
+    if (fate === "not sent") { ledger.lostWrite(request); continue; }
+    const transaction = make("human", request);
+    allowed.add(transaction);
+    if (fate === "answer") ledger.wrote(transaction); else ledger.lostWrite(request);
+  }
+}
+
+test("random work of several clients: no step of another client without a question", () => {
+  for (let seed = 1; seed <= 1500; seed++) play(seed, false);
+});
+
+test("random work of a person alone, with lost answers and reloads: no question", () => {
+  for (let seed = 1; seed <= 1500; seed++) play(seed, true);
 });

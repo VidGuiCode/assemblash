@@ -5641,7 +5641,16 @@ function Di(e, t) {
   return e ? { ...t, pageId: e } : t;
 }
 async function _f(e) {
-  return Yt(`/api/projects/${encodeURIComponent(e)}/pages`, void 0, null);
+  let t = null;
+  const n = await Yt(
+    `/api/projects/${encodeURIComponent(e)}/pages`,
+    void 0,
+    null,
+    (r) => {
+      t = r.headers.get("date");
+    }
+  ), o = Date.parse(t ?? "");
+  return n && { ...n, readAt: Number.isNaN(o) ? null : o };
 }
 async function zf(e, t, n) {
   return qt(e, "pages", "POST", {
@@ -5695,21 +5704,21 @@ async function Hf(e, t) {
     }
   )).unlocked;
 }
-async function Yt(e, t, n) {
-  const o = await fetch(e, { ...t, method: t?.method ?? "GET" });
-  if (o.status === 404 || o.status === 405) return n;
-  if (o.status === 401)
+async function Yt(e, t, n, o) {
+  const r = await fetch(e, { ...t, method: t?.method ?? "GET" });
+  if (r.status === 404 || r.status === 405) return n;
+  if (r.status === 401)
     throw Tn(), new ue("unauthorized", "this server needs an access token", null);
-  if (!o.ok) {
-    let r = `http${o.status}`, s = o.statusText, i = null;
+  if (!r.ok) {
+    let s = `http${r.status}`, i = r.statusText, a = null;
     try {
-      const a = await o.json();
-      r = a?.error?.code ?? r, s = a?.error?.message ?? s, i = a?.error?.details ?? null;
+      const c = await r.json();
+      s = c?.error?.code ?? s, i = c?.error?.message ?? i, a = c?.error?.details ?? null;
     } catch {
     }
-    throw new ue(r, s, i, o.status);
+    throw new ue(s, i, a, r.status);
   }
-  return await o.json();
+  return o?.(r), await r.json();
 }
 async function Vf() {
   return Yt("/api/open-tabs", void 0, { projects: [], active: null });
