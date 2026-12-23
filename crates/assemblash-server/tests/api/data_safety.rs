@@ -23,7 +23,10 @@ impl Client<'_> {
     }
     /// Every page, with its revision, and both history steps.
     fn pages(&self) -> Value {
-        http::get(&self.url("pages")).json()
+        let mut list = http::get(&self.url("pages")).json();
+        // The time is new in each answer. The rest compares.
+        assert!(list["readAt"].take().is_u64());
+        list
     }
     /// One edit. Answers its transaction.
     fn width(&self, page: Option<&str>, width: u32, kind: &str) -> String {
@@ -322,50 +325,119 @@ fn an_upload_names_the_content_before_and_after_it() {
     }
 }
 
-/// A client that got no answer finds its own step by the id that it sent.
+/// A request with one more header.
+fn with_header(method: &str, url: &str, header: &str, body: &Value) -> Value {
+    let head = format!("application/json\r\n{header}");
+    let answer = http::request(method, url, Some(&head), Some(body.to_string().as_bytes()));
+    assert!(answer.status < 300, "{}", answer.json());
+    answer.json()
+}
+
+/// A client that got no answer finds its own step by the id that it sent. No
+/// other reader sees an id, so no other client can send it again.
 #[test]
-fn a_step_has_the_request_id_of_its_write() {
+fn a_step_has_the_request_id_of_its_write_for_the_client_that_names_it() {
     let harness = Harness::start();
     create_project(&harness, "p");
     let client = Client { harness: &harness };
     let send = |route: &str, id: &str, body: Value| {
-        let head = format!("application/json\r\nX-Assemblash-Request: {id}");
-        let answer = http::request(
-            "POST",
-            &client.url(route),
-            Some(&head),
-            Some(body.to_string().as_bytes()),
-        );
-        assert!(answer.status < 300, "{}", answer.json());
+        let header = format!("X-Assemblash-Request: {id}");
+        with_header("POST", &client.url(route), &header, &body);
     };
+    let find = |method: &str, route: &str, ids: &str| {
+        let header = format!("X-Assemblash-Find: {ids}");
+        with_header(method, &client.url(route), &header, &json!({}))
+    };
+    let named = |ids: &str| find("GET", "pages", ids)["undoStep"]["request"].clone();
     let operation = json!({ "op": "updateCanvas", "width": 510 });
-    let named = || client.pages()["undoStep"]["request"].clone();
     send("operations", "id-1", json!({ "operation": operation }));
-    assert_eq!(named(), "id-1");
+    assert_eq!(named("id-1"), "id-1");
+    assert_eq!(named("id-0, id-1"), "id-1");
+    assert!(named("id-2").is_null());
+    assert!(client.pages()["undoStep"].get("request").is_none());
     send(
         "operation-batches",
         "id-2",
         json!({ "expectedVersion": 1, "label": "l", "commands": [operation] }),
     );
-    assert_eq!(named(), "id-2");
-    let refused = client.post("undo", step("txn_other"));
-    assert_eq!(
-        refused.json()["error"]["details"]["actual"]["request"],
-        "id-2"
-    );
+    assert_eq!(named("id-2"), "id-2");
+    let refused = client.post("undo", step("txn_other")).json();
+    assert!(!refused.to_string().contains("id-2"), "{refused}");
     let qr = json!({ "spec": { "kind": "qr", "data": "a" } });
     send("generated-layers", "id-3", qr);
-    assert_eq!(named(), "id-3");
+    assert_eq!(named("id-3"), "id-3");
     send("pages", "id-4", json!({ "action": "insert" }));
-    assert_eq!(named(), "id-4");
-    let undone = client.done("undo", json!({}));
+    assert_eq!(named("id-4"), "id-4");
+    let undone = find("POST", "undo", "id-3,id-4");
     assert_eq!(undone["undoStep"]["request"], "id-3");
     assert_eq!(undone["redoStep"]["request"], "id-4");
+    let undone = client.done("redo", json!({}));
+    assert!(undone["undoStep"].get("request").is_none(), "{undone}");
     // A write without an id, or with one that is not usable, has none.
     client.width(None, 511, "human");
-    assert!(named().is_null());
+    assert!(named("id-4").is_null());
     send("operations", "a b", json!({ "operation": operation }));
-    assert!(named().is_null());
+    assert!(named("a b").is_null());
+}
+
+/// The ids of one project stay when a different project gets many writes, and
+/// when the project gets a new name.
+#[test]
+fn request_ids_belong_to_one_project() {
+    let harness = Harness::start();
+    create_project(&harness, "p");
+    create_project(&harness, "q");
+    let write = |project: &str, id: &str, width: u32| {
+        with_header(
+            "POST",
+            &harness.url(&format!("/api/projects/{project}/operations")),
+            &format!("X-Assemblash-Request: {id}"),
+            &json!({ "operation": { "op": "updateCanvas", "width": width } }),
+        );
+    };
+    write("p", "mine", 500);
+    for number in 0..300 {
+        write("q", &format!("other-{number}"), 501 + number);
+    }
+    let named = |project: &str| {
+        with_header(
+            "GET",
+            &harness.url(&format!("/api/projects/{project}/pages")),
+            "X-Assemblash-Find: mine",
+            &json!({}),
+        )["undoStep"]["request"]
+            .clone()
+    };
+    assert_eq!(named("p"), "mine");
+    let renamed = http::post_json(
+        &harness.url("/api/projects/p/rename"),
+        &json!({ "name": "renamed" }),
+    );
+    assert_eq!(renamed.status, 200, "{}", renamed.json());
+    let project = text(&renamed.json()["project"]);
+    assert_eq!(named(&project), "mine");
+}
+
+/// `readAt` divides the steps: an earlier one has an earlier time in its id.
+#[test]
+fn the_page_list_has_the_time_of_its_reading() {
+    let harness = Harness::start();
+    create_project(&harness, "p");
+    let client = Client { harness: &harness };
+    let time = |transaction: &str| {
+        transaction["txn_".len()..][..10]
+            .bytes()
+            .fold(0u64, |time, digit| {
+                let digits = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+                time * 32 + digits.iter().position(|one| *one == digit).unwrap() as u64
+            })
+    };
+    let first = client.width(None, 500, "human");
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    let list = http::get(&client.url("pages")).json();
+    let read = list["readAt"].as_u64().unwrap();
+    let second = client.width(None, 501, "human");
+    assert!(time(&first) < read && read <= time(&second));
 }
 
 /// Two equal keys in a page change are refused, as in 1.17.6, and a fault in

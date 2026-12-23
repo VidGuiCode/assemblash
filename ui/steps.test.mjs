@@ -231,8 +231,13 @@ test("a lost undo above a lost edit that was saved: the redo is not asked", () =
  * - Without a question, the window takes only a step that it made, that was
  *   there when it opened, or that the person confirmed.
  * - A person alone never gets a question.
+ *
+ * Several steps come in one millisecond. A reading of the page list is later
+ * than each step before it, because the step was written and answered first.
+ * The other clients, people and agents, send again each request id that the
+ * server shows them. `shown` is a server that shows the ids to everybody.
  */
-function play(seed, alone, count = 40) {
+function play(seed, { alone, shown = false, count = 40 }) {
   // mulberry32
   let at = seed;
   const random = () => {
@@ -244,21 +249,44 @@ function play(seed, alone, count = 40) {
   const pick = (...all) => all[Math.floor(random() * all.length)];
   const server = new Server();
   const log = [];
-  let clock = 0, requests = 0, ledger, allowed;
-  const make = (kind, request) => { const one = step(id(++clock), kind, request); server.write(one); return one.transaction; };
+  let clock = 0, made = 0, requests = 0, ledger, allowed, ids = [];
+  const seen = (find = []) => {
+    const named = (one) => {
+      const id = one && ids.find(([transaction]) => transaction === one.transaction)?.[1];
+      return one && step(one.transaction, one.actor.kind, id && (shown || find.includes(id)) ? id : undefined);
+    };
+    const { undoStep, redoStep } = server.state();
+    return state(named(undoStep) ?? null, named(redoStep) ?? null);
+  };
+  const own = () => seen(ledger.looksFor());
+  const make = (kind, request) => {
+    clock += pick(0, 0, 1);
+    const one = step(id(clock / 1000).slice(0, -6) + String(++made).padStart(6, "0"), kind);
+    server.write(one);
+    if (request) ids.push([one.transaction, request]);
+    // The server keeps some ids only. A person alone does not reach the limit.
+    if (!alone) ids = ids.slice(-4);
+    return one.transaction;
+  };
   const open = () => {
     allowed = new Set([...server.done, ...server.undone].filter((one) => one.actor.kind === "human").map((one) => one.transaction));
-    ledger = new StepLedger(server.state(), START + ++clock * 1000);
+    ledger = new StepLedger(seen(), START + ++clock);
   };
   const fail = (what) => assert.fail(`${what}, seed ${seed}: ${log.join(", ")}`);
+  const take = (direction, transaction, fate) => {
+    if (fate === "not sent") return ledger.lost(direction, transaction);
+    server.move(direction);
+    if (fate === "no answer") ledger.lost(direction, transaction); else ledger.took(direction, transaction, own());
+  };
   const ask = (direction) => {
     const next = server.state()[`${direction}Step`];
     if (!next) return ledger.none(direction);
     if (alone) fail(`a question for a person alone about ${direction}`);
-    if (random() < 0.5) return;
-    log.push("yes");
+    if (random() < 0.4) return;
+    const fate = pick("answer", "no answer", "not sent");
+    log.push(`yes ${fate}`);
     allowed.add(next.transaction);
-    ledger.took(direction, next.transaction, server.move(direction));
+    take(direction, next.transaction, fate);
   };
   // The same rounds as in the Studio page.
   const press = (direction, fate) => {
@@ -268,32 +296,31 @@ function play(seed, alone, count = 40) {
         if (fate === "not sent") return ledger.lost(direction, next.take);
         if (server.state()[`${direction}Step`]?.transaction === next.take) {
           if (!allowed.has(next.take)) fail(`${direction} takes the step of another client`);
-          const state = server.move(direction);
-          return fate === "no answer" ? ledger.lost(direction, next.take) : ledger.took(direction, next.take, state);
+          return take(direction, next.take, fate);
         }
       }
-      if (!ledger.find(server.state())) break;
+      if (!ledger.find(own())) break;
     }
     ask(direction);
   };
-  for (let first = Math.floor(random() * 4); first > 0; first--) make(alone ? "human" : pick("human", "agent"));
-  if (random() < 0.5 && server.done.length) server.move("undo");
+  for (let first = Math.floor(random() * 5); first > 0; first--) make(alone ? "human" : pick("human", "agent"));
+  for (let back = Math.floor(random() * 4); back > 0 && server.done.length; back--) server.move("undo");
   open();
   for (let done = 0; done < count; done++) {
     const who = alone || random() < 0.6 ? "own" : pick("human", "agent");
     const what = pick("write", "write", "undo", "undo", "redo", "redo", "open");
     if (who !== "own") {
-      if (what === "open") continue;
       log.push(`${who} ${what}`);
-      if (what === "write") {
-        // An agent can read the request ids and send one of them again.
-        const seen = [...server.done, ...server.undone].map((one) => one.request).filter(Boolean);
-        make(who, who === "agent" && seen.length && random() < 0.5 ? pick(...seen) : undefined);
-      } else if (server.state()[`${what}Step`]) server.move(what);
+      const { undoStep, redoStep } = seen();
+      const copies = [undoStep, redoStep].map((one) => one?.request).filter(Boolean);
+      // The editor starts again: it does not know the ids any more.
+      if (what === "open") ids = [];
+      else if (what === "write") make(who, copies.length ? pick(...copies) : undefined);
+      else if (server.state()[`${what}Step`]) server.move(what);
       continue;
     }
     const fate = pick("answer", "answer", "no answer", "not sent");
-    if (what === "open") { if (random() < 0.2) { log.push("open"); open(); } continue; }
+    if (what === "open") { if (random() < 0.4) { log.push("open"); open(); } continue; }
     log.push(`${what} ${fate}`);
     if (what !== "write") { press(what, fate); continue; }
     const request = `r${++requests}`;
@@ -303,11 +330,16 @@ function play(seed, alone, count = 40) {
     if (fate === "answer") ledger.wrote(transaction); else ledger.lostWrite(request);
   }
 }
+const SEEDS = Number(process.env.STEP_SEEDS ?? 1500);
 
 test("random work of several clients: no step of another client without a question", () => {
-  for (let seed = 1; seed <= 1500; seed++) play(seed, false);
+  for (let seed = 1; seed <= SEEDS; seed++) play(seed, { alone: false });
 });
 
 test("random work of a person alone, with lost answers and reloads: no question", () => {
-  for (let seed = 1; seed <= 1500; seed++) play(seed, true);
+  for (let seed = 1; seed <= SEEDS; seed++) play(seed, { alone: true });
+});
+
+test("the model finds the fault when the server shows a request id to everybody", () => {
+  assert.throws(() => { for (let seed = 1; seed <= 1500; seed++) play(seed, { alone: false, shown: true }); }, /takes the step of another client/);
 });

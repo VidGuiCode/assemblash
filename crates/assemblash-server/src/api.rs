@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::batch::{apply_compiled, insert_layer_tree, RecordingIds, ReplayThenUlid};
 use crate::error::{ApiError, ApiJson};
-use crate::events::{RequestId, Source};
+use crate::events::{FindRequests, RequestId, Source};
 use crate::page_selection::{PageFields, PageSelection};
 use crate::render;
 use crate::state::{lock_project, AppState};
@@ -1880,7 +1880,9 @@ async fn apply_operation(
             expected_version,
             &mut UlidIdSource,
         )?;
-        state.events().note_request(&sent, transaction.as_str());
+        state
+            .events()
+            .note_request(id.as_str(), &sent, transaction.as_str());
         let (document, revision) = written_page(&pages, &page, include_document)?;
         let reported = report_page(&pages, &page);
         let on_root = page == *pages.root_id();
@@ -2155,7 +2157,9 @@ async fn apply_operation_batch(
                 Some(expected_version),
                 &mut replay,
             )?;
-            state.events().note_request(&sent, transaction.as_str());
+            state
+                .events()
+                .note_request(id.as_str(), &sent, transaction.as_str());
             let (document, revision) = written_page(&pages, &page, include_document)?;
             let reported = (named || pages.is_paged()).then(|| page.as_str().to_owned());
             let on_root = page == *pages.root_id();
@@ -2370,7 +2374,9 @@ async fn add_generated_layer(
                 )
             },
         )?;
-        state.events().note_request(&sent, &outcome.transaction);
+        state
+            .events()
+            .note_request(id.as_str(), &sent, &outcome.transaction);
         // A generated layer goes to the root page. In a project with several
         // pages, attaching adopts this one edit into the project journal, so
         // project undo reaches it.
@@ -2427,7 +2433,9 @@ async fn regenerate_layer(
                 )
             },
         )?;
-        state.events().note_request(&sent, &outcome.transaction);
+        state
+            .events()
+            .note_request(id.as_str(), &sent, &outcome.transaction);
         // A generated layer goes to the root page. In a project with several
         // pages, attaching adopts this one edit into the project journal, so
         // project undo reaches it.
@@ -2447,6 +2455,7 @@ async fn regenerate_layer(
 async fn list_pages(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    find: FindRequests,
 ) -> Result<Json<crate::pages::PageList>, ApiError> {
     let id = ProjectId::new(id)?;
     let list = tokio::task::spawn_blocking(move || -> Result<_, ApiError> {
@@ -2454,7 +2463,10 @@ async fn list_pages(
         let mut session = lock_project(&project)?;
         let mut list = crate::pages::list(&mut session)?;
         let steps = [&mut list.undo_step, &mut list.redo_step];
-        state.name_requests(steps.into_iter().flatten().flatten());
+        state.name_requests(id.as_str(), &find, steps.into_iter().flatten().flatten());
+        // Read while no other client can write: each step from before has an
+        // earlier time in its id, and each later step has not.
+        list.read_at = now_millis();
         Ok(list)
     })
     .await
@@ -2507,7 +2519,7 @@ async fn change_pages(
         )?;
         if !outcome.dry_run {
             if let Some(transaction) = &outcome.transaction {
-                state.events().note_request(&sent, transaction);
+                state.events().note_request(id.as_str(), &sent, transaction);
             }
             state.notify_workspace();
         }
@@ -2561,24 +2573,27 @@ async fn undo(
     State(state): State<AppState>,
     Path(id): Path<String>,
     source: Source,
+    find: FindRequests,
     body: axum::body::Bytes,
 ) -> Result<Json<HistoryStepResponse>, ApiError> {
-    history_step(state, id, source, &body, true).await
+    history_step(state, id, source, find, &body, true).await
 }
 
 async fn redo(
     State(state): State<AppState>,
     Path(id): Path<String>,
     source: Source,
+    find: FindRequests,
     body: axum::body::Bytes,
 ) -> Result<Json<HistoryStepResponse>, ApiError> {
-    history_step(state, id, source, &body, false).await
+    history_step(state, id, source, find, &body, false).await
 }
 
 async fn history_step(
     state: AppState,
     id: String,
     source: Source,
+    find: FindRequests,
     body: &[u8],
     undoing: bool,
 ) -> Result<Json<HistoryStepResponse>, ApiError> {
@@ -2683,7 +2698,11 @@ async fn history_step(
         let (undo_step, redo_step) = pages.next_steps();
         let mut undo_step = undo_step.map(crate::pages::StepInfo::from);
         let mut redo_step = redo_step.map(crate::pages::StepInfo::from);
-        state.name_requests(undo_step.iter_mut().chain(&mut redo_step));
+        state.name_requests(
+            id.as_str(),
+            &find,
+            undo_step.iter_mut().chain(&mut redo_step),
+        );
         drop(pages);
         if root_history_step {
             state.notify_write(id.as_str(), &session, source);

@@ -15,8 +15,8 @@
  *   The step of an agent does: it is the step of somebody else. The step below
  *   one of them was there too, and so was each step with an earlier time.
  *
- * A request id finds a write without an answer one time. After that, everybody
- * can read the id, so it proves nothing.
+ * A request id finds a write without an answer. Only this window knows the id:
+ * the server shows it to a reader that names it, and to nobody else.
  */
 import type { StepInfo, StepState } from "./api.js";
 
@@ -38,8 +38,8 @@ export class StepLedger {
   private readonly opening = new Set<string>();
   /** Request ids of writes without an answer. The server can have made them. */
   private readonly lostWrites = new Set<string>();
-  /** The undo and the redo without an answer. Both can be open: a second one can go out before the first is found. */
-  private lostSteps: Partial<Record<Direction, StepInfo>> = {};
+  /** The steps of an undo and a redo without an answer. Both can be open: a second one can go out before the first is found. */
+  private lostSteps: Partial<Record<Direction, string>> = {};
 
   /**
    * `state` is what the server had before the page showed the project, and
@@ -110,10 +110,14 @@ export class StepLedger {
     this.lostWrites.add(request);
   }
 
-  /** An undo or a redo went out and no answer came. */
+  /** The writes without an answer that are not found yet, by request id. */
+  looksFor(): string[] {
+    return [...this.lostWrites];
+  }
+
+  /** An undo or a redo went out and no answer came. The person knew the step, or confirmed it. */
   lost(direction: Direction, transaction: string): void {
-    const step = this[direction];
-    if (step?.transaction === transaction) this.lostSteps[direction] = step;
+    this.lostSteps[direction] = transaction;
   }
 
   /**
@@ -128,8 +132,8 @@ export class StepLedger {
     for (const direction of ["undo", "redo"] as const) {
       const lost = this.lostSteps[direction];
       const back = direction === "undo" ? state.redoStep : state.undoStep;
-      if (!lost || back?.transaction !== lost.transaction) continue;
-      this.took(direction, lost.transaction, state);
+      if (!lost || back?.transaction !== lost) continue;
+      this.took(direction, lost, state);
       return true;
     }
     const top = state.undoStep;

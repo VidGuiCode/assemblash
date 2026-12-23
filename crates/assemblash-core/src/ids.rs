@@ -22,7 +22,7 @@ pub trait IdSource {
     fn next_raw(&mut self) -> String;
 }
 
-/// Production id source: ULIDs, monotonic within a process.
+/// Production id source: ULIDs. The ids of one millisecond have no order.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct UlidIdSource;
 

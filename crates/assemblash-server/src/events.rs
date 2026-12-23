@@ -118,13 +118,47 @@ struct Activity {
 ///
 /// A client whose connection breaks gets no answer, so it does not know the
 /// transaction of its own change. The server keeps the newest ids in memory
-/// and names the id in [`crate::pages::StepInfo::request`]. An id is not a
-/// permission, and it is not written to the project.
+/// of each project. A reader that names the id in `x-assemblash-find` gets it
+/// in [`crate::pages::StepInfo::request`]. No other reader sees it: another
+/// client that knew the id could send it again, and its step would look like
+/// the lost one. An id is not written to the project.
 #[derive(Debug, Clone)]
 pub(crate) struct RequestId(Option<String>);
 
-/// How many request ids the server keeps.
-const RECENT_REQUESTS: usize = 256;
+/// How many request ids the server keeps for each project.
+const RECENT_REQUESTS: usize = 10_000;
+
+/// How many ids one reader can look for.
+const FIND_LIMIT: usize = 100;
+
+/// The ids that a reader looks for, from `x-assemblash-find`: separated with
+/// commas.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct FindRequests(Vec<String>);
+
+fn usable_id(id: &str) -> bool {
+    (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for FindRequests {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Infallible> {
+        let ids = parts
+            .headers
+            .get("x-assemblash-find")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+        Ok(Self(
+            ids.split(',')
+                .map(str::trim)
+                .filter(|id| usable_id(id))
+                .take(FIND_LIMIT)
+                .map(str::to_owned)
+                .collect(),
+        ))
+    }
+}
 
 impl<S: Send + Sync> FromRequestParts<S> for RequestId {
     type Rejection = Infallible;
@@ -135,10 +169,7 @@ impl<S: Send + Sync> FromRequestParts<S> for RequestId {
                 .headers
                 .get("x-assemblash-request")
                 .and_then(|value| value.to_str().ok())
-                .filter(|id| {
-                    (1..=64).contains(&id.len())
-                        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                })
+                .filter(|id| usable_id(id))
                 .map(str::to_owned),
         ))
     }
@@ -318,7 +349,7 @@ enum Payload {
 pub(crate) struct EventHub {
     instance: String,
     /// Transactions with the request id of their write, oldest first.
-    requests: Mutex<VecDeque<(String, String)>>,
+    requests: Mutex<BTreeMap<String, VecDeque<(String, String)>>>,
     log: Mutex<Log>,
     wake: watch::Sender<()>,
 }
@@ -341,9 +372,10 @@ impl EventHub {
 
     /// Call it before the project lock is released: a client that reads the
     /// step after that must find the id.
-    pub(crate) fn note_request(&self, request: &RequestId, transaction: &str) {
+    pub(crate) fn note_request(&self, project: &str, request: &RequestId, transaction: &str) {
         let Some(request) = &request.0 else { return };
-        let mut requests = self.requests.lock().unwrap_or_else(|p| p.into_inner());
+        let mut projects = self.requests.lock().unwrap_or_else(|p| p.into_inner());
+        let requests = projects.entry(project.to_owned()).or_default();
         if requests.len() == RECENT_REQUESTS {
             requests.pop_front();
         }
@@ -351,9 +383,10 @@ impl EventHub {
     }
 
     /// The request id of the write that made a transaction.
-    pub(crate) fn request_of(&self, transaction: &str) -> Option<String> {
-        let requests = self.requests.lock().unwrap_or_else(|p| p.into_inner());
-        requests
+    pub(crate) fn request_of(&self, project: &str, transaction: &str) -> Option<String> {
+        let projects = self.requests.lock().unwrap_or_else(|p| p.into_inner());
+        projects
+            .get(project)?
             .iter()
             .rev()
             .find(|(known, _)| known == transaction)
@@ -374,6 +407,12 @@ impl EventHub {
     /// A new project can reuse the old directory name as soon as the
     /// filesystem operation succeeds. Leave its later edits in place.
     pub(crate) fn relocate(&self, project: &str, to: Option<&str>, through: u64) {
+        {
+            let mut projects = self.requests.lock().unwrap_or_else(|p| p.into_inner());
+            if let (Some(ids), Some(to)) = (projects.remove(project), to) {
+                projects.insert(to.to_owned(), ids);
+            }
+        }
         self.log().activity.retain_mut(|(serial, edit)| {
             if *serial > through || edit.project != project {
                 return true;
@@ -426,20 +465,30 @@ impl AppState {
         }
     }
 
-    /// Adds the request ids that this server still knows to steps.
-    pub(crate) fn name_requests<'a>(&self, steps: impl IntoIterator<Item = &'a mut StepInfo>) {
+    /// Adds the request ids that the reader looks for to steps.
+    pub(crate) fn name_requests<'a>(
+        &self,
+        project: &str,
+        find: &FindRequests,
+        steps: impl IntoIterator<Item = &'a mut StepInfo>,
+    ) {
+        if find.0.is_empty() {
+            return;
+        }
         for step in steps {
-            step.request = self.events().request_of(&step.transaction);
+            step.request = self
+                .events()
+                .request_of(project, &step.transaction)
+                .filter(|id| find.0.contains(id));
         }
     }
 
-    /// The refusal of a changed step, with the request id of the step.
+    /// The refusal of a changed step, with the step that is next.
     pub(crate) fn step_refusal(&self, error: PagesError) -> crate::ApiError {
         let message = error.to_string();
         match error {
             PagesError::StepChanged { expected, actual } => {
-                let mut actual = actual.map(|step| StepInfo::from(*step));
-                self.name_requests(&mut actual);
+                let actual = actual.map(|step| StepInfo::from(*step));
                 crate::ApiError::step_changed(message, &expected, actual.as_ref())
             }
             error => error.into(),

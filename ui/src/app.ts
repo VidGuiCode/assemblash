@@ -1347,6 +1347,7 @@ api.watchWrites({
   },
   took: (project, direction, transaction, answer) => stepLedgers.get(project)?.took(direction, transaction, answer),
   lostWrite: (project, request) => stepLedgers.get(project)?.lostWrite(request),
+  looksFor: (project) => stepLedgers.get(project)?.looksFor() ?? [],
   lostStep: (project, direction, transaction) => stepLedgers.get(project)?.lost(direction, transaction),
 });
 const pageListReads = new PageListReads();

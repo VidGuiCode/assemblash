@@ -177,6 +177,8 @@ export interface WriteWatch {
   took(project: string, direction: "undo" | "redo", transaction: string, state: StepState): void;
   /** No answer came, or none that says whether the change was saved. */
   lostWrite(project: string, request: string): void;
+  /** The ids of the writes without an answer that are not found yet. */
+  looksFor(project: string): string[];
   lostStep(project: string, direction: "undo" | "redo", transaction: string): void;
 }
 let watch: WriteWatch | null = null;
@@ -187,6 +189,15 @@ export function watchWrites(next: WriteWatch): void {
 /** Whether a failed write can be on the server all the same. */
 function writeIsLost(error: unknown): boolean {
   return !isRefusal(error) || (error instanceof ApiError && error.code === "saveUncertain");
+}
+
+/**
+ * Names the lost writes, and the server says which step one of them made. It
+ * shows an id to no other client, so no other client can send it again.
+ */
+function findLost(project: string): Record<string, string> {
+  const ids = watch?.looksFor(project).slice(-100) ?? [];
+  return ids.length ? { "x-assemblash-find": ids.join(",") } : {};
 }
 
 let requestCount = 0;
@@ -414,8 +425,8 @@ export interface PageList extends StepState {
   canUndo: boolean;
   canRedo: boolean;
   missing?: string[];
-  /** The time of the server when it made this answer, in ms. Not a part of the answer. */
-  readAt?: number | null;
+  /** The time of the server when it read this list, in ms (1.17.7). */
+  readAt?: number;
 }
 
 /** One change to the page list. Each one is one undo step. */
@@ -465,11 +476,7 @@ function withPage<T extends Record<string, unknown>>(page: string | null, body: 
 
 /** The pages of a project. An older server, which has no pages, reads as `null`. */
 export async function listPages(project: string): Promise<PageList | null> {
-  let date: string | null = null;
-  const list = await optionalRoute<PageList | null>(`/api/projects/${encodeURIComponent(project)}/pages`, undefined, null,
-    (response) => { date = response.headers.get("date"); });
-  const readAt = Date.parse(date ?? "");
-  return list && { ...list, readAt: Number.isNaN(readAt) ? null : readAt };
+  return optionalRoute<PageList | null>(`/api/projects/${encodeURIComponent(project)}/pages`, { headers: findLost(project) }, null);
 }
 
 /** Applies one change to the page list of a project. */
@@ -554,7 +561,7 @@ export interface OpenTabsList {
  * Runs a request to a route an older server does not have. Such a server
  * answers 404 or 405, and `missing` stands in for the answer.
  */
-async function optionalRoute<T>(path: string, init: RequestInit | undefined, missing: T, answered?: (response: Response) => void): Promise<T> {
+async function optionalRoute<T>(path: string, init: RequestInit | undefined, missing: T): Promise<T> {
   const response = await fetch(path, { ...init, method: init?.method ?? "GET" });
   if (response.status === 404 || response.status === 405) return missing;
   if (response.status === 401) {
@@ -575,7 +582,6 @@ async function optionalRoute<T>(path: string, init: RequestInit | undefined, mis
     }
     throw new ApiError(code, message, details, response.status);
   }
-  answered?.(response);
   return (await response.json()) as T;
 }
 
@@ -792,7 +798,7 @@ async function step(project: string, direction: "undo" | "redo", transaction: st
   try {
     result = await request<StepResult>(`/api/projects/${encodeURIComponent(project)}/${direction}`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...findLost(project) },
       body: JSON.stringify({ actor: { kind: "human", name: "reference UI" }, ...check }),
     });
   } catch (error) {

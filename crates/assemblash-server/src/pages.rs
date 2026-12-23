@@ -64,7 +64,8 @@ pub struct StepInfo {
     pub page_id: Option<String>,
     /// Who made the change.
     pub actor: StepActor,
-    /// The `x-assemblash-request` of the write, while the server keeps it.
+    /// The `x-assemblash-request` of the write, for a reader that names it in
+    /// `x-assemblash-find`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<String>,
 }
@@ -143,6 +144,12 @@ pub struct PageList {
     )]
     #[schemars(skip)]
     pub redo_step: Option<Option<StepInfo>>,
+    /// The time of the server when it read the list, in milliseconds since
+    /// the Unix epoch (1.17.7, HTTP). A step whose id has an earlier time was
+    /// made before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub read_at: Option<u64>,
     /// Pages that the project names but whose files are not there, for
     /// example in a copy made by a build before 1.17.1.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -297,6 +304,7 @@ pub fn list(session: &mut Session) -> Result<PageList, ApiError> {
         can_redo: pages.can_redo(),
         undo_step: Some(undo_step.map(StepInfo::from)),
         redo_step: Some(redo_step.map(StepInfo::from)),
+        read_at: None,
         missing: strings(&pages.report().missing),
     })
 }
