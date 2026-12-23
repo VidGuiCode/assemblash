@@ -916,6 +916,14 @@ fn needs_newer_editor(message: &Value, editor: &str) -> Option<String> {
         "change_pages" if params["arguments"]["change"]["action"] == "removeUnchanged" => {
             ("removeUnchanged needs", [1, 17, 7])
         }
+        // An older editor ignores the field and removes the page.
+        "change_pages"
+            if params["arguments"]["change"]
+                .get("expectedRevision")
+                .is_some() =>
+        {
+            ("expectedRevision needs", [1, 17, 7])
+        }
         _ => return None,
     };
     if message["method"] != "tools/call" {
@@ -1100,6 +1108,8 @@ mod tests {
         assert!(needs_newer_editor(&remove, "1.17.6").is_some());
         remove["params"]["arguments"]["change"]["action"] = json!("remove");
         assert_eq!(needs_newer_editor(&remove, "1.17.6"), None);
+        remove["params"]["arguments"]["change"]["expectedRevision"] = json!("1-a");
+        assert!(needs_newer_editor(&remove, "1.17.6").is_some());
         let width = call(json!({ "project": "poster", "width": 100 }));
         assert_eq!(needs_newer_editor(&width, "1.17.4"), None);
         assert_eq!(
