@@ -20,7 +20,8 @@ The checks ran in a headless browser, on Linux. They did not run on a real scree
 
 - Studio asks before **Undo** or **Redo** takes a step that a different client made or moved. The question shows the kind of change, the page, and who made the change. A second button takes exactly this step. When the project changes again before your answer, nothing happens, and the question shows the new step. When only you change the project, there is no question.
 - HTTP and MCP: `expectedTransaction` for undo and redo takes one named step or none. The refusal is `historyStepChanged`.
-- HTTP and MCP: the page list has `undoStep` and `redoStep`. The answer of an undo or a redo has them too, with the new `revision` (HTTP).
+- HTTP and MCP: the page list has `undoStep` and `redoStep`.
+- HTTP: the answer of an undo or a redo has `undoStep`, `redoStep` and the new `revision`.
 - HTTP and MCP: the page action `removeUnchanged` removes a page only while its content is the content that you read.
 - HTTP and MCP: `expectedRevision` for charts, tables and QR codes. The HTTP answer has the new `revision`.
 - HTTP: the answer of an upload has `previousRevision` and `revision`.
@@ -46,30 +47,32 @@ Each of these faults was also in earlier releases.
 - A press on a button of the toolbar above the page or of the **Properties** panel has its effect when an own edit is saved during the press. Before, the press was lost.
 - A press of Space on such a button has its effect when an own edit is saved during the press.
 - Two pages can show the same picture. Before, the copy of a page with a picture was empty in Studio, and the export of all pages failed. The saved project was correct.
-- In the **Properties** and **Position** panels, a field keeps the keyboard and the typed text when an earlier edit is saved. Before, the text was lost, and **Backspace** could delete the layer.
+- In the **Properties** and **Position** panels and in the toolbar, each control keeps the keyboard, and a field keeps the typed text, when an earlier edit is saved. This includes styled text, the form of a slot, the font and the text colour. Before, the text was lost, and **Backspace** could delete the layer.
 - Two quick changes of one layer stay, such as X and then Y, the stroke width and then the dash pattern, or two effects. Before, the second change put the old value of the first one back.
 - A typed decimal point and the place of the caret stay when an earlier edit is saved. Before, `12.5` could become `125`.
 - A quick change back to an earlier value is saved. Before, it could be ignored. The same value again makes no undo step.
 - When a number is refused, you can type the same number again.
-- A list in the **Properties** panel keeps the keyboard when an earlier edit is saved. Before, **Delete** removed the layer.
+- When a field goes away while you type, the next keys do not delete or move a layer. Click a layer, or press Tab, Enter or Escape, and the keys are for the layers again.
+- The text of a gradient that you did not apply stays when an edit is saved. Before, each edit removed it without a message.
 - Two quick clicks on the button for a new effect add two effects. Before, the second one was lost.
 - A colour that you type is saved with **Enter** or when you leave the field. Before, a part of it could be saved as a step of its own.
 - A new width or colour of a stroke keeps its dash pattern and its ends.
 - **Redo** is available while an **Undo** waits for its answer. Before, a quick **Redo** was ignored, and the next **Undo** took one step too many.
 - In the **Layers** panel, a layer that you drag up takes the place above the layer where you drop it. Before, it went one place too high, or the move to the top was refused.
-- The CLI changes an open project with a space or an accent in its name.
+- The CLI changes an open project with a space or a percent sign in its name. Before, a space was refused, and a name such as `a%20b` could change the project `a b`.
 - **Undo** and **Redo** do not look disabled when they are available.
+- An agent that uses `assemblash mcp` does not work in a different workspace when its editor was killed and the editor of that workspace has the same port. Before, it could change projects there.
 - The second click of a double click on **Group**, on **Delete** or on the confirmation of an undo does nothing.
 - A tap with a finger selects a layer and does not open its menu. A long press opens the menu.
 
 ### Known limits
 
 - The question of an undo has the name that a client gives itself. This name is not a proof. Two windows of Studio have the same name.
-- When Studio says that an edit on an additional page may not be saved, the next **Undo** can ask, also when only you change the project. This also happens when the connection is lost during quick undos and redos. The question then names you.
+- When Studio says that an edit on an additional page may not be saved, the next **Undo** can ask, also when only you change the project. This also happens when the answer of an edit was lost and the editor started again. The question then names you.
 - The CLI commands `undo` and `redo` take the newest step without a check. The CLI has no option for `expectedTransaction`, `removeUnchanged` or `expectedRevision` of a chart.
 - Studio 1.17.7 in a window that stays open while an earlier editor starts again does not undo, redo, remove a page or add a picture from a file. It says that the editor is older.
 - When a chart or a picture is refused after its file was imported, the file stays in the assets of the page, as in earlier releases.
-- The text of a gradient (JSON) that you did not apply is lost when an edit of the same layer is saved. The draft of styled runs is refused when you opened it before an earlier edit of the layer was saved. This was also in earlier releases.
+- The draft of styled runs is refused when you opened it before an earlier edit of the layer was saved. This was also in earlier releases.
 - `snapTo`, `assemblash snap` and `snap_layer` have the canvas and other layers as targets, not a guide. Releases before 1.17.6 cannot read a history with a new target.
 - A rotated layer snaps when you move it. When you change its size, it does not.
 - The grid and the bleed line do not attract. The lines of other pages do not attract.
