@@ -35,8 +35,7 @@ pub struct WriteEnvelope {
     pub project: Option<String>,
     /// The document version this change was written against.
     ///
-    /// If the document has moved on since it was read, the change is refused
-    /// rather than overwriting work that was never seen.
+    /// If the document has changed since, the change is refused.
     #[serde(default)]
     pub expected_version: Option<u64>,
     /// Report what would happen and change nothing.
@@ -57,6 +56,9 @@ pub struct WriteEnvelope {
     /// of each tool: only the tools that replace a whole list take it.
     #[serde(skip)]
     pub expected_revision: Option<String>,
+    /// The step that undo or redo must take. Only these two tools take it.
+    #[serde(skip)]
+    pub expected_transaction: Option<String>,
 }
 
 impl WriteEnvelope {
@@ -794,6 +796,11 @@ impl Backend {
             _ => pages.root_id().clone(),
         };
         let paged = pages.is_paged();
+        // Before the answer of a dry run: it must not report success for a
+        // step that the call does not expect.
+        if let Some(expected) = &envelope.expected_transaction {
+            pages.check_step(undoing, expected)?;
+        }
         envelope.check_version(pages.page_document(&page)?.version)?;
 
         if envelope.dry_run {
@@ -1295,7 +1302,11 @@ fn actor_of(envelope: &WriteEnvelope) -> Actor {
 
 /// Generated layers go to the root page only in this release.
 fn refuse_other_page(envelope: &WriteEnvelope, session: &mut Session) -> Result<(), ApiError> {
-    assemblash_server::generated::check_page(session, envelope.page()?.as_ref())
+    assemblash_server::generated::check_page(
+        session,
+        envelope.page()?.as_ref(),
+        envelope.expected_revision.as_deref(),
+    )
 }
 
 /// The report of a dry run on one page.

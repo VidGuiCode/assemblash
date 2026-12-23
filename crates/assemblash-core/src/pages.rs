@@ -56,7 +56,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::document::{Document, Extras};
-use crate::history::{Actor, HistoryError};
+use crate::history::{Actor, EntryKind, History, HistoryError, JournalEntry};
 use crate::ids::{DocumentId, IdSource, LayerId, TransactionId};
 use crate::journal_file::{AppendError, Fate, JournalFile};
 use crate::ops::{OpOutcome, Operation};
@@ -185,6 +185,49 @@ impl PageJournalEntry {
     }
 }
 
+/// One step that undo takes back or redo brings back.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HistoryStep {
+    /// The transaction that the answer of the change gave: the transaction
+    /// of the page for an edit, the one of the project journal for a change
+    /// of the page list. It stays the same after an undo and a redo, and when
+    /// a project gets its second page. No other step gets it.
+    pub transaction: TransactionId,
+    /// The page that the edit changed. `None` for a change of the page list.
+    pub page: Option<DocumentId>,
+    /// The operation name, `batch`, or the label of a change of the page
+    /// list, such as `removePage`. `None` when the history of the page
+    /// cannot be read.
+    pub operation: Option<String>,
+    /// The label of a batch.
+    pub label: Option<String>,
+    /// Who made the change.
+    pub actor: Actor,
+}
+
+impl HistoryStep {
+    /// A step from the history of one page.
+    fn of_page(page: &DocumentId, entry: &JournalEntry) -> Self {
+        let (operation, label) = named(entry);
+        Self {
+            transaction: entry.transaction.clone(),
+            page: Some(page.clone()),
+            operation,
+            label,
+            actor: entry.actor.clone(),
+        }
+    }
+}
+
+/// The operation name of a journal entry, and the label of a batch.
+fn named(entry: &JournalEntry) -> (Option<String>, Option<String>) {
+    match &entry.kind {
+        EntryKind::Applied { operation, .. } => (Some(operation.name().to_owned()), None),
+        EntryKind::BatchApplied { label, .. } => (Some("batch".to_owned()), Some(label.clone())),
+        _ => (None, None),
+    }
+}
+
 /// What [`ProjectPages::open`] found and repaired.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct OpenReport {
@@ -283,6 +326,14 @@ pub enum PagesError {
     /// There is nothing to redo.
     #[error("nothing to redo")]
     NothingToRedo,
+    /// Undo or redo would take another step than the caller expected.
+    #[error("the next step is not the expected step {expected:?}; nothing was changed")]
+    StepChanged {
+        /// The transaction that the caller expected.
+        expected: String,
+        /// The step that is next now. `None` when there is none.
+        actual: Option<Box<HistoryStep>>,
+    },
     /// A page was edited outside this project journal since the entry.
     #[error(
         "page {page} was changed outside this project's history; \
@@ -911,6 +962,109 @@ impl<R: BorrowMut<Session>> ProjectPages<R> {
             return None;
         }
         effective(&self.journal, self.position() + 1)
+    }
+
+    /// The steps that [`ProjectPages::undo`] and [`ProjectPages::redo`]
+    /// would take next, in this order.
+    pub fn next_steps(&self) -> (Option<HistoryStep>, Option<HistoryStep>) {
+        if self.index.is_none() {
+            let history = self.root.borrow().history();
+            let step = |entry: Option<&JournalEntry>| {
+                entry.map(|entry| HistoryStep::of_page(self.root_id(), entry))
+            };
+            return (
+                step(history.current_transaction()),
+                step(history.next_redo()),
+            );
+        }
+        // Undo and redo are often on the same page: read its history once.
+        let mut read: Option<(DocumentId, Option<History>)> = None;
+        let mut step = |entry: Option<&PageJournalEntry>| {
+            entry.map(|entry| match &entry.kind {
+                PageEntryKind::PageEdit {
+                    page,
+                    page_transaction,
+                    ..
+                } => {
+                    let find = |history: &History| {
+                        history
+                            .entries()
+                            .iter()
+                            .rev()
+                            .find(|one| one.transaction == *page_transaction)
+                            .map(named)
+                    };
+                    let found = if page == self.root_id() {
+                        find(self.root.borrow().history())
+                    } else {
+                        if read.as_ref().is_none_or(|(known, _)| known != page) {
+                            let history = History::open(&page_dir(&self.project_dir, page));
+                            read = Some((page.clone(), history.ok()));
+                        }
+                        read.as_ref()
+                            .and_then(|(_, history)| history.as_ref())
+                            .and_then(find)
+                    };
+                    let (operation, label) = found.unwrap_or_default();
+                    HistoryStep {
+                        transaction: page_transaction.clone(),
+                        page: Some(page.clone()),
+                        operation,
+                        label,
+                        actor: entry.actor.clone(),
+                    }
+                }
+                kind => HistoryStep {
+                    transaction: entry.transaction.clone(),
+                    page: None,
+                    operation: match kind {
+                        PageEntryKind::Structure { label } => Some(label.clone()),
+                        _ => None,
+                    },
+                    label: None,
+                    actor: entry.actor.clone(),
+                },
+            })
+        };
+        let undo = step(self.latest_entry());
+        let redo = step(self.next_redo_entry());
+        (undo, redo)
+    }
+
+    /// Refuses an undo (`undoing`) or a redo when the step that it would
+    /// take is not `expected`. Use it with the project held, before the
+    /// change.
+    ///
+    /// The same transaction on top means the same steps below it: no step
+    /// gets the transaction of another one, and a step stays on the steps
+    /// that it was made on.
+    pub fn check_step(&self, undoing: bool, expected: &str) -> Result<(), PagesError> {
+        let project_entry = if undoing {
+            self.latest_entry()
+        } else {
+            self.next_redo_entry()
+        };
+        let history = self.root.borrow().history();
+        let actual = match project_entry.map(|entry| (&entry.kind, &entry.transaction)) {
+            Some((
+                PageEntryKind::PageEdit {
+                    page_transaction, ..
+                },
+                _,
+            )) => Some(page_transaction),
+            Some((_, transaction)) => Some(transaction),
+            None if self.index.is_some() => None,
+            None if undoing => history.current_transaction().map(|e| &e.transaction),
+            None => history.next_redo().map(|e| &e.transaction),
+        };
+        if actual.is_some_and(|actual| actual.as_str() == expected) {
+            return Ok(());
+        }
+        let (undo, redo) = self.next_steps();
+        Err(PagesError::StepChanged {
+            expected: expected.to_owned(),
+            actual: if undoing { undo } else { redo }.map(Box::new),
+        })
     }
 
     /// The root page: the one in `document.json`.

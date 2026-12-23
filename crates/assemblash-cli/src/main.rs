@@ -3246,7 +3246,7 @@ fn run(command: Command) -> Result<(), CliError> {
                     return Ok(());
                 }
             };
-            assemblash_server::generated::check_page(&mut session, forward::page())
+            assemblash_server::generated::check_page(&mut session, forward::page(), None)
                 .map_err(api_error)?;
             let layer = assemblash_core::LayerId::new(layer);
             let drawn = match &spec {
@@ -4444,7 +4444,7 @@ fn add_generated(
     };
     let (layer, asset_hash) = match forward::open_target_unless(project, true, refuse)? {
         Target::Local(mut local) => {
-            assemblash_server::generated::check_page(&mut local.session, forward::page())
+            assemblash_server::generated::check_page(&mut local.session, forward::page(), None)
                 .map_err(api_error)?;
             let outcome = assemblash_server::generated::add(
                 &mut local.session,

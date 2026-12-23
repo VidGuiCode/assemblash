@@ -355,6 +355,18 @@ impl From<SessionError> for ApiError {
     }
 }
 
+impl ApiError {
+    /// Undo or redo would take another step than the caller expected.
+    pub(crate) fn step_changed(
+        message: String,
+        expected: &str,
+        actual: Option<&crate::pages::StepInfo>,
+    ) -> Self {
+        Self::new(StatusCode::CONFLICT, "historyStepChanged", message)
+            .with_details(json!({ "expected": expected, "actual": actual }))
+    }
+}
+
 impl From<PagesError> for ApiError {
     fn from(error: PagesError) -> Self {
         let message = error.to_string();
@@ -392,6 +404,10 @@ impl From<PagesError> for ApiError {
             PagesError::PageHistoryChanged { page } => {
                 Self::new(StatusCode::CONFLICT, "pageHistoryChanged", message)
                     .with_details(json!({ "pageId": page.as_str() }))
+            }
+            PagesError::StepChanged { expected, actual } => {
+                let actual = actual.map(|step| crate::pages::StepInfo::from(*step));
+                Self::step_changed(message, &expected, actual.as_ref())
             }
             PagesError::NothingToUndo | PagesError::NothingToRedo => {
                 Self::new(StatusCode::UNPROCESSABLE_ENTITY, "historyRefused", message)

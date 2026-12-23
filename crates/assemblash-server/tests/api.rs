@@ -5084,6 +5084,9 @@ mod page_selection;
 #[path = "api/export_safety.rs"]
 mod export_safety;
 
+#[path = "api/data_safety.rs"]
+mod data_safety;
+
 /// `guides` over HTTP: one page only, a stale list is refused, and neither the
 /// preview nor the thumbnail changes.
 #[test]

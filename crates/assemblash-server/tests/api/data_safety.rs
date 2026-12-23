@@ -1,0 +1,369 @@
+//! Changes that compare what the caller saw (1.17.7): undo and redo of one
+//! named step, the checked removal of a page, and generated layers.
+
+use serde_json::{json, Value};
+
+use super::{create_project, error_code, http, Harness};
+
+struct Client<'a> {
+    harness: &'a Harness,
+}
+
+impl Client<'_> {
+    fn url(&self, rest: &str) -> String {
+        self.harness.url(&format!("/api/projects/p/{rest}"))
+    }
+    fn post(&self, rest: &str, body: Value) -> http::Response {
+        http::post_json(&self.url(rest), &body)
+    }
+    fn done(&self, rest: &str, body: Value) -> Value {
+        let answer = self.post(rest, body);
+        assert!(answer.status < 300, "{rest}: {}", answer.json());
+        answer.json()
+    }
+    /// Every page, with its revision, and both history steps.
+    fn pages(&self) -> Value {
+        http::get(&self.url("pages")).json()
+    }
+    /// One edit. Answers its transaction.
+    fn width(&self, page: Option<&str>, width: u32, kind: &str) -> String {
+        let mut body = json!({
+            "operation": { "op": "updateCanvas", "width": width },
+            "actor": { "kind": kind, "detail": "a client" }
+        });
+        if let Some(page) = page {
+            body["pageId"] = json!(page);
+        }
+        text(&self.done("operations", body)["transaction"])
+    }
+}
+
+fn text(value: &Value) -> String {
+    value.as_str().expect("a text").to_owned()
+}
+
+fn page_id(list: &Value, at: usize) -> String {
+    text(&list["pages"][at]["pageId"])
+}
+
+fn step(transaction: &str) -> Value {
+    json!({ "expectedTransaction": transaction })
+}
+
+#[test]
+fn undo_and_redo_take_the_named_step_or_none() {
+    let harness = Harness::start();
+    create_project(&harness, "p");
+    let client = Client { harness: &harness };
+    for paged in [false, true] {
+        if paged {
+            client.done("pages", json!({ "action": "insert" }));
+        }
+        let first = client.width(None, 501, "human");
+        let foreign = client.width(None, 502, "agent");
+        let list = client.pages();
+        assert_eq!(list["undoStep"]["transaction"], json!(foreign));
+        assert_eq!(list["undoStep"]["operation"], "updateCanvas");
+        assert_eq!(list["undoStep"]["pageId"], json!(page_id(&list, 0)));
+        assert_eq!(
+            list["undoStep"]["actor"],
+            json!({ "kind": "agent", "detail": "a client" })
+        );
+        assert!(list.as_object().unwrap().contains_key("redoStep"));
+        assert!(list["redoStep"].is_null());
+
+        // Another step is on top: nothing changes, and the answer names it.
+        let refused = client.post("undo", step(&first));
+        assert_eq!(refused.status, 409, "{}", refused.json());
+        assert_eq!(error_code(&refused), "historyStepChanged");
+        let details = refused.json()["error"]["details"].clone();
+        assert_eq!(details["expected"], json!(first));
+        assert_eq!(details["actual"], list["undoStep"]);
+        assert_eq!(client.pages(), list);
+
+        // The right step. The answer names the next one in each direction.
+        let undone = client.done("undo", step(&foreign));
+        assert_eq!(undone["undoStep"]["transaction"], json!(first));
+        assert_eq!(undone["redoStep"]["transaction"], json!(foreign));
+        assert_eq!(undone["revision"], client.pages()["pages"][0]["revision"]);
+        // The same request again finds another step.
+        assert_eq!(client.post("undo", step(&foreign)).status, 409);
+        assert_eq!(client.post("redo", step(&first)).status, 409);
+        let redone = client.done("redo", step(&foreign));
+        assert_eq!(redone["undoStep"]["transaction"], json!(foreign));
+        assert!(redone["redoStep"].is_null());
+
+        // A redo that another change ended.
+        client.done("undo", step(&foreign));
+        client.width(None, 503, "agent");
+        let refused = client.post("redo", step(&foreign));
+        assert_eq!(refused.status, 409);
+        assert!(refused.json()["error"]["details"]["actual"].is_null());
+
+        // Without the field: as before.
+        assert_eq!(client.post("undo", json!({})).status, 200);
+        assert_eq!(client.post("redo", json!({})).status, 200);
+    }
+}
+
+/// The transaction of the answer names the step on another page and in the
+/// page list, and it stays the same when the project gets its second page.
+#[test]
+fn a_step_keeps_its_name_when_the_project_gets_pages() {
+    let harness = Harness::start();
+    create_project(&harness, "p");
+    let client = Client { harness: &harness };
+    let edit = client.width(None, 501, "human");
+    let insert = text(&client.done("pages", json!({ "action": "insert" }))["transaction"]);
+    let list = client.pages();
+    assert_eq!(list["undoStep"]["transaction"], json!(insert));
+    assert_eq!(list["undoStep"]["operation"], "insertPage");
+    assert!(list["undoStep"].get("pageId").is_none());
+    let second = page_id(&list, 1);
+    let other = client.width(Some(&second), 300, "human");
+    assert_eq!(client.pages()["undoStep"]["pageId"], json!(second));
+
+    // A generated layer goes to the root page and is adopted.
+    let made = client.done(
+        "generated-layers",
+        json!({ "spec": { "kind": "qr", "data": "a" } }),
+    );
+    let made = text(&made["transaction"]);
+    for name in [&made, &other, &insert, &edit] {
+        client.done("undo", step(name));
+    }
+    assert!(client.pages()["undoStep"].is_null());
+    let refused = client.post("undo", step(&edit));
+    assert_eq!(refused.status, 409);
+    assert!(refused.json()["error"]["details"]["actual"].is_null());
+    for name in [&edit, &insert, &other, &made] {
+        client.done("redo", step(name));
+    }
+}
+
+/// `null`, a wrong type and two checks together never become an undo.
+#[test]
+fn a_check_that_is_not_usable_is_a_refusal() {
+    let harness = Harness::start();
+    create_project(&harness, "p");
+    let client = Client { harness: &harness };
+    let edit = client.width(None, 501, "agent");
+    let before = client.pages();
+    for bad in [
+        json!({ "expectedTransaction": null }),
+        json!({ "expectedTransaction": 5 }),
+        json!({ "expectedTransaction": edit, "expectedVersion": 1, "agentTransaction": edit }),
+        json!({ "expectedTransaction": edit, "other": 1 }),
+    ] {
+        for route in ["undo", "redo"] {
+            assert_eq!(client.post(route, bad.clone()).status, 400, "{bad}");
+        }
+    }
+    assert_eq!(client.post("undo", step("")).status, 409);
+    let qr = json!({ "kind": "qr", "data": "a" });
+    let null = json!({ "spec": qr, "expectedRevision": null });
+    assert_eq!(client.post("generated-layers", null).status, 400);
+    assert_eq!(client.pages(), before);
+}
+
+/// Two clients take back the same step at the same time: one of them does.
+#[test]
+fn one_of_two_equal_undos_succeeds() {
+    let harness = Harness::start();
+    create_project(&harness, "p");
+    let client = Client { harness: &harness };
+    let first = client.width(None, 501, "human");
+    let second = client.width(None, 502, "human");
+    let mut statuses = std::thread::scope(|scope| {
+        let run = || client.post("undo", step(&second)).status;
+        let (a, b) = (scope.spawn(run), scope.spawn(run));
+        [a.join().unwrap(), b.join().unwrap()]
+    });
+    statuses.sort_unstable();
+    assert_eq!(statuses, [200, 409]);
+    assert_eq!(client.pages()["undoStep"]["transaction"], json!(first));
+}
+
+#[test]
+fn a_page_with_other_content_is_not_removed() {
+    let harness = Harness::start();
+    create_project(&harness, "p");
+    let client = Client { harness: &harness };
+    client.done("pages", json!({ "action": "insert" }));
+    // The root page and an added page.
+    for at in [0, 1] {
+        let list = client.pages();
+        let page = page_id(&list, at);
+        let seen = list["pages"][at]["revision"].clone();
+        client.width(Some(&page), 600 + at as u32, "agent");
+        let before = client.pages();
+        let remove = |revision: &Value, dry: bool| {
+            client.post(
+                "pages",
+                json!({
+                    "action": "removeUnchanged", "pageId": page,
+                    "expectedRevision": revision, "dryRun": dry
+                }),
+            )
+        };
+        for dry in [true, false] {
+            let refused = remove(&seen, dry);
+            assert_eq!(refused.status, 409, "{}", refused.json());
+            assert_eq!(error_code(&refused), "versionConflict");
+            assert_eq!(
+                refused.json()["error"]["details"]["actualRevision"],
+                before["pages"][at]["revision"]
+            );
+        }
+        // A missing, `null` or misplaced revision removes nothing.
+        for bad in [
+            json!({ "action": "removeUnchanged", "pageId": page }),
+            json!({ "action": "removeUnchanged", "pageId": page, "expectedRevision": null }),
+            json!({ "action": "remove", "pageId": page, "expectedRevision": seen }),
+            json!({ "action": "remove", "pageId": page, "expectedRevision": null }),
+            json!({ "action": "duplicate", "pageId": page, "expectedRevision": seen }),
+        ] {
+            assert_eq!(client.post("pages", bad.clone()).status, 400, "{bad}");
+        }
+        assert_eq!(client.pages(), before);
+
+        let now = &before["pages"][at]["revision"];
+        assert_eq!(remove(now, true).status, 200);
+        assert_eq!(client.pages(), before, "a dry run removes nothing");
+        assert_eq!(remove(now, false).status, 200);
+        assert_eq!(client.pages()["pages"].as_array().unwrap().len(), 1);
+        // A page that is not in the list any more.
+        assert_eq!(remove(now, false).status, 404);
+        client.done("undo", json!({}));
+        assert_eq!(client.pages()["pages"], before["pages"]);
+        // Without the check: as before.
+        client.done("pages", json!({ "action": "remove", "pageId": page }));
+        client.done("undo", json!({}));
+    }
+}
+
+/// The version comes back after an undo and a new edit. The revision does
+/// not.
+#[test]
+fn a_generated_layer_compares_the_revision() {
+    let harness = Harness::start();
+    create_project(&harness, "p");
+    let client = Client { harness: &harness };
+    let spec = |data: &str| json!({ "kind": "qr", "data": data });
+    let read = || {
+        let answer = http::get(&client.url("document"));
+        let revision = answer.header("x-assemblash-revision").unwrap();
+        (answer.json(), revision)
+    };
+    let made = client.done("generated-layers", json!({ "spec": spec("a") }));
+    let layer = text(&made["layer"]);
+    assert_eq!(made["revision"], json!(read().1));
+
+    client.width(None, 501, "human");
+    let (seen, revision) = read();
+    client.done("undo", json!({}));
+    client.width(None, 502, "agent");
+    let (now, current) = read();
+    assert_eq!(seen["version"], now["version"], "the number is used again");
+
+    let replace = |revision: &str| {
+        http::put_json(
+            &client.url(&format!("generated-layers/{layer}")),
+            &json!({
+                "spec": spec("b"), "expectedVersion": seen["version"], "expectedRevision": revision
+            }),
+        )
+    };
+    let add = |revision: &str| {
+        client.post(
+            "generated-layers",
+            json!({
+                "spec": spec("c"), "expectedVersion": seen["version"], "expectedRevision": revision
+            }),
+        )
+    };
+    for refused in [replace(&revision), add(&revision)] {
+        assert_eq!(refused.status, 409, "{}", refused.json());
+        assert_eq!(error_code(&refused), "versionConflict");
+    }
+    assert_eq!(read(), (now.clone(), current.clone()), "not even an asset");
+    let replaced = replace(&current);
+    assert_eq!(replaced.status, 200, "{}", replaced.json());
+    assert_eq!(replaced.json()["revision"], json!(read().1));
+    // The version alone still decides for a client that sends only it.
+    let version = read().0["version"].clone();
+    let plain = json!({ "spec": spec("d"), "expectedVersion": version });
+    client.done("generated-layers", plain);
+}
+
+/// An upload changes the revision, not the version. Its answer says which
+/// content was there before.
+#[test]
+fn an_upload_names_the_content_before_and_after_it() {
+    let harness = Harness::start();
+    create_project(&harness, "p");
+    let client = Client { harness: &harness };
+    client.done("pages", json!({ "action": "insert" }));
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"/>"##;
+    let list = client.pages();
+    for at in [0, 1] {
+        let page = page_id(&list, at);
+        let answer = http::post_bytes(
+            &client.url(&format!("assets?filename=a.svg&pageId={page}")),
+            "image/svg+xml",
+            svg,
+        );
+        assert_eq!(answer.status, 201);
+        let answer = answer.json();
+        assert_eq!(answer["previousRevision"], list["pages"][at]["revision"]);
+        let after = client.pages();
+        assert_eq!(answer["revision"], after["pages"][at]["revision"]);
+        assert_ne!(answer["revision"], answer["previousRevision"]);
+    }
+}
+
+/// A client that got no answer finds its own step by the id that it sent.
+#[test]
+fn a_step_has_the_request_id_of_its_write() {
+    let harness = Harness::start();
+    create_project(&harness, "p");
+    let client = Client { harness: &harness };
+    let send = |route: &str, id: &str, body: Value| {
+        let head = format!("application/json\r\nX-Assemblash-Request: {id}");
+        let answer = http::request(
+            "POST",
+            &client.url(route),
+            Some(&head),
+            Some(body.to_string().as_bytes()),
+        );
+        assert!(answer.status < 300, "{}", answer.json());
+    };
+    let operation = json!({ "op": "updateCanvas", "width": 510 });
+    let named = || client.pages()["undoStep"]["request"].clone();
+    send("operations", "id-1", json!({ "operation": operation }));
+    assert_eq!(named(), "id-1");
+    send(
+        "operation-batches",
+        "id-2",
+        json!({ "expectedVersion": 1, "label": "l", "commands": [operation] }),
+    );
+    assert_eq!(named(), "id-2");
+    let refused = client.post("undo", step("txn_other"));
+    assert_eq!(
+        refused.json()["error"]["details"]["actual"]["request"],
+        "id-2"
+    );
+    let qr = json!({ "spec": { "kind": "qr", "data": "a" } });
+    send("generated-layers", "id-3", qr);
+    assert_eq!(named(), "id-3");
+    send("pages", "id-4", json!({ "action": "insert" }));
+    assert_eq!(named(), "id-4");
+    let undone = client.done("undo", json!({}));
+    assert_eq!(undone["undoStep"]["request"], "id-3");
+    assert_eq!(undone["redoStep"]["request"], "id-4");
+    // A write without an id, or with one that is not usable, has none.
+    client.width(None, 511, "human");
+    assert!(named().is_null());
+    send("operations", "a b", json!({ "operation": operation }));
+    assert!(named().is_null());
+}

@@ -105,6 +105,8 @@ enum Target {
 struct Session {
     id: String,
     protocol: String,
+    /// The version that the editor of this session gave.
+    version: String,
 }
 
 /// A running editor's endpoint, shared by the threads that post to it.
@@ -370,13 +372,6 @@ impl Relay {
             Target::Remote(remote) => {
                 let remote = remote.clone();
                 let output = self.output.clone();
-                // The editor of this same build knows every argument.
-                if remote.inner.version != env!("CARGO_PKG_VERSION") {
-                    if let Some(reason) = needs_newer_editor(&message, &remote.inner.version) {
-                        answer_error(&output, &message, &reason);
-                        return;
-                    }
-                }
                 if method == "initialize" {
                     // Inline: its answer carries the session every later
                     // request needs.
@@ -738,7 +733,11 @@ impl Remote {
             .map(ToOwned::to_owned);
         let answers = read_response(&mut response, message.get("id"));
         let mut protocol = FALLBACK_PROTOCOL.to_owned();
+        let mut version = self.inner.version.clone();
         for answer in &answers {
+            if let Some(editor) = answer["result"]["serverInfo"]["version"].as_str() {
+                version = editor.to_owned();
+            }
             if let Some(version) = answer["result"]["protocolVersion"].as_str() {
                 protocol = version.to_owned();
             }
@@ -754,7 +753,11 @@ impl Remote {
         }
         match (session, self.inner.session.lock()) {
             (Some(id), Ok(mut slot)) => {
-                *slot = Some(Session { id, protocol });
+                *slot = Some(Session {
+                    id,
+                    protocol,
+                    version,
+                });
                 true
             }
             _ => false,
@@ -823,6 +826,16 @@ impl Remote {
         message: &Value,
         session: Option<&Session>,
     ) -> Result<ureq::http::Response<ureq::Body>, PostError> {
+        // Here, and not only when the client sent the message: another
+        // editor can answer at the same address after a session ended. A
+        // session belongs to one process, so its version is the right one.
+        let version = session.map_or(&self.inner.version, |session| &session.version);
+        // The editor of this same build knows every argument.
+        if version != env!("CARGO_PKG_VERSION") {
+            if let Some(reason) = needs_newer_editor(message, version) {
+                return Err(PostError::Failed(reason));
+            }
+        }
         let mut request = agent(REQUEST_TIMEOUT)
             .post(&self.inner.endpoint)
             .header("Content-Type", "application/json")
@@ -879,20 +892,30 @@ impl Remote {
     }
 }
 
-/// The first release whose `update_canvas` tool reads `guides`.
-const GUIDES_SINCE: [u64; 3] = [1, 17, 5];
-
 /// Why an older editor cannot run this call, when it cannot.
 ///
 /// The tools of an editor ignore an argument that they do not know. So an
 /// `update_canvas` with `guides` would change no guide and report success, and
-/// a change with `expectedRevision` would not be checked.
+/// a change with `expectedRevision` or `expectedTransaction` would not be
+/// checked. An argument with the value `null` counts too.
 fn needs_newer_editor(message: &Value, editor: &str) -> Option<String> {
     let params = message.get("params")?;
     let has = |argument: &str| params["arguments"].get(argument).is_some();
-    let new = match params["name"].as_str()? {
-        "update_canvas" if has("guides") => "guides need",
-        "update_canvas" | "apply_operations" if has("expectedRevision") => "expectedRevision needs",
+    let (new, since) = match params["name"].as_str()? {
+        "update_canvas" if has("guides") => ("guides need", [1, 17, 5]),
+        "update_canvas" | "apply_operations" if has("expectedRevision") => {
+            ("expectedRevision needs", [1, 17, 5])
+        }
+        "add_chart_layer" | "add_table_layer" | "add_qr_layer" | "regenerate_layer"
+            if has("expectedRevision") =>
+        {
+            ("expectedRevision needs", [1, 17, 7])
+        }
+        "undo" | "redo" if has("expectedTransaction") => ("expectedTransaction needs", [1, 17, 7]),
+        // Such an editor refuses the action. This says why.
+        "change_pages" if params["arguments"]["change"]["action"] == "removeUnchanged" => {
+            ("removeUnchanged needs", [1, 17, 7])
+        }
         _ => return None,
     };
     if message["method"] != "tools/call" {
@@ -902,10 +925,12 @@ fn needs_newer_editor(message: &Value, editor: &str) -> Option<String> {
         .split(['.', '-', '+'])
         .map_while(|part| part.parse::<u64>().ok());
     let version = [(); 3].map(|()| parts.next().unwrap_or(0));
-    (version < GUIDES_SINCE).then(|| {
+    (version < since).then(|| {
+        let [major, minor, patch] = since;
         format!(
-            "the running editor is Assemblash {editor}, and {new} 1.17.5 or newer. Nothing \
-             was changed. Close the editor, start the newer version, and send the request again"
+            "the running editor is Assemblash {editor}, and {new} {major}.{minor}.{patch} or \
+             newer. Nothing was changed. Close the editor, start the newer version, and send \
+             the request again"
         )
     })
 }
@@ -1050,6 +1075,31 @@ mod tests {
             assert!(reason.is_some_and(|text| text.contains("expectedRevision needs 1.17.5")));
             assert_eq!(needs_newer_editor(&checked, "1.17.5"), None);
         }
+        // From 1.17.7. `null` is not "no check": the editor would ignore it.
+        for (tool, argument) in [
+            ("undo", "expectedTransaction"),
+            ("redo", "expectedTransaction"),
+            ("add_chart_layer", "expectedRevision"),
+            ("add_table_layer", "expectedRevision"),
+            ("add_qr_layer", "expectedRevision"),
+            ("regenerate_layer", "expectedRevision"),
+        ] {
+            for value in [json!("x"), Value::Null] {
+                let mut checked = call(json!({ argument: value }));
+                checked["params"]["name"] = json!(tool);
+                let reason = needs_newer_editor(&checked, "1.17.6");
+                assert!(reason.is_some_and(|text| text.contains("1.17.7")), "{tool}");
+                assert_eq!(needs_newer_editor(&checked, "1.17.7"), None);
+            }
+            let mut plain = call(json!({}));
+            plain["params"]["name"] = json!(tool);
+            assert_eq!(needs_newer_editor(&plain, "1.17.6"), None);
+        }
+        let mut remove = call(json!({ "change": { "action": "removeUnchanged" } }));
+        remove["params"]["name"] = json!("change_pages");
+        assert!(needs_newer_editor(&remove, "1.17.6").is_some());
+        remove["params"]["arguments"]["change"]["action"] = json!("remove");
+        assert_eq!(needs_newer_editor(&remove, "1.17.6"), None);
         let width = call(json!({ "project": "poster", "width": 100 }));
         assert_eq!(needs_newer_editor(&width, "1.17.4"), None);
         assert_eq!(

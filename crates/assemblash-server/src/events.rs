@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use assemblash_core::history::{Actor, EntryKind};
+use assemblash_core::pages::PagesError;
 use assemblash_core::{IdSource, LayerId, Session, UlidIdSource};
 use axum::extract::{Extension, FromRequestParts, State};
 use axum::http::{header, request::Parts, HeaderMap};
@@ -20,6 +21,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use tokio::sync::watch;
 
+use crate::pages::StepInfo;
 use crate::AppState;
 
 const REPLAY_EVENTS: usize = 256;
@@ -112,9 +114,39 @@ struct Activity {
     recorded_at: Option<u64>,
 }
 
+/// The id that a client gave its write in `x-assemblash-request`, if any.
+///
+/// A client whose connection breaks gets no answer, so it does not know the
+/// transaction of its own change. The server keeps the newest ids in memory
+/// and names the id in [`crate::pages::StepInfo::request`]. An id is not a
+/// permission, and it is not written to the project.
+#[derive(Debug, Clone)]
+pub(crate) struct RequestId(Option<String>);
+
+/// How many request ids the server keeps.
+const RECENT_REQUESTS: usize = 256;
+
+impl<S: Send + Sync> FromRequestParts<S> for RequestId {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Infallible> {
+        Ok(Self(
+            parts
+                .headers
+                .get("x-assemblash-request")
+                .and_then(|value| value.to_str().ok())
+                .filter(|id| {
+                    (1..=64).contains(&id.len())
+                        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                })
+                .map(str::to_owned),
+        ))
+    }
+}
+
 /// Keep the prefix on a UTF-8 boundary. Remove control characters from
 /// untrusted client and actor labels, including direction overrides.
-fn label(value: &str) -> String {
+pub(crate) fn label(value: &str) -> String {
     value[..value.floor_char_boundary(LABEL_BYTES)]
         .chars()
         .filter(|c| {
@@ -285,6 +317,8 @@ enum Payload {
 #[derive(Debug)]
 pub(crate) struct EventHub {
     instance: String,
+    /// Transactions with the request id of their write, oldest first.
+    requests: Mutex<VecDeque<(String, String)>>,
     log: Mutex<Log>,
     wake: watch::Sender<()>,
 }
@@ -293,6 +327,7 @@ impl Default for EventHub {
     fn default() -> Self {
         Self {
             instance: UlidIdSource.next_raw(),
+            requests: Mutex::default(),
             log: Mutex::default(),
             wake: watch::channel(()).0,
         }
@@ -302,6 +337,27 @@ impl Default for EventHub {
 impl EventHub {
     fn log(&self) -> MutexGuard<'_, Log> {
         self.log.lock().unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// Call it before the project lock is released: a client that reads the
+    /// step after that must find the id.
+    pub(crate) fn note_request(&self, request: &RequestId, transaction: &str) {
+        let Some(request) = &request.0 else { return };
+        let mut requests = self.requests.lock().unwrap_or_else(|p| p.into_inner());
+        if requests.len() == RECENT_REQUESTS {
+            requests.pop_front();
+        }
+        requests.push_back((transaction.to_owned(), request.clone()));
+    }
+
+    /// The request id of the write that made a transaction.
+    pub(crate) fn request_of(&self, transaction: &str) -> Option<String> {
+        let requests = self.requests.lock().unwrap_or_else(|p| p.into_inner());
+        requests
+            .iter()
+            .rev()
+            .find(|(known, _)| known == transaction)
+            .map(|(_, request)| request.clone())
     }
 
     fn publish(&self, event: ServerEvent) {
@@ -367,6 +423,26 @@ impl AppState {
             });
         } else {
             self.notify_workspace();
+        }
+    }
+
+    /// Adds the request ids that this server still knows to steps.
+    pub(crate) fn name_requests(&self, steps: [&mut Option<StepInfo>; 2]) {
+        for step in steps.into_iter().flatten() {
+            step.request = self.events().request_of(&step.transaction);
+        }
+    }
+
+    /// The refusal of a changed step, with the request id of the step.
+    pub(crate) fn step_refusal(&self, error: PagesError) -> crate::ApiError {
+        let message = error.to_string();
+        match error {
+            PagesError::StepChanged { expected, actual } => {
+                let mut actual = actual.map(|step| StepInfo::from(*step));
+                self.name_requests([&mut actual, &mut None]);
+                crate::ApiError::step_changed(message, &expected, actual.as_ref())
+            }
+            error => error.into(),
         }
     }
 

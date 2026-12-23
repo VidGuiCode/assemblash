@@ -1969,3 +1969,134 @@ async fn reads_and_exports_reach_one_page_and_a_pdf_holds_every_page() {
 
     client.cancel().await.unwrap();
 }
+
+/// 1.17.7: undo and redo of one named step, the checked removal of a page
+/// and generated layers that compare the revision. A dry run and a field in
+/// the wrong place never report a success for a check that was not made.
+#[tokio::test]
+async fn checked_steps_removals_and_generated_layers_refuse_other_content() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("workspace");
+    workspace_with_project(&root);
+    let client = connect(&root).await;
+    let run = |tool: &'static str, value: Value| client.call_tool(call(tool, args(value)));
+    run("open_project", json!({ "project": "poster" }))
+        .await
+        .unwrap();
+    let list = || async { structured(&client.call_tool(call("list_pages", None)).await.unwrap()) };
+
+    let qr = structured(&run("add_qr_layer", json!({ "data": "a" })).await.unwrap());
+    let seen = list().await;
+    assert_eq!(seen["undoStep"]["transaction"], qr["transaction"]);
+    assert_eq!(seen["undoStep"]["actor"]["kind"], "agent");
+    let revision = seen["pages"][0]["revision"].clone();
+    run(
+        "add_qr_layer",
+        json!({ "data": "b", "expectedRevision": revision }),
+    )
+    .await
+    .unwrap();
+    run("change_pages", json!({ "change": { "action": "insert" } }))
+        .await
+        .unwrap();
+    let before = list().await;
+    let page = before["pages"][1]["pageId"].clone();
+
+    let remove = |extra: Value| {
+        let mut change = json!({ "action": "removeUnchanged", "pageId": page });
+        change
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        change
+    };
+    let old = qr["transaction"].clone();
+    for (tool, value, reason) in [
+        (
+            "undo",
+            json!({ "expectedTransaction": old }),
+            "historyStepChanged",
+        ),
+        (
+            "undo",
+            json!({ "expectedTransaction": old, "dryRun": true }),
+            "historyStepChanged",
+        ),
+        (
+            "redo",
+            json!({ "expectedTransaction": old }),
+            "historyStepChanged",
+        ),
+        ("undo", json!({ "expectedTransaction": null }), "null"),
+        (
+            "add_qr_layer",
+            json!({ "data": "c", "expectedRevision": revision }),
+            "versionConflict",
+        ),
+        (
+            "regenerate_layer",
+            json!({
+                "layerId": qr["layerId"], "spec": { "kind": "qr", "data": "d" },
+                "expectedRevision": revision
+            }),
+            "versionConflict",
+        ),
+        (
+            "change_pages",
+            json!({ "change": remove(json!({ "expectedRevision": revision })) }),
+            "versionConflict",
+        ),
+        (
+            "change_pages",
+            json!({ "change": remove(json!({ "expectedRevision": null })) }),
+            "expected",
+        ),
+        (
+            "change_pages",
+            json!({ "change": remove(json!({ "action": "remove", "expectedRevision": revision })) }),
+            "removeUnchanged",
+        ),
+        (
+            "change_pages",
+            json!({ "change": { "action": "remove", "pageId": page }, "expectedRevision": revision }),
+            "expectedRevision",
+        ),
+    ] {
+        // A refusal of the engine is an error; an argument that does not
+        // parse is a result with an error.
+        let refused = match run(tool, value.clone()).await {
+            Err(error) => format!("{error:?}"),
+            Ok(result) => {
+                assert_eq!(result.is_error, Some(true), "{tool} {value}: {result:?}");
+                format!("{result:?}")
+            }
+        };
+        assert!(refused.contains(reason), "{tool} {value}: {refused}");
+    }
+    assert_eq!(list().await, before);
+
+    let top = before["undoStep"]["transaction"].clone();
+    run(
+        "undo",
+        json!({ "expectedTransaction": top, "dryRun": true }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(list().await, before);
+    run("undo", json!({ "expectedTransaction": top }))
+        .await
+        .unwrap();
+    assert_eq!(list().await["redoStep"]["transaction"], top);
+    run("redo", json!({ "expectedTransaction": top }))
+        .await
+        .unwrap();
+    let now = before["pages"][1]["revision"].clone();
+    run(
+        "change_pages",
+        json!({ "change": remove(json!({ "expectedRevision": now })) }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(list().await["pages"].as_array().unwrap().len(), 1);
+    client.cancel().await.unwrap();
+}

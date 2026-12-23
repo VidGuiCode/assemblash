@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::batch::{apply_compiled, insert_layer_tree, RecordingIds, ReplayThenUlid};
 use crate::error::{ApiError, ApiJson};
-use crate::events::Source;
+use crate::events::{RequestId, Source};
 use crate::page_selection::{PageFields, PageSelection};
 use crate::render;
 use crate::state::{lock_project, AppState};
@@ -1822,6 +1822,7 @@ async fn apply_operation(
     State(state): State<AppState>,
     Path(id): Path<String>,
     source: Source,
+    sent: RequestId,
     Query(write): Query<WriteQuery>,
     ApiJson(request): ApiJson<OperationRequest>,
 ) -> Result<Json<OperationResponse>, ApiError> {
@@ -1879,6 +1880,7 @@ async fn apply_operation(
             expected_version,
             &mut UlidIdSource,
         )?;
+        state.events().note_request(&sent, transaction.as_str());
         let (document, revision) = written_page(&pages, &page, include_document)?;
         let reported = report_page(&pages, &page);
         let on_root = page == *pages.root_id();
@@ -2035,6 +2037,7 @@ async fn apply_operation_batch(
     State(state): State<AppState>,
     Path(id): Path<String>,
     source: Source,
+    sent: RequestId,
     Query(write): Query<WriteQuery>,
     ApiJson(request): ApiJson<OperationBatchRequest>,
 ) -> Result<Json<OperationBatchResponse>, ApiError> {
@@ -2152,6 +2155,7 @@ async fn apply_operation_batch(
                 Some(expected_version),
                 &mut replay,
             )?;
+            state.events().note_request(&sent, transaction.as_str());
             let (document, revision) = written_page(&pages, &page, include_document)?;
             let reported = (named || pages.is_paged()).then(|| page.as_str().to_owned());
             let on_root = page == *pages.root_id();
@@ -2205,6 +2209,9 @@ struct AddGeneratedRequest {
     actor: ActorRequest,
     #[serde(default)]
     expected_version: Option<u64>,
+    /// The page revision that the change was written against (1.17.7).
+    #[serde(default, deserialize_with = "crate::pages::named_check")]
+    expected_revision: Option<String>,
 }
 
 /// `PUT /api/projects/{id}/generated-layers/{layer}`: make it again.
@@ -2224,6 +2231,9 @@ struct RegenerateRequest {
     actor: ActorRequest,
     #[serde(default)]
     expected_version: Option<u64>,
+    /// The page revision that the change was written against (1.17.7).
+    #[serde(default, deserialize_with = "crate::pages::named_check")]
+    expected_revision: Option<String>,
 }
 
 /// CSV text for a chart or a table.
@@ -2324,6 +2334,7 @@ async fn add_generated_layer(
     State(state): State<AppState>,
     Path(id): Path<String>,
     source: Source,
+    sent: RequestId,
     ApiJson(request): ApiJson<AddGeneratedRequest>,
 ) -> Result<(StatusCode, Json<crate::generated::GeneratedOutcome>), ApiError> {
     let id = ProjectId::new(id)?;
@@ -2334,7 +2345,11 @@ async fn add_generated_layer(
         let project = state.project(&id, now_millis())?;
         let mut session = lock_project(&project)?;
         let page = request.page_id.map(assemblash_core::DocumentId::new);
-        crate::generated::check_page(&mut session, page.as_ref())?;
+        crate::generated::check_page(
+            &mut session,
+            page.as_ref(),
+            request.expected_revision.as_deref(),
+        )?;
         let outcome = crate::generated::with_asset_notice(
             &mut session,
             Some((&state, id.as_str())),
@@ -2355,6 +2370,7 @@ async fn add_generated_layer(
                 )
             },
         )?;
+        state.events().note_request(&sent, &outcome.transaction);
         // A generated layer goes to the root page. In a project with several
         // pages, attaching adopts this one edit into the project journal, so
         // project undo reaches it.
@@ -2372,6 +2388,7 @@ async fn regenerate_layer(
     State(state): State<AppState>,
     Path((id, layer)): Path<(String, String)>,
     source: Source,
+    sent: RequestId,
     ApiJson(request): ApiJson<RegenerateRequest>,
 ) -> Result<Json<crate::generated::GeneratedOutcome>, ApiError> {
     let id = ProjectId::new(id)?;
@@ -2381,7 +2398,11 @@ async fn regenerate_layer(
         let project = state.project(&id, now_millis())?;
         let mut session = lock_project(&project)?;
         let page = request.page_id.map(assemblash_core::DocumentId::new);
-        crate::generated::check_page(&mut session, page.as_ref())?;
+        crate::generated::check_page(
+            &mut session,
+            page.as_ref(),
+            request.expected_revision.as_deref(),
+        )?;
         // The fonts follow the spec that will be drawn, which may be the
         // recorded one.
         let spec = match &request.spec {
@@ -2406,6 +2427,7 @@ async fn regenerate_layer(
                 )
             },
         )?;
+        state.events().note_request(&sent, &outcome.transaction);
         // A generated layer goes to the root page. In a project with several
         // pages, attaching adopts this one edit into the project journal, so
         // project undo reaches it.
@@ -2430,7 +2452,9 @@ async fn list_pages(
     let list = tokio::task::spawn_blocking(move || -> Result<_, ApiError> {
         let project = state.project(&id, now_millis())?;
         let mut session = lock_project(&project)?;
-        crate::pages::list(&mut session)
+        let mut list = crate::pages::list(&mut session)?;
+        state.name_requests([&mut list.undo_step, &mut list.redo_step]);
+        Ok(list)
     })
     .await
     .map_err(join_error)??;
@@ -2457,10 +2481,14 @@ struct PageChangeRequest {
 async fn change_pages(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    sent: RequestId,
     body: axum::body::Bytes,
 ) -> Result<Json<crate::pages::PageChangeOutcome>, ApiError> {
     let id = ProjectId::new(id)?;
-    let request: PageChangeRequest = serde_json::from_slice(&body)
+    let request: serde_json::Value = serde_json::from_slice(&body)
+        .map_err(|source| ApiError::bad_request(source.to_string()))?;
+    crate::pages::PageChange::check_fields(&request).map_err(ApiError::bad_request)?;
+    let request: PageChangeRequest = serde_json::from_value(request)
         .map_err(|source| ApiError::bad_request(source.to_string()))?;
     let actor = request.actor.actor()?;
     // A page list change journals with an fsync and writes page files.
@@ -2475,6 +2503,9 @@ async fn change_pages(
             request.dry_run,
         )?;
         if !outcome.dry_run {
+            if let Some(transaction) = &outcome.transaction {
+                state.events().note_request(&sent, transaction);
+            }
             state.notify_workspace();
         }
         Ok(outcome)
@@ -2497,6 +2528,13 @@ enum HistoryStepRequest {
         expected_version: u64,
         agent_transaction: String,
     },
+    /// Take this step or none (1.17.7). A string, so that `null` stays a
+    /// refusal and never becomes an undo without a check.
+    Checked {
+        #[serde(default)]
+        actor: ActorRequest,
+        expected_transaction: String,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -2508,6 +2546,12 @@ struct HistoryStepResponse {
     /// list change reports the root page.
     #[serde(skip_serializing_if = "Option::is_none")]
     page_id: Option<String>,
+    /// The revision of that page after the step (1.17.7).
+    revision: String,
+    /// The step that undo takes back next, or `null` (1.17.7).
+    undo_step: Option<crate::pages::StepInfo>,
+    /// The step that redo brings back next, or `null` (1.17.7).
+    redo_step: Option<crate::pages::StepInfo>,
 }
 
 async fn undo(
@@ -2544,13 +2588,21 @@ async fn history_step(
     } else {
         serde_json::from_slice(body).map_err(|source| ApiError::bad_request(source.to_string()))?
     };
-    let (actor, guard) = match request {
-        HistoryStepRequest::Plain { actor } => (actor.actor()?, None),
+    let (actor, guard, expected) = match request {
+        HistoryStepRequest::Plain { actor } => (actor.actor()?, None, None),
+        HistoryStepRequest::Checked {
+            actor,
+            expected_transaction,
+        } => (actor.actor()?, None, Some(expected_transaction)),
         HistoryStepRequest::Agent {
             actor,
             expected_version,
             agent_transaction,
-        } if undoing => (actor.actor()?, Some((expected_version, agent_transaction))),
+        } if undoing => (
+            actor.actor()?,
+            Some((expected_version, agent_transaction)),
+            None,
+        ),
         HistoryStepRequest::Agent { .. } => {
             return Err(ApiError::bad_request(
                 "agentTransaction applies only to undo",
@@ -2581,6 +2633,13 @@ async fn history_step(
         // The activity feed follows the root page's own history: a root
         // page edit, or any step of a project without pages.
         let root_history_step = !pages.is_paged() || (page_edit && page == *pages.root_id());
+
+        // Compared and changed under the same lock.
+        if let Some(expected) = expected {
+            pages
+                .check_step(undoing, &expected)
+                .map_err(|error| state.step_refusal(error))?;
+        }
 
         // Check the journal and undo under the same lock. Versions can be
         // reused after an undo. A version match alone is insufficient.
@@ -2616,8 +2675,13 @@ async fn history_step(
         } else {
             pages.redo(&actor, now_millis(), &mut UlidIdSource)?
         };
-        let version = pages.page_document(&page)?.version;
+        let (document, revision) = pages.page_at_revision(&page)?;
+        let version = document.version;
         let paged = pages.is_paged();
+        let (undo_step, redo_step) = pages.next_steps();
+        let mut undo_step = undo_step.map(crate::pages::StepInfo::from);
+        let mut redo_step = redo_step.map(crate::pages::StepInfo::from);
+        state.name_requests([&mut undo_step, &mut redo_step]);
         drop(pages);
         if root_history_step {
             state.notify_write(id.as_str(), &session, source);
@@ -2628,6 +2692,9 @@ async fn history_step(
             transaction: transaction.to_string(),
             version,
             page_id: paged.then(|| page.as_str().to_owned()),
+            revision,
+            undo_step,
+            redo_step,
         })
     })
     .await
@@ -2650,6 +2717,11 @@ struct AssetUpload {
 struct AssetResponse {
     asset: assemblash_core::Asset,
     version: u64,
+    /// The revision of the page directly before and after the import
+    /// (1.17.7). An import changes the revision, so a client that read the
+    /// page before it compares the first and continues with the second.
+    previous_revision: String,
+    revision: String,
 }
 
 /// Imports an uploaded file into a project's `assets/` directory.
@@ -2705,20 +2777,31 @@ async fn upload_asset(
     let _ = std::fs::remove_file(&scratch);
 
     let asset = import?;
-    let version = match page_id {
+    let (version, previous_revision, revision) = match page_id {
         None => {
+            let previous = session.revision();
             session.register_asset(asset.clone())?;
-            session.version()
+            (session.version(), previous, session.revision())
         }
         Some(page) => {
             let directory = session.project_dir().to_path_buf();
             let mut pages = ProjectPages::attach(&mut *session, &directory, now_millis())?;
+            let (_, previous) = pages.page_at_revision(&page)?;
             pages.register_asset(&page, asset.clone())?;
-            pages.page_document(&page)?.version
+            let (document, revision) = pages.page_at_revision(&page)?;
+            (document.version, previous, revision)
         }
     };
     state.notify_assets(id.as_str(), &session);
-    Ok((StatusCode::CREATED, Json(AssetResponse { asset, version })))
+    Ok((
+        StatusCode::CREATED,
+        Json(AssetResponse {
+            asset,
+            version,
+            previous_revision,
+            revision,
+        }),
+    ))
 }
 
 /// The extension of an uploaded name, with anything path-shaped refused.

@@ -482,6 +482,14 @@ impl History {
         self.effective(self.position())
     }
 
+    /// The entry that [`History::redo`] would bring back, if any.
+    pub fn next_redo(&self) -> Option<&JournalEntry> {
+        if !self.can_redo() {
+            return None;
+        }
+        self.effective(self.position() + 1)
+    }
+
     /// The last applied entry at a position — later entries replace earlier
     /// ones, which is how a branch after an undo works.
     fn effective(&self, position: u64) -> Option<&JournalEntry> {
