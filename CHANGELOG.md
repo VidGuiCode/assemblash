@@ -19,7 +19,7 @@ The checks ran in a headless browser, on Linux. They did not run on a real scree
 ### Added
 
 - Studio: **Layout guides** in the **Guides** section of the page settings and in the command search. It adds the guides of 3 columns, 12 columns or a 3 × 3 grid to the page or to the safe area. The dialog shows the lines, the size of a cell and how many guides it replaces, before it changes the page. One **Undo** brings the old guides back.
-- When the size, the margins, the guides, the bleed or the background of the page change while the dialog is open, the dialog says so and shows the new preview. Studio does not replace guides that you did not see. A change from one whole number above 9007199254740991 to another one gives no new message, because a browser can read both as the same number. In this case, Studio does not replace the guides.
+- When the size, the margins, the guides, the bleed or the background of the page change while the dialog is open, the dialog says so and shows the new preview. Studio does not replace guides that you did not see. A change from one whole number above 9007199254740991 to another one can give no new message, because a browser can read both as the same number. In this case, Studio does not replace the guides.
 
 ### Fixed
 
@@ -31,9 +31,6 @@ Each of these faults was also in earlier releases.
 - When Studio cannot confirm that an edit that waits was saved, it does not make a copy of the project that waits behind this edit. The message gives the reason. This includes **Undo** of an agent step in the activity list. Before, the copy was made without the edit, and its message replaced the refusal.
 - After the question about the **Undo** or **Redo** of a step of another client, the keyboard is for the page again. Before, no part of the page had it. When the question is above another dialog, **Escape** closes only the question.
 - When the **Undo** or **Redo** button goes off after its last step, the keyboard stays at the two buttons, and **Tab** goes on from there. Before, no part of the page had it.
-- When a button goes off, goes away or is drawn again, **Backspace**, **Delete**, the arrow keys, and the keys for cut, paste, duplicate and group no longer change the selected layer. Before, this could occur after **Apply** of styled text, in the dialog of a chart, table or QR code while it waited, after an export, after the undo of an agent step, after **Move page down** and in the template panel. Click a layer, or press **Tab** or **Escape**, and the keys are for the layers again.
-- While **Settings** or another dialog is open, these keys do not change the layer behind it.
-- After a button of the **Properties** panel that is drawn again, such as a preset, click the page before you use the arrow keys. The buttons in the toolbar and above the selection, the context menu and the **Position** panel do not need this.
 - When styled text is refused, the message always gets the keyboard, if you did not go to another place.
 
 ### Known limits
@@ -42,6 +39,7 @@ Each of these faults was also in earlier releases.
 - Studio has no gutters and no own number of columns.
 - While another client changes the page again and again without a stop, a press on **Cancel**, on the close button or on a choice in the **Layout guides** dialog can do nothing. **Escape** closes the dialog.
 - The command search shows a project as a template only after Studio reads its list of projects again.
+- When a button that has the keyboard goes off or goes away, no part of the page has the keyboard. **Backspace** or **Delete** then removes the selected layer. This can occur while Studio waits after **Apply** of styled text, in the dialog of a chart, table or QR code while it waits, after the undo of an agent step and after **Move page down**. While **Settings** is open, these keys can also change the layer behind it. One **Undo** brings the layer back. Earlier releases do the same.
 
 ## [1.17.7] — 2026-12-23
 

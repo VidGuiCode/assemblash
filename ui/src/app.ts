@@ -67,7 +67,7 @@ import { mountNamePrompt } from "./name-prompt-mantine.js";
 import { mountLayoutGuides } from "./layout-guides-mantine.js";
 import { mountStepQuestion } from "./step-question-mantine.js";
 import { StepLedger, type Direction } from "./steps.js";
-import { dropdownOf, KEY_CONTROLS, KeyboardOwner, LastControl, panelHome, placeOf } from "./panel-focus.js";
+import { dropdownOf, KEY_CONTROLS, KeyboardOwner, panelHome, placeOf } from "./panel-focus.js";
 import { pressHold } from "./press-hold.js";
 import { CHART_TYPE_LABELS, mountGeneratedDialog } from "./generated-mantine.js";
 import { mountSettings, type SettingsGroup } from "./settings-mantine.js";
@@ -3317,7 +3317,6 @@ const sendsItself = (field: EventTarget | null): field is HTMLElement =>
 
 const panels = (): HTMLElement[] => [dom.inspector, dom.advancedInspector, dom.positionFields];
 const keyboardOwner = new KeyboardOwner(panels);
-const lastControl = new LastControl();
 
 function keptField(doc = state.document): KeptField | null {
   const field = document.activeElement;
@@ -8428,8 +8427,6 @@ function showCommands(): void {
 }
 
 el("command-palette").addEventListener("click", showCommands);
-/** The keys that change, add or remove a layer. */
-const LAYER_KEYS: ShortcutId[] = ["cut", "paste", "duplicate", "group", "ungroup", "edit", "delete", "nudge", "nudgeLarge"];
 window.addEventListener("keydown", (event) => {
   if (palette.isOpen() || updates.busy() || event.isComposing || event.defaultPrevented) return;
   if (guideGesture.active) {
@@ -8484,11 +8481,6 @@ window.addEventListener("keydown", (event) => {
   // The control that had the keyboard is gone, but the person did not leave it.
   // The next key was for it, and must not delete or move a layer.
   if (keyboardOwner.isGone() && event.key !== "Escape" && !matches("undo") && !matches("redo")) return;
-  if (LAYER_KEYS.some(matches) && lastControl.keepsLayers(event.target, state.selection.length > 0)) {
-    // The browser has its own use for some of these keys, such as Ctrl+D.
-    event.preventDefault();
-    return;
-  }
   // On the canvas, and with no text edit, Tab hides the panels. In every
   // other place Tab moves the focus: a resize handle or the rotation handle
   // that has the focus is not the canvas. The handles and the template tools

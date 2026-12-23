@@ -9,7 +9,6 @@
  *   new control needs no entry in a list.
  * - `KeyboardOwner`: when a control went away and nobody asked for that, the
  *   keys still belong to it. They do not go to the layers.
- * - `LastControl`: the same for each button, and for the fields of a dialog.
  */
 
 /** The controls that use the keys themselves. */
@@ -58,18 +57,6 @@ export function placeOf(control: HTMLElement, panels: readonly HTMLElement[]): (
   };
 }
 
-/**
- * A shortcut clicks its button by script, such as undo. That is not a press
- * on this button. A click of an assistive tool counts as a press, also when the
- * browser does not call it trusted: it does not come while a key is handled.
- */
-let keyIsHandled = false;
-if (typeof window !== "undefined") window.addEventListener("keydown", () => {
-  keyIsHandled = true;
-  window.setTimeout(() => { keyIsHandled = false; }, 0);
-}, true);
-const clickOfShortcut = (event: Event): boolean => keyIsHandled && !event.isTrusted;
-
 export class KeyboardOwner {
   private control: HTMLElement | null = null;
 
@@ -87,7 +74,6 @@ export class KeyboardOwner {
     // With these, the person leaves a control. The next one sets itself above.
     // An assistive tool can click without a press.
     for (const type of ["pointerdown", "click"]) window.addEventListener(type, (event) => {
-      if (event.type === "click" && clickOfShortcut(event)) return;
       if (!(event.target instanceof Node && this.control?.contains(event.target))) this.control = null;
     }, true);
     window.addEventListener("keydown", (event) => {
@@ -106,78 +92,5 @@ export class KeyboardOwner {
     const { control } = this;
     if (!control || control === document.activeElement) return false;
     return !control.isConnected || control.matches(":disabled") || control.getClientRects().length === 0;
-  }
-}
-
-/** The page, the layer list, and the commands for the complete selected layers. */
-const LAYER_PLACES = "#canvas, #layers, #group-layers, #delete-layer, #selection-tools-root, #context-menu, #position-popover, #inspector";
-/** With these the person closes a panel or a message, or goes to another page. */
-const TO_PAGE = "#add-panel-close, #templates-close, #consent-notify, #consent-off, #page-previous, #page-next, #page-add";
-const CONTROLS = "button, a[href], [role=button], [role=menuitem], [role=option], [role=tab]";
-const FORMS = "form, .slot-row";
-
-/**
- * The last control that had the keyboard, when it is not a field of a panel.
- *
- * Studio disables a button while an edit waits, and draws it again or closes
- * its dialog after the answer. The browser gives the keyboard to the page then,
- * but the person did not. The keys that change a layer do nothing until the
- * next act: a press, Tab, Escape, or the keyboard on another control.
- */
-export class LastControl {
-  private last: Element | null = null;
-
-  constructor() {
-    document.addEventListener("focusin", (event) => this.note(event.target), true);
-    // Safari does not give the keyboard to a button that is clicked.
-    for (const type of ["pointerdown", "click"]) window.addEventListener(type, (event) => {
-      if (type === "click" && clickOfShortcut(event)) return;
-      if (!(event.target instanceof Node && this.last?.contains(event.target))) this.last = null;
-      const control = event.target instanceof Element ? event.target.closest(CONTROLS) : null;
-      if (control && !control.matches(":disabled")) this.note(control);
-    }, true);
-    window.addEventListener("keydown", (event) => {
-      const leaves = event.key === "Tab" || event.key === "Escape";
-      if (this.isLost()) { if (leaves) this.last = null; return; }
-      this.note(document.activeElement);
-      // Enter sends the form of a dialog, and Escape closes it.
-      if (this.last?.matches(KEY_CONTROLS) && (event.key === "Enter" || event.key === "Escape")) this.last = null;
-    }, true);
-  }
-
-  private note(target: EventTarget | null): void {
-    if (!(target instanceof Element) || target === document.body) return;
-    if (target.closest(LAYER_PLACES)) {
-      // A dialog that closes by itself gives the keyboard to the page. A person
-      // who types in a field of it did not ask for that.
-      if (!this.last?.matches(KEY_CONTROLS)) this.last = null;
-      return;
-    }
-    // The group around undo and redo has the keyboard when its button goes off.
-    if (this.last && target !== this.last && target.contains(this.last)) return;
-    this.last = target.matches(TO_PAGE) || (target.matches(KEY_CONTROLS) && !target.closest("[role=dialog]")) ? null : target;
-  }
-
-  /** Whether the keyboard left the last control without an act of the person. */
-  private isLost(): boolean {
-    const { last } = this, now = document.activeElement;
-    if (!last || now === last) return false;
-    if (!now || now === document.body || now.contains(last)) return true;
-    return last.matches(KEY_CONTROLS) && now.closest(LAYER_PLACES) !== null;
-  }
-
-  /**
-   * Whether a key that changes a layer is not for the layers now. With no layer
-   * selected, only paste does something: a person who opens another page or
-   * project pastes there.
-   */
-  keepsLayers(target: EventTarget | null, selected: boolean): boolean {
-    if (selected && this.isLost()) return true;
-    if (target instanceof Element) {
-      if (target.closest(LAYER_PLACES)) return false;
-      if (target.closest(FORMS)) return true;
-    }
-    // An open dialog has the keyboard, also when nothing in it has the focus.
-    return [...document.querySelectorAll("[aria-modal=true]")].some((dialog) => dialog.getClientRects().length > 0);
   }
 }
