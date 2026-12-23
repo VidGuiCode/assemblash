@@ -3262,19 +3262,24 @@ function layersById(doc: Document): Map<string, Layer> {
  * is until the person sends the text or leaves the field. Without such text,
  * the new field with the same id gets the keyboard.
  */
-interface KeptField { field: HTMLInputElement | HTMLTextAreaElement; typed: boolean; all: boolean; start: number | null; end: number | null }
+interface KeptField { field: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement; typed: boolean; all: boolean; start: number | null; end: number | null }
 /** The page and the selection that the panels show. */
 let inspectorShows = "";
 /** The panels wait for the end of the typing in this field. */
 let inspectorWaitsFor: HTMLElement | null = null;
 const inspectorKey = (doc = state.document): string => `${state.project}\n${doc?.id}\n${state.selection.join()}`;
 const PANEL_FIELDS = "[data-inspector-field], [data-paint-solid]";
+/** A field that sends its own text. A field of a form is a draft: the button of the form sends it. */
+const sendsItself = (field: EventTarget | null): field is HTMLElement =>
+  field instanceof HTMLElement && field.matches(PANEL_FIELDS) && !field.closest("form, .slot-row");
 
 function keptField(doc = state.document): KeptField | null {
   const field = document.activeElement;
-  if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) || !field.id || !state.selection.length ||
-      !field.matches(PANEL_FIELDS) || inspectorShows !== inspectorKey(doc) ||
+  const list = field instanceof HTMLSelectElement;
+  if (!(list || field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) || !field.id || !state.selection.length ||
+      !(list || sendsItself(field)) || inspectorShows !== inspectorKey(doc) ||
       ![dom.inspector, dom.advancedInspector, dom.positionFields].some((panel) => panel.contains(field))) return null;
+  if (list) return { field, typed: false, all: false, start: null, end: null };
   const { value } = field;
   // A number field does not say where its caret is. A selected text does.
   const all = value !== "" && document.getSelection()?.toString() === value;
@@ -3283,8 +3288,9 @@ function keptField(doc = state.document): KeptField | null {
 
 function giveBack({ field: { id }, all, start, end }: KeptField): void {
   const field = document.getElementById(id);
-  if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) || field.disabled) return;
+  if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement || field instanceof HTMLSelectElement) || field.disabled) return;
   field.focus({ preventScroll: true });
+  if (field instanceof HTMLSelectElement) return;
   if (all) return field.select();
   // A number field takes a caret only while it is a text field.
   const { type } = field;
@@ -3309,9 +3315,16 @@ function drawInspector(kept = keptField()): void {
     field.addEventListener("focusout", (event) => event.stopPropagation());
     if (field.matches("[data-paint-solid]")) keepPickerClosed(field.id);
   }
+  // The browser scrolls a panel to a text that is selected. The panel stays where the person has it.
+  const places: [Element, number][] = [];
+  for (let at = field?.parentElement; at; at = at.parentElement) if (at.scrollHeight > at.clientHeight) places.push([at, at.scrollTop]);
   drawInspectorNow();
   keepPickerClosed(null);
-  if (kept && inspectorShows === inspectorKey()) giveBack(kept);
+  if (!kept || inspectorShows !== inspectorKey()) return;
+  giveBack(kept);
+  const stay = (): void => { for (const [panel, top] of places) if (panel.scrollTop !== top) panel.scrollTop = top; };
+  stay();
+  requestAnimationFrame(stay);
 }
 
 // The person left the field. The next field has the keyboard after this event.
@@ -4336,7 +4349,8 @@ function drawEffects(target: HTMLElement, layer: Layer, guarded: boolean): void 
 
   const add = document.createElement("div");
   add.className = "effect-add-row";
-  const addEffect = (type: string) => setStack((now) => [...now, api.newEffect(type)]);
+  // A new effect goes to the end, also after an own effect that waits to be saved.
+  const addEffect = (type: string) => sendPart("effects", layer.id, (now) => ({ effects: [...(now.effects ?? []) as api.Effect[], api.newEffect(type)] }));
   let chosenEffect = api.EFFECT_TYPES[0] ?? "brightness";
   const chooser = document.createElement("span");
   mountedInspectorWidgets.push(mountInspectorField(chooser, {
@@ -8366,7 +8380,7 @@ window.addEventListener("keydown", (event) => {
   // Never steal a key from someone editing a value. A guide field or a field of
   // a panel without a text of its own has nothing to undo: there, the keys are
   // for the page.
-  const sent = event.target instanceof Element && event.target.matches(PANEL_FIELDS) && event.target !== typingIn;
+  const sent = sendsItself(event.target) && event.target !== typingIn;
   const steps = (matches("undo") || matches("redo")) && event.target instanceof Element && (sent || event.target.matches("[data-untouched]"));
   if (event.key === "Escape" && sent && dom.structure.contains(event.target) && !dom.canvas.hidden) {
     // The person is done with the field: the arrow keys move the layer again.
@@ -8955,12 +8969,13 @@ document.addEventListener("change", (event) => {
 document.addEventListener("focusout", (event) => {
   if (event.target === typingIn) typingIn = null;
 }, true);
-// Enter sends the text of a field of a panel. After the handler of the field.
+// Enter sends the text of a field of a panel, so the typing ends before the
+// handler of the field: it can draw the panel with a message.
 window.addEventListener("keydown", (event) => {
-  if (event.key !== "Enter" || event.isComposing || event.target !== typingIn || !(typingIn instanceof Element) || !typingIn.matches(PANEL_FIELDS)) return;
+  if (event.key !== "Enter" || event.isComposing || event.target !== typingIn || !sendsItself(typingIn)) return;
   if (typingIn instanceof HTMLTextAreaElement && !(event.ctrlKey || event.metaKey)) return;
   typingIn = null;
-});
+}, true);
 
 /** Whether the person is still typing. A field that was removed from the page
  * or hidden does not always report focusout. Without the focus it is not in

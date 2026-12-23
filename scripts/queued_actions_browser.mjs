@@ -1660,6 +1660,76 @@ try {
     await quiet();
     check((await call("/history")).position === position && (await spoken()).length === 0, "a step without a change");
   });
+  await testCase("Enter in a field low in the panel: the panel does not move", async (check) => {
+    await select("b");
+    await page.click("#properties-tab");
+    await edit({ op: "update", id: id.b, stroke: { color: "#112233", width: 4 }, effects: [{ type: "brightness", amount: 1 }] });
+    const last = `[...document.querySelectorAll(".effect-row input[data-field]")].at(-1)`;
+    await wait(`document.querySelector("#shape-stroke-width")?.value === "4" && ${last}`, "the fields");
+    await run(`const section = ${last}.closest(".dock-section").querySelector(".dock-section-control"); if (section.getAttribute("aria-expanded") !== "true") section.click();`);
+    await pause(400);
+    await run(`window.panelOf = (field) => { for (let at = field.parentElement; at; at = at.parentElement) if (at.scrollHeight > at.clientHeight + 40 && getComputedStyle(at).overflowY !== "visible") return at; };`);
+    for (const field of [`document.querySelector("#shape-stroke-width")`, last]) {
+      await run(`const field = ${field}; field.scrollIntoView({ block: "end" }); window.panel = panelOf(field); panel.scrollTop -= 30; window.top0 = panel.scrollTop; field.focus({ preventScroll: true }); field.select();`);
+      if (field === last) check(await page.evaluate("top0 > 0"), "the panel is not long enough for this test");
+      await keys("7");
+      await run("panel.scrollTop = top0;");
+      await special("Enter", 13);
+      await quiet();
+      await pause(300);
+      check(await page.evaluate("Math.abs(panel.scrollTop - top0) < 2"), `the panel moved from ${await page.evaluate("top0")} to ${await page.evaluate("panel.scrollTop")}`);
+    }
+  });
+  await testCase("Ctrl+Z after Enter in the size of the page: no step is undone", async (check) => {
+    await select("b");
+    await press("ArrowRight");
+    await quiet();
+    await canvasField("#canvas-width");
+    const before = JSON.stringify(await read());
+    await into("#canvas-width");
+    await keys("900");
+    await special("Enter", 13);
+    await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "z", code: "KeyZ", windowsVirtualKeyCode: 90, modifiers: 2 });
+    await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "z", code: "KeyZ", windowsVirtualKeyCode: 90, modifiers: 2 });
+    await quiet();
+    check(JSON.stringify(await read()) === before, "a step was undone");
+  });
+  await testCase("a dash pattern that is not correct, with Enter: the message shows", async (check) => {
+    await select("b");
+    await page.click("#properties-tab");
+    await wait(`document.querySelector("#shape-dash")`, "the field");
+    await into("#shape-dash");
+    await keys("8 4x");
+    await special("Enter", 13);
+    await pause(200);
+    check(await page.evaluate(`Boolean(document.querySelector(".shape-dash-row [role=alert], .shape-dash-row .control-error, .shape-dash-row .shape-error"))`) , await page.evaluate(`document.querySelector(".shape-dash-row").outerHTML.slice(-300)`));
+  });
+  await testCase("a dash pattern, Tab, and the save arrives: the list keeps the keyboard, and Delete removes no layer", async (check) => {
+    await select("b");
+    await page.click("#properties-tab");
+    await wait(`document.querySelector("#shape-dash")`, "the field");
+    await into("#shape-dash");
+    await run("gate.hold = true;");
+    await keys("5,5");
+    await tab();
+    const list = await page.evaluate("document.activeElement.tagName + document.activeElement.id");
+    await release("pass", false);
+    await quiet();
+    check(list.startsWith("SELECT") && await page.evaluate("document.activeElement.tagName + document.activeElement.id") === list, `the keyboard is in ${await page.evaluate("document.activeElement.tagName + document.activeElement.id")}, not in ${list}`);
+    await special("Delete", 46);
+    await quiet();
+    check(at(await read(), "b") !== -1, "the layer is gone");
+  });
+  await testCase("the button for a new effect, two times before the first is saved", async (check) => {
+    await select("b");
+    await page.click("#properties-tab");
+    await wait(`document.querySelector(".effect-add")`, "the button");
+    await run("gate.hold = true;");
+    for (const time of [1, 2]) { await run(`document.querySelector(".effect-add").click();`); await pause(50 * time); }
+    await release("pass", false);
+    await quiet();
+    check(layer(await read(), "b").effects?.length === 2 && (await spoken()).length === 0, `${layer(await read(), "b").effects?.length} effects`);
+  });
   // An undo between two equal values: the second one is an edit too.
   await testCase("a number, an undo that waits, another field, and the number again", async (check) => {
     await select("b");
