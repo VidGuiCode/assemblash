@@ -36,12 +36,15 @@ function RunsEditor(props: RunsProps) {
   const draft = props.drafts.get(key);
   const disabled = props.disabled || !!draft?.pending || !!draft?.reconcile;
   const refresh = () => { for (const again of shown) again(); };
-  const focus = (selector: string, answer = false) => requestAnimationFrame(() => {
+  const focus = (selector: string, answer = false, tries = 20) => requestAnimationFrame(() => {
     const target = root.current ?? [...document.querySelectorAll<HTMLElement>("[data-runs-editor]")].find((element) => element.dataset["runsIdentity"] === key);
     // An answer comes later. The person can type in a different field then.
     const now = document.activeElement;
     if (answer && now && now !== document.body && !target?.contains(now)) return;
-    target?.querySelector<HTMLElement>(selector)?.focus();
+    const found = target?.querySelector<HTMLElement>(selector);
+    // React can draw later than this frame.
+    if (found) found.focus();
+    else if (answer && tries > 0) focus(selector, answer, tries - 1);
   });
   const save = (next: RunsDraft) => { props.drafts.set(key, next); refresh(); };
   const edit = () => { save(startRuns(props.capture)); focus("#runs-add"); };

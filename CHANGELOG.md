@@ -31,6 +31,10 @@ Each of these faults was also in earlier releases.
 - When Studio cannot confirm that an edit that waits was saved, it does not make a copy of the project that waits behind this edit. The message gives the reason. This includes **Undo** of an agent step in the activity list. Before, the copy was made without the edit, and its message replaced the refusal.
 - After the question about the **Undo** or **Redo** of a step of another client, the keyboard is for the page again. Before, no part of the page had it. When the question is above another dialog, **Escape** closes only the question.
 - When the **Undo** or **Redo** button goes off after its last step, the keyboard stays at the two buttons, and **Tab** goes on from there. Before, no part of the page had it.
+- When a button goes off, goes away or is drawn again, **Backspace**, **Delete**, the arrow keys, and the keys for cut, paste, duplicate and group no longer change the selected layer. Before, this could occur after **Apply** of styled text, in the dialog of a chart, table or QR code while it waited, after an export, after the undo of an agent step, after **Move page down** and in the template panel. Click a layer, or press **Tab** or **Escape**, and the keys are for the layers again.
+- While **Settings** or another dialog is open, these keys do not change the layer behind it.
+- After a button of the **Properties** panel that is drawn again, such as a preset, click the page before you use the arrow keys. The buttons in the toolbar and above the selection, the context menu and the **Position** panel do not need this.
+- When styled text is refused, the message always gets the keyboard, if you did not go to another place.
 
 ### Known limits
 
@@ -38,7 +42,6 @@ Each of these faults was also in earlier releases.
 - Studio has no gutters and no own number of columns.
 - While another client changes the page again and again without a stop, a press on **Cancel**, on the close button or on a choice in the **Layout guides** dialog can do nothing. **Escape** closes the dialog.
 - The command search shows a project as a template only after Studio reads its list of projects again.
-- After **Apply** of styled text, the keyboard is on the page while Studio waits for the answer. After a refusal it can stay there and not go to the message. **Backspace** or **Delete** then removes the selected layer. One **Undo** brings the layer back, and the text that you typed stays. Earlier releases do the same.
 
 ## [1.17.7] — 2026-12-23
 

@@ -1233,6 +1233,267 @@ try {
     }
     await run(`document.querySelector("#runs-cancel")?.click();`);
   });
+  // The keyboard after a control goes off: real keys and real presses.
+  const CODES = { Backspace: 8, Delete: 46, Enter: 13, Tab: 9, Escape: 27, ArrowRight: 39, ArrowDown: 40, x: 88, d: 68, v: 86, z: 90, k: 75, c: 67, " ": 32 };
+  const realKey = async (name, modifiers = 0) => {
+    const code = name === " " ? "Space" : name.length === 1 ? `Key${name.toUpperCase()}` : name;
+    for (const type of ["keyDown", "keyUp"]) await page.send("Input.dispatchKeyEvent", { type, key: name, code, windowsVirtualKeyCode: CODES[name], modifiers, ...(type === "keyDown" && name === "Enter" ? { text: "\r" } : {}) });
+  };
+  const clickAt = async (point, modifiers = 0) => { for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, ...point, button: type === "mouseMoved" ? "none" : "left", clickCount: type === "mouseMoved" ? 0 : 1, modifiers }); };
+  const shown = (selector) => `[...document.querySelectorAll(${JSON.stringify(selector)})].find((one) => one.getClientRects().length && !one.disabled)`;
+  const clickReal = async (selector, modifiers = 0) => {
+    await wait(shown(selector), selector);
+    await run(`${shown(selector)}.scrollIntoView({ block: "nearest" });`);
+    await quietFrames();
+    await clickAt(await page.evaluate(`(() => { const box = ${shown(selector)}.getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()`), modifiers);
+  };
+  const enterOn = async (selector) => { await wait(shown(selector), selector); await run(`${shown(selector)}.focus();`); await realKey("Enter"); };
+  const keyboardAt = () => page.evaluate(`document.activeElement === document.body ? "BODY" : document.activeElement.id || document.activeElement.outerHTML.slice(0, 80)`);
+  const settled = async () => { await pause(150); await quiet(); await pause(150); await quiet(); };
+  const names = async () => (await read()).layers.map((one) => one.id).join();
+  const styledText = async () => {
+    await select("t");
+    await page.click("#properties-tab");
+    await wait(`document.querySelector("#runs-edit")`, "styled text");
+    await page.click("#runs-edit");
+    await wait(`document.querySelector("#runs-add")`, "the editor for styled text");
+    await page.click("#runs-add");
+    await wait(`document.querySelector("textarea[data-run-text]")`, "a part of the text");
+    await run(`type(document.querySelector("textarea[data-run-text]"), "Mine");`);
+    await quietFrames();
+  };
+  const qrDialog = async () => {
+    await clickOn("a");
+    await page.click("#open-generated");
+    await wait(shown("#generated-confirm"), "the dialog");
+    await run(`document.querySelector('#generated-kind input[value="qr"]').click();`);
+    await wait(`document.querySelector("#generated-qr-data")`, "the field");
+    await run(`type(document.querySelector("#generated-qr-data"), "mine");`);
+    await quietFrames();
+  };
+  const templatePanel = async () => {
+    await edit({ op: "defineSlot", slot: { name: "title", layer: id.t, kind: "text" } });
+    await page.reload();
+    await wait(`document.querySelector('.layer-hitbox[data-id="${id.a}"]')`, "the page");
+    await run(PREPARE);
+    await quiet();
+    if (!await page.evaluate(`Boolean(${shown("#templates-close")})`)) await page.click("#templates-toggle");
+    await wait(shown("#templates-close"), "the template panel");
+    await run(`type(document.querySelector("#variant-name"), "one");`);
+    await quietFrames();
+    await page.click("#add-variant");
+    await wait(shown("#clear-batch"), "a variant");
+    await select("a");
+  };
+  const movePage = async () => {
+    await clickOn("a");
+    await run(`const menu = document.querySelector('[aria-label="More page options"]'); menu.focus(); menu.click();`);
+    await wait(`[...document.querySelectorAll("[role=menuitem]")].some((one) => one.textContent.trim() === "Move page down")`, "the page menu");
+    await pause(250);
+    await run(`[...document.querySelectorAll("[role=menuitem]")].find((one) => one.textContent.trim() === "Move page down").id = "move-down";`);
+  };
+  /** Each control that Studio disables, hides or draws again: how to get there, its selector, and if the key comes after the answer. */
+  const LOST = {
+    "Apply of styled text": [styledText, "#runs-apply", false],
+    "the dialog of a QR code": [qrDialog, "#generated-confirm", false],
+    "an export": [async () => { await clickOn("a"); await page.click("#export"); await wait(shown("#export-confirm"), "the dialog"); await pause(300); }, "#export-confirm", true],
+    "the undo of an agent step": [async () => { await edit({ op: "rename", id: id.b, name: "Agent" }); await select("a"); await page.click("#activity-tab"); }, ".activity-undo", true],
+    "a page that moves": [movePage, "#move-down", true],
+    "Clear in the template panel": [templatePanel, "#clear-batch", true],
+  };
+  const LAYER_KEYS = [["Backspace"], ["Delete"], ["ArrowRight"], ["x", 2], ["d", 2], ["v", 2]];
+  for (const [what, [open, button, answered]] of Object.entries(LOST)) {
+    for (const [key, modifiers = 0] of LAYER_KEYS.slice(0, answered ? 1 : 6)) await testCase(`lost keyboard: ${what}, ${modifiers ? "Ctrl+" : ""}${key}`, async (check) => {
+      if (key === "v") { await clickOn("a"); await realKey("c", 2); }
+      await open();
+      await run("gate.sent = []; const send = gate.send = window.fetch; window.fetch = (path, init) => { gate.sent.push(String(init?.body ?? '')); return send(path, init); }; gate.slow = 600;");
+      await enterOn(button);
+      await pause(200);
+      if (answered) { await settled(); await pause(300); }
+      const at = await keyboardAt();
+      check(at === "BODY", `the case does not hold: the keyboard is at ${at}`);
+      check(await page.evaluate(`document.querySelectorAll(".layer.selected").length`) === 1, "the case does not hold: no layer is selected");
+      await run("gate.sent.length = 0;");
+      await realKey(key, modifiers);
+      await run("gate.slow = 0;");
+      await pause(500);
+      await settled();
+      const sent = await page.evaluate(`gate.sent.filter((one) => /"op":"(delete|move|duplicate|insertLayerTree)"/.test(one)).map((one) => one.slice(0, 120))`);
+      check(sent.length === 0, `the key changed a layer: ${sent}`);
+      await run("window.fetch = gate.send;");
+      if (what === "Clear in the template panel") await page.click("#templates-close");
+      // The dialog of an export stays open after it.
+      if (what === "an export") { await run(`[...document.querySelectorAll("#export-dialog button, #export-cancel")].find((one) => one.id === "export-cancel" || /^(Close|Cancel|Done)$/.test(one.textContent.trim()))?.click();`); await wait(`![...document.querySelectorAll("[role=dialog]")].some((one) => one.getClientRects().length)`, "the dialog closed"); }
+    });
+  }
+  await testCase("lost keyboard: a dialog closes while the person is in a field of it", async (check) => {
+    await qrDialog();
+    await run("gate.slow = 600;");
+    await enterOn("#generated-confirm");
+    await pause(100);
+    await run(`document.querySelector("#generated-qr-data").focus();`);
+    await realKey("ArrowRight");
+    check(await keyboardAt() === "generated-qr-data", "the case does not hold");
+    await wait(`!document.querySelector("#generated-confirm")?.getClientRects().length`, "the end of the dialog");
+    await run("gate.slow = 0;");
+    await settled();
+    const before = await names();
+    await realKey("Backspace");
+    await settled();
+    check(await names() === before, "Backspace removed a layer");
+  });
+  await testCase("lost keyboard: Settings is open", async (check) => {
+    await clickOn("a");
+    const before = await names();
+    await page.click("#settings");
+    await wait(shown("#settings-close"), "the settings");
+    await run(`document.querySelector("#settings-close").focus();`);
+    await realKey("Backspace");
+    await settled();
+    check(await names() === before, "Backspace removed the layer behind the settings");
+    await page.click("#settings-close");
+  });
+  await testCase("lost keyboard: Save in the form of a slot", async (check) => {
+    await edit({ op: "defineSlot", slot: { name: "title", layer: id.t, kind: "text" } });
+    await select("t");
+    await page.click("#properties-tab");
+    await wait(`document.querySelector(".slot-edit")`, "the slot");
+    await run(`document.querySelector(".slot-edit").click();`);
+    await wait(`document.querySelector(".slot-edit-name")`, "the form");
+    await run(`[...document.querySelectorAll("button[aria-expanded=false]")].find((one) => one.textContent.trim().startsWith("Slots"))?.click();`);
+    await wait(shown(".slot-edit-save"), "Save");
+    await run(`type(document.querySelector(".slot-edit-name"), "headline"); gate.slow = 600; gate.sent = []; gate.send = window.fetch; window.fetch = (path, init) => { gate.sent.push(String(init?.body ?? "")); return gate.send(path, init); };`);
+    await enterOn(".slot-edit-save");
+    await pause(100);
+    await realKey("Backspace");
+    await run("gate.slow = 0;");
+    await pause(600);
+    await settled();
+    check(!await page.evaluate(`gate.sent.some((one) => one.includes('"op":"delete"'))`), "Backspace on Save removes the layer");
+    await run("window.fetch = gate.send;");
+  });
+  await testCase("lost keyboard: the button of the last undo goes off", async (check) => {
+    await clickOn("a");
+    // Studio gives the keyboard to the group around the button then.
+    await run(`const undo = document.querySelector("#undo"), both = undo.parentElement; undo.focus(); undo.disabled = true; both.tabIndex = -1; both.focus();`);
+    await realKey("Backspace");
+    await settled();
+    await run(`document.querySelector("#undo").disabled = false; document.querySelector("#undo").parentElement.removeAttribute("tabindex");`);
+    check((await names()).includes(id.a), "Backspace removed the layer");
+  });
+
+  // The keyboard is with the page: the keys work, with a fast and with a slow server.
+  const gone = async (check, name, what) => { await pause(600); await settled(); check(!(await names()).includes(id[name]), `${what}: Backspace or Delete does nothing`); };
+  const isChosen = (name) => wait(`document.querySelector('.layer.selected[data-id="${id[name]}"]')`, "the selection");
+  const FREE = {
+    "a click on a layer": async (check) => { await clickOn("a"); await realKey("Backspace"); await gone(check, "a", "layer"); },
+    "a second layer with Shift": async (check) => { await clickOn("a"); await clickAt(await centre("b"), 8); await wait(`document.querySelectorAll(".layer.selected").length === 2`, "two layers"); await realKey("Delete"); await gone(check, "a", "first"); await gone(check, "b", "second"); },
+    "a click in the layer list": async (check) => { await page.click("#layers-tab"); await clickReal(`#layers .layer[data-id="${id.a}"]`); await isChosen("a"); await realKey("Delete"); await gone(check, "a", "list"); },
+    "the keyboard in the layer list": async (check) => { await page.click("#layers-tab"); await run(`const row = document.querySelector('.layer[data-id="${id.a}"]'); (row.closest("[role=treeitem]") ?? row).focus();`); await realKey("Enter"); await isChosen("a"); await realKey("Delete"); await gone(check, "a", "list"); },
+    "Tab after a lost control": async (check, slow) => { await styledText(); await run("gate.slow = 600;"); await enterOn("#runs-apply"); await pause(100); await realKey("Tab"); await run(`document.querySelector("#canvas").focus();`); await realKey("Backspace"); await run(`gate.slow = ${slow};`); await gone(check, "t", "Tab"); },
+    "a click on a layer while Apply waits": async (check) => { await styledText(); await run("gate.slow = 600;"); await enterOn("#runs-apply"); await pause(100); await clickOn("a"); await realKey("Backspace"); await gone(check, "a", "page"); },
+    "a new QR code": async (check) => { const before = (await names()).split(","); await qrDialog(); await enterOn("#generated-confirm"); await wait(`!${shown("#generated-confirm")} && !document.querySelector("#generated-confirm")?.getClientRects().length`, "the end of the dialog"); await settled(); const made = (await names()).split(",").find((one) => !before.includes(one)); check(made, "no QR code"); await realKey("Backspace"); await pause(600); await settled(); check(!(await names()).includes(made), "Backspace does nothing"); },
+    "a press on a button that is off": async (check) => { await clickOn("a"); await clickAt(await page.evaluate(`(() => { const box = document.querySelector("#page-previous").getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()`)); check(await page.evaluate(`document.querySelector("#page-previous").disabled`), "the case does not hold"); await realKey("Backspace"); await gone(check, "a", "the button"); },
+    "a copy, the next page, and paste": async (check) => {
+      const other = (await pagesOf())[1], count = async () => (await read(other)).layers.length, before = await count();
+      await clickOn("a");
+      await realKey("c", 2);
+      await clickReal("#page-next");
+      await wait(`document.querySelector("#page-indicator").textContent.trim() === "2 / 2"`, "page 2");
+      await settled();
+      await realKey("v", 2);
+      await pause(600);
+      await settled();
+      check(await count() === before + 1, "paste does nothing on the next page");
+    },
+    "Centre, then an arrow key": async (check) => { await clickOn("a"); await clickReal("#inspector-action-1"); await pause(900); await settled(); const { y } = layer(await read(), "a").transform; await realKey("ArrowDown"); await pause(600); await settled(); check(layer(await read(), "a").transform.y === y + 1, "the arrow key does nothing"); await realKey("Backspace"); await gone(check, "a", "Centre"); },
+    "Ctrl+Z, then Backspace": async (check) => { await clickOn("b"); await realKey("ArrowRight"); await pause(700); await settled(); await clickOn("a"); await realKey("z", 2); await pause(700); await settled(); check(layer(await read(), "b").transform.x === 300, "undo does nothing"); await realKey("Backspace"); await gone(check, "a", "undo"); },
+    "the end of text editing": async (check) => { await clickOn("t"); await openEditor(); await wait(`document.querySelector(".inline-text-editor")`, "the editor"); await realKey("Escape"); await wait(`!document.querySelector(".inline-text-editor")`, "the end"); await isChosen("t"); await realKey("Backspace"); await gone(check, "t", "text"); },
+  };
+  const DIALOGS = { generated: ["#open-generated", "#generated-confirm"], export: ["#export", "#export-confirm"], settings: ["#settings", "#settings-close"], path: ['[data-shape="path"]', "#name-dialog-confirm"] };
+  for (const [dialog, [opener, inside]] of Object.entries(DIALOGS)) for (const how of ["its button", "Escape", "a click beside it"]) {
+    // These two do not close with a click beside them.
+    if (how === "a click beside it" && (dialog === "generated" || dialog === "path")) continue;
+    FREE[`the ${dialog} dialog closed with ${how}`] = async (check) => {
+    await clickOn("a");
+    await page.click(opener);
+    await wait(`document.querySelector("${inside}")?.getClientRects().length`, "the dialog");
+    await pause(300);
+    if (how === "Escape") await realKey("Escape");
+    else if (how === "a click beside it") await clickAt({ x: 4, y: 500 });
+    else {
+      if (dialog !== "settings") await run(`[...document.querySelector("${inside}").closest("[role=dialog]").querySelectorAll("button")].find((one) => one.textContent.trim() === "Cancel").dataset.cancelNow = "";`);
+      await clickReal(dialog === "settings" ? inside : "[data-cancel-now]");
+    }
+    await wait(`!document.querySelector("${inside}")?.getClientRects().length`, "the dialog closed");
+    await realKey("Backspace");
+    await gone(check, "a", `the keyboard is at ${await keyboardAt()}`);
+    };
+  }
+  const ADDED = {
+    rectangle: async () => { await page.click("#add-shape"); await clickReal('[data-shape="rect"]'); },
+    text: async () => { await page.click("#add-text"); await clickReal('[data-text-preset="heading"]'); },
+    paste: async () => { await clickOn("a"); await realKey("c", 2); await realKey("v", 2); },
+    duplicate: async () => { await clickOn("a"); await realKey("d", 2); },
+    "rectangle, and the drawer closed": async () => { await page.click("#add-shape"); await clickReal('[data-shape="rect"]'); await pause(700); await settled(); await clickReal("#add-panel-close"); },
+  };
+  for (const [what, add] of Object.entries(ADDED)) FREE[`a new layer: ${what}`] = async (check) => {
+    const before = (await names()).split(",");
+    await add();
+    await pause(700);
+    await settled();
+    const made = (await read()).layers.find((one) => !before.includes(one.id));
+    check(made, "no new layer");
+    // A new text is open for editing. Escape ends that.
+    if (what === "text") await realKey("Escape");
+    await realKey("ArrowRight");
+    await pause(600);
+    await settled();
+    check((await read()).layers.find((one) => one.id === made.id)?.transform.x === made.transform.x + 1, "the arrow key does nothing");
+    await realKey("Backspace");
+    await pause(600);
+    await settled();
+    check(!(await names()).includes(made.id), "Backspace does nothing");
+  };
+  for (const [what, act] of Object.entries(FREE)) for (const slow of [0, 300]) await testCase(`keyboard with the page: ${what}, ${slow ? "slow" : "fast"}`, async (check) => { await run(`gate.slow = ${slow};`); await act(check, slow); });
+  await testCase("a lost keyboard stops only the keys that change a layer", async (check) => {
+    await clickOn("b");
+    await realKey("ArrowRight");
+    await settled();
+    await styledText();
+    const before = await names();
+    await run("gate.slow = 1500;");
+    await enterOn("#runs-apply");
+    await pause(100);
+    check(await keyboardAt() === "BODY", "the case does not hold");
+    await run(`document.querySelector("#status").textContent = "";`);
+    await realKey("c", 2);
+    check(/Copied/.test(await status()), "copy does nothing");
+    await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: " ", code: "Space", windowsVirtualKeyCode: 32 });
+    check(await page.evaluate(`document.querySelector("#stage-viewport").classList.contains("pan-ready")`), "Space does not pan");
+    await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: " ", code: "Space", windowsVirtualKeyCode: 32 });
+    await realKey("z", 2);
+    await realKey("Backspace");
+    await realKey("k", 2);
+    await wait(`[...document.querySelectorAll("[role=dialog]")].some((one) => one.getClientRects().length)`, "the command search");
+    await realKey("Escape");
+    await run("gate.slow = 0;");
+    await pause(1700);
+    await settled();
+    check(await names() === before, "Ctrl+Z gave the keys to the page, and Backspace removed the layer");
+  });
+  await testCase("a click without a press gives the keys to the layers", async (check) => {
+    await styledText();
+    await run("gate.slow = 600;");
+    await enterOn("#runs-apply");
+    await pause(100);
+    check(await keyboardAt() === "BODY", "the case does not hold");
+    // As voice control or a screen reader can do it.
+    await run(`document.querySelector('.layer[data-id="${id.a}"]').click();`);
+    await isChosen("a");
+    await realKey("Backspace");
+    await gone(check, "a", "the click");
+  });
   await testCase("the browser warns while the undo of an agent step waits", async (check) => {
     await edit({ op: "rename", id: id.b, name: "Agent" });
     await run(`document.querySelector("#activity-tab").click();`);
