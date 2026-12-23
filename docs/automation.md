@@ -391,7 +391,7 @@ From 1.17.7, `undoStep` and `redoStep` describe a step:
 - `operation` is the name of the operation, `batch`, or a change of the page list, such as `removePage`. A batch can also have a `label`. `operation` is absent when the server does not know it.
 - `pageId` is the page that the edit changed. It is absent for a change of the page list.
 - `actor` is for display only. Do not use it for access control.
-- `request` is the value of the header `x-assemblash-request` of the write. The server keeps it in memory for the last 256 requests. Use it to find your own write when its answer was lost.
+- `request` is the value of the header `x-assemblash-request` of the write. The header has 1 to 64 ASCII letters, digits or hyphens. The server ignores each other value. It keeps the value in memory for the last 256 requests. Use it to find your own write when its answer was lost. Use a new value for each write. `request` is only in the HTTP answers. The MCP tool `list_pages` does not have it.
 
 Send the transaction to undo or redo this step, or none:
 
@@ -401,7 +401,7 @@ Send the transaction to undo or redo this step, or none:
 
 When another step is next, the server answers `409` with `historyStepChanged` and changes nothing. Read the page list again. Do not send the request again without the check. Do not send `expectedTransaction` and `agentTransaction` together. A server before 1.17.7 refuses `expectedTransaction` with `400` and changes nothing. A request without it works as before.
 
-The answer of undo and redo has `revision`, `undoStep` and `redoStep` from 1.17.7. Its `transaction` names the undo itself, and not a step. Do not send it as `expectedTransaction`.
+From 1.17.7, the HTTP answer of undo and redo has `revision`, `undoStep` and `redoStep`. The answer of the MCP tools does not have them: read `list_pages`. The `transaction` of an answer names the undo itself, and not a step. Do not send it as `expectedTransaction`.
 
 The CLI commands `undo` and `redo` have no option for this check.
 
