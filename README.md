@@ -45,13 +45,13 @@ You do not need an account or an AI model.
 
 ## Quick start
 
-This guide covers **1.17.6**. See the [changelog](CHANGELOG.md) for other versions.
+This guide covers **1.17.7**. See the [changelog](CHANGELOG.md) for other versions.
 
 ### Start Studio on Windows
 
 1. Open [GitHub Releases](https://github.com/VidGuiCode/assemblash/releases/latest).
-2. Download `assemblash-v1.17.6-windows-x86_64-setup.exe` for Intel or AMD.
-   For Windows on ARM64, use `assemblash-v1.17.6-windows-aarch64-setup.exe`.
+2. Download `assemblash-v1.17.7-windows-x86_64-setup.exe` for Intel or AMD.
+   For Windows on ARM64, use `assemblash-v1.17.7-windows-aarch64-setup.exe`.
 3. Check the source, publisher information and release checksum before you open Setup.
 4. Open Setup and check the installation folder.
 5. Select the desktop shortcut if you want one.
@@ -65,7 +65,7 @@ If you start Studio again with the same workspace, it opens the running editor.
 <details>
 <summary>Windows portable ZIP, CLI access, repair and removal</summary>
 
-For a portable copy, download `assemblash-v1.17.6-windows-x86_64.zip` or `assemblash-v1.17.6-windows-aarch64.zip`.
+For a portable copy, download `assemblash-v1.17.7-windows-x86_64.zip` or `assemblash-v1.17.7-windows-aarch64.zip`.
 Extract the complete ZIP into a writable folder.
 Open `assemblash-studio.exe`. Keep `assemblash.exe` and the `.assemblash-portable` file beside it.
 If you move this folder, copy your MCP configuration again.
@@ -92,7 +92,7 @@ Find your file on the [release page](https://github.com/VidGuiCode/assemblash/re
 - **macOS or Linux archive** — Extract the `.tar.gz` file. Open `assemblash` in the extracted folder.
   Keep the terminal open while you work.
 - **Debian or Ubuntu** — Open a terminal in the download folder.
-  Run `sudo apt install ./assemblash_1.17.6-1_amd64.deb`. Use the `arm64` file on ARM64.
+  Run `sudo apt install ./assemblash_1.17.7-1_amd64.deb`. Use the `arm64` file on ARM64.
   Open Assemblash from the application menu.
 
 Studio opens in your browser.
@@ -228,6 +228,9 @@ From 1.17.1, one project can hold more than one page.
   Selected pages go to one PDF, or to one numbered image for each page in a ZIP file.
 - Undo reverses the newest step on any page and shows that page.
   Undo also restores a removed page.
+- From 1.17.7, Studio asks before **Undo** or **Redo** takes a step that you did not see.
+  The question shows the kind of change, the page and who made it. Nothing changes before you confirm.
+  When only you change the project, there is no question.
 - Studio remembers the page that you edit.
 - Studio keeps images only for the pages in view and the next page on each side.
   It also keeps up to 64 MiB of encoded previews. During a fast scroll, a page that you did not see before can be blank for a short time.
@@ -267,7 +270,7 @@ This setting changes only the editor appearance.
 
 ### Check for an update
 
-**If you use 1.16.4 or earlier**, stop Assemblash before you install 1.17.6 from the [release page](https://github.com/VidGuiCode/assemblash/releases/latest).
+**If you use 1.16.4 or earlier**, stop Assemblash before you install 1.17.7 from the [release page](https://github.com/VidGuiCode/assemblash/releases/latest).
 Keep your existing workspace. For a managed installation, use the same package manager.
 
 **From 1.16.5**, use the local editor for the next update.
@@ -416,6 +419,7 @@ Copy the complete project folder for a backup. Keep a copy of the required font 
 | The AI client cannot start Assemblash | Copy the configuration again from **Home**. Check both full paths. |
 | `projectLocked` | Connect to the running editor. Follow the [recovery guide](docs/automation.md#locks-and-recovery). Never delete `.assemblash-lock`. |
 | `versionConflict` | Read the document again. Check the latest edits before you retry. |
+| `historyStepChanged` | Another step is next. Read `undoStep` and `redoStep` again before you undo or redo. |
 
 ## Stability and limits
 
@@ -452,10 +456,10 @@ cargo install --locked --path crates/assemblash-cli
 
 Use the [Windows build guide](packaging/windows/README.md) to build the Studio launcher and Setup.
 
-After publication, use the release tag to install the 1.17.6 CLI.
+After publication, use the release tag to install the 1.17.7 CLI.
 
 ```sh
-cargo install --git https://github.com/VidGuiCode/assemblash --tag v1.17.6 assemblash-cli
+cargo install --git https://github.com/VidGuiCode/assemblash --tag v1.17.7 assemblash-cli
 ```
 
 <details>

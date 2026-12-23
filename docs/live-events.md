@@ -141,6 +141,9 @@ Read the journal again. Do not repeat the request without the two checks.
 A request with only one check returns `400`. Redo does not accept these checks.
 Ordinary undo still accepts a request without either field.
 
+From 1.17.7, you can undo or redo one named step of any actor.
+See [Undo or redo one step](automation.md#undo-or-redo-one-step).
+
 ## Compatibility
 
 Use `GET /api/schema/event` to read the JSON Schema.

@@ -196,12 +196,15 @@ The schema version stays `1`. A page document is a normal document.
 | `duplicate` | Copies the page `pageId` directly after it. The copy gets new IDs. A change to the copy does not change the source. |
 | `move` | Moves the page `pageId` to the position `to`. `to` counts the positions without the page. |
 | `remove` | Removes the page `pageId` from the page list. Its files stay, and undo restores the page. |
+| `removeUnchanged` | From 1.17.7. Removes the page `pageId` only while its `revision` is `expectedRevision`. If not, the engine refuses it with `versionConflict`. |
 
 Position `0` is before the first page. Without `at`, the new pages go at the end. Each change is one undo step.
 
 An asset for `insertImages` must be in the asset list of a page, for example after an upload. An SVG asset has no pixel size. It cannot become a page in this release.
 
 Send `expectedPages` with a change. It is the list of page IDs, in the order that you read them. If the page list changed after you read it, the engine refuses the change with `pageListChanged`. Send `dryRun` to make all checks and change nothing.
+
+`expectedPages` compares the IDs of the pages, not their content. Use `removeUnchanged` to keep a page that another client changed after you read it. A build before 1.17.7 refuses this action. From 1.17.7, the engine refuses `expectedRevision` beside another action. Earlier builds ignore it there.
 
 The engine does not remove the last page. It also does not remove a page that holds a protected, locked or read-only layer, because it cannot delete that layer.
 
@@ -216,7 +219,7 @@ A caller that sends no `pageId` gets the same results as from 1.17.0 for a proje
 
 ### Undo and redo across pages
 
-Undo and redo work on the full project. Undo reverses the newest step: a page change or an edit on one page. Undo and redo take no `pageId`. A new change after an undo ends the steps that you can redo.
+Undo and redo work on the full project. Undo reverses the newest step: a page change or an edit on one page. Undo and redo take no `pageId`. From 1.17.7, `expectedTransaction` names the step: see [Undo or redo one step](automation.md#undo-or-redo-one-step). A new change after an undo ends the steps that you can redo.
 
 A build before 1.17.1 can change the root page. When you open the project again, the engine adds one such step to the project journal. Undo then reverses it as the newest step. After two or more such steps on a page, undo stops at that page with `pageHistoryChanged`. Undo also stops when it would remove a page that has steps outside the project journal.
 

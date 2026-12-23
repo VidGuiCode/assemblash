@@ -41,7 +41,8 @@ Each operation has these properties:
 
 - **One transaction.** The history records the operation once. One undo reverts it.
 - **Expected version.** A caller sends the document version that it read. If the document has moved on, the engine refuses the operation with `versionConflict`.
-- **Expected revision** (from 1.17.5). A version number can come back: an undo and a new edit give the same number to other content. A `revision` does not come back. Send `expectedRevision` when an edit replaces a full list or object that you read, such as `guides`. If the content is not the same, the engine refuses the operation with `versionConflict`, and the details have `actualRevision`.
+- **Expected revision** (from 1.17.5). A version number can come back: an undo and a new edit give the same number to other content. A `revision` does not come back. Send `expectedRevision` when an edit replaces a full list or object that you read, such as `guides`. If the content is not the same, the engine refuses the operation with `versionConflict`, and the details have `actualRevision`. From 1.17.7, the routes for charts, tables and QR codes take it too.
+- **Expected step** (from 1.17.7). Undo takes the newest step of the project, and another client can add one at each moment. Send `expectedTransaction` to undo or redo exactly one step, or none. See [Undo or redo one step](#undo-or-redo-one-step).
 - **Dry run.** The engine reports what the operation would do and commits nothing.
 - **Actor.** The history records `human`, `agent`, `script`, or `adapter`, and an optional name.
 - **Protection.** The engine refuses a change to a `protected`, `readOnly`, or `locked` layer. A `locked` layer has the explicit `allowLocked` override. The other two have none.
@@ -62,7 +63,7 @@ cargo install --locked --path crates/assemblash-cli
 After publication, you can install the tagged version directly.
 
 ```sh
-cargo install --git https://github.com/VidGuiCode/assemblash --tag v1.17.6 assemblash-cli
+cargo install --git https://github.com/VidGuiCode/assemblash --tag v1.17.7 assemblash-cli
 ```
 
 The main commands:
@@ -259,7 +260,7 @@ The main routes:
 | `GET /api/projects/{id}/validate` | Validate the document. |
 | `POST /api/projects/{id}/operations` | Apply one operation. |
 | `POST /api/projects/{id}/operation-batches` | Apply a group of operations. |
-| `POST /api/projects/{id}/undo`, `.../redo` | Undo or redo. See [Undo the newest agent edit](live-events.md#undo-the-newest-agent-edit). |
+| `POST /api/projects/{id}/undo`, `.../redo` | Undo or redo. See [Undo or redo one step](#undo-or-redo-one-step) and [Undo the newest agent edit](live-events.md#undo-the-newest-agent-edit). |
 | `GET /api/projects/{id}/history` | Read the journal. `?tail=N` reads the newest `N` entries, up to 1000. `sequence` counts all entries. |
 | `POST /api/projects/{id}/assets` | Import an asset. |
 | `GET /api/projects/{id}/preview.png`, `.../preview.svg`, `.../thumbnail.png` | Render a preview or thumbnail. See [Preview parameters](#preview-parameters). |
@@ -289,7 +290,9 @@ An operation request has this shape:
 
 The response has `version`, `dryRun`, an optional `transaction` ID, the outcome, optional `warnings`, and an optional `document`. Add `?includeDocument=true` to an operation request to receive the document as `GET .../document` serves it. The response then also has its `revision` (from 1.17.5).
 
-From 1.17.5, an operation request, a dry run and an operation batch take an optional `expectedRevision`. Read it from the `x-assemblash-revision` header of `GET .../document`, from the `revision` of a write response, or from the page list. An older server refuses a request that has this field with `400`, and changes nothing. Undo, redo and the other routes do not take it.
+From 1.17.5, an operation request, a dry run and an operation batch take an optional `expectedRevision`. Read it from the `x-assemblash-revision` header of `GET .../document`, from the `revision` of a write response, or from the page list. An older server refuses a request that has this field with `400`, and changes nothing.
+
+From 1.17.7, `POST .../generated-layers` and `PUT .../generated-layers/{layer}` take `expectedRevision` too, and their answers have the new `revision` of the page. An older server refuses the field with `400`. The upload `POST .../assets` compares nothing. Its answer has `previousRevision` and `revision`: the page directly before and directly after the import. Compare `previousRevision` with the page that you read, and send `revision` as `expectedRevision` of the next operation.
 
 A dry run returns no transaction and no warnings.
 
@@ -351,7 +354,9 @@ curl -o deck.pdf http://127.0.0.1:8787/api/projects/cover/exports/deck.pdf
 
 `revision` names the content of a page (from 1.17.2). It is an opaque text: compare it for equality only. It changes with each change of the page. It never comes back for other content. A `version` can come back: an undo and a new edit give the same `version` to other content. To find out whether an image of a page is old, compare `revision`. To protect a write, send `expectedVersion`, and from 1.17.5 also `expectedRevision`.
 
-`POST /api/projects/{id}/pages` applies one page change. `action` is `insert`, `insertImages`, `duplicate`, `move`, or `remove`. See [Page changes](document-model.md#page-changes).
+From 1.17.7, the page list also has `undoStep` and `redoStep`: the step that undo takes back next and the step that redo brings back next. `null` says that there is none.
+
+`POST /api/projects/{id}/pages` applies one page change. `action` is `insert`, `insertImages`, `duplicate`, `move`, `remove`, or `removeUnchanged` (1.17.7). See [Page changes](document-model.md#page-changes).
 
 ```json
 {
@@ -368,6 +373,37 @@ The response has `dryRun`, `transaction`, `pageIds`, and `pages`. `pageIds` list
 `GET .../exports/{file}` serves the `.png`, `.svg`, `.pdf`, `.jpg`, and `.webp` files of the `exports/` directory, with the media type of the format. A JPEG export is always `<name>.jpg`. From 1.17.3, the `x-assemblash-hash` header holds the hash of the bytes, in the form of `hash` in the export response. A later export with the same name replaces the file, so compare the two. See [Output files](paint-and-rendering.md#output-files).
 
 `POST .../variants` takes `variants` or `csv`, and `scale`, `format`, `quality`, `name`, `preview`, `pdfMode`, and `pageSize`. A `pdf` batch writes one PDF with one page for each variant. A vector PDF batch has `warnings` in the response. See [Variants](paint-and-rendering.md#variants).
+
+### Undo or redo one step
+
+From 1.17.7, `undoStep` and `redoStep` describe a step:
+
+```json
+{
+  "transaction": "txn_01M8HD41NJJ2A3QZEM91GQC3H0",
+  "operation": "update",
+  "pageId": "doc_01M8HD41MVVXZGC24NRV1NVJS1",
+  "actor": { "kind": "agent", "detail": "poster-agent" }
+}
+```
+
+- `transaction` names the step. For an edit, it is the `transaction` that the edit answered.
+- `operation` is the name of the operation, `batch`, or a change of the page list, such as `removePage`. A batch can also have a `label`. `operation` is absent when the server does not know it.
+- `pageId` is the page that the edit changed. It is absent for a change of the page list.
+- `actor` is for display only. Do not use it for access control.
+- `request` is the value of the header `x-assemblash-request` of the write. The server keeps it in memory for the last 256 requests. Use it to find your own write when its answer was lost.
+
+Send the transaction to undo or redo this step, or none:
+
+```json
+{ "actor": { "kind": "human" }, "expectedTransaction": "txn_01M8HD41NJJ2A3QZEM91GQC3H0" }
+```
+
+When another step is next, the server answers `409` with `historyStepChanged` and changes nothing. Read the page list again. Do not send the request again without the check. Do not send `expectedTransaction` and `agentTransaction` together. A server before 1.17.7 refuses `expectedTransaction` with `400` and changes nothing. A request without it works as before.
+
+The answer of undo and redo has `revision`, `undoStep` and `redoStep` from 1.17.7. Its `transaction` names the undo itself, and not a step. Do not send it as `expectedTransaction`.
+
+The CLI commands `undo` and `redo` have no option for this check.
 
 ### Project gallery
 
@@ -504,6 +540,7 @@ An error has one envelope. The common codes are:
 - `400` for a malformed request.
 - `401` for a missing or wrong token.
 - `409` for `versionConflict` or `projectLocked`.
+- `409` with `historyStepChanged` (from 1.17.7) when the step to undo or redo is not the one in `expectedTransaction`. `details` has `expected` and `actual`. `actual` is `null` when there is no step.
 - `409` with `projectFilesChanged` (from 1.17.5) when another program replaced the history of the project after a failed write. The engine changes nothing. Open the project again.
 - `500` with `saveUncertain` (from 1.17.5) when the disk did not confirm an edit and the engine could not take it back. The edit may have been saved. Do not send it again. Open the project again and read it first.
 - `409` for a project name that is not free: `projectExists` when a project has it, or `projectNameNotFree` when its folder has other files. `details` has the `id` and the `reason`: `leftovers`, `unfinishedCopy`, `claimed`, or `notEmpty`. Choose another name.
@@ -588,7 +625,7 @@ In the `insert_layer_tree` input schema, the `children` of a group is an untyped
 
 `add_chart_layer`, `add_table_layer`, and `add_qr_layer` make a generated layer from a spec, and `regenerate_layer` makes it again. The HTTP routes are `POST /api/projects/{id}/generated-layers` and `PUT /api/projects/{id}/generated-layers/{layer}`. See [charts-tables-and-qr.md](charts-tables-and-qr.md).
 
-`list_pages` returns the same JSON as `GET /api/projects/{id}/pages`. `change_pages` takes `change`, with the same `action` values as `POST /api/projects/{id}/pages`, and `expectedPages`, `dryRun`, and `actor`. Send `expectedPages` as `list_pages` returned the page IDs. Then a page list that another client changed is refused with `pageListChanged`.
+`list_pages` returns the same JSON as `GET /api/projects/{id}/pages`. `change_pages` takes `change`, with the same `action` values as `POST /api/projects/{id}/pages`, and `expectedPages`, `dryRun`, and `actor`. Send `expectedPages` as `list_pages` returned the page IDs. Then a page list that another client changed is refused with `pageListChanged`. From 1.17.7, `list_pages` also has `undoStep` and `redoStep`, and the action `removeUnchanged` removes a page only while its content is the content that you read.
 
 From 1.17.1, every change tool takes an optional `pageId`, with the same rules as HTTP. The result has `pageId` when the call named a page or the project has more than one page. `get_document_state`, `list_layers`, `get_layer`, `get_canvas_preview`, `render_document`, `find_overlaps`, and `export_document` also take `pageId`. `get_layer` without `pageId` finds the layer on any page. `import_asset` takes `pageId` to add the asset to that page. `add_chart_layer`, `add_table_layer`, `add_qr_layer`, and `regenerate_layer` refuse a page that is not the root page with `pageNotSupported`. `get_history` and `validate_document` use the root page.
 
@@ -599,9 +636,9 @@ A change to a text layer reports the same warnings immediately, in the `warnings
 The top bar shows the connected agents and the active tool.
 Select the agent indicator to open **Activity**.
 The editor uses the MCP client name when a hosted write has no explicit actor label.
-`get_document_state` answers with the `revision` of the page from 1.17.5. `update_canvas` and `apply_operations` take it as `expectedRevision`. The other tools ignore this argument. When the running editor is older than 1.17.5, the MCP server refuses a call with `expectedRevision`, and nothing changes.
+`get_document_state` answers with the `revision` of the page from 1.17.5. `update_canvas` and `apply_operations` take it as `expectedRevision`. From 1.17.7, `add_chart_layer`, `add_table_layer`, `add_qr_layer` and `regenerate_layer` take it too. The other tools ignore this argument. When the running editor is too old for a check, the MCP server refuses the call and names the version, and nothing changes.
 
-MCP undo and redo check `expectedVersion` when you supply it. This check also applies to a dry run.
+MCP undo and redo check `expectedVersion` when you supply it. From 1.17.7, they also take `expectedTransaction`: the `transaction` of the step in `undoStep` or `redoStep` of `list_pages`. When another step is next, the tool refuses, and nothing changes. Both checks also apply to a dry run.
 The MCP server provides 65 tools.
 
 For agents that work in a checkout of this repository, the skill is `skills/assemblash/SKILL.md`. It explains the document-first workflow and the guarantees that an integration must keep.

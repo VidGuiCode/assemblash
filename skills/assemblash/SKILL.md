@@ -415,6 +415,9 @@ prints the whole array as JSON on stdout instead and leaves stderr quiet.
   (`pageId`). Send `expectedPages` (the page ids as you read them): a list
   that changed is refused with `pageListChanged`. Each change is one undo
   step. Remove keeps the files, and undo restores the page.
+  To remove a page, prefer `removeUnchanged` (1.17.7 and newer) with
+  `pageId` and its `revision` as `expectedRevision`. It keeps a page that
+  another client changed after you read it. `remove` does not see that.
 - Send `pageId` (CLI `--page`) on every change and read of a page that is
   not the root page. Without it, a change goes to the page of the layers it
   names, and a create goes to the root page. `expectedVersion` is the
@@ -423,6 +426,11 @@ prints the whole array as JSON on stdout instead and leaves stderr quiet.
 - Undo and redo take no page. They reverse the newest step of the whole
   project, on any page. `pageHistoryChanged` means that another program
   edited that page since; undo stops there.
+- Undo takes the newest step, also when a person made it. From 1.17.7,
+  read `undoStep` or `redoStep` with `list_pages`, check that it is the step
+  that you mean, and send its `transaction` as `expectedTransaction`. On
+  `historyStepChanged`, read again. Never repeat the call without the check.
+  The `transaction` that an undo answers is not a step.
 - A PDF export without `pageId` holds every page in order. PNG, SVG, JPEG
   and WebP without `pageId` hold the root page. `pageId` selects one page.
   Do not combine `pageId` with `pages` (page sets).
@@ -479,7 +487,8 @@ prints the whole array as JSON on stdout instead and leaves stderr quiet.
   `[]` to clear) or `assemblash canvas set --guides v:120,h:337.5`
   (`--no-guides` clears). The list replaces all guides: read the document
   first, keep the entries of others, and send its `revision` as
-  `expectedRevision` (HTTP, `update_canvas`, `apply_operations`). A version
+  `expectedRevision` (HTTP, `update_canvas`, `apply_operations`, and from
+  1.17.7 the tools for charts, tables and QR codes). A version
   number can come back after an undo with other guides behind it.
 - Exports are sRGB only. `colorSpace: "cmyk"` on an export is refused with
   `colorSpaceNotSupported`. Do not promise a CMYK file.
