@@ -351,7 +351,7 @@ jobs:
         run: >-
           python -B scripts/candidate_checkpoint.py save
           --bin-dir target/release --output candidate-checkpoint
-          --target "${{ matrix.target-name }}" --version 1.17.5
+          --target "${{ matrix.target-name }}" --version 1.17.6
           --revision "${{ github.sha }}" --run-id "${{ github.run_id }}"
           --run-attempt "${{ github.run_attempt }}"
       - name: Save the two verified Windows executables
@@ -368,7 +368,7 @@ jobs:
         shell: bash
         run: |
           set -eu
-          name="assemblash-v1.17.5-${{ matrix.target-name }}"
+          name="assemblash-v1.17.6-${{ matrix.target-name }}"
           mkdir -p "candidate-dist/$name"
           cp target/release/assemblash "candidate-dist/$name/"
           cp LICENSE NOTICE THIRD_PARTY_LICENSES.md README.md CHANGELOG.md "candidate-dist/$name/"
@@ -383,7 +383,7 @@ jobs:
         shell: bash
         run: |
           set -eu
-          name="assemblash-v1.17.5-${{ matrix.target-name }}"
+          name="assemblash-v1.17.6-${{ matrix.target-name }}"
           cd candidate-dist
           python -c 'import hashlib,pathlib; digest,name=pathlib.Path("SHA256SUMS").read_text().split(); assert hashlib.sha256(pathlib.Path(name).read_bytes()).hexdigest()==digest, "candidate archive checksum mismatch"'
           mkdir extracted
@@ -394,7 +394,7 @@ jobs:
           python scripts/release_smoke.py \
             --binary "candidate-dist/extracted/$name/$binary" \
             --workspace "${{ runner.temp }}/assemblash-candidate-extracted-smoke" \
-            --expected-version 1.17.5
+            --expected-version 1.17.6
       - name: Install cargo-deb for candidate packaging
         timeout-minutes: 90
         if: runner.os == 'Linux'
@@ -410,13 +410,13 @@ jobs:
             linux-aarch64) arch=arm64 ;;
             *) exit 1 ;;
           esac
-          package="target/debian/assemblash_1.17.5-1_$arch.deb"
+          package="target/debian/assemblash_1.17.6-1_$arch.deb"
           test "$(dpkg-deb -f "$package" Package)" = assemblash
-          test "$(dpkg-deb -f "$package" Version)" = 1.17.5-1
+          test "$(dpkg-deb -f "$package" Version)" = 1.17.6-1
           test "$(dpkg-deb -f "$package" Architecture)" = "$arch"
           cp "$package" candidate-dist/
           sudo apt-get install -y "./$package"
-          test "$(/usr/bin/assemblash --version)" = 'assemblash 1.17.5'
+          test "$(/usr/bin/assemblash --version)" = 'assemblash 1.17.6'
           cmp target/release/assemblash /usr/bin/assemblash
           cmp packaging/linux/assemblash.desktop /usr/share/applications/assemblash.desktop
           cmp assets/assemblash-mark.svg /usr/share/icons/hicolor/scalable/apps/assemblash.svg
@@ -510,12 +510,12 @@ jobs:
         run: >-
           python -B scripts/candidate_checkpoint.py verify
           --input candidate-checkpoint
-          --target "${{ matrix.target-name }}" --version 1.17.5
+          --target "${{ matrix.target-name }}" --version 1.17.6
           --revision "${{ github.sha }}" --run-id "${{ github.run_id }}"
       - name: Package and test the unpublished Windows installer, ZIP and update files
         timeout-minutes: 30
         run: >-
-          python -B scripts/windows_distribution.py --version 1.17.5
+          python -B scripts/windows_distribution.py --version 1.17.6
           --target "${{ matrix.target-name }}" --bin-dir candidate-checkpoint
           --output candidate-dist --setup --fetch-nsis
       - name: Verify that the packages hold the verified executables
@@ -523,7 +523,7 @@ jobs:
         run: >-
           python -B scripts/candidate_checkpoint.py verify
           --input candidate-checkpoint --sums candidate-dist/SHA256SUMS
-          --target "${{ matrix.target-name }}" --version 1.17.5
+          --target "${{ matrix.target-name }}" --version 1.17.6
           --revision "${{ github.sha }}" --run-id "${{ github.run_id }}"
       - name: Save the unpublished candidate archive
         timeout-minutes: 10

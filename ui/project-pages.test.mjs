@@ -432,7 +432,7 @@ test("the page on the screen, the page controls and the target of an edit agree"
     assert.equal(await page.evaluate(`document.querySelector(".inline-text-editor")`), null);
     assert.equal(fixture.page(ONE).layers[0].text, "One");
     untouched("text typed on page 1 changed page 2");
-    assert.match(await statusText(), /not sent/i);
+    assert.match(await statusText(), /not saved.*keeps it/i);
   });
 
   await t.test("a page that does not load leaves page 1 on the screen, in the controls and as the target", async () => {

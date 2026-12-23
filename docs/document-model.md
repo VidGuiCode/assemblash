@@ -118,7 +118,7 @@ Studio edits the two fields in the canvas properties and sends them in one `upda
 
 ### Guides
 
-`guides` is a list of straight lines across the canvas. They help a person to position the layers. No layer snaps to a guide in this release.
+`guides` is a list of straight lines across the canvas. They help a person to position the layers. From 1.17.6, a layer that a person moves in Studio snaps to them. The `snapTo` operation does not have a guide as its target.
 
 ```json
 "canvas": {

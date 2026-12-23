@@ -4,6 +4,7 @@ import * as api from "./api.js";
 import { ActivityView, actorLabel, dateFormats, operationLabel } from "./activity-view.js";
 import { getLocale, t, type MessageKey } from "./i18n.js";
 import { mountMantinePortal, useLocaleRevision } from "./mantine-root.js";
+import type { Presses } from "./selection-tools.js";
 import { cachedThumbnail, hasThumbnail, requestThumbnail, thumbnailKey, thumbnailUrl, type ThumbnailOffset, type ThumbnailSource } from "./layer-thumbnails.js";
 
 export type DockView = "properties" | "layers" | "history" | "activity";
@@ -11,6 +12,8 @@ export type ReorderPosition = { at: "root"; index?: number } | { at: "in"; paren
 export interface StructureSnapshot {
   document: api.Document | null;
   selectedIds: readonly string[];
+  /** A button for the selection is down, so the buttons stay. */
+  pressed?: boolean;
   query: string;
   history: { entries: readonly api.HistoryEntry[]; position: number; head: number } | null;
   dock?: DockView;
@@ -22,10 +25,12 @@ export interface StructureCommands {
   select(id: string, additive: boolean): void;
   toggleVisibility(id: string): void;
   toggleLocked(id: string): void;
+  /** The field for a new name opens. */
+  renameStarts?(id: string): void;
   rename(id: string, name: string): void;
   reorder(draggedId: string, targetId: string, position: ReorderPosition): void;
-  groupSelection(): void;
-  deleteSelection(): void;
+  /** Group and Delete, for the selection. */
+  presses: Pick<Presses, "down" | "click">;
   undo(): void;
   redo(): void;
   showDock(view: DockView): void;
@@ -251,7 +256,7 @@ export function LayerTree({ snapshot, commands }: { snapshot: StructureSnapshot;
       if (!node) return;
       if (event.key === "F2") {
         event.preventDefault(); event.stopPropagation();
-        if (!node.guarded && api.isEditable(node.layer)) setRenaming(node.value);
+        if (!node.guarded && api.isEditable(node.layer)) { commands.renameStarts?.(node.value); setRenaming(node.value); }
       }
       if (event.key === "Enter" || event.key === " ") {
         event.preventDefault(); event.stopPropagation(); commands.select(node.value, event.shiftKey || event.ctrlKey || event.metaKey);
@@ -267,7 +272,7 @@ export function LayerTree({ snapshot, commands }: { snapshot: StructureSnapshot;
       const { layer, parent, guarded, offset } = node as LayerNode;
       return <LayerRow layer={layer} depth={level - 1} parent={parent} offset={offset} inheritedGuard={guarded}
         snapshot={snapshot} commands={commands} elementProps={elementProps} renaming={renaming === layer.id}
-        startRename={() => setRenaming(layer.id)} finishRename={() => setRenaming(null)}
+        startRename={() => { commands.renameStarts?.(layer.id); setRenaming(layer.id); }} finishRename={() => setRenaming(null)}
         expanded={nodeExpanded} hasChildren={hasChildren} toggleExpanded={() => tree.toggleExpanded(layer.id)} />;
     }} />;
 }
@@ -318,7 +323,7 @@ export function StructurePanel({ snapshot, commands }: { snapshot: StructureSnap
   useEffect(() => { if (snapshot.dock) setDock(snapshot.dock); }, [snapshot.dock]);
   const flat = snapshot.document ? api.flatten(api.layersOf(snapshot.document)) : [];
   const selected = flat.filter((row) => snapshot.selectedIds.includes(row.layer.id));
-  const editable = selected.length > 0 && selected.every((row) => {
+  const canEdit = selected.length > 0 && selected.every((row) => {
     if (!api.isEditable(row.layer)) return false;
     let parent = row.parent;
     while (parent) {
@@ -328,7 +333,11 @@ export function StructurePanel({ snapshot, commands }: { snapshot: StructureSnap
     }
     return true;
   });
-  const canGroup = editable && selected.length > 1;
+  // During a press the buttons stay, also when another client locks or removes
+  // the layer. The click is then refused with a message.
+  const buttons = useRef({ editable: false, canGroup: false });
+  if (!snapshot.pressed) buttons.current = { editable: canEdit, canGroup: canEdit && selected.length > 1 };
+  const { editable, canGroup } = buttons.current;
   const open = (value: string | null) => {
     if (value === "properties" || value === "layers" || value === "history" || value === "activity") {
       setDock(value);
@@ -352,11 +361,13 @@ export function StructurePanel({ snapshot, commands }: { snapshot: StructureSnap
         <LayerTree snapshot={snapshot} commands={commands} />
         {/* The actions show only when they can act. The buttons stay in the
             document, because the controller holds them by id. */}
-        <Group className="structure-actions" gap="xs" wrap="nowrap" hidden={!editable}>
+        <Group className="structure-actions" gap="xs" wrap="nowrap" hidden={!editable}
+          onPointerDown={(event) => commands.presses.down(event.nativeEvent)}
+          onKeyDown={(event) => commands.presses.down(event.nativeEvent)}>
           <Button id="group-layers" variant="default" size="xs" hidden={!canGroup} disabled={!canGroup}
-            leftSection={icon("ph-stack")} onClick={commands.groupSelection}>{t("layers.groupButton")}</Button>
+            leftSection={icon("ph-stack")} data-selection-action="context.group" onClick={(event) => commands.presses.click(event.nativeEvent)}>{t("layers.groupButton")}</Button>
           <Button id="delete-layer" variant="subtle" color="red" size="xs" hidden={!editable} disabled={!editable}
-            leftSection={icon("ph-trash")} onClick={commands.deleteSelection}>{t("layers.deleteButton")}</Button>
+            leftSection={icon("ph-trash")} data-selection-action="context.delete" onClick={(event) => commands.presses.click(event.nativeEvent)}>{t("layers.deleteButton")}</Button>
         </Group>
       </Stack>
     </Tabs.Panel>

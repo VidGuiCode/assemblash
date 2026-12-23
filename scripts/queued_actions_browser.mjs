@@ -1,0 +1,1193 @@
+// Browser acceptance for one edit of every type that Studio puts in its queue.
+//
+// Only a gesture is sent again after a conflict: see queued_edits_browser.mjs.
+// Every other edit belongs to the project, the page and the state that the
+// person saw. It is sent one time, and it is refused when another client
+// changed the page before it.
+//
+// The check holds the writes of Studio in the browser. For each edit:
+//   slow      it waits behind an own move, and both are saved
+//   behind    it waits behind an own move, and another client is faster
+//   held      it is on its way itself, and another client is faster
+//   lost      its answer is lost, and a later edit waits
+//   project   the person chose another project before the action
+//
+//   node scripts/queued_actions_browser.mjs --binary <assemblash> \
+//     --workspace <fresh folder> --output <result.json>
+//
+//   --ui <folder>   use this interface build, not the embedded one
+//   --part 1/4      run each fourth case, to run the parts side by side
+//   --only <text>   run only the cases with a name that matches
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { startBrowser } from "../ui/browser-harness.mjs";
+import { cli, pause, serve, serveInterface } from "./page_view_server.mjs";
+
+const options = Object.fromEntries(process.argv.slice(2).reduce((all, value, index, args) => {
+  if (value.startsWith("--")) all.push([value.slice(2), args[index + 1]]);
+  return all;
+}, []));
+for (const key of ["binary", "workspace", "output"]) assert.ok(options[key], `Require --${key}`);
+const binary = resolve(options.binary), workspace = resolve(options.workspace), output = resolve(options.output);
+assert.ok(!existsSync(join(workspace, "projects")), "Use a fresh workspace");
+mkdirSync(dirname(output), { recursive: true });
+const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+cli(binary, "workspace", "--workspace", workspace);
+writeFileSync(join(workspace, "config.toml"), "open-browser = false\nbind = '127.0.0.1'\n");
+cli(binary, "font", "add", join(repo, "crates/assemblash-renderer/tests/fonts/NotoSans-Subset.ttf"), "--license", "OFL-1.1", "--font-store", join(workspace, "fonts"));
+for (const name of ["deck", "other"]) {
+  cli(binary, "new", join(workspace, "projects", name), "--width", 800, "--height", 800, "--background", "#ffffff", "--name", name);
+}
+const result = { check: "queuedActions", ok: false, cases: 0 };
+const failures = [];
+const [part, parts] = (options.part ?? "1/1").split("/").map(Number);
+assert.ok(part >= 1 && part <= parts, "Use --part as 1/4");
+let count = 0;
+const server = await serve(binary, workspace);
+const actor = { kind: "agent", name: "queue-check" };
+let front, browser;
+
+async function call(path, body, project = "deck", method = "POST") {
+  const response = await fetch(`${server.base}/api/projects/${project}${path}`, body === undefined ? undefined
+    : { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const answer = await response.json();
+  assert.ok(response.ok, `${path}: ${JSON.stringify(answer)}`);
+  return answer;
+}
+
+try {
+  const root = (await call("/document")).id;
+  const pagesOf = async () => { const { pages } = await call("/pages"); return pages.map((one) => one.pageId); };
+  const edit = (operation) => call("/operations", { actor, pageId: root, operation });
+  const read = async (page = root) => call(`/document?pageId=${page}`);
+  // Something to undo and to redo in the other project.
+  for (const name of ["one", "two", "three"]) await call("/operations", { actor, operation: { op: "create", type: "shape", name, position: { at: "root" }, transform: { x: 10, y: 10, width: 50, height: 50 }, shape: { kind: "rect" }, fill: "#336699" } }, "other");
+  await call("/undo", { actor }, "other");
+  await call("/pages", { action: "insert", actor }, "other");
+  const elsewhere = async () => {
+    const { pages } = await call("/pages", undefined, "other");
+    return JSON.stringify([pages, await call("/document", undefined, "other"), (await call("/history", undefined, "other")).position]);
+  };
+
+  if (options.ui) front = await serveInterface(resolve(options.ui), server.base);
+  browser = await startBrowser(front?.base ?? server.base, 1500, 1000);
+  assert.ok(browser, "Chrome or Chromium is required");
+  const { page } = browser;
+  const run = (script) => page.evaluate(`(() => { ${script} })()`);
+  // The fields report the focus as in a window that the person uses.
+  await page.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+  for (const name of ["other", "deck"]) {
+    await page.click("#project-add");
+    await page.waitFor(`document.querySelector('#project-options [data-project-id="${name}"]')`, "the project in the picker");
+    await page.click(`#project-options [data-project-id="${name}"]`);
+    await page.waitFor(`document.querySelector('[role=tab][data-tab-id="${name}"][aria-selected=true]') && !document.querySelector("#canvas").hidden`, `the project ${name}`);
+  }
+  await page.click("#zoom-100");
+  await page.click("#layers-tab");
+  await page.click("#view-menu");
+  await page.waitFor(`document.querySelector("[data-overlay]")`, "the view menu");
+  // Releases before 1.17.6 do not have this switch.
+  await run(`document.querySelector('[data-overlay="snap"][aria-checked=true]')?.click();`);
+  await page.click("#view-menu");
+  // Each write waits in `held` until the check says what happens to it.
+  await run(`
+    const real = window.fetch;
+    window.gate = { held: [], hold: false, said: [] };
+    window.confirm = () => true;
+    window.fetch = async (path, init) => {
+      if (!["POST", "PUT"].includes(init?.method) || !/\\/(operations|operation-batches|generated-layers|pages|undo|redo)([/?]|$)/.test(String(path))) return real(path, init);
+      const fate = gate.hold ? await new Promise((go) => gate.held.push(go)) : "pass";
+      const answer = await real(path, init);
+      if (fate === "lose") throw new TypeError("Failed to fetch");
+      return answer;
+    };
+    const status = document.querySelector("#status");
+    new MutationObserver(() => gate.said.push(status.textContent)).observe(status, { childList: true, characterData: true, subtree: true });
+    window.type = (input, text) => {
+      input.focus();
+      Object.getOwnPropertyDescriptor(input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype, "value").set.call(input, text);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    window.enter = (input) => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: input instanceof HTMLTextAreaElement, bubbles: true, cancelable: true }));
+    window.leaves = () => { const event = new Event("beforeunload", { cancelable: true }); window.dispatchEvent(event); return !event.defaultPrevented; };
+  `);
+
+  let id = {};
+  const status = () => page.evaluate(`document.querySelector("#status").textContent`);
+  const wait = (test, what) => page.waitFor(test, what, 8000);
+  const quiet = async () => {
+    for (let calm = 0, left = 200; calm < 3 && left > 0; left -= 1) {
+      calm = await page.evaluate(`!gate.held.length && !document.querySelector("#save-state").textContent.match(/Working|Saving/) && ["settled", undefined].includes(document.querySelector("#canvas").dataset.view)`) ? calm + 1 : 0;
+      await pause(25);
+    }
+  };
+  const release = async (fate, more) => {
+    await wait("gate.held.length", "a write that waits");
+    await run(`gate.hold = ${more}; gate.held.shift()(${JSON.stringify(fate)});`);
+  };
+  const select = async (...names) => {
+    await run(names.map((name, index) => `document.querySelector('.layer[data-id="${id[name]}"]').dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: ${index > 0} }));`).join("") + `document.querySelector("#canvas").focus();`);
+    await wait(`document.querySelectorAll(".layer.selected").length === ${names.length} && document.querySelector('.layer.selected[data-id="${id[names[0]]}"]')`, "the selection");
+  };
+  const press = (key, extra = "") => run(`document.querySelector("#canvas").dispatchEvent(new KeyboardEvent("keydown", { key: "${key}", bubbles: true, cancelable: true${extra} }));`);
+  const openMenu = async () => {
+    await run(`document.querySelector(".layer.selected").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 300, clientY: 300 }));`);
+    await wait(`document.querySelector("#context-menu [role=menuitem]")`, "the context menu");
+  };
+  const choose = (label) => run(`[...document.querySelectorAll("#context-menu [role=menuitem]")].find((one) => one.textContent.trim() === ${JSON.stringify(label)}).click();`);
+  const menu = async (label) => { await openMenu(); await choose(label); };
+  const pageMenu = async (label) => {
+    await run(`document.querySelector('[aria-label="More page options"]').click();`);
+    await wait(`[...document.querySelectorAll("[role=menuitem]")].some((one) => one.textContent.trim() === ${JSON.stringify(label)})`, "the page menu");
+    await run(`[...document.querySelectorAll("[role=menuitem]")].find((one) => one.textContent.trim() === ${JSON.stringify(label)}).click();`);
+  };
+  const openEditor = () => run(`document.querySelector('.layer-hitbox[data-id="${id.t}"]').dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));`);
+  const editorText = () => page.evaluate(`document.querySelector(".inline-text-editor")?.value ?? null`);
+  const canvasField = async (selector) => {
+    await page.click("#edit-canvas");
+    await wait(`!document.querySelector(".layer.selected") && document.querySelector(${JSON.stringify(selector)})`, "the page settings");
+  };
+  const png = `Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="), (one) => one.charCodeAt(0))`;
+  const file = `(() => { const data = new DataTransfer(); data.items.add(new File([${png}], "dot.png", { type: "image/png" })); return data; })()`;
+  const at = (doc, name) => doc.layers.findIndex((one) => one.id === id[name]);
+  const layer = (doc, name) => doc.layers[at(doc, name)];
+
+  /** Every edit: how the person makes it, and how the page looks when it is saved. */
+  const EDITS = {
+    "text on the canvas": [async () => { await openEditor(); await run(`const area = document.querySelector(".inline-text-editor"); type(area, "Mine"); enter(area);`); }, (doc) => layer(doc, "t").text === "Mine"],
+    "a property": [async () => { await select("a"); await run(`const input = document.querySelector("#transform-opacity"); type(input, "0.5"); enter(input);`); }, (doc) => layer(doc, "a").opacity === 0.5],
+    "a typed position": [async () => { await select("a"); await run(`const input = document.querySelector("#transform-x"); type(input, "33"); enter(input);`); }, (doc) => layer(doc, "a").transform.x === 33],
+    "a name": [async () => { await select("a"); await run(`document.querySelector('.layer[data-id="${id.a}"]').dispatchEvent(new KeyboardEvent("keydown", { key: "F2", bubbles: true, cancelable: true }));`); await wait(`document.querySelector(".layer-rename")`, "the name field"); await run(`const input = document.querySelector(".layer-rename"); type(input, "Mine"); enter(input);`); }, (doc) => layer(doc, "a").name === "Mine"],
+    hide: [async () => { await select("a"); await menu("Hide"); }, (doc) => layer(doc, "a").visible === false],
+    lock: [async () => { await select("a"); await menu("Lock"); }, (doc) => layer(doc, "a").locked === true],
+    "bring forward": [async () => { await select("a"); await menu("Bring forward"); }, (doc) => at(doc, "a") === 1],
+    align: [async () => { await select("a"); await menu("Align left"); }, (doc) => layer(doc, "a").transform.x === 0],
+    group: [async () => { await select("a", "c"); await menu("Group"); }, (doc) => doc.layers.some((one) => one.type === "group")],
+    delete: [async () => { await select("a"); await press("Delete"); }, (doc) => at(doc, "a") === -1],
+    duplicate: [async () => { await select("a"); await menu("Duplicate"); }, (doc) => doc.layers.length === 5],
+    paste: [async () => { await select("a"); await menu("Copy"); await menu("Paste"); }, (doc) => doc.layers.length === 5],
+    "a new shape": [() => run(`document.querySelector('[data-shape="rect"]').click();`), (doc) => doc.layers.length === 5],
+    "a new path": [async () => { await run(`document.querySelector('[data-shape="path"]').click();`); await wait(`document.querySelector("#name-dialog-input")`, "the path dialog"); await run(`type(document.querySelector("#name-dialog-input"), "M0 0 L10 10 L0 10 Z"); document.querySelector("#name-dialog-confirm").click();`); }, (doc) => doc.layers.length === 5],
+    "a new text": [() => run(`document.querySelector('[data-text-preset="heading"]').click();`), (doc) => doc.layers.some((one) => one.text === "Add a heading")],
+    "a new image": [() => run(`document.querySelector("#stage-viewport").dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, clientX: 1, clientY: 1, dataTransfer: ${file} }));`), (doc) => doc.layers.some((one) => one.type === "image")],
+    "a new QR code": [async () => {
+      await run(`document.querySelector("#open-generated").click();`);
+      await wait(`document.querySelector("#generated-kind")`, "the chart dialog");
+      await run(`document.querySelector('#generated-kind input[value="qr"]').click();`);
+      await wait(`document.querySelector("#generated-qr-data")`, "the field for the QR code");
+      await run(`type(document.querySelector("#generated-qr-data"), "mine");`);
+      await page.click("#generated-confirm");
+    }, (doc) => doc.layers.some((one) => one.type === "svg")],
+    "a guide": [async () => { await canvasField("#guide-new-position"); await run(`const input = document.querySelector("#guide-new-position"); type(input, "123"); setTimeout(() => document.querySelector("#guide-add").click(), 30);`); await pause(80); }, (doc) => doc.canvas.guides?.some((one) => one.position === 123)],
+    "the page size": [async () => { await canvasField("#canvas-width"); await run(`type(document.querySelector("#canvas-width"), "810"); document.querySelector("#canvas-apply").click();`); }, (doc) => doc.canvas.width === 810],
+    "a background image": [async () => { await canvasField("#canvas-background-image"); await run(`const input = [...document.querySelectorAll(".canvas-image-input input[type=file], #advanced-inspector input[type=file]")][0]; input.files = ${file}.files; input.dispatchEvent(new Event("change", { bubbles: true })); setTimeout(() => [...document.querySelectorAll(".canvas-image-input button")].at(-1)?.click(), 50);`); await pause(120); }, (doc) => Boolean(doc.canvas.backgroundImage)],
+    undo: [() => page.click("#undo"), null],
+    redo: [() => page.click("#redo"), null],
+    "add a page": [() => page.click("#page-add"), null, (pages, before) => pages.length === 3 && pages[0] === before[0] && pages[2] === before[1]],
+    "duplicate a page": [() => pageMenu("Duplicate page"), null, (pages, before) => pages.length === 3 && pages[2] === before[1]],
+    "move a page": [() => pageMenu("Move page down"), null, (pages, before) => pages.join() === [before[1], before[0]].join()],
+    "remove a page": [() => pageMenu("Remove page"), null, (pages, before) => pages.join() === before[1]],
+    "add images as pages": [async () => { await pageMenu("Add images as pages"); await run(`const input = document.querySelector('body > input[type=file][multiple]'); input.files = ${file}.files; input.dispatchEvent(new Event("change", { bubbles: true }));`); }, null, (pages, before) => pages.length === 3 && pages[2] === before[1]],
+  };
+
+  /** The start of a case: page 1 of 2, with the layers a, b, c and the text t. */
+  const fresh = async (redo) => {
+    await run(`gate.hold = false; document.activeElement?.blur(); [...document.querySelectorAll("[role=dialog] .mantine-Modal-close")].forEach((one) => { if (one.getClientRects().length) one.click(); });`);
+    await run(`if (document.querySelector(".inline-text-editor")) document.querySelector(".inline-text-editor").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));`);
+    await quiet();
+    await wait(`![...document.querySelectorAll("[role=dialog]")].some((one) => one.getClientRects().length)`, "no open dialog");
+    if (!await page.evaluate(`document.querySelector('[role=tab][data-tab-id="deck"]').getAttribute("aria-selected") === "true"`)) {
+      await run(`document.querySelector('[role=tab][data-tab-id="deck"]').click();`);
+      await wait(`document.querySelector('[role=tab][data-tab-id="deck"][aria-selected=true]')`, "the first project");
+      await quiet();
+    }
+    let pages = await pagesOf();
+    if (!pages.includes(root)) { await call("/undo", { actor }); pages = await pagesOf(); }
+    assert.ok(pages.includes(root), "the first page");
+    if (pages.length !== 2 || pages[0] !== root) {
+      for (const one of pages.filter((one) => one !== root)) await call("/pages", { action: "remove", pageId: one, actor });
+      await call("/pages", { action: "insert", at: 1, actor });
+    }
+    await wait(`document.querySelector("#page-indicator").textContent.trim().endsWith("/ 2")`, "two pages");
+    for (let tries = 0; tries < 3 && await page.evaluate(`document.querySelector("#page-indicator").textContent.trim() !== "1 / 2"`); tries += 1) { await page.click("#page-previous"); await quiet(); }
+    const doc = await read();
+    const shape = (name, x) => ({ op: "create", type: "shape", name, position: { at: "root" }, transform: { x, y: 200, width: 80, height: 80 }, shape: { kind: "rect" }, fill: "#b5482f" });
+    const { created } = await call("/operation-batches", { actor, pageId: root, label: "the start", expectedVersion: doc.version, commands: [
+      ...doc.layers.flatMap((one) => [...(one.locked ? [{ op: "setLocked", id: one.id, locked: false }] : []), { op: "delete", id: one.id }]),
+      shape("a", 100), shape("b", 300), shape("c", 500),
+      { op: "create", type: "text", name: "t", position: { at: "root" }, transform: { x: 100, y: 500, width: 300, height: 80 }, text: "Start", fontFamily: "Noto Sans", fontSize: 32, color: "#101820" },
+      { op: "updateCanvas", width: 800, height: 800, guides: [], clearBackgroundImage: true },
+    ] });
+    id = Object.fromEntries(["a", "b", "c", "t"].map((name, index) => [name, created[index]]));
+    if (redo) { await edit({ op: "rename", id: id.c, name: "renamed" }); await call("/undo", { actor }); }
+    await wait(`document.querySelector('.layer-hitbox[data-id="${id.t}"]') && !document.querySelector("${redo ? "#redo" : "#undo"}").disabled`, "the layers");
+    // The page has the same place in each case, so no panel is over a layer.
+    await page.click("#zoom-100");
+    // Another message shows, so the same message as in the case before is new.
+    await select("c");
+    await press("c", ", ctrlKey: true");
+    await wait(`document.querySelector("#status").textContent.startsWith("Copied")`, "a message without a refusal");
+    await run(`document.querySelector('.layer[data-id="${id.c}"]').dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true }));`);
+    await quiet();
+    await run(`gate.said.length = 0;`);
+  };
+  const refused = /not saved|not sent|connection was cut|list changed|Failed to fetch/i;
+  const content = (doc) => { const { layers, canvas, name } = doc; return JSON.stringify({ layers, canvas, name }); };
+  /** The own move of b, with the arrow key: it waits in front of the edit. */
+  const moveB = async () => { await select("b"); await press("ArrowRight"); };
+  const movedB = (doc) => { const copy = structuredClone(doc); layer(copy, "b").transform.x += 1; return copy; };
+
+  const testCase = async (name, body, redo = false) => {
+    if (options.only && !new RegExp(options.only).test(name)) return;
+    if (count++ % parts !== part - 1) return;
+    result.cases += 1;
+    const problems = [];
+    const check = (holds, text) => { if (!holds) problems.push(text); };
+    try {
+      await fresh(redo);
+      await body(check);
+      check(await page.evaluate("leaves()"), "the browser warns although everything is saved");
+    } catch (error) {
+      problems.push(error.message.slice(0, 400));
+      await run(`gate.hold = false; for (const go of gate.held.splice(0)) go("pass");`);
+    }
+    if (problems.length) failures.push(`${name}: ${problems.join("; ")} | said: ${JSON.stringify(await page.evaluate("gate.said"))}`);
+  };
+  const spoken = async () => (await page.evaluate("gate.said")).filter((text) => refused.test(text));
+
+  for (const [name, [act, saved, listed]] of Object.entries(EDITS)) {
+    const step = name === "undo" || name === "redo";
+    const redo = name === "redo";
+    await testCase(`slow: ${name}`, async (check) => {
+      const before = await read(), pages = await pagesOf();
+      await run("gate.hold = true;");
+      if (!redo) await moveB();
+      await act();
+      check(!await page.evaluate("leaves()"), "no warning of the browser while an edit waits");
+      await release("pass", false);
+      await quiet();
+      if (name === "remove a page") { check(listed(await pagesOf(), pages) && (await spoken()).length === 0, "it was not saved"); return; }
+      const after = await read();
+      if (step) check(redo ? layer(after, "c").name === "renamed" : content(after) === content(before), "the step was not made");
+      else check(layer(after, "b")?.transform.x === 301 && (!saved || saved(after)) && (!listed || listed(await pagesOf(), pages)), "it was not saved");
+      check((await spoken()).length === 0, "a refusal without a reason");
+    }, redo);
+    if (!step) for (const [kind, first] of [["behind", true], ["held", false]]) {
+      await testCase(`${kind}: ${name}`, async (check) => {
+        await run("gate.hold = true;");
+        if (first) await moveB();
+        await act();
+        // The other client changes what the edit is about, and something else.
+        await edit({ op: "update", id: id.t, text: "Theirs" });
+        await edit({ op: "reorder", id: id.a, to: { at: "root", index: 2 } });
+        if (listed) await call("/pages", { action: "insert", at: 0, actor });
+        const theirs = await read(), pages = await pagesOf();
+        await release("pass", false);
+        await quiet();
+        check(content(await read()) === content(first ? movedB(theirs) : theirs), "it wrote over the other client");
+        check((await pagesOf()).join() === pages.join(), "it changed the page list of the other client");
+        check((await spoken()).length > 0 || /not saved/.test(await page.evaluate(`document.querySelector("#generated-error")?.textContent ?? ""`)), "no message");
+      });
+    }
+    await testCase(`lost: ${name}`, async (check) => {
+      const before = await read(), pages = await pagesOf();
+      await run("gate.hold = true;");
+      await act();
+      await release("lose", false);
+      await quiet();
+      const after = name === "remove a page" ? null : await read();
+      if (step) check(redo ? layer(after, "c").name === "renamed" : content(after) !== content(before), "the step was not made");
+      else check((!saved || saved(after)) && (!listed || listed(await pagesOf(), pages)), "it was not written one time");
+      const said = `${await status()} ${await page.evaluate(`document.querySelector("#generated-error")?.textContent ?? ""`)}`;
+      check(/connection was cut/i.test(said) && !/TypeError|Failed to fetch/.test(said), `the message is ${said}`);
+    }, redo);
+    if (saved) await testCase(`lost, then hide: ${name}`, async (check) => {
+      await run("gate.hold = true;");
+      await act();
+      await run(`document.querySelector('.layer[data-id="${id.c}"] .layer-eye').click();`);
+      await release("lose", false);
+      await quiet();
+      const after = await read();
+      check(saved(after), "the first edit is not there");
+      check(layer(after, "c")?.visible !== false, "the later edit was saved on a state that nobody saw");
+    });
+    await testCase(`project: ${name}`, async (check) => {
+      const calm = await elsewhere(), before = await read(), pages = await pagesOf();
+      await run("gate.hold = true;");
+      await moveB();
+      await run(`document.querySelector('[role=tab][data-tab-id="other"]').click();`);
+      check(await page.evaluate(`Boolean(document.querySelector('.layer-hitbox[data-id="${id.b}"]'))`), "the first project left the screen too early");
+      await act();
+      await release("pass", false);
+      await wait(`document.querySelector('[role=tab][data-tab-id="other"][aria-selected=true]')`, "the other project");
+      await quiet();
+      check(await elsewhere() === calm, "it changed the project on the screen");
+      check(content(await read()) === content(movedB(before)) && (await pagesOf()).join() === pages.join(), "the first project is not as expected");
+      check((await spoken()).length > 0 || /not sent/.test(await page.evaluate(`document.querySelector("#generated-error")?.textContent ?? ""`)), "no message");
+    }, redo);
+  }
+
+  // The text editor keeps its basis from the moment it opened, and its text.
+  const typing = async () => { await openEditor(); await run(`type(document.querySelector(".inline-text-editor"), "My draft");`); };
+  for (const [name, leave] of [["Ctrl+Enter", `enter(document.querySelector(".inline-text-editor"));`], ["a press beside it", `document.querySelector(".inline-text-editor").dispatchEvent(new FocusEvent("blur"));`]]) {
+    await testCase(`open editor, other client, ${name}`, async (check) => {
+      await run("gate.hold = true;");
+      await moveB();
+      await typing();
+      await edit({ op: "update", id: id.t, text: "Theirs" });
+      await release("pass", false);
+      await quiet();
+      check(await editorText() === "My draft", "the editor did not stay open");
+      check(layer(await read(), "t").text === "Theirs", "the draft was saved before the person ended it");
+      await run(leave);
+      await quiet();
+      check(layer(await read(), "t").text === "Theirs", "the draft replaced the text of the other client");
+      check(await editorText() === "My draft", "the typed text is gone");
+      check(/text was not saved/i.test(await status()), `the message is ${await status()}`);
+      // Leaving the editor now does not save. The text waits for the person.
+      await run(`document.querySelector(".inline-text-editor").dispatchEvent(new FocusEvent("blur"));`);
+      await quiet();
+      check(await editorText() === null && layer(await read(), "t").text === "Theirs", "leaving the editor saved the draft");
+      await openEditor();
+      check(await editorText() === "My draft", "the typed text did not come back");
+      await run(`enter(document.querySelector(".inline-text-editor"));`);
+      await quiet();
+      check(layer(await read(), "t").text === "My draft", "the person cannot save the text");
+    });
+  }
+  await testCase("open editor, own move", async (check) => {
+    await run("gate.hold = true;");
+    await moveB();
+    await typing();
+    await release("pass", false);
+    await quiet();
+    check(await editorText() === "My draft" && await page.evaluate(`document.activeElement.matches(".inline-text-editor")`), "the editor lost the text or the focus");
+    await run(`enter(document.querySelector(".inline-text-editor"));`);
+    await quiet();
+    check(layer(await read(), "t").text === "My draft" && (await spoken()).length === 0, "the text was not saved");
+  });
+  await testCase("open editor, the layer is deleted", async (check) => {
+    await run("gate.hold = true;");
+    await moveB();
+    await typing();
+    await edit({ op: "delete", id: id.t });
+    await release("pass", false);
+    await quiet();
+    await run(`enter(document.querySelector(".inline-text-editor"));`);
+    await quiet();
+    check(at(await read(), "t") === -1 && (await status()).includes("My draft"), `the text is gone without a word: ${await status()}`);
+  });
+  await testCase("open editor, another page", async (check) => {
+    await run("gate.hold = true;");
+    await moveB();
+    await page.click("#page-next");
+    await typing();
+    const second = await read((await pagesOf())[1]);
+    await release("pass", false);
+    await wait(`document.querySelector("#page-indicator").textContent.trim() === "2 / 2"`, "page 2");
+    await quiet();
+    check(await editorText() === null && content(await read((await pagesOf())[1])) === content(second), "the editor went to the other page");
+    await page.click("#page-previous");
+    await wait(`document.querySelector('.layer-hitbox[data-id="${id.t}"]')`, "page 1");
+    await openEditor();
+    check(await editorText() === "My draft", "the typed text is gone");
+  });
+  // A field with typed text is drawn again with the new page.
+  await testCase("typed field, other client", async (check) => {
+    await run("gate.hold = true;");
+    await moveB();
+    await select("a");
+    await run(`type(document.querySelector("#transform-opacity"), "0.5");`);
+    await edit({ op: "update", id: id.a, opacity: 0.8 });
+    await release("pass", false);
+    await quiet();
+    check(layer(await read(), "a").opacity === 0.8, "the typed value replaced the value of the other client");
+  });
+  // The browser does not always say that a hidden field lost the focus.
+  await testCase("a field without the focus does not stop the page from following", async (check) => {
+    await select("t");
+    await run(`document.querySelector("#field-properties-fontSize").dispatchEvent(new Event("input", { bubbles: true }));`);
+    await edit({ op: "rename", id: id.t, name: "Followed" });
+    await wait(`document.body.textContent.includes("Followed")`, "the new name");
+    check(true);
+  });
+  // The mouse, as a person uses it.
+  const mouse = (type, { x, y }, clickCount = 1) => page.send("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: type === "mouseMoved" ? 0 : clickCount });
+  const centre = (name) => page.evaluate(`(() => { const box = document.querySelector('.layer-hitbox[data-id="${id[name]}"]').getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()`);
+  const drag = async (name, during) => {
+    const from = await centre(name);
+    // 30 pixels of the page.
+    const by = 30 * await page.evaluate(`document.querySelector("#canvas").getBoundingClientRect().width / 800`);
+    assert.ok(await page.evaluate(`document.querySelector("#canvas").contains(document.elementFromPoint(${from.x}, ${from.y}))`), "the press is not on the page: a panel is over the layer");
+    await mouse("mousePressed", from);
+    await mouse("mouseMoved", { x: from.x + by / 2, y: from.y });
+    await during?.();
+    await mouse("mouseMoved", { x: from.x + by, y: from.y });
+    await mouse("mouseReleased", { x: from.x + by, y: from.y });
+  };
+  const OWN = {
+    "a typed text": [async () => { await select("t"); await openEditor(); await run(`const area = document.querySelector(".inline-text-editor"); type(area, "Mine"); enter(area);`); }, (one) => one.text === "Mine" && one.transform.x === 130],
+    "a font size": [async () => { await select("t"); await run(`const input = document.querySelector("#field-properties-fontSize"); type(input, "40"); enter(input);`); }, (one) => one.fontSize === 40 && one.transform.x === 130],
+  };
+  for (const [name, [act, saved]] of Object.entries(OWN)) for (const when of ["after", "during"]) {
+    await testCase(`own: ${name}, then a drag, the answer comes ${when} the drag`, async (check) => {
+      await run("gate.hold = true;");
+      await act();
+      await drag("t", when === "during" ? async () => { await release("pass", false); await pause(300); } : undefined);
+      if (when === "after") { await pause(50); await release("pass", false); }
+      await quiet();
+      check(saved(layer(await read(), "t")), `an own edit is lost: ${JSON.stringify(layer(await read(), "t"))}`);
+      check((await spoken()).length === 0, "a refusal with one window open");
+    });
+  }
+  const PANEL = { x: ["place", 40, (one) => one.x === 70], width: ["width", 120, (one) => one.width === 120 && moved(one)], height: ["height", 120, (one) => one.height === 120 && moved(one)], rotation: ["rotation", 25, (one) => one.rotation === 25 && moved(one)] };
+  const moved = (one) => one.x === 130;
+  for (const [field, [name, value, wanted]] of Object.entries(PANEL)) for (const on of ["a", "t"]) for (const slow of [false, true]) {
+    await testCase(`own: the ${name} of ${on} in the position panel, then a drag${slow ? ", slow" : ""}`, async (check) => {
+      await select(on);
+      if (await page.evaluate(`!document.querySelector("#position-${field}")?.getClientRects().length`)) await page.click(".position-button");
+      await wait(`document.querySelector("#position-${field}")?.getClientRects().length`, "the position panel");
+      // The panel must not be over the layer.
+      const covered = (await centre(on)).x - await page.evaluate(`document.querySelector("#position-popover").getBoundingClientRect().left - 100`);
+      if (covered > 0) { await run(`document.querySelector("#stage-viewport").scrollLeft += ${covered};`); await quiet(); }
+      await page.evaluate(`type(document.querySelector("#position-${field}"), "${value}")`);
+      if (slow) await run("gate.hold = true;");
+      await drag(on);
+      if (slow) { await pause(150); await release("pass", false); }
+      await quiet();
+      const now = layer(await read(), on).transform;
+      check(wanted(now), `an own edit is lost: ${JSON.stringify(now)}`);
+      check((await spoken()).length === 0, "a refusal with one window open");
+    });
+  }
+  for (const selected of [false, true]) await testCase(`a double click opens the editor, the text is ${selected ? "" : "not "}selected`, async (check) => {
+    await select(selected ? "t" : "a");
+    const at = await centre("t");
+    for (const clicks of [1, 2]) { await mouse("mousePressed", at, clicks); await mouse("mouseReleased", at, clicks); if (clicks === 1) await pause(55); }
+    await pause(100);
+    check(await editorText() === "Start", "no editor");
+  });
+  await testCase("the whole context menu is in the window", async (check) => {
+    await select("t");
+    for (const [x, y] of [[300, 120], [300, 700], [await page.evaluate("innerWidth") - 4, 120]]) {
+      await run(`document.querySelector(".layer.selected").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: ${x}, clientY: ${y} }));`);
+      await wait(`document.querySelector("#context-menu [role=menuitem]")`, "the context menu");
+      await pause(60);
+      const box = await page.evaluate(`(() => { const box = document.querySelector("#context-menu").getBoundingClientRect(); return { top: box.top, bottom: box.bottom, left: box.left, right: box.right, width: innerWidth, height: innerHeight }; })()`);
+      check(box.top >= 0 && box.bottom <= box.height && box.left >= 0 && box.right <= box.width, `the menu is at ${JSON.stringify(box)}`);
+      const cut = `[...document.querySelectorAll("#context-menu [role=menuitem], #context-menu [role=menuitem] *")].filter((one) => one.scrollWidth > one.clientWidth + 1 && one.clientWidth).map((one) => one.textContent).join()`;
+      check(await page.evaluate(cut) === "", `a label is cut: ${await page.evaluate(cut)}`);
+      await run(`document.querySelector("#context-menu").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));`);
+    }
+  });
+  await testCase("a new name and colour from another client do not stop a move", async (check) => {
+    await run("gate.hold = true;");
+    await select("a");
+    await press("ArrowRight");
+    await edit({ op: "rename", id: id.a, name: "Theirs" });
+    await edit({ op: "update", id: id.a, fill: "#00aa00" });
+    await release("pass", false);
+    await quiet();
+    const one = layer(await read(), "a");
+    check(one.transform.x === 101 && one.name === "Theirs" && one.fill === "#00aa00", JSON.stringify(one));
+  });
+  await testCase("two quick page moves", async (check) => {
+    const before = await pagesOf();
+    await run("gate.hold = true;");
+    await page.click("#page-add");
+    await pageMenu("Move page down").catch(() => {});
+    await release("pass", false);
+    await quiet();
+    const pages = await pagesOf();
+    check(pages.length === 3 && pages.filter((one) => before.includes(one)).length === 2, "a page is lost");
+  });
+
+  // What a person opens keeps its layers, its page and the state of the page.
+  const popover = async () => {
+    if (await page.evaluate(`!document.querySelector("#position-x")?.getClientRects().length`)) await page.click(".position-button");
+    await wait(`document.querySelector("#position-x")?.getClientRects().length`, "the position panel");
+  };
+  const search = async () => {
+    await run(`document.querySelector("#canvas").dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true, cancelable: true }));`);
+    await wait(`document.querySelector("#command-search")`, "the command search");
+  };
+  const find = async (text, command) => {
+    await run(`type(document.querySelector("#command-search"), ${JSON.stringify(text)});`);
+    await wait(`document.querySelector('[data-command-id="${command}"]')`, "the command");
+    await run(`document.querySelector('[data-command-id="${command}"]').click();`);
+  };
+  const nameField = async () => {
+    await run(`document.querySelector(".layer.selected").dispatchEvent(new KeyboardEvent("keydown", { key: "F2", bubbles: true, cancelable: true }));`);
+    await wait(`document.querySelector(".layer-rename")`, "the name field");
+  };
+  const enterName = () => run(`const input = document.querySelector(".layer-rename"); if (input) { type(input, "Mine"); enter(input); }`);
+  // Each command, for the layer b. The last part says whether it was made.
+  const OPENED = {
+    "menu, Delete": [openMenu, () => choose("Delete"), (doc) => at(doc, "b") === -1],
+    "menu, Bring forward": [openMenu, () => choose("Bring forward"), (doc) => at(doc, "b") > at(doc, "c")],
+    "menu, Send to back": [openMenu, () => choose("Send to back"), (doc) => at(doc, "b") === 0],
+    "menu, Duplicate": [openMenu, () => choose("Duplicate"), (doc) => doc.layers.filter((one) => one.transform.width === 80 && one.name?.startsWith("b")).length === 2],
+    "menu, Cut": [openMenu, () => choose("Cut"), (doc) => at(doc, "b") === -1],
+    "menu, Lock": [openMenu, () => choose("Lock"), (doc) => layer(doc, "b").locked === true],
+    "menu, Hide": [openMenu, () => choose("Hide"), (doc) => layer(doc, "b").visible === false],
+    "menu, Align left": [openMenu, () => choose("Align left"), (doc) => layer(doc, "b").transform.x === 0],
+    "position panel, a corner": [popover, () => run(`document.querySelector('[data-canvas-anchor="top-left"]').click();`), (doc) => layer(doc, "b").transform.x === 0 && layer(doc, "b").transform.y === 0],
+    "position panel, a button": [popover, () => run(`document.querySelector('[data-layout="align-left"]').click();`), (doc) => layer(doc, "b").transform.x === 300, true],
+    "position panel, a number": [popover, () => run(`const input = document.querySelector("#position-x"); type(input, "44"); enter(input);`), (doc) => layer(doc, "b").transform.x === 44],
+    "command search, Delete": [search, () => find("Delete", "context.delete"), (doc) => at(doc, "b") === -1],
+    "a new name": [nameField, enterName, (doc) => layer(doc, "b").name === "Mine"],
+  };
+  for (const [name, [open, act, made, noChange]] of Object.entries(OPENED)) {
+    await testCase(`opened, then an own paste ends: ${name}`, async (check) => {
+      await select("a");
+      await press("c", ", ctrlKey: true");
+      await run("gate.hold = true;");
+      await press("v", ", ctrlKey: true");
+      await select("b");
+      await open();
+      await release("pass", false);
+      await quiet();
+      check(await page.evaluate(`[...document.querySelectorAll(".layer.selected")].map((one) => one.dataset.id).join()`) === id.b, "the paste took the selection away");
+      const before = await read();
+      await act();
+      await quiet();
+      const after = await read(), pasted = before.layers.find((one) => !Object.values(id).includes(one.id));
+      check(before.layers.length === 5 && made(after), "the command was not for the layer that it opened for");
+      const others = (doc) => JSON.stringify(doc.layers.filter((one) => [id.a, id.c, id.t, pasted.id].includes(one.id)));
+      check(others(after) === others(before), "the command changed another layer");
+      check((await spoken()).length === 0, "a refusal without a reason");
+    });
+    if (!noChange) await testCase(`opened, then another client changes the layer: ${name}`, async (check) => {
+      await select("b");
+      await open();
+      await edit({ op: "update", id: id.b, fill: "#00aa00" });
+      await edit({ op: "move", id: id.b, dx: 7, dy: 0 });
+      await pause(300);
+      const before = await read();
+      await act();
+      await quiet();
+      check(content(await read()) === content(before), "the command changed a layer that the person did not see");
+      check((await spoken()).length > 0, "no message");
+      if (name !== "position panel, a number") return;
+      // The person saw the message and the new state: the next number is saved.
+      await act();
+      await quiet();
+      check(made(await read()), "the next try was refused too");
+    });
+    if (!noChange && !name.startsWith("a new name")) await testCase(`opened, then another page shows: ${name}`, async (check) => {
+      await select("b");
+      await run("gate.hold = true;");
+      await run(`document.querySelector('.layer[data-id="${id.c}"] .layer-eye').click();`);
+      await page.click("#page-next");
+      await select("b");
+      await open();
+      await release("pass", false);
+      await wait(`document.querySelector("#page-indicator").textContent.trim() === "2 / 2"`, "page 2");
+      await quiet();
+      const second = (await pagesOf())[1];
+      const before = [await read(), await read(second)].map(content).join();
+      await run(`gate.said.length = 0;`);
+      const there = !name.startsWith("position") || await page.evaluate(`Boolean(document.querySelector("#position-x")?.getClientRects().length)`);
+      if (there) await act();
+      await quiet();
+      check([await read(), await read(second)].map(content).join() === before, "the command went to a page");
+      if (there) check((await spoken()).length > 0, "no message");
+    });
+  }
+  for (const other of [null, "t", "b"]) await testCase(`a slow new text, ${other ? `then ${other} is selected` : "and nothing else"}`, async (check) => {
+    await run("gate.hold = true;");
+    await run(`document.querySelector('[data-text-preset="heading"]').click();`);
+    if (other) await select(other);
+    await release("pass", false);
+    await quiet();
+    const added = (await read()).layers.find((one) => one.text === "Add a heading");
+    check(added, "the text was not added");
+    const selected = await page.evaluate(`[...document.querySelectorAll(".layer.selected")].map((one) => one.dataset.id).join()`);
+    check(selected === (other ? id[other] : added?.id), "the selection is not the one of the person");
+    check(await editorText() === (other ? null : "Add a heading"), `the editor has the text ${await editorText()}`);
+  });
+  await testCase("the menu does not refuse a layer when another layer changed", async (check) => {
+    await select("b");
+    await openMenu();
+    await edit({ op: "update", id: id.a, fill: "#00aa00" });
+    await pause(300);
+    await choose("Hide");
+    await quiet();
+    check(layer(await read(), "b").visible === false && layer(await read(), "a").fill === "#00aa00", "it was refused");
+  });
+  await testCase("the menu opens the text that the layer has now", async (check) => {
+    await select("t");
+    await openMenu();
+    await edit({ op: "update", id: id.t, text: "Theirs" });
+    await wait(`document.querySelector("#version").textContent.trim() !== "" && document.body.textContent.includes("Theirs")`, "the text of the other client").catch(() => {});
+    await pause(300);
+    await choose("Edit text");
+    check(await editorText() === "Theirs", `the editor shows ${await editorText()}`);
+    await run(`const area = document.querySelector(".inline-text-editor"); type(area, area.value + "!"); enter(area);`);
+    await quiet();
+    check(layer(await read(), "t").text === "Theirs!", `it saved ${layer(await read(), "t").text}`);
+  });
+  await testCase("a refused text has its warning until the person decides", async (check) => {
+    const warned = () => page.evaluate(`Boolean(document.querySelector(".inline-text-editor") && document.querySelector("#text-draft-warning")?.getClientRects().length)`);
+    const leave = `document.querySelector(".inline-text-editor").dispatchEvent(new FocusEvent("blur"));`;
+    await run("gate.hold = true;");
+    await moveB();
+    await typing();
+    await edit({ op: "update", id: id.t, text: "Theirs" });
+    await release("pass", false);
+    await quiet();
+    await run(`enter(document.querySelector(".inline-text-editor"));`);
+    await quiet();
+    check(await warned(), "no warning beside the editor");
+    await run(leave);
+    // Another action clears the message.
+    await select("c");
+    await menu("Hide");
+    await quiet();
+    await run(`document.querySelector('[role=tab][data-tab-id="other"]').click();`);
+    await wait(`document.querySelector('[role=tab][data-tab-id="other"][aria-selected=true]')`, "the other project");
+    await quiet();
+    await run(`document.querySelector('[role=tab][data-tab-id="deck"]').click();`);
+    await wait(`document.querySelector('.layer-hitbox[data-id="${id.t}"]')`, "the first project");
+    await quiet();
+    await openEditor();
+    check(await editorText() === "My draft" && await warned(), "the draft came back without its warning");
+    await run(`type(document.querySelector(".inline-text-editor"), "My draft, longer");`);
+    check(await warned(), "the warning went away while the person typed");
+    await run(leave);
+    await quiet();
+    check(layer(await read(), "t").text === "Theirs", "a click outside saved the draft");
+    await openEditor();
+    check(await editorText() === "My draft, longer" && await warned(), "the longer draft is gone");
+    await run(`enter(document.querySelector(".inline-text-editor"));`);
+    await quiet();
+    check(layer(await read(), "t").text === "My draft, longer", "Ctrl+Enter does not save");
+    await openEditor();
+    check(!await warned(), "the warning stays after the text was saved");
+    await run(`document.querySelector(".inline-text-editor").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));`);
+  });
+  for (const [name, change] of [["another client changes the chart", true], ["nothing changes", false]]) await testCase(`the dialog of a chart, ${name}`, async (check) => {
+    const spec = { kind: "chart", type: "bar", categories: ["A"], series: [{ name: "One", values: [1] }] };
+    const made = await call("/generated-layers", { pageId: root, actor, spec, expectedVersion: (await read()).version });
+    const chart = made.layer ?? made.created?.[0];
+    await wait(`document.querySelector('.layer[data-id="${chart}"]')`, "the chart");
+    await run(`document.querySelector('.layer[data-id="${chart}"]').click();`);
+    await wait(`document.querySelector("#generated-layer-replace-spec")`, "the button of the chart");
+    await run(`document.querySelector("#generated-layer-replace-spec").click();`);
+    await wait(`document.querySelector("#generated-spec")`, "the dialog");
+    await run(`type(document.querySelector("#generated-spec"), ${JSON.stringify(JSON.stringify({ ...spec, series: [{ name: "Mine", values: [2] }] }))});`);
+    if (change) {
+      await call(`/generated-layers/${chart}`, { pageId: root, actor, spec: { ...spec, series: [{ name: "External", values: [3] }] }, expectedVersion: (await read()).version }, "deck", "PUT");
+      await pause(400);
+    }
+    const before = content(await read());
+    await page.click("#generated-confirm");
+    await quiet();
+    await pause(200);
+    check((content(await read()) === before) === change, change ? "it changed a chart that the person did not see" : "it was not saved");
+    if (change) {
+      check(/not saved/i.test(await page.evaluate(`document.querySelector("#generated-error")?.textContent ?? ""`)), "no message in the dialog");
+      // The dialog still shows the typed chart, so a second try is refused too.
+      await page.click("#generated-confirm");
+      await quiet();
+      await pause(200);
+      check(content(await read()) === before, "the second try replaced a chart that the person did not see");
+      check(/open it again/.test(await page.evaluate(`document.querySelector("#generated-error")?.textContent ?? ""`)), "the dialog does not say what to do");
+      // Opened again, it shows the chart of the other client, and saves.
+      await run(`[...document.querySelectorAll("[role=dialog] button")].find((one) => one.textContent.trim() === "Cancel" && one.getClientRects().length).click();`);
+      await wait(`!document.querySelector("#generated-spec")?.getClientRects().length`, "the closed dialog");
+      await run(`document.querySelector("#generated-layer-replace-spec").click();`);
+      await wait(`document.querySelector("#generated-spec")?.getClientRects().length`, "the dialog again");
+      check((await page.evaluate(`document.querySelector("#generated-spec").value`)).includes("External"), "the dialog shows an old chart");
+      await run(`type(document.querySelector("#generated-spec"), ${JSON.stringify(JSON.stringify({ ...spec, series: [{ name: "Mine", values: [2] }] }))});`);
+      await page.click("#generated-confirm");
+      await quiet();
+      await pause(200);
+      check(JSON.stringify(await read()).includes("Mine"), "the dialog that was opened again was refused");
+    }
+  });
+  await testCase("the dialog of a chart, another layer changes at the same time", async (check) => {
+    const spec = { kind: "chart", type: "bar", categories: ["A"], series: [{ name: "One", values: [1] }] };
+    const made = await call("/generated-layers", { pageId: root, actor, spec, expectedVersion: (await read()).version });
+    const chart = made.layer ?? made.created?.[0];
+    await wait(`document.querySelector('.layer[data-id="${chart}"]')`, "the chart");
+    await run(`document.querySelector('.layer[data-id="${chart}"]').click();`);
+    await wait(`document.querySelector("#generated-layer-replace-spec")`, "the button of the chart");
+    await run(`document.querySelector("#generated-layer-replace-spec").click();`);
+    await wait(`document.querySelector("#generated-spec")`, "the dialog");
+    await run(`type(document.querySelector("#generated-spec"), ${JSON.stringify(JSON.stringify({ ...spec, series: [{ name: "Mine", values: [2] }] }))}); gate.hold = true;`);
+    await page.click("#generated-confirm");
+    await edit({ op: "rename", id: id.a, name: "Theirs" });
+    await release("pass", false);
+    await wait(`document.querySelector("#generated-error")?.textContent`, "the message");
+    await quiet();
+    check(!JSON.stringify(await read()).includes("Mine"), "the first try was saved on another page state");
+    check(!/open it again/.test(await page.evaluate(`document.querySelector("#generated-error").textContent`)), "the message says that the chart changed");
+    await page.click("#generated-confirm");
+    await quiet();
+    await pause(200);
+    check(JSON.stringify(await read()).includes("Mine"), "the chart did not change, and the second try was refused");
+  });
+  // After a refusal a second Enter, with nothing typed, never saves the old text.
+  const TYPED = {
+    "a property": [async () => { await select("b"); await wait(`document.querySelector("#transform-opacity")`, "the field"); }, "#transform-opacity", "0.5", { op: "update", opacity: 0.8 }, (doc) => layer(doc, "b").opacity === 0.8],
+    "a font size": [async () => { await select("t"); await wait(`document.querySelector("#field-properties-fontSize")`, "the field"); }, "#field-properties-fontSize", "50", { op: "update", fontSize: 40 }, (doc) => layer(doc, "t").fontSize === 40],
+    "the position panel": [async () => { await select("b"); await popover(); }, "#position-x", "44", { op: "move", dx: 7, dy: 0 }, (doc) => layer(doc, "b").transform.x === 307],
+    "a name": [async () => { await select("b"); await nameField(); }, ".layer-rename", "Mine", { op: "rename", name: "Theirs" }, (doc) => layer(doc, "b").name === "Theirs"],
+    "the text on the canvas": [openEditor, ".inline-text-editor", "Mine", { op: "update", text: "Theirs" }, (doc) => layer(doc, "t").text === "Theirs", true],
+  };
+  for (const [name, [open, field, value, theirs, kept, draft]] of Object.entries(TYPED)) await testCase(`Enter two times after a change of another client: ${name}`, async (check) => {
+    await run("gate.hold = true;");
+    await moveB();
+    await open();
+    await run(`type(document.querySelector(${JSON.stringify(field)}), ${JSON.stringify(value)});`);
+    await edit({ ...theirs, id: name === "a font size" || draft ? id.t : id.b });
+    await run(`enter(document.querySelector(${JSON.stringify(field)}));`);
+    await release("pass", false);
+    await quiet();
+    const first = await read();
+    check(kept(first) && (await spoken()).length > 0, "the first Enter was not refused");
+    // The editor on the canvas keeps the draft beside a warning, and there Ctrl+Enter is the clear action.
+    if (draft) { check(await page.evaluate(`Boolean(document.querySelector("#text-draft-warning")?.getClientRects().length)`), "no warning beside the draft"); return; }
+    await run(`const input = document.querySelector(${JSON.stringify(field)}); if (input) enter(input);`);
+    await quiet();
+    check(content(await read()) === content(first), "the second Enter replaced a value that the person did not see");
+  });
+  // The tools above a selection: a press belongs to what was selected then.
+  const tool = (key) => `document.querySelector('#selection-tools-root [data-selection-action="context.${key}"]')`;
+  const at2 = (key) => page.evaluate(`(() => { const box = ${tool(key)}.getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()`);
+  const toolsShow = async (key) => { await wait(`${tool(key)}?.getClientRects().length && document.querySelector("#selection-tools-root").style.pointerEvents === ""`, "the tools"); await quietFrames(); };
+  // The mouse, as a person selects: the tools come with the frame around the layer.
+  const clickOn = async (name) => { const point = await centre(name); await mouse("mouseMoved", point); await mouse("mousePressed", point); await mouse("mouseReleased", point); await wait(`document.querySelector('.layer.selected[data-id="${id[name]}"]')`, "the selection"); };
+  const quietFrames = () => page.evaluate(`new Promise((go) => requestAnimationFrame(() => requestAnimationFrame(() => go(true))))`);
+  const chosenNow = () => page.evaluate(`[...document.querySelectorAll(".layer.selected")].map((one) => one.dataset.id).join()`);
+  for (const how of ["mouse", "Space"]) for (const key of ["delete", "lock"]) await testCase(`tools, a copy arrives during the press on ${key}, ${how}`, async (check) => {
+    await clickOn("b");
+    await toolsShow("duplicate");
+    await run(`gate.hold = true; ${tool("duplicate")}.click();`);
+    await wait("gate.held.length", "the copy on its way");
+    await toolsShow(key);
+    const point = await at2(key);
+    if (how === "mouse") { await mouse("mouseMoved", point); await mouse("mousePressed", point); }
+    // With the pointer over the stage, Space is the key that pans.
+    else { await mouse("mouseMoved", { x: 700, y: 10 }); await run(`${tool(key)}.focus();`); await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: " ", code: "Space", text: " ", windowsVirtualKeyCode: 32 }); }
+    await release("pass", false);
+    await wait(`document.querySelectorAll("[role=treeitem] .layer, .layer[data-id]").length >= 5`, "the copy");
+    await pause(150);
+    if (how === "mouse") await mouse("mouseReleased", point);
+    else await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: " ", code: "Space", windowsVirtualKeyCode: 32 });
+    await quiet();
+    const after = await read(), copy = after.layers.find((one) => !Object.values(id).includes(one.id));
+    check(copy && !copy.locked, "the command changed the copy");
+    check(key === "delete" ? at(after, "b") === -1 : layer(after, "b")?.locked === true, "the command was not for the original");
+    check((await spoken()).length === 0, "a refusal without a reason");
+  });
+  await testCase("tools, a press that ends beside the button does nothing", async (check) => {
+    await clickOn("b");
+    await toolsShow("delete");
+    const before = content(await read()), point = await at2("delete");
+    await mouse("mouseMoved", point);
+    await mouse("mousePressed", point);
+    await mouse("mouseMoved", { x: point.x, y: point.y - 60 });
+    await mouse("mouseReleased", { x: point.x, y: point.y - 60 });
+    await quiet();
+    check(content(await read()) === before && await chosenNow() === id.b, "something changed");
+    await clickOn("a");
+    await toolsShow("delete");
+    await run(`${tool("delete")}.click();`);
+    await quiet();
+    const after = await read();
+    check(at(after, "a") === -1 && at(after, "b") !== -1, "the tools stayed with the layer before");
+  });
+  for (const key of ["delete", "duplicate", "lock", "bringForward"]) await testCase(`tools, another client changes the layer while they show: ${key}`, async (check) => {
+    await clickOn("b");
+    await toolsShow(key);
+    await edit({ op: "update", id: id.b, fill: "#00aa00" });
+    await wait(`!document.querySelector("#undo").disabled`, "the change");
+    await pause(400);
+    const before = content(await read());
+    await run(`${tool(key)}.click();`);
+    await quiet();
+    check(content(await read()) === before && (await spoken()).length > 0, "the command changed a layer that changed after the tools opened");
+    await run(`${tool(key)}.click();`);
+    await quiet();
+    check(content(await read()) !== before, "the next press after the message was refused too");
+  });
+  await testCase("tools, own edits and another layer do not refuse them", async (check) => {
+    await clickOn("b");
+    await toolsShow("lock");
+    await press("ArrowRight");
+    await quiet();
+    await edit({ op: "rename", id: id.a, name: "Theirs" });
+    await pause(400);
+    await run(`${tool("bringForward")}.click();`);
+    await quiet();
+    await run(`${tool("lock")}.click();`);
+    await quiet();
+    const after = await read();
+    check(at(after, "b") === 2 && layer(after, "b").locked === true && (await spoken()).length === 0, "a refusal without a reason");
+  });
+  await testCase("tools, after a move that was refused", async (check) => {
+    await clickOn("b");
+    await run("gate.hold = true;");
+    await press("ArrowRight");
+    await edit({ op: "move", id: id.b, dx: 9, dy: 0 });
+    await release("pass", false);
+    await quiet();
+    check((await spoken()).length > 0, "the move was not refused");
+    await toolsShow("delete");
+    await run(`gate.said.length = 0; ${tool("delete")}.click();`);
+    await quiet();
+    check(at(await read(), "b") === -1 && (await spoken()).length === 0, "the tools were refused again after the message");
+  });
+  // The buttons of the Layers panel for the selection have the same press.
+  const spot = (selector) => page.evaluate(`(() => { const box = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()`);
+  const keyEvent = (type, key) => page.send("Input.dispatchKeyEvent", { type, key, code: key === " " ? "Space" : key, ...(type === "keyDown" ? { text: key === " " ? " " : "\r" } : {}), windowsVirtualKeyCode: key === " " ? 32 : 13 });
+  const PANEL_BUTTONS = {
+    "#delete-layer": [["b"], (doc) => at(doc, "b") === -1, (doc) => doc.layers.length === 4],
+    "#group-layers": [["b", "c"], (doc) => doc.layers.some((one) => one.type === "group" && one.children.map((child) => child.id).sort().join() === [id.b, id.c].sort().join()), (doc) => doc.layers.length === 5],
+  };
+  for (const [button, [names, made, copies]] of Object.entries(PANEL_BUTTONS)) {
+    for (const how of ["mouse", " ", "Enter"]) await testCase(`Layers panel, a copy arrives during the press on ${button}, ${how === " " ? "Space" : how}`, async (check) => {
+      // A case before this one can leave another panel open.
+      await page.click("#layers-tab");
+      await wait(`document.querySelector("#layers-view").getClientRects().length`, "the Layers panel");
+      await select(...names);
+      await run("gate.hold = true;");
+      await press("d", ", ctrlKey: true");
+      await wait("gate.held.length", "the copy on its way");
+      await wait(`document.querySelector("${button}").getClientRects().length`, "the button");
+      const point = await spot(button);
+      if (how === "mouse") { await mouse("mouseMoved", point); await mouse("mousePressed", point); }
+      else { await mouse("mouseMoved", { x: 700, y: 10 }); await run(`document.querySelector("${button}").focus();`); await keyEvent("keyDown", how); }
+      await release("pass", false);
+      await wait(`document.querySelectorAll(".layer[data-id]").length >= 5`, "the copy");
+      await pause(150);
+      if (how === "mouse") await mouse("mouseReleased", point); else await keyEvent("keyUp", how);
+      await quiet();
+      const after = await read();
+      check(made(after) && copies(after), "the command was not for the layers of the press");
+      check((await spoken()).length === 0, "a refusal without a reason");
+      // The panel follows the selection again.
+      await select("a");
+      await run(`document.querySelector("#delete-layer").click();`);
+      await quiet();
+      check(at(await read(), "a") === -1, "the button stayed with the layers before");
+    });
+    await testCase(`Layers panel, another client changes the layer before ${button}`, async (check) => {
+      await select(...names);
+      await edit({ op: "update", id: id.b, fill: "#00aa00" });
+      await pause(400);
+      const before = content(await read());
+      await run(`document.querySelector("${button}").click();`);
+      await quiet();
+      check(content(await read()) === before && (await spoken()).length > 0, "the command changed a layer that changed after the selection");
+      await run(`document.querySelector("${button}").click();`);
+      await quiet();
+      check(made(await read()), "the next press after the message was refused too");
+    });
+  }
+  // Only the pointer or the key that started a press ends it.
+  const rawKey = (type, key, code, modifiers = 0) => page.send("Input.dispatchKeyEvent", { type, key, code, modifiers, windowsVirtualKeyCode: { Control: 17, Shift: 16, " ": 32 }[key], ...(key === " " && type === "keyDown" ? { text: " " } : {}) });
+  // A swipe and not a tap: after a tap the browser presses its own mouse, and
+  // then it makes no click for the first press.
+  const finger = async () => {
+    await run(`window.touched = 0; for (const type of ["pointerup", "pointercancel"]) window.addEventListener(type, (event) => { if (event.pointerType === "touch") window.touched = 1; }, { capture: true });`);
+    await page.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 700, y: 10 }] });
+    for (const x of [720, 750, 790]) await page.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: 10 }] });
+    await page.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    assert.equal(await page.evaluate("window.touched"), 1, "the page got the second pointer");
+    // Longer than the wait for the click of a finger.
+    await pause(450);
+  };
+  const PRESSED = {
+    "the tools": [["b"], '#selection-tools-root [data-selection-action="context.delete"]', ...PANEL_BUTTONS["#delete-layer"].slice(1)],
+    "Delete of the Layers panel": [["b"], "#delete-layer", ...PANEL_BUTTONS["#delete-layer"].slice(1)],
+    "Group of the Layers panel": [["b", "c"], "#group-layers", ...PANEL_BUTTONS["#group-layers"].slice(1)],
+  };
+  for (const [name, [names, button, made, copies]] of Object.entries(PRESSED)) {
+    const start = async () => {
+      await page.click("#layers-tab");
+      if (names.length === 1) await clickOn(names[0]); else await select(...names);
+      await wait(`document.querySelector(${JSON.stringify(button)})?.getClientRects().length`, "the button");
+      await quietFrames();
+    };
+    const down = async (how) => {
+      if (how === "Space") { await mouse("mouseMoved", { x: 700, y: 10 }); await run(`document.querySelector(${JSON.stringify(button)}).focus();`); await rawKey("keyDown", " ", "Space"); return null; }
+      const point = await spot(button);
+      await mouse("mouseMoved", point);
+      await mouse("mousePressed", point);
+      return point;
+    };
+    const up = (point) => point ? mouse("mouseReleased", point) : rawKey("keyUp", " ", "Space");
+    for (const how of ["mouse", "Space"]) for (const second of ["key", "pointer"]) await testCase(`press on ${name}, ${how}, a second ${second} during it`, async (check) => {
+      await start();
+      await run("gate.hold = true;");
+      await press("d", ", ctrlKey: true");
+      await wait("gate.held.length", "the copy on its way");
+      await quietFrames();
+      if (second === "key" && how === "mouse") await rawKey("rawKeyDown", "Control", "ControlLeft", 2);
+      const point = await down(how);
+      if (second === "pointer") await finger();
+      else if (how === "mouse") await rawKey("keyUp", "Control", "ControlLeft");
+      else { await rawKey("rawKeyDown", "Shift", "ShiftLeft", 8); await rawKey("keyUp", "Shift", "ShiftLeft"); }
+      await pause(50);
+      await release("pass", false);
+      await wait(`document.querySelectorAll(".layer[data-id]").length >= 5`, "the copy");
+      await pause(150);
+      await up(point);
+      await quiet();
+      const after = await read();
+      check(made(after) && copies(after), "the command was not for the layers of the press");
+      check((await spoken()).length === 0, "a refusal without a reason");
+      await select("a");
+      await run(`document.querySelector("#delete-layer").click();`);
+      await quiet();
+      check(at(await read(), "a") === -1, "the press did not end");
+    });
+    for (const [change, operation] of [["locks", { op: "setLocked", locked: true }], ["removes", { op: "delete" }]]) for (const how of ["mouse", "Space"]) await testCase(`press on ${name}, ${how}, another client ${change} the layer`, async (check) => {
+      await start();
+      const point = await down(how);
+      await edit({ ...operation, id: id.b });
+      await wait(change === "locks" ? `document.querySelector('.layer[data-id="${id.b}"]')?.classList.contains("guarded") || document.querySelector('.layer[data-id="${id.b}"] .layer-lock')` : `!document.querySelector('.layer[data-id="${id.b}"]')`, "the change");
+      await pause(300);
+      const before = content(await read());
+      await up(point);
+      await quiet();
+      check(content(await read()) === before, "the command changed something");
+      check((await spoken()).length > 0, "no message");
+      check(await page.evaluate(`(() => { const one = document.querySelector("${button.startsWith("#group") ? button : "#delete-layer"}"); return one.disabled || !one.getClientRects().length; })()`), "the buttons stayed after the press");
+    });
+  }
+  // A click never acts on the layers of a different press.
+  const tap = async ({ x, y }) => { await page.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] }); await page.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }); };
+  for (const [name, [names, button, , copies]] of Object.entries(PRESSED)) {
+    const group = names.length > 1;
+    const later = group ? ["a", "t"] : ["a"];
+    const start = async () => {
+      await page.click("#layers-tab");
+      if (group) await select(...names); else await clickOn("b");
+      await wait(`document.querySelector(${JSON.stringify(button)})?.getClientRects().length`, "the button");
+      await quietFrames();
+      return spot(button);
+    };
+    // The button is where it shows: the tools go to the selected layer with the next frame.
+    const ready = async () => { await quietFrames(); await wait(`(() => { const one = document.querySelector(${JSON.stringify(button)}), box = one?.getBoundingClientRect(); return box && one.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)); })()`, "the button in its place"); };
+    const done = async (check) => {
+      const after = await read();
+      if (group) check(after.layers.some((one) => one.type === "group" && one.children.map((child) => child.id).sort().join() === [id.a, id.t].sort().join()) && at(after, "b") !== -1 && at(after, "c") !== -1, "the group is not the one of the last press");
+      else check(at(after, "a") === -1 && at(after, "b") !== -1, "the command was for the layer of a different press");
+      check((await spoken()).length === 0, "a refusal without a reason");
+    };
+    await testCase(`presses on ${name}: a cancelled swipe, then a tap for another layer`, async (check) => {
+      const first = await start();
+      await run(`window.cancelled = 0; window.addEventListener("pointercancel", () => { window.cancelled = performance.now(); }, { once: true, capture: true });`);
+      await page.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [first] });
+      await page.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
+      if (group) await select(...later); else { await tap(await centre("a")); await wait(`document.querySelector('.layer.selected[data-id="${id.a}"]')`, "the selection"); }
+      await ready();
+      await tap(await spot(button));
+      const waited = await page.evaluate("window.cancelled ? performance.now() - window.cancelled : -1");
+      check(waited > 0 && waited < 350, `the tap came ${waited} ms after the cancel`);
+      await quiet();
+      // After a tap on a layer its menu opens, as in earlier releases.
+      await pause(600);
+      await run(`document.querySelector("#context-menu").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));`);
+      await done(check);
+    });
+    await testCase(`presses on ${name}: Space is down, then the mouse for another layer`, async (check) => {
+      await start();
+      await mouse("mouseMoved", { x: 700, y: 10 });
+      await run(`document.querySelector(${JSON.stringify(button)}).focus();`);
+      await rawKey("keyDown", " ", "Space");
+      if (group) await select(...later); else await clickOn("a");
+      await ready();
+      const point = await spot(button);
+      await mouse("mouseMoved", point);
+      await mouse("mousePressed", point);
+      await mouse("mouseReleased", point);
+      await rawKey("keyUp", " ", "Space");
+      await quiet();
+      await done(check);
+    });
+    await testCase(`presses on ${name}: a copy arrives while another window is in front`, async (check) => {
+      await start();
+      await run("gate.hold = true;");
+      await press("d", ", ctrlKey: true");
+      await wait("gate.held.length", "the copy on its way");
+      await quietFrames();
+      const point = await spot(button);
+      await mouse("mouseMoved", point);
+      await mouse("mousePressed", point);
+      await run(`window.dispatchEvent(new Event("blur"));`);
+      await release("pass", false);
+      await wait(`document.querySelectorAll(".layer[data-id]").length >= 5`, "the copy");
+      await pause(150);
+      await run(`window.dispatchEvent(new Event("focus"));`);
+      await mouse("mouseReleased", point);
+      await quiet();
+      const after = await read(), copied = after.layers.filter((one) => !Object.values(id).includes(one.id) && one.type !== "group");
+      check(copied.length === names.length, "the command was for the copy");
+      // The tools can move to the copy then, and the release is beside them.
+      if (PANEL_BUTTONS[button]) check(copies(after) && PANEL_BUTTONS[button][1](after), "the command was not for the layers of the press");
+    });
+    await testCase(`presses on ${name}: Enter while Space is down`, async (check) => {
+      await start();
+      await mouse("mouseMoved", { x: 700, y: 10 });
+      await run(`document.querySelector(${JSON.stringify(button)}).focus();`);
+      await rawKey("keyDown", " ", "Space");
+      if (group) await select(...later); else await clickOn("a");
+      await run(`document.querySelector(${JSON.stringify(button)}).focus();`);
+      await keyEvent("keyDown", "Enter");
+      await keyEvent("keyUp", "Enter");
+      const point = { x: 700, y: 10 };
+      await quiet();
+      await done(check);
+      const before = content(await read());
+      await mouse("mouseMoved", point);
+      await rawKey("keyUp", " ", "Space");
+      await quiet();
+      const after = await read();
+      check(content(after) === before || !group && at(after, "b") === -1 && at(after, "c") !== -1 || group && [id.b, id.c].every((one) => after.layers.find((layer) => layer.type === "group" && layer.children.some((child) => child.id === one))), "Space acted on layers that it was not pressed for");
+    });
+  }
+  // A click from a script has no press, also when a key was down or cancelled.
+  for (const [name, [names, button]] of Object.entries(PRESSED)) {
+    const group = names.length > 1, later = group ? ["a", "t"] : ["a"];
+    const focus = () => run(`document.querySelector(${JSON.stringify(button)}).focus();`);
+    const CLICKS = {
+      "in the keyup that it cancels": `event.preventDefault(); queueMicrotask(() => one.click());`,
+      "150 ms after a cancelled keyup": `event.preventDefault(); setTimeout(() => one.click(), 150);`,
+      "after a Space that started beside the button": null,
+    };
+    for (const [when, script] of Object.entries(CLICKS)) await testCase(`presses on ${name}: a script clicks ${when}`, async (check) => {
+      await page.click("#layers-tab");
+      if (group) await select(...names); else await clickOn("b");
+      await wait(`document.querySelector(${JSON.stringify(button)})?.getClientRects().length`, "the button");
+      await mouse("mouseMoved", { x: 700, y: 10 });
+      if (script) await focus(); else await run(`document.querySelector("#layers-tab").focus();`);
+      await rawKey("keyDown", " ", "Space");
+      if (group) await select(...later); else await clickOn("a");
+      await quietFrames();
+      await focus();
+      if (script) await run(`const one = document.querySelector(${JSON.stringify(button)}); one.addEventListener("keyup", (event) => { ${script} }, { once: true });`);
+      await rawKey("keyUp", " ", "Space");
+      await pause(script ? 250 : 50);
+      if (!script) await run(`document.querySelector(${JSON.stringify(button)}).click();`);
+      await quiet();
+      const after = await read();
+      if (group) check(after.layers.some((one) => one.type === "group" && one.children.map((child) => child.id).sort().join() === [id.a, id.t].sort().join()) && at(after, "b") !== -1, "the group is not the selection of the click");
+      else check(at(after, "a") === -1 && at(after, "b") !== -1, "the command was not for the selection of the click");
+      check((await spoken()).length === 0, "a refusal without a reason");
+    });
+  }
+  await testCase("the dialog of a chart, another project shows", async (check) => {
+    const spec = { kind: "chart", type: "bar", categories: ["A"], series: [{ name: "One", values: [1] }] };
+    const made = await call("/generated-layers", { pageId: root, actor, spec, expectedVersion: (await read()).version });
+    const chart = made.layer ?? made.created?.[0];
+    await wait(`document.querySelector('.layer[data-id="${chart}"]')`, "the chart");
+    await run("gate.hold = true;");
+    await moveB();
+    await run(`document.querySelector('.layer[data-id="${chart}"]').click();`);
+    await wait(`document.querySelector("#generated-layer-replace-spec")`, "the button of the chart");
+    await run(`document.querySelector('[role=tab][data-tab-id="other"]').click(); document.querySelector("#generated-layer-replace-spec").click();`);
+    await wait(`document.querySelector("#generated-spec")?.getClientRects().length`, "the dialog");
+    await run(`type(document.querySelector("#generated-spec"), ${JSON.stringify(JSON.stringify({ ...spec, series: [{ name: "Mine", values: [2] }] }))});`);
+    await release("pass", false);
+    await wait(`document.querySelector('[role=tab][data-tab-id="other"][aria-selected=true]')`, "the other project");
+    await quiet();
+    const calm = await elsewhere();
+    await run(`document.querySelector("#generated-confirm").click();`);
+    await wait(`document.querySelector("#generated-error")?.textContent`, "the message");
+    const said = await page.evaluate(`document.querySelector("#generated-error").textContent`);
+    check(/another project/.test(said), `the message is ${said}`);
+    check(await elsewhere() === calm && !JSON.stringify(await read()).includes("Mine"), "it changed a project");
+  });
+  const PAGES = { "Duplicate page": (pages, [one, two]) => pages.length === 3 && pages[0] === one && pages[2] === two, "Move page down": (pages, [one, two]) => pages.join() === [two, one].join(), "Remove page": (pages, [, two]) => pages.join() === two };
+  for (const [label, made] of Object.entries(PAGES)) await testCase(`the page menu keeps its page: ${label}`, async (check) => {
+    const before = await pagesOf();
+    await run("gate.hold = true;");
+    await moveB();
+    await page.click("#page-next");
+    await run(`document.querySelector('[aria-label="More page options"]').click();`);
+    await wait(`[...document.querySelectorAll("[role=menuitem]")].some((one) => one.textContent.trim() === ${JSON.stringify(label)})`, "the page menu");
+    await release("pass", false);
+    await wait(`document.querySelector("#page-indicator").textContent.trim() === "2 / 2"`, "page 2");
+    await quiet();
+    await run(`[...document.querySelectorAll("[role=menuitem]")].find((one) => one.textContent.trim() === ${JSON.stringify(label)}).click();`);
+    await quiet();
+    check(made(await pagesOf(), before), `the pages are ${JSON.stringify([before, await pagesOf()])}`);
+  });
+  await testCase("new layers are selected when the person selected nothing else", async (check) => {
+    const chosen = () => page.evaluate(`[...document.querySelectorAll(".layer.selected")].map((one) => one.dataset.id).join()`);
+    await select("a");
+    await press("c", ", ctrlKey: true");
+    await run("gate.hold = true;");
+    await press("v", ", ctrlKey: true");
+    await press("v", ", ctrlKey: true");
+    await release("pass", false);
+    await quiet();
+    const doc = await read();
+    check(doc.layers.length === 6 && await chosen() === doc.layers.at(-1).id, "the last pasted layer is not selected");
+  });
+  for (const [where, key, wanted] of [["forward", "Bring forward", 2], ["backward", "Send backward", 0]]) await testCase(`two quick steps ${where} go two places`, async (check) => {
+    const name = where === "forward" ? "a" : "c";
+    await select(name);
+    await run("gate.hold = true;");
+    await menu(key);
+    await menu(key);
+    await release("pass", false);
+    await quiet();
+    check(at(await read(), name) === wanted && (await spoken()).length === 0, `the layer is at ${at(await read(), name)}`);
+  });
+  await testCase("the browser warns while styled text waits", async (check) => {
+    await select("t");
+    await run(`document.querySelector("#runs-edit").click();`);
+    await wait(`document.querySelector("#runs-add")`, "the editor for styled text");
+    await run(`document.querySelector("#runs-add").click();`);
+    await wait(`document.querySelector("textarea[data-run-text]")`, "a part of the text");
+    await run(`type(document.querySelector("textarea[data-run-text]"), "Styled"); gate.hold = true;`);
+    await run(`document.querySelector("#runs-apply").click();`);
+    await wait("gate.held.length", "the styled text");
+    check(!await page.evaluate("leaves()"), "no warning");
+    // Another selection does not stop it.
+    await select("b");
+    await release("pass", false);
+    await quiet();
+    check(layer(await read(), "t").text === "Styled", "it was not saved");
+  });
+  await testCase("the browser warns while the undo of an agent step waits", async (check) => {
+    await edit({ op: "rename", id: id.b, name: "Agent" });
+    await run(`document.querySelector("#activity-tab").click();`);
+    await wait(`document.querySelector('.layer[data-id="${id.b}"]')?.textContent.includes("Agent")`, "the new name");
+    await pause(400);
+    await wait(`document.querySelector(".activity-undo:not(:disabled)")`, "the step of the agent");
+    await run(`gate.hold = true; document.querySelector(".activity-undo:not(:disabled)").click();`);
+    await wait("gate.held.length", "the undo");
+    check(!await page.evaluate("leaves()"), "no warning");
+    await release("pass", false);
+    await quiet();
+    await run(`document.querySelector("#layers-tab").click();`);
+    check(layer(await read(), "b").name === "b", "it was not undone");
+  });
+
+  result.pageErrors = page.events.filter((event) => /exception/i.test(event));
+  if (result.pageErrors.length) failures.push(`page errors: ${JSON.stringify(result.pageErrors)}`);
+  result.ok = failures.length === 0;
+} catch (error) {
+  failures.push(String(error.stack ?? error));
+} finally {
+  result.failures = failures;
+  writeFileSync(output, `${JSON.stringify(result, null, 2)}\n`);
+  await browser?.close();
+  front?.stop();
+  await server.stop();
+}
+if (failures.length) {
+  console.error(failures.join("\n"));
+  process.exit(1);
+}
+console.log(JSON.stringify({ check: result.check, ok: result.ok, cases: result.cases }));

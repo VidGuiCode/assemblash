@@ -8,6 +8,83 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 The document schema version is tracked separately from the release version; a
 schema change is always noted explicitly.
 
+## [1.17.6] — 2026-12-23
+
+**Snapping**
+
+`schemaVersion` stays 1. The document format, the operation API, the CLI, HTTP, MCP and the exports do not change. Earlier 1.17 releases open and edit a project of 1.17.6.
+
+The checks ran in a headless browser, on Linux. They did not run on a real screen, on Windows or on macOS.
+
+### Added
+
+- Studio: a layer that you move snaps to the guides and the margins, and as before to the page and to other layers. A line shows where it snapped.
+- Studio: a layer also snaps when you change its size. The edge that you drag stops on the line, also with **Shift** (ratio) and **Alt** (from the centre).
+- Studio: **Snap to guides and layers** in **View options** and in the command search turns snapping off and on. The browser keeps the switch.
+- Studio: hold **Ctrl** (**Command** on macOS) during a drag to turn snapping off for that moment. The list of shortcuts has this key.
+- **View options** says how to turn snapping off during a drag.
+- Studio: the browser asks before it closes or reloads the page while edits wait for the server.
+- `scripts/snapping_browser.mjs`, `scripts/queued_edits_browser.mjs` and `scripts/queued_actions_browser.mjs`: browser checks for snapping and for edits that wait for the server. The last one checks each type of edit with a slow server, a different client, a lost answer and a second project.
+
+### Changed
+
+- The nearest line wins. At the same distance the order is: guide, margin, page, other layer. The distance is 6 screen pixels at each zoom.
+- Hidden layers do not attract. Hidden guides and margins do not attract. A layer outside the window does not attract.
+- An edge of a layer attracts only edges, and its centre only centres. Before, each attracted both, and a page with many layers had a line almost everywhere.
+- The snap line is pink, or yellow on a dark page, and 2 pixels wide. Before, it was almost the colour of the page edge.
+- A drag of a layer starts after 3 screen pixels. A click with a small movement changes nothing.
+- A move without a snap goes in whole pixels during the drag too. Before, only the saved position was rounded.
+- A drag of layers stays below the pointer when you scroll or when a panel changes the size of the page.
+- During a drag of a layer, no key except the keys of the drag changes the page.
+- When a different client changed something else on the page before a move, a change of size or a rotation arrived, Studio reads the page and makes the edit again on top of it. This applies to the pointer and to the arrow keys. Before, Studio refused the edit. A new name or colour of the layer does not stop the move.
+- Studio sends each other edit one time, for the page that you saw. If a different client changed the page first, Studio refuses the edit and says so. This now also applies to the guides: 1.17.5 made a change of the guides again.
+- After a conflict, the message says that the last change was not saved and that the page shows the current state. The message goes with the next edit that is saved.
+
+### Fixed
+
+- A layer is saved exactly at the line that showed. Before, the saved position of a move was rounded, so a layer could be half a pixel beside the centre of a page with an odd size.
+- **Escape**, a lost pointer and a window that loses the focus stop a move and a rotation, and nothing changes. Before, the release still saved the edit, and **Escape** removed the selection.
+- A group does not snap to its own children.
+- When a group and a layer in it are both selected, a move and the arrow keys move the layer one time. Before, it moved two times.
+- The equal-gap line does not move a layer off a line that shows.
+- With several quick edits, a layer stays where you put it until all of them are saved. Before, it went back for a moment, and a drag that started then began at the old position.
+- Studio saves an edit of a layer only when the layer is as you saw it, or as your own earlier edits made it. Before, a different client could undo a step and change the layer, and Studio wrote over that change.
+- When an edit is not saved, the quick edits of the same layer after it are not saved either, and the page shows the state of the server. Before, the page could show a position that was not saved.
+- A change of size directly after another edit is saved. Before, a slow connection could drop it.
+- The tools above a selection do not take a quick press for the layer below them. Before, a quick move could be lost without a message.
+- An undo directly after an edit that was not saved does not take back the step before it.
+- An edit that waits goes to the project and the page where you made it. Before, **Undo** and a change of the pages could go to a different project that you opened in the meantime. This was also in earlier releases.
+- A text that you type on the canvas does not replace the text of a different client. Studio keeps your text in the editor. A warning stays beside it as long as the layer has another text than the one that you started from. A click outside does not save such a text, only **Ctrl+Enter** does.
+- A menu, the position panel, the command search, a dialog and the field for a name keep the layers that they opened for. Before, a slow paste that ended while a menu was open could change the selection, and **Delete** removed the pasted layer. When a different client changed one of these layers in the meantime, Studio changes nothing and says so. This was also in earlier releases.
+- A dialog that replaces a chart does not save over the chart of a different client, also when you confirm it again. It says that you must close it and open it again, because it still shows the old chart.
+- The tools above a selection, and **Group** and **Delete** in the **Layers** panel, act on the layers that were selected when you pressed the button. A copy that arrives, a different key, a second finger or a press on a different button does not change that. Before, a copy that arrived during a press on **Delete** was deleted in place of the original. When a different client changed, locked or removed the layer after you selected it, the first press changes nothing and Studio says so. This was also in earlier releases.
+- **Edit text** in a menu opens the text that the layer has now. Before, it could open an old text and save it over the text of a different client. This was also in earlier releases.
+- The page menu keeps the page that it opened for. This was also in earlier releases.
+- A new layer does not take the selection away when you select something else before it arrives. This was also in earlier releases.
+- Two quick steps of **Bring forward** or **Send backward** move the layer two places. Before, they moved it one place. This was also in earlier releases.
+- When the connection is cut during an edit, Studio says so and shows the saved page. It does not send later edits that build on the lost one. Before, the message was a technical text of the browser.
+- A double click on a text layer on the canvas opens the text editor. This did not work in 1.17.5.
+- The context menu of a layer stays in the window and scrolls when it is too high. It is as wide as its longest label, so no label is cut. This was also in earlier releases.
+- A field that lost the keyboard focus without a report of the browser no longer stops the page from showing the changes of other clients. This was also in earlier releases.
+
+### Known limits
+
+- `snapTo`, `assemblash snap` and `snap_layer` have the canvas and other layers as targets, not a guide. Releases before 1.17.6 cannot read a history with a new target.
+- A rotated layer snaps when you move it. When you change its size, it does not.
+- The grid and the bleed line do not attract. The lines of other pages do not attract.
+- Studio shows the change of a different client after the drag, not during it. If that change moved the dragged layer or removed the line, Studio does not save the move and says so.
+- **Undo** takes back the last step of the project, also when a different client made it, on a different page or after your click. This was also in earlier releases.
+- A new or changed chart, table or QR code compares only the version number of the page. After an undo and a new edit, the same number can come again, and Studio does not see that the page is different. This was also in earlier releases.
+- **Remove page** does not see that a different client changed the content of the page after the menu opened.
+- When a different client changes the clip of a group, Studio does not see this as a change of the layers in the group.
+- A file that you choose in **Uploads** goes to the page that shows when you confirm the file.
+- A layer that you drag in the **Layers** panel takes its place from the list at the moment of the drop.
+- A quick double click on **Group** makes a group in a group. A quick double click on **Delete** deletes the layer and then says that the last change was not saved. This was also in earlier releases.
+- When you tap a layer that is not selected with a finger, its menu opens after half a second, as after a long press. This was also in earlier releases.
+- When a copy arrives while you press a button of the toolbar above the page, for example **Duplicate**, the press has no effect. Press the button again. This was also in earlier releases.
+- A request that never gets an answer stops the edits after it until you reload the page. This was also in earlier releases.
+- The fields for the width, the height, the margins and the bleed are still number fields of the browser, as in 1.17.5.
+
 ## [1.17.5] — 2026-12-22
 
 **Guides**

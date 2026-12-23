@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button, Divider, Paper, Stack } from "@mantine/core";
 import { mountMantinePortal, useLocaleRevision } from "./mantine-root.js";
 import { t, type MessageKey } from "./i18n.js";
@@ -13,7 +13,15 @@ function ContextMenuView({ state, onClose }: { state: MenuState; onClose(): void
     if (!state.open) return;
     document.querySelector<HTMLButtonElement>("#context-menu button[role=menuitem]:not(:disabled)")?.focus();
   }, [state.open, state.items]);
-  return <Paper id="context-menu" className="context-menu" role="menu" tabIndex={-1}
+  // The menu stays in the window. A menu that is higher than the window scrolls.
+  const menu = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const node = menu.current;
+    if (!node) return;
+    node.style.top = `${Math.max(8, Math.min(state.y, window.innerHeight - node.offsetHeight - 8))}px`;
+    node.style.left = `${Math.max(8, Math.min(state.x, window.innerWidth - node.offsetWidth - 8))}px`;
+  }, [state]);
+  return <Paper ref={menu} id="context-menu" className="context-menu" role="menu" tabIndex={-1}
     hidden={!state.open} shadow="md" p="xs" style={{ position: "fixed", left: state.x, top: state.y, zIndex: 500 }}
     onKeyDown={(event) => {
       const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)')];
@@ -52,7 +60,7 @@ export function mountContextMenu(target: HTMLElement) {
   const destroy = mountMantinePortal("context-menu", target, <Connected />);
   return {
     open(items: readonly ContextMenuItem[], x: number, y: number) {
-      const next = { open: true, items, x: Math.min(window.innerWidth - 240, Math.max(8, x)), y: Math.min(window.innerHeight - 400, Math.max(8, y)) };
+      const next = { open: true, items, x, y };
       current = next;
       setState(next);
     },

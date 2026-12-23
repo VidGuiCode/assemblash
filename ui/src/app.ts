@@ -36,6 +36,7 @@ import { resizePreviewLayers, resizePreviewMatrix } from "./resize-preview.js";
 import { LatestRequest } from "./latest-request.js";
 import { trackStageSelection } from "./stage-selection.js";
 import { selectionTools } from "./selection-tools.js";
+import { buttonPresses } from "./button-presses.js";
 import {
   basePreviewScale,
   canvasLayout,
@@ -83,6 +84,8 @@ import { shownBleed, SIDES, type Side } from "./measure.js";
 import { GuideGesture, type GuideDrag } from "./guide-gesture.js";
 import { guideProblemMessage, mountGuidePanel, showGuides } from "./guides-mantine.js";
 import { editedGuides, GuideProblem, guidesOf, guidesOperation, onPage, type GuideEdit } from "./guides.js";
+import { DRAG_START, hasLine, resizeMarks, SNAP_DISTANCE, snapLines, snapMove, snapResize, type SnapLines, type SnapMark } from "./snapping.js";
+import { darkPaper } from "./measure.js";
 import { guidePlace, overlaySwitches, PageOverlays, RULER_SIZE, subscribeOverlays, toggleOverlay } from "./page-overlays.js";
 import { mountCommandPalette, type StudioCommand } from "./command-palette.js";
 import { mountStructurePanel, type DockView, type ReorderPosition, type StructureSnapshot } from "./structure-mantine.js";
@@ -116,6 +119,7 @@ import {
   setDocumentDimensions,
   setSaveIndicator,
   setStatusKind,
+  currentStatusMessage,
   setStatusMessage,
   setUpdateBanner,
 } from "./status-chrome.js";
@@ -153,6 +157,8 @@ interface State {
     /** The page the drag started on. */
     document: string;
     version: number;
+    /** The state of the layers that the person saw at the start. */
+    basis: Basis | null;
     generation: number;
     shift: boolean;
     alt: boolean;
@@ -176,6 +182,22 @@ interface State {
     /** Text boxes resize their layout area; their rendered glyphs never scale. */
     preserveSelectionScale?: boolean;
     lastDelta?: { x: number; y: number };
+    /** The pointer went far enough. Until then this is a click, and it changes nothing. */
+    moved: boolean;
+    /** Where the pointer is now, in CSS pixels. */
+    pointer: { x: number; y: number };
+    /** Where the canvas was in the window at the start, in CSS pixels, and its canvas pixels for each CSS pixel. */
+    start: { left: number; top: number; scale: number };
+    /** The person holds the key that turns snapping off. */
+    free: boolean;
+    /** The canvas box of the layers with their rotation. This box snaps. */
+    box: { x: number; y: number; width: number; height: number };
+    /** The lines that attract, for one state of the page and the switches. */
+    snap?: { key: string; lines: SnapLines | null };
+    /** The lines that show. The release saves exactly these places. */
+    marks: SnapMark[];
+    /** The rotation of the drag, in degrees. */
+    turn: number;
     previewActive?: boolean;
     /**
      * Where the adopted painted preview already sits, in document units.
@@ -306,14 +328,31 @@ function setSaveState(iconName: string, key: "save.working" | "save.allChangesSa
  * queue belongs to the page, and a tab switch is itself a queued action.
  */
 let queueBusy = false;
+/** An edit of the running series was refused. A later success does not cover that message. */
+let refusalStands = false;
+/** Counts the edits. An edit that started after the refusal has its own message. */
+let editsStarted = 0;
+let refusedAt = 0;
+function noteRefusal(): void {
+  refusalStands = true;
+  refusedAt = editsStarted;
+}
+/** The refusal of the series before this one. It goes when this series succeeds. */
+let oldRefusal: string | null = null;
 
 queue.onActiveChange = (active: boolean, background: boolean): void => {
+  if (active && !queueBusy) {
+    refusalStands = false;
+    if (!background) oldRefusal = currentStatusKind() === "error" ? currentStatusMessage() : null;
+  }
   queueBusy = active;
   if (background) return;
   if (active) {
-    setStatusKind("info");
+    if (!refusalStands) setStatusKind("info");
     setSaveState("ph-circle-notch", "save.working");
   } else if (currentStatusKind() !== "error") {
+    if (oldRefusal !== null && currentStatusMessage() === oldRefusal) say("");
+    oldRefusal = null;
     setSaveState("ph-check-circle", "save.allChangesSaved");
   }
 };
@@ -518,8 +557,9 @@ const structurePanel = mountStructurePanel(el<HTMLElement>("structure-panel"), {
     const layer = state.document && api.flatten(api.layersOf(state.document)).find((row) => row.layer.id === id)?.layer;
     if (layer) void send(layer.locked ? "unlock layer" : "lock layer", { op: "setLocked", id, locked: !layer.locked } as Operation);
   },
+  renameStarts(id) { openFor("rename", [id]); },
   rename(id, name) {
-    void send("rename layer", { op: "rename", id, name: name || undefined } as Operation);
+    actOn(openedFor.get("rename") ?? null, () => void send("rename layer", { op: "rename", id, name: name || undefined } as Operation));
   },
   reorder(draggedId, _targetId, position: ReorderPosition) {
     const to = position.at === "root"
@@ -527,11 +567,10 @@ const structurePanel = mountStructurePanel(el<HTMLElement>("structure-panel"), {
       : { at: "in" as const, parent: position.parent, index: position.index };
     void send("reorder layer", { op: "reorder", id: draggedId, to } as Operation);
   },
-  groupSelection() {
-    if (state.selection.length < 2) return;
-    void send("group", { op: "group", ids: [...state.selection] } as Operation);
+  presses: {
+    down: (event) => selectionPresses.down(event),
+    click: (event) => selectionPresses.click(event),
   },
-  deleteSelection() { deleteSelection(); },
   undo() { dom.undo.click(); },
   redo() { dom.redo.click(); },
   showDock(view) { showDock(view); },
@@ -629,7 +668,12 @@ const dom = {
   canvasHints: el<HTMLParagraphElement>("canvas-hints"),
 };
 
-const floatingTools = selectionTools(el<HTMLElement>("selection-tools-root"), dom.stageViewport, stageInsets);
+const selectionPresses = buttonPresses(
+  (target) => target instanceof Element ? target.closest<HTMLElement>("[data-selection-action]") : null,
+  selectionPress,
+  () => { drawSelectionTools(); drawLayers(); },
+);
+const floatingTools = selectionTools(el<HTMLElement>("selection-tools-root"), dom.stageViewport, stageInsets, selectionPresses);
 mountStatusChrome(
   dom.statusChromeRoot,
   (consent) => { void recordConsent(consent); },
@@ -642,10 +686,10 @@ mountAgentIndicator(el<HTMLElement>("agents-indicator-root"));
 
 const projectPicker = mountProjectPicker({
   openProject: (projectId) => openFromQueue(projectId),
-  search: () => { void guard("search", async () => { await loadProjects(undefined, true); }); },
+  search: () => { void guard("search", async () => { await loadProjects(undefined, true); }, "read"); },
   openPageSet: (name) => {
-    cancelResizeGesture();
-    void guard("open page set", () => openPageSet(name));
+    cancelDrag();
+    void guard("open page set", () => openPageSet(name), "read");
   },
   openChanged: (open) => {
     // The list is in the menu of the add button. The menu shows with the list.
@@ -722,8 +766,27 @@ let shapeControlErrorsSelection = "";
  * earlier ones. Busy chrome and error text are the queue's and `report`'s
  * business now, so nothing here decides whether "now" is a good moment.
  */
-async function guard(what: string, run: () => Promise<void>): Promise<void> {
-  await queue.enqueue({ label: what, coalesceKey: null, run, onError: (error) => report(what, error) });
+async function guard(what: string, run: () => Promise<void>, kind: "write" | "read" | "background" = "write"): Promise<void> {
+  await queue.enqueue({
+    label: what,
+    coalesceKey: null,
+    background: kind === "background",
+    reads: kind !== "write",
+    run: async () => {
+      const target = shownTarget();
+      try {
+        await run();
+      } catch (error) {
+        // The message says that the page shows the current state.
+        const cut = error instanceof api.ConnectionError;
+        if (target && targetIsShown(target) && (cut || (error instanceof api.ApiError && error.code === "versionConflict"))) {
+          await refresh().then(() => { if (cut) error.pageRead = true; }, () => {});
+        }
+        throw error;
+      }
+    },
+    onError: (error) => report(what, error),
+  });
 }
 
 // --- the page an edit belongs to ----------------------------------------------
@@ -757,29 +820,37 @@ function pageOf(target: EditTarget): string | null {
   return api.activePage(target.project) === target.document ? target.document : null;
 }
 
+/** Refuses an action that belongs to a project that is not on the screen any more. */
+function requireProject(project: string): void {
+  if (state.project !== project) throw new api.ApiError("editNotSent", "edit not sent", null);
+}
+
 /** The document an edit applies to, or the refusal when it is not on the screen. */
 function requireShown(target: EditTarget): Document {
+  requireProject(target.project);
   if (state.document && targetIsShown(target)) return state.document;
-  throw new api.ApiError(state.project === target.project ? "editNotSentPage" : "editNotSent", "edit not sent", null);
+  throw new api.ApiError("editNotSentPage", "edit not sent", null);
 }
 
 /**
- * Queues an action that writes to the page on the screen. `run` gets that
- * page and its document when the action leaves the queue.
+ * Queues an edit that needs more than one operation, such as an upload and a
+ * layer. It goes out one time, from the page as the person saw it at this
+ * moment: see `writeEdit`. `write` gets that page.
  */
-function guardEdit(what: string, run: (target: EditTarget, doc: Document) => Promise<void>): void {
-  const target = shownTarget();
-  if (target) void guard(what, async () => run(target, requireShown(target)));
+function guardEdit(what: string, write: EditAttempt, target = shownTarget(), done?: (result: WriteResult) => void): Promise<boolean> {
+  return target ? queueEdit(what, startEdit(target, []), write, { done }) : Promise.resolve(false);
 }
 
 const knownApiErrors = {
   editNotSent: "status.editNotSent",
   editNotSentPage: "status.editNotSentPage",
+  editDropped: "status.layersChanged",
   agentStepChanged: "activity.agentStepChanged",
   unauthorized: "errors.unauthorized",
   noSuchProject: "errors.noSuchProject",
   projectExists: "errors.projectExists",
   versionConflict: "errors.versionConflict",
+  layersChanged: "status.layersChanged",
   saveUncertain: "errors.saveUncertain",
   projectFilesChanged: "errors.projectFilesChanged",
   projectLocked: "errors.projectLocked",
@@ -802,13 +873,22 @@ function apiErrorMessage(error: api.ApiError): string {
   return key ? translate(key) : `${error.message} (${error.code})`;
 }
 
+function connectionMessage(error: api.ConnectionError): string {
+  return translate(error.pageRead ? "errors.connectionCut" : "errors.connectionCutUnknown");
+}
+
 /** Shows a translated known refusal or the unchanged diagnostic for an unknown code. */
 function report(_what: string, error: unknown): void {
+  noteRefusal();
   setSaveState("ph-warning-circle", "save.needsAttention");
   if (error instanceof api.ApiError) {
     say(apiErrorMessage(error), "error");
+  } else if (error instanceof NoFonts) {
+    say(translate("fonts.noneInstalled"), "error");
   } else if (error instanceof GuideProblem) {
     say(guideProblemMessage(error), "error");
+  } else if (error instanceof api.ConnectionError) {
+    say(connectionMessage(error), "error");
   } else {
     say(translate("errors.unexpected", { message: String(error) }), "error");
   }
@@ -823,7 +903,7 @@ const templates = mountTemplates({
   project: () => state.project,
   document: () => state.document,
   say,
-  guard,
+  guard: guardProject,
   refresh: () => refresh(),
 });
 
@@ -874,7 +954,8 @@ const exporter = mountExport({
     return group ? { set: group.set, count: group.count } : null;
   },
   say,
-  guard,
+  // An export writes a file and does not change the project.
+  guard: (what, run) => guard(what, run, "read"),
 });
 
 const projectCreator = mountProjectCreate({
@@ -903,9 +984,9 @@ mountStudioHome({
       void guard("export project", async () => {
         await openTab(id);
         if (tabs.active?.id === id && state.project === id && state.document) exporter.open();
-      });
+      }, "read");
     },
-    fonts: () => { void guard("fonts", () => openFontManager()); },
+    fonts: () => { void guard("fonts", () => openFontManager(), "read"); },
     agents: () => { void agents.open(); },
     copyConfig: () => { void agents.copyConfig(); },
   },
@@ -994,7 +1075,7 @@ dom.settingFollow.addEventListener("change", () => {
 
 dom.settingsFontsOpen.addEventListener("click", () => {
   settings.close();
-  void guard("fonts", () => openFontManager(true));
+  void guard("fonts", () => openFontManager(true), "read");
 });
 
 // --- update notices (decision D28) ---------------------------------------------
@@ -1071,9 +1152,14 @@ dom.settingsForm.addEventListener("submit", (event) => {
   }
 });
 
+/** The layers that a command is for: those that its menu opened for, or the selection. */
+function chosenIds(): readonly string[] {
+  return actingFor?.ids ?? state.selection;
+}
+
 function selectedLayer(): Layer | null {
-  if (!state.document || state.selection.length !== 1) return null;
-  const wanted = state.selection[0];
+  if (!state.document || chosenIds().length !== 1) return null;
+  const wanted = chosenIds()[0];
   return (
     api.flatten(api.layersOf(state.document)).find(({ layer }) => layer.id === wanted)?.layer ?? null
   );
@@ -1081,7 +1167,7 @@ function selectedLayer(): Layer | null {
 
 function selectedLayers(): Layer[] {
   if (!state.document) return [];
-  const selected = new Set(state.selection);
+  const selected = new Set(chosenIds());
   return api
     .flatten(api.layersOf(state.document))
     .map(({ layer }) => layer)
@@ -1195,7 +1281,6 @@ let refreshSequence = 0;
  * project. With `only`, no other page is shown when `wanted` does not load.
  */
 async function refresh(wanted: string | null = null, only = false): Promise<void> {
-  cancelResizeGesture();
   const project = state.project;
   if (!project) return;
   const sequence = ++refreshSequence;
@@ -1271,7 +1356,7 @@ async function syncPages(project: string, wanted: string | null = null): Promise
 function followPages(project: string, attempt = 0): void {
   void syncPages(project).then((page) => {
     if (project !== state.project || !state.document) return;
-    if (page !== api.activePage(project)) void guard("follow pages", () => refresh());
+    if (page !== api.activePage(project)) void guard("follow pages", () => refresh(), "background");
     else if (polling) followShownPage(project, state.document.id);
   }).catch((error: unknown) => {
     if (attempt === 0) report("pages", error);
@@ -1441,9 +1526,9 @@ const pageStack = new PageStackView(dom.pageStack, {
       case "add": return translate("pages.add");
     }
   },
-  show: (page) => void guard("show page", () => showPage(page)),
-  duplicate: (page) => { if (!pagesBusy) void guard("duplicate page", () => duplicatePageOf(page)); },
-  addAt: (at) => { if (!pagesBusy) void guard("add page", () => addPageAt(at)); },
+  show: (page) => void guardProject("show page", () => showPage(page), false),
+  duplicate: (page) => { if (!pagesBusy) duplicatePageOf(page); },
+  addAt: (at) => { if (!pagesBusy) addPageAfter(at > 0 ? visiblePageIds()[at - 1] ?? null : null); },
   regions: () => regionRendering,
   loading: () => basePreviews.pendingKey !== null || regionPreviews.pendingKey !== null,
 });
@@ -1486,6 +1571,7 @@ function lookAtStack(moving = cameraGesture !== null || viewIdleTimer !== 0): vo
   });
   pageStack.look({ rect, zoom: layoutScale * ratio, density: window.devicePixelRatio || 1, moving });
   guideGesture.viewChanged();
+  if (state.drag?.moved) followPointer(state.drag);
 }
 
 /** The rulers, the grid and the print lines. They are in this page only. */
@@ -1573,7 +1659,7 @@ const guideGesture = new GuideGesture<EditTarget>({
 
 /**
  * Makes one edit of the guides: one operation and one undo step. The list is
- * made again when the edit is sent, on top of the document of that moment.
+ * made when the edit is sent, so it has the own edits before it.
  */
 function editGuides(edit: GuideEdit, target: EditTarget): GuideProblem | null {
   if (state.document && targetIsShown(target)) {
@@ -1589,7 +1675,7 @@ function editGuides(edit: GuideEdit, target: EditTarget): GuideProblem | null {
   // A new guide that does not show would look like a fault.
   if (edit.kind === "add" && !overlaySwitches().guides) toggleOverlay("guides");
   drawGuides();
-  void send("edit guides", (doc) => guidesOperation(edit, doc.canvas) as Operation, undefined, target, () => true).finally(() => {
+  void send("edit guides", (doc) => guidesOperation(edit, doc.canvas) as Operation, undefined, target).finally(() => {
     if (guideEcho !== echo) return;
     guideEcho = null;
     drawGuides();
@@ -1646,18 +1732,84 @@ el("rulers").addEventListener("pointerdown", (event) => {
   if (ruler) guideGesture.begin(event, ruler.classList.contains("ruler-top") ? "horizontal" : "vertical", null);
 });
 
-/** Adds a blank page at a position and shows it. */
-async function addPageAt(at: number): Promise<void> {
-  await changePages({ action: "insert", at },
-    (result) => result.pageIds[0] ?? null,
-    (result) => translate("pages.added", { index: pageNumber(result, result.pageIds[0]) }));
+/** Queues an action that belongs to the project on the screen now. */
+async function guardProject(what: string, run: (project: string) => Promise<void>, writes = true): Promise<void> {
+  const project = state.project;
+  if (!project) return;
+  await guard(what, async () => {
+    requireProject(project);
+    await run(project);
+  }, writes ? "write" : "read");
+}
+
+/**
+ * The page list that the person saw, for a change of the list that waits. An
+ * own change before it moves it on. The server refuses the change when the
+ * list is another one.
+ */
+interface PageBasis { project: string; pages: readonly string[] }
+const pageBases = new Set<PageBasis>();
+function movePageBases(project: string, before: readonly string[], after: readonly string[]): void {
+  for (const basis of pageBases) {
+    if (basis.project === project && basis.pages.join() === before.join()) basis.pages = after;
+  }
+}
+
+/** The page list that the person sees now. */
+function pageBasis(): PageBasis | null {
+  return state.project ? { project: state.project, pages: visiblePageIds() } : null;
+}
+
+/** The page and the page list from the moment when the page menu opened. */
+let openedPages: { page: string; basis: PageBasis } | null = null;
+
+/**
+ * Queues one change of the page list, then shows a page. `plan` gets the list
+ * of the person. It answers `null` when there is nothing to change.
+ */
+function editPages(what: string, plan: (pages: readonly string[], project: string) => {
+  change: api.PageChange | Promise<api.PageChange>;
+  show: (result: api.PageChangeResult) => string | null;
+  message: (result: api.PageChangeResult) => string;
+} | null, basis: PageBasis | null = pageBasis()): void {
+  if (!basis) return;
+  pageBases.add(basis);
+  if (basis.project !== state.project) return report(what, new api.ApiError("editNotSent", "edit not sent", null));
+  void guardProject(what, async (project) => {
+    try {
+      const planned = plan(basis.pages, project);
+      if (!planned) return;
+      pagesBusy = true;
+      drawPageControls();
+      const before = basis.pages;
+      const result = await api.changePages(project, await planned.change, before);
+      movePageBases(project, before, result.pages);
+      await refresh(planned.show(result));
+      say(planned.message(result));
+    } finally {
+      pageBases.delete(basis);
+      pagesBusy = false;
+      drawPageControls();
+    }
+  });
+}
+
+/** Adds a blank page after another one, or at the start, and shows it. */
+function addPageAfter(page: string | null): void {
+  editPages("add page", (pages) => ({
+    change: { action: "insert", at: page === null ? 0 : pages.indexOf(page) + 1 },
+    show: (result) => result.pageIds[0] ?? null,
+    message: (result) => translate("pages.added", { index: pageNumber(result, result.pageIds[0]) }),
+  }));
 }
 
 /** Duplicates a page and shows the copy. */
-async function duplicatePageOf(page: string): Promise<void> {
-  await changePages({ action: "duplicate", pageId: page },
-    (result) => result.pageIds[0] ?? null,
-    (result) => translate("pages.duplicated", { index: pageNumber(result, result.pageIds[0]) }));
+function duplicatePageOf(page: string, basis?: PageBasis): void {
+  editPages("duplicate page", () => ({
+    change: { action: "duplicate", pageId: page },
+    show: (result) => result.pageIds[0] ?? null,
+    message: (result) => translate("pages.duplicated", { index: pageNumber(result, result.pageIds[0]) }),
+  }), basis);
 }
 
 /** Shows another page of the visible project. The page on the screen stays when it does not load. */
@@ -1667,26 +1819,6 @@ async function showPage(page: string): Promise<void> {
   await refresh(page, true);
   const ids = visiblePageIds();
   say(translate("pages.shown", { index: ids.indexOf(shownPage() ?? "") + 1, count: ids.length }));
-}
-
-/** Applies one page list change, then shows `show(result)` when it names a page. */
-async function changePages(
-  change: api.PageChange,
-  show: (result: api.PageChangeResult) => string | null,
-  message: (result: api.PageChangeResult) => string,
-): Promise<void> {
-  const project = state.project;
-  if (!project) return;
-  pagesBusy = true;
-  drawPageControls();
-  try {
-    const result = await api.changePages(project, change, visiblePageIds());
-    await refresh(show(result));
-    say(message(result));
-  } finally {
-    pagesBusy = false;
-    drawPageControls();
-  }
 }
 
 /** The position of a page id in a page list change result, for messages. */
@@ -1703,62 +1835,65 @@ document.body.append(pageImagesInput);
 pageImagesInput.addEventListener("change", () => {
   const files = [...(pageImagesInput.files ?? [])];
   pageImagesInput.value = "";
-  if (!files.length) return;
-  guardEdit("add images as pages", async (target) => {
-    const assets: string[] = [];
-    for (const file of files) assets.push((await api.uploadAsset(target.project, pageOf(target), file)).asset.id);
-    const at = visiblePageIds().indexOf(target.document) + 1;
-    await changePages({ action: "insertImages", assets, at },
-      (result) => result.pageIds[0] ?? null,
-      (result) => formatCount("pages.imagesAdded", result.pageIds.length));
-  });
+  if (!files.length || !openedPages) return;
+  const { page, basis } = openedPages;
+  editPages("add images as pages", (pages, project) => ({
+    change: (async () => {
+      const assets: string[] = [];
+      for (const file of files) assets.push((await api.uploadAsset(project, pageOf({ project, document: page }), file)).asset.id);
+      return { action: "insertImages" as const, assets, at: pages.indexOf(page) + 1 };
+    })(),
+    show: (result) => result.pageIds[0] ?? null,
+    message: (result) => formatCount("pages.imagesAdded", result.pageIds.length),
+  }), basis);
 });
 
 setPageActions({
-  previous: () => void guard("show page", () => stepPage(-1)),
-  next: () => void guard("show page", () => stepPage(1)),
-  add: () => void guard("add page", () => addPageAt(visiblePageIds().indexOf(shownPage() ?? "") + 1)),
-  // These three name the page that the person saw, also when the action waits.
-  duplicate: () => {
-    const page = shownPage();
-    if (page) void guard("duplicate page", () => duplicatePageOf(page));
+  previous: () => stepPage(-1),
+  next: () => stepPage(1),
+  // These name the page that the person saw, also when the action waits.
+  add: () => addPageAfter(shownPage()),
+  menuOpens: () => {
+    if (openedPages) pageBases.delete(openedPages.basis);
+    const page = shownPage(), basis = pageBasis();
+    openedPages = page && basis ? { page, basis } : null;
+    if (basis) pageBases.add(basis);
   },
+  duplicate: () => { if (openedPages) duplicatePageOf(openedPages.page, openedPages.basis); },
   addImages: () => pageImagesInput.click(),
   moveUp: () => movePage(-1),
   moveDown: () => movePage(1),
-  remove: () => {
-    const project = state.project;
-    const page = shownPage();
-    if (page) void guard("remove page", () => removePage(project, page));
-  },
+  remove: () => { if (openedPages) removePage(openedPages.page, openedPages.basis); },
 });
 
-async function removePage(project: string | null, page: string): Promise<void> {
-  const list = project !== null && project === state.project ? pageLists.get(project) : null;
-  const index = visiblePageIds().indexOf(page);
-  if (!list || index < 0) return;
-  if (!window.confirm(translate("pages.removeConfirm", { index: index + 1 }))) return;
-  const after = page === shownPage() ? pageAfterRemoval(list, page) : null;
-  await changePages({ action: "remove", pageId: page }, () => after,
-    () => translate("pages.removed"));
+function removePage(page: string, basis: PageBasis): void {
+  editPages("remove page", (pages, project) => {
+    const index = pages.indexOf(page);
+    const list = pageLists.get(project);
+    if (!list || index < 0) throw new api.ApiError("pageListChanged", "the page is not in the list", null);
+    if (!window.confirm(translate("pages.removeConfirm", { index: index + 1 }))) return null;
+    const after = page === shownPage() ? pageAfterRemoval(list, page) : null;
+    return { change: { action: "remove", pageId: page }, show: () => after, message: () => translate("pages.removed") };
+  }, basis);
 }
 
 function movePage(step: number): void {
-  const page = shownPage();
-  if (!page) return;
-  void guard("move page", async () => {
-    const from = visiblePageIds().indexOf(page);
+  if (!openedPages) return;
+  const { page, basis } = openedPages;
+  editPages("move page", (pages) => {
+    const from = pages.indexOf(page);
     const to = from + step;
-    if (from < 0 || to < 0 || to >= visiblePageIds().length) return;
-    await changePages({ action: "move", pageId: page, to }, () => page,
-      () => translate("pages.moved", { index: to + 1 }));
-  });
+    if (from < 0 || to < 0 || to >= pages.length) return null;
+    return { change: { action: "move", pageId: page, to }, show: () => page, message: () => translate("pages.moved", { index: to + 1 }) };
+  }, basis);
 }
 
 /** Shows the page before or after the shown one. Two quick steps go two pages. */
-async function stepPage(step: number): Promise<void> {
-  const page = visiblePageIds()[visiblePageIds().indexOf(shownPage() ?? "") + step];
-  if (page) await showPage(page);
+function stepPage(step: number): void {
+  void guardProject("show page", async () => {
+    const page = visiblePageIds()[visiblePageIds().indexOf(shownPage() ?? "") + step];
+    if (page) await showPage(page);
+  }, false);
 }
 
 /**
@@ -1772,8 +1907,17 @@ async function stepPage(step: number): Promise<void> {
  * a read-after-write used to need.
  */
 function applyDocument(doc: Document, pagesRead = false): void {
-  const resize = state.drag?.mode === "resize" ? state.drag : pendingResize;
-  if (resize && (doc.id !== state.document?.id || api.versionOf(doc) !== resize.version)) cancelResizeGesture();
+  if (state.document && doc.id !== state.document.id) {
+    cancelResizeGesture();
+    closeTextEditor?.();
+  }
+  // The controls of a layer are drawn again. What the person typed in one of
+  // them was typed for the page as it was, so it is sent for that page. The
+  // canvas panel keeps its fields and the keyboard.
+  const typed = document.activeElement;
+  if (state.selection.length && typed instanceof HTMLElement &&
+      [dom.inspector, dom.advancedInspector, dom.positionFields].some((panel) => panel.contains(typed))) typed.blur();
+  if (ownStep && api.versionOf(doc) === ownStep.version && (ownStep.revision ?? api.revisionOf(doc)) === api.revisionOf(doc)) takeOver(ownStep.from, answerOf(doc));
   // Every document the page shows gets a number of its own; see
   // `documentRevision`. This is the one place a document reaches the page.
   if (doc !== revisedDocument) {
@@ -1784,6 +1928,7 @@ function applyDocument(doc: Document, pagesRead = false): void {
   }
   const previous = state.document;
   state.document = doc;
+  showEdits(doc);
   guideGesture.pageChanged();
   setPaintDocument(doc);
   const changed = previous !== doc && (!previous || api.versionOf(previous) !== api.versionOf(doc) ||
@@ -1796,9 +1941,9 @@ function applyDocument(doc: Document, pagesRead = false): void {
     drawTabs();
   }
   setProjectAssets(state.project, doc);
-  state.selection = state.selection.filter((id) =>
-    api.flatten(api.layersOf(doc)).some(({ layer }) => layer.id === id),
-  );
+  // The same list stays when each layer is there: see `lastCreated`.
+  const there = new Set(api.flatten(api.layersOf(doc)).map(({ layer }) => layer.id));
+  if (!state.selection.every((id) => there.has(id))) state.selection = state.selection.filter((id) => there.has(id));
   dom.version.textContent = formatNumber(api.versionOf(doc));
   dom.canvasEmpty.hidden = true;
   dom.canvas.hidden = false;
@@ -1819,8 +1964,10 @@ function applyDocument(doc: Document, pagesRead = false): void {
   // one — another actor's commit, an undo — the painted pixels are wrong
   // from this moment, so they go now rather than misleading until a render
   // happens to replace them.
-  if (paintedPreviewVersion !== null && api.versionOf(doc) !== paintedPreviewVersion) {
+  const { drag } = state;
+  if ((paintedPreviewVersion !== null || (drag && changed)) && api.versionOf(doc) !== paintedPreviewVersion) {
     unmountDragPreview();
+    if (drag) { drag.previewActive = false; drag.adoptedDelta = undefined; }
   }
 
   // The canvas takes its size from the document, not from the image: the
@@ -1837,6 +1984,7 @@ function applyDocument(doc: Document, pagesRead = false): void {
   else refreshRegion();
   drawLayers();
   drawOverlay();
+  gesturesFollowPage();
   // The canvas form follows the document in place, so typed text and the focus stay.
   if (canvasForm?.form.isConnected && !state.selection.length && canvasForm.target.project === state.project &&
       canvasForm.target.document === doc.id) canvasForm.follow(doc);
@@ -2329,6 +2477,7 @@ function drawLayers(): void {
   structurePanel.setSnapshot({
     document: state.document,
     selectedIds: state.selection,
+    pressed: selectionPresses.held(),
     query: layerQuery,
     history: historySnapshot,
     dock: activeDock,
@@ -2409,7 +2558,11 @@ function canvasAncestorOffset(
  */
 function drawOverlay(): void {
   floatingTools.reposition();
-  dom.overlay.replaceChildren();
+  // The text editor stays open over a new state of its page. A node that
+  // leaves the page loses the focus, so it is not taken out and put back.
+  for (const node of [...dom.overlay.children]) {
+    if (!state.editingText || !node.matches(".inline-text-editor, .inline-text-warning")) node.remove();
+  }
   drawGuides();
   if (!state.document) return;
 
@@ -2452,7 +2605,7 @@ function drawOverlay(): void {
     });
     hit.addEventListener("dblclick", (event) => {
       event.stopPropagation();
-      if (geometry.layer.type === "text") beginInlineTextEdit(geometry.layer);
+      beginInlineTextEdit(geometry.layer.id);
     });
     hit.addEventListener("contextmenu", (event) => {
       event.preventDefault();
@@ -2504,13 +2657,13 @@ function drawOverlay(): void {
   });
   const editable = selected.every(({ layer }) => editableLayer(layer));
   if (editable) {
-    box.addEventListener("pointerdown", (event) => beginDrag(event, selected, bounds, "move"));
+    box.addEventListener("pointerdown", (event) => beginDrag(event, selected, "move"));
     box.addEventListener("dblclick", (event) => {
       event.stopPropagation();
       const text = selected.length === 1 && selected[0]?.layer.type === "text"
         ? selected[0].layer
         : null;
-      if (text) beginInlineTextEdit(text);
+      if (text) beginInlineTextEdit(text.id);
     });
     if (!canvasResizeAvailable()) box.title = translate("canvas.resizeUnavailable");
     for (const handle of canvasResizeAvailable() ? ["nw", "n", "ne", "e", "se", "s", "sw", "w"] : []) {
@@ -2525,7 +2678,7 @@ function drawOverlay(): void {
       grip.dataset["i18nAttr"] = "title:canvas.resizeHelp;aria-description:canvas.resizeHelp";
       grip.addEventListener("pointerdown", (event) => {
         event.stopPropagation();
-        beginDrag(event, selected, bounds, "resize", handle);
+        beginDrag(event, selected, "resize", handle);
       });
       box.append(grip);
     }
@@ -2537,7 +2690,7 @@ function drawOverlay(): void {
     rotate.innerHTML = '<i class="ph ph-arrow-clockwise" aria-hidden="true"></i>';
     rotate.addEventListener("pointerdown", (event) => {
       event.stopPropagation();
-      beginDrag(event, selected, bounds, "rotate");
+      beginDrag(event, selected, "rotate");
     });
     box.append(rotate);
   } else {
@@ -2546,6 +2699,15 @@ function drawOverlay(): void {
   }
   dom.overlay.append(box);
 }
+
+// A press on a layer captures the pointer for the canvas, so the browser gives
+// a double click to the canvas. It belongs to what is below the pointer.
+dom.canvas.addEventListener("dblclick", (event) => {
+  if (event.target !== dom.canvas) return;
+  const { clientX, clientY } = event;
+  document.elementsFromPoint(clientX, clientY).find((one) => one.matches(".handle-box, .layer-hitbox"))
+    ?.dispatchEvent(new MouseEvent("dblclick", { cancelable: true, clientX, clientY }));
+});
 
 /** The canvas form on the screen. It exists while no layer is selected. */
 let canvasForm: {
@@ -2721,18 +2883,11 @@ function drawCanvasInspector(target: HTMLElement): void {
       void send(value ? "set canvas background image" : "clear canvas background image", operation, undefined, pageTarget);
     },
     onUpload(file) {
-      void guard("upload canvas background image", async () => {
-        requireShown(pageTarget);
-        const uploaded = await api.uploadAsset(pageTarget.project, pageOf(pageTarget), file);
-        const operation = {
-          op: "updateCanvas",
-          backgroundImage: { asset: uploaded.asset.id, fit: backgroundImage?.fit ?? "fill" },
-        } as Operation;
-        const result = await api.applyOperation(pageTarget.project, pageOf(pageTarget), operation, uploaded.version);
-        say(translate("status.editDone", { version: result.version }));
-        if (result.document) applyDocument(result.document);
-        else await refresh();
-      });
+      const fit = backgroundImage?.fit ?? "fill";
+      void guardEdit("upload canvas background image", async (on, doc) => {
+        const asset = await uploadFor(on, doc, file);
+        return api.applyOperation(on.project, pageOf(on), { op: "updateCanvas", backgroundImage: { asset: asset.id, fit } } as Operation, api.versionOf(doc));
+      }, pageTarget);
     },
   }));
 
@@ -2850,7 +3005,7 @@ function drawCanvasInspector(target: HTMLElement): void {
       }
       canvasForm = null;
       drawInspector();
-    }, pageTarget, (before, now) => JSON.stringify(before.canvas) === JSON.stringify(now.canvas));
+    }, pageTarget);
   });
 
   function keep(): void {
@@ -2988,12 +3143,10 @@ function drawInspectorContent(): void {
     shapeControlErrors.clear();
     shapeControlErrorsSelection = selectionKey;
   }
-  dom.deleteLayer.disabled = layers.length === 0 || layers.some((one) => !editableLayer(one));
-  dom.groupLayers.disabled = layers.length < 2 || layers.some((one) => !editableLayer(one));
   renderPositionFields(layers);
   // The contextual pill shows only while a layer is selected.
   dom.inspector.hidden = layers.length === 0;
-  floatingTools.set(layers.length ? selectionCommands(layers) : [], layers.some((one) => Boolean(one.protected)));
+  drawSelectionTools();
 
   if (layers.length === 0) {
     const note = document.createElement("p");
@@ -3240,7 +3393,7 @@ function drawInspectorContent(): void {
       icon: "ph-pencil-simple",
       className: "wide-action edit-text-button",
       disabled: why !== null,
-      onClick: () => beginInlineTextEdit(layer),
+      onClick: () => beginInlineTextEdit(layer.id),
     }));
     pane.append(editText);
     const familyAvailable = fontStore.families.includes(layer.fontFamily);
@@ -3264,7 +3417,7 @@ function drawInspectorContent(): void {
         id: "install-fonts",
         label: () => translate("fonts.installFonts"),
         className: "small",
-        onClick: () => void guard("fonts", () => openFontManager(true)),
+        onClick: () => void guard("fonts", () => openFontManager(true), "read"),
       }));
       summary.append(status, install);
     } else {
@@ -3347,7 +3500,7 @@ function drawInspectorContent(): void {
             if (!current || current.type !== "text") throw new Error(translate("runs.notSent"));
             runsDrafts.set(runsKey(capture), startRuns(runsCapture(capture.project, doc, current)));
             applyDocument(doc);
-          });
+          }, { reads: true });
           return outcome.status === "refused" ? String(outcome.error) : null;
         },
       }));
@@ -3475,12 +3628,9 @@ function drawInspectorContent(): void {
         api.CHART_TYPES.map((value) => ({ value, label: translate(CHART_TYPE_LABELS[value]) })),
         (next) => {
           if (next === current) return;
-          guardEdit("change chart type", async (target, doc) => {
-            const result = await api.regenerateLayer(target.project, pageOf(target), layer.id,
-              { chartType: next as api.ChartType }, api.versionOf(doc));
-            say(translate("generated.regeneratedVersion", { version: result.version }));
-            await refresh();
-          });
+          void guardEdit("change chart type", (on, doc) => api.regenerateLayer(on.project, pageOf(on), layer.id,
+            { chartType: next as api.ChartType }, api.versionOf(doc)), undefined,
+          (result) => say(translate("generated.regeneratedVersion", { version: result.version })));
         });
     }
     const replaceRow = document.createElement("div");
@@ -3495,16 +3645,12 @@ function drawInspectorContent(): void {
       disabled: why !== null,
       onClick: () => {
         const target = shownTarget();
-        if (!target) return;
+        const opened = openFor("dialog", [layer.id]);
+        if (!target || !opened) return;
         generatedDialog.replace(generated.kind, generated.spec, (source) =>
-          runForDialog("replace generated spec", async () => {
-            const doc = requireShown(target);
-            if (!("spec" in source)) return;
-            const result = await api.regenerateLayer(target.project, pageOf(target), layer.id,
-              { spec: source.spec }, api.versionOf(doc));
-            say(translate("generated.regeneratedVersion", { version: result.version }));
-            await refresh();
-          }));
+          "spec" in source ? editForDialog("replace generated spec", target, opened, (on, doc) => api.regenerateLayer(on.project, pageOf(on), layer.id,
+            { spec: source.spec }, api.versionOf(doc)),
+          (result) => say(translate("generated.regeneratedVersion", { version: result.version }))) : Promise.resolve());
       },
     }));
     replaceRow.append(replaceMount);
@@ -4047,12 +4193,12 @@ function drawPresets(target: HTMLElement, layer: Layer, guarded: boolean): void 
     id: `preset-save-${++nextInspectorControlId}`,
     label: () => translate("presets.saveStyle"),
     onClick: () => {
-    const target = shownTarget();
+    const opened = openFor("dialog", [layer.id]);
     requestName("presets.saveTitle", "presets.name", "presets.saveButton", (name) => {
-      void send(`define ${name}`, {
+      actOn(opened, () => void send(`define ${name}`, {
         op: "definePreset",
         preset: { name, properties: api.styleOf(layer) },
-      } as Operation, undefined, target);
+      } as Operation));
     });
   },
   }));
@@ -4133,12 +4279,13 @@ function drawSlots(target: HTMLElement, layer: Layer): void {
     id: `slot-offer-${++nextInspectorControlId}`,
     label: () => translate("slots.offer"),
     onClick: () => {
-    const target = shownTarget();
+    const opened = openFor("dialog", [layer.id]);
+    const kind = selectedKind;
     requestName("slots.createTitle", "slots.name", "slots.createButton", (name) => {
-      void send(`offer ${name}`, {
+      actOn(opened, () => void send(`offer ${name}`, {
         op: "defineSlot",
-        slot: { name, layer: layer.id, kind: selectedKind },
-      } as Operation, undefined, target);
+        slot: { name, layer: layer.id, kind },
+      } as Operation));
     });
   },
   }));
@@ -4280,86 +4427,444 @@ function coalesceKeyOf(operation: api.OperationBatchCommand): string | null {
 }
 
 /**
- * Applies an operation's geometry to the local document copy, so the page
- * reflects the edit at once. This is arithmetic on the same numbers the drag
- * preview already carries — not a second renderer; the authoritative pixels
- * still come from the engine, and the response reconciles whatever this
- * predicted. Returns `null` when the operation has no geometry to echo.
+ * Edits on their way.
+ *
+ * An edit waits in the queue, and somebody else can change the page before it
+ * is written. So each edit keeps, from the moment of the action, its project,
+ * its page and its basis: the state that the person decided on.
+ *
+ * - The basis of a gesture (a move, a resize, a rotation, an arrow key) is the
+ *   state of its layers. A gesture is sent again after a conflict, when its
+ *   layers are still in that state.
+ * - The basis of every other edit is the revision of the whole page. It is sent
+ *   one time, and it is refused when the page is another one.
+ * - The server accepts an edit only for the exact revision that was checked.
+ * - A saved edit gives its result to the edits that wait: `takeOver`. Nothing
+ *   else moves a basis.
+ * - An edit that is not saved takes the edits that build on it with it: `dropEdit`.
+ *
+ * The page never keeps a picture to go back to. It shows the last answer of the
+ * server with the edits on their way on top: `showEdits`.
  */
-function echoOperations(operations: api.OperationBatchCommand[]): boolean {
-  if (!state.document) return false;
-  let echoed = false;
-  for (const entry of operations) {
-    if (entry.op === "move" || entry.op === "resize" || entry.op === "rotate") {
-      const layer = api
-        .flatten(api.layersOf(state.document))
-        .find(({ layer }) => layer.id === entry.id)?.layer;
-      if (!layer) continue;
-      if (entry.op === "move") {
-        layer.transform.x += entry.dx;
-        layer.transform.y += entry.dy;
-      } else if (entry.op === "resize") {
-        layer.transform.width = entry.width;
-        layer.transform.height = entry.height;
-      } else {
-        layer.transform.rotation = entry.degrees;
-      }
-      echoed = true;
+interface Basis {
+  target: EditTarget;
+  /** The layers of a gesture, or of something that is open. `null` for the whole page. */
+  ids: string[] | null;
+  /** For something that is open: all that a command can change, not only the place. */
+  content: boolean;
+  /** The place and the guards of each layer and of the groups around it. Or the revision of the page. */
+  seen: Map<string, string>;
+  /** An edit that this one builds on was not saved. */
+  broken: boolean;
+  /** The document that was compared last, with the same state. */
+  checked: Document | null;
+}
+interface PendingEdit { target: EditTarget; operations: api.OperationBatchCommand[]; layers: string[]; basis: Basis | null; dropped: boolean; started: number; selection: readonly string[]; opened: Basis | null }
+/** The edits on their way, in the order of the person. */
+const pendingEdits = new Set<PendingEdit>();
+/** The bases of what is open: the text editor, a menu, a dialog. */
+const heldBases = new Set<Basis>();
+/**
+ * What the server gave, for a document of the page. The page shows edits in
+ * its own document before they are saved, so the answer is a copy.
+ */
+const answers = new WeakMap<Document, Document>();
+function answerOf(doc: Document): Document {
+  let answer = answers.get(doc);
+  if (!answer) {
+    answer = structuredClone(doc);
+    api.noteRevision(answer, api.revisionOf(doc));
+    answers.set(doc, answer);
+    answers.set(answer, answer);
+  }
+  return answer;
+}
+
+// The browser asks before it closes a page with work that is not saved yet.
+window.addEventListener("beforeunload", (event) => {
+  if (queue.writing) event.preventDefault();
+});
+
+function statesOf(doc: Document, { ids, content }: Pick<Basis, "ids" | "content">): Map<string, string> {
+  if (!ids) return new Map([["page", api.revisionOf(doc) ?? String(api.versionOf(doc))]]);
+  const flat = new Map(api.flatten(api.layersOf(doc)).map((entry) => [entry.layer.id, entry]));
+  const orders = new Map<string | null, string>();
+  /** The layers beside a layer, in their order. */
+  const orderIn = (parent: string | null): string => {
+    if (!orders.has(parent)) orders.set(parent, [...flat.values()].filter((one) => (one.parent ?? null) === parent).map((one) => one.layer.id).join());
+    return orders.get(parent)!;
+  };
+  return new Map(ids.map((id) => {
+    const chain: unknown[] = [];
+    const own = flat.get(id);
+    if (content && own) chain.push(own.layer, orderIn(own.parent ?? null), doc.canvas.width, doc.canvas.height);
+    // The layer, then the groups around it. A new name or colour does not matter to a gesture.
+    for (let entry = own; entry; entry = flat.get(entry.parent ?? "")) {
+      const { id: own, transform, visible, locked, protected: guarded, readOnly } = entry.layer;
+      chain.push([own, transform, visible, locked, guarded, readOnly]);
+    }
+    return [id, chain.length ? JSON.stringify(chain) : ""];
+  }));
+}
+
+/** The state that the person decides on now: of the layers of a gesture, or of the whole page. */
+function basisOf(target: EditTarget | null, ids: string[] | null = null, content = false): Basis | null {
+  if (!target || !state.document || !targetIsShown(target)) return null;
+  const doc = answerOf(state.document);
+  return { target, ids, content, seen: statesOf(doc, { ids, content }), broken: false, checked: doc };
+}
+
+function basisHolds(basis: Basis, doc: Document): boolean {
+  if (basis.broken) return false;
+  if (basis.checked === doc) return true;
+  const now = statesOf(doc, basis);
+  if (![...basis.seen].every(([id, seen]) => seen && now.get(id) === seen)) return false;
+  basis.checked = doc;
+  return true;
+}
+
+function liveBases(): Basis[] {
+  return [...[...pendingEdits].map(({ basis }) => basis), ...heldBases, ...selectionPresses.commands().map(({ basis }) => basis), state.drag?.basis, pendingResize?.basis].filter((one) => one != null);
+}
+
+/**
+ * The person's own step made `to` from exactly `from`. An edit that started
+ * from the state in `from` now starts from the same layers, or the same page,
+ * in `to`. What somebody else changed before the step is not in that state,
+ * and stays refused.
+ */
+function takeOver(from: Document, to: Document): void {
+  if (from.id !== to.id) return;
+  for (const basis of liveBases()) {
+    if (basis.broken || basis.target.project !== state.project || basis.target.document !== to.id) continue;
+    const before = statesOf(from, basis), after = statesOf(to, basis);
+    for (const id of basis.seen.keys()) if (basis.seen.get(id) === before.get(id)) basis.seen.set(id, after.get(id)!);
+    basis.checked = null;
+  }
+}
+
+/**
+ * What the person opened keeps its target.
+ *
+ * A menu, a popover, a dialog and the tools of a selection get their project,
+ * page, layers and basis when they open: `openFor`. Each of their commands runs
+ * through `actOn`, for these layers and not for a later selection. Only the
+ * person's own saved edits move the basis on. When a different client changed
+ * what the command changes, nothing is done and the normal message says so.
+ */
+type Surface = "menu" | "popover" | "palette" | "tools" | "dialog" | "rename";
+const openedFor = new Map<Surface, Basis>();
+/** What the command that runs now belongs to. */
+let actingFor: Basis | null = null;
+
+function openFor(surface: Surface, ids: readonly string[] = state.selection): Basis | null {
+  const old = openedFor.get(surface);
+  if (old) heldBases.delete(old);
+  openedFor.delete(surface);
+  const basis = basisOf(shownTarget(), [...ids], true);
+  if (basis) {
+    openedFor.set(surface, basis);
+    heldBases.add(basis);
+  }
+  return basis;
+}
+
+/**
+ * Runs a command of something that is open. `needs` says what must still be
+ * there: the same content, the layers with any content, or only the page.
+ */
+function actOn(opened: Basis | null, run: () => void, needs: "content" | "layers" | "page" = "content"): boolean {
+  if (!opened) return false;
+  const doc = state.document && targetIsShown(opened.target) ? answerOf(state.document) : null;
+  const now = doc && statesOf(doc, opened);
+  const holds = doc && now && (needs === "page" || (needs === "layers" ? [...now.values()].every(Boolean) : basisHolds(opened, doc)));
+  if (!holds) {
+    renew(opened);
+    report("command", new api.ApiError(doc ? "versionConflict" : state.project === opened.target.project ? "editNotSentPage" : "editNotSent", "not done", null));
+    return false;
+  }
+  const before = actingFor;
+  actingFor = opened;
+  try { run(); } finally { actingFor = before; }
+  return true;
+}
+
+/**
+ * A message told the person about the new state, and what is open shows it.
+ * The next try from the same place starts from it. A dialog and a field for a
+ * name still show what they opened with, so they keep their basis.
+ */
+function renew(opened: Basis): void {
+  if (opened === openedFor.get("dialog") || opened === openedFor.get("rename")) return;
+  if (!state.document || !targetIsShown(opened.target)) return;
+  Object.assign(opened, { seen: statesOf(answerOf(state.document), opened), broken: false, checked: null });
+  // The tools show the same layers, and the message was about them.
+  const tools = openedFor.get("tools");
+  if (tools && tools !== opened && tools.ids?.join() === opened.ids?.join()) renew(tools);
+}
+
+/**
+ * The tools above a selection. They keep the basis from the moment they show
+ * for these layers. A new page draws the buttons again, but does not make a
+ * change of another client a state that the person decided on.
+ */
+function drawSelectionTools(): void {
+  const layers = selectedLayers();
+  // During a press the buttons stay in their place. This is only the drawing:
+  // the basis below always belongs to the selection of this moment.
+  const held = selectionPresses.held();
+  if (!held) {
+    dom.deleteLayer.disabled = layers.length === 0 || layers.some((one) => !editableLayer(one));
+    dom.groupLayers.disabled = layers.length < 2 || layers.some((one) => !editableLayer(one));
+  }
+  const old = openedFor.get("tools");
+  if (!layers.length) {
+    if (old) heldBases.delete(old);
+    openedFor.delete("tools");
+    if (!held) floatingTools.set([], false);
+    return;
+  }
+  const same = old && old.ids?.join() === state.selection.join() && targetIsShown(old.target);
+  const opened = same ? old : openFor("tools");
+  if (!held) floatingTools.set(selectionCommands(layers, opened), layers.some((one) => Boolean(one.protected)));
+}
+
+/** A command of a button for the selection, with a basis of its own. */
+interface SelectionPress { basis: Basis; run(): void }
+
+/** The command of a button for the layers that are selected now, in the state that the tools show. */
+function selectionPress(button: HTMLElement): SelectionPress | null {
+  const tools = openedFor.get("tools");
+  if (!tools) return null;
+  const basis = { ...tools, seen: new Map(tools.seen) };
+  const command = selectionCommands(selectedLayers(), basis).find((one) => one.kind === "item" && one.key === button.dataset["selectionAction"]);
+  return command?.kind === "item" && !command.disabled ? { basis, run: command.run } : null;
+}
+
+/** The own step whose document reaches the page next. Another version is not only that step. */
+let ownStep: { from: Document; version: number; revision: string | null } | null = null;
+async function refreshAfter(from: Document | null, result: { version: number; revision?: string }, read: () => Promise<void>): Promise<void> {
+  ownStep = from && { from, version: result.version, revision: result.revision ?? null };
+  try { await read(); } finally { ownStep = null; }
+}
+
+/** The page shows this kind of edit at once: the place, the size or the rotation of a layer. */
+function hasGeometry(edit: PendingEdit): boolean {
+  return edit.operations.some(({ op }) => op === "move" || op === "resize" || op === "rotate");
+}
+
+/** An edit is not saved. The edits and the drag that build on its geometry are not saved either. */
+function dropEdit(edit: PendingEdit): void {
+  pendingEdits.delete(edit);
+  edit.dropped = true;
+  if (!hasGeometry(edit) || !edit.basis) return;
+  const parents = new Map(state.document && targetIsShown(edit.target)
+    ? api.flatten(api.layersOf(state.document)).map(({ layer, parent }) => [layer.id, parent]) : []);
+  const inside = (id: string, group: string): boolean => {
+    for (let at: string | null | undefined = id; at; at = parents.get(at)) if (at === group) return true;
+    return false;
+  };
+  const later = [...pendingEdits];
+  for (const basis of liveBases()) {
+    if (basis.broken || basis.target.project !== edit.target.project || basis.target.document !== edit.target.document) continue;
+    const next = later.find((one) => one.basis === basis);
+    if (!(next?.layers ?? basis.ids ?? []).some((id) => edit.layers.some((other) => inside(id, other) || inside(other, id)))) continue;
+    basis.broken = true;
+    if (next) dropEdit(next);
+  }
+}
+
+/**
+ * Applies the geometry of the edits on their way to a document of the page, so
+ * it shows them at once. This is arithmetic on the same numbers the drag
+ * preview already carries — not a second renderer; the authoritative pixels
+ * still come from the engine. Each call starts from the answer of the server.
+ * Controls hold the layer objects, so these stay the same objects.
+ */
+function showEdits(doc: Document): boolean {
+  const edits = [...pendingEdits].filter((edit) => edit.target.project === state.project && edit.target.document === doc.id && hasGeometry(edit));
+  if (!edits.length && !answers.has(doc)) return false;
+  const layers = new Map(api.flatten(api.layersOf(doc)).map(({ layer }) => [layer.id, layer]));
+  for (const { layer } of api.flatten(api.layersOf(answerOf(doc)))) {
+    const own = layers.get(layer.id);
+    if (own) own.transform = { ...layer.transform };
+  }
+  for (const entry of edits.flatMap(({ operations }) => operations)) {
+    if (entry.op !== "move" && entry.op !== "resize" && entry.op !== "rotate") continue;
+    const layer = layers.get(entry.id);
+    if (!layer) continue;
+    if (entry.op === "move") {
+      layer.transform.x += entry.dx;
+      layer.transform.y += entry.dy;
+    } else if (entry.op === "resize") {
+      layer.transform.width = entry.width;
+      layer.transform.height = entry.height;
+    } else {
+      layer.transform.rotation = entry.degrees;
     }
   }
-  if (echoed) {
+  return edits.length > 0;
+}
+
+/** Puts an edit on its way and shows it, when its page is on the screen. */
+function startEdit(target: EditTarget, operations: api.OperationBatchCommand[], basis = basisOf(target)): PendingEdit {
+  const edit: PendingEdit = { target, operations, layers: layersOfEdit(operations), basis, dropped: false, started: ++editsStarted, selection: state.selection, opened: actingFor };
+  pendingEdits.add(edit);
+  if (state.document && targetIsShown(target) && hasGeometry(edit) && showEdits(state.document)) {
     // Geometry changes the canvas handles immediately. Rebuild the inspector
     // once, from the authoritative response, so controls do not delay dispatch.
     drawOverlay();
     if (positionPopoverIsOpen()) renderPositionFields(selectedLayers());
   }
-  return echoed;
+  return edit;
 }
 
-/**
- * A snapshot of the local document an echo changed, restorable when the
- * engine refuses the echo'd intent: the prediction is undone and the refusal
- * is shown, so the page never keeps a state the server never accepted.
- *
- * The snapshot is only safe while the document is still at the version it
- * was taken from. When an earlier queued action has already moved the
- * document on, restoring it would bring back an old version — and every edit
- * after it would be written against that version and refused. Then the page
- * reads the document again instead.
- */
-function snapshotForEcho(): () => void {
-  const target = shownTarget();
-  const before = state.document ? structuredClone(state.document) : null;
-  if (before && state.document) api.noteRevision(before, api.revisionOf(state.document));
-  return () => {
-    // Another page can have the same version number: only the page the
-    // snapshot shows can take it back.
-    if (!before || !target || !targetIsShown(target)) return;
-    const current = state.document;
-    // The same version can be other content after an undo by somebody else.
-    if (current && api.versionOf(current) === api.versionOf(before) && api.revisionOf(current) === api.revisionOf(before)) {
-      // The prediction was refused: the painted pixels say a state the
-      // server never accepted, so they go before anything redraws.
-      unmountDragPreview();
-      state.document = before;
-      drawLayers();
-      drawOverlay();
-      drawInspector();
-      return;
+/** The layers that an edit changes. */
+function layersOfEdit(operations: api.OperationBatchCommand[]): string[] {
+  return [...new Set(operations.flatMap((entry) => {
+    const { id, ids } = entry as { id?: unknown; ids?: unknown };
+    return [id, ...(Array.isArray(ids) ? ids : [])].filter((one): one is string => typeof one === "string");
+  }))];
+}
+
+/** An edit was not saved: the page goes back to what the server has. */
+async function takeBack(edit: PendingEdit, error: unknown): Promise<void> {
+  const showed = pendingEdits.has(edit) && hasGeometry(edit);
+  dropEdit(edit);
+  if (!state.document || !targetIsShown(edit.target)) return;
+  if (showed) {
+    // The painted pixels say a state the server never accepted, so they go
+    // before anything redraws.
+    unmountDragPreview();
+    showEdits(state.document);
+    drawLayers();
+    drawOverlay();
+    if (state.drag) state.drag.previewActive = false;
+    gesturesFollowPage();
+  }
+  drawInspector();
+  // No answer does not say that the server did not save it, and a conflict
+  // says that the page is old. Only another answer says what the server has.
+  if (api.isRefusal(error) && !(error instanceof api.ApiError && ["versionConflict", "saveUncertain"].includes(error.code))) return;
+  let now: Document;
+  // When this read fails too, the refusal is the message. The page follows the
+  // server again with its next answer.
+  try { now = await readPage(edit.target); } catch { return; }
+  if (!(error instanceof api.ConnectionError)) return;
+  // The server can have saved the edit. One message covers what builds on it.
+  error.pageRead = true;
+  for (const later of [...pendingEdits]) {
+    if (later.target.project === edit.target.project && later.target.document === edit.target.document && later.basis && !basisHolds(later.basis, now)) dropEdit(later);
+  }
+}
+
+async function readPage(target: EditTarget): Promise<Document> {
+  const fresh = await api.getDocument(target.project, pageOf(target));
+  if (targetIsShown(target)) applyDocument(fresh);
+  return answerOf(fresh);
+}
+
+/** What a write answers. */
+type WriteResult = { version: number; revision?: string; created?: string[]; document?: Document };
+/** Writes an edit to `target`, for exactly the page `doc`. */
+type EditAttempt = (target: EditTarget, doc: Document) => Promise<WriteResult>;
+
+/** Writes an edit from its basis. Only a gesture is written again after a conflict. */
+async function writeEdit(
+  edit: PendingEdit,
+  attempt: EditAttempt,
+  // What else a gesture has to find on the page: the line that a layer snapped to.
+  needs: (doc: Document) => boolean = () => true,
+): Promise<WriteResult> {
+  if (edit.dropped) throw new api.ApiError("editDropped", "an edit before this one was not saved", null);
+  const { target, basis } = edit;
+  const gesture = Boolean(basis?.ids);
+  let result: WriteResult;
+  let doc: Document;
+  try {
+    doc = answerOf(requireShown(target));
+    const check = (now: Document): void => {
+      // Without a basis, the page was not on the screen at the moment of the action.
+      if (!basis) throw new api.ApiError("editNotSentPage", "edit not sent", null);
+      if (!basisHolds(basis, now) || !needs(now)) throw new api.ApiError(gesture ? "layersChanged" : "versionConflict", "edit not made", null);
+    };
+    check(doc);
+    for (let left = 2; ; left--) {
+      try {
+        result = await attempt(target, doc);
+        break;
+      } catch (error) {
+        // Only a conflict says that nothing was written.
+        if (!gesture || left === 0 || !(error instanceof api.ApiError && error.code === "versionConflict")) throw error;
+        doc = await readPage(target);
+        check(doc);
+      }
     }
-    void guard("reload", refresh);
-  };
+  } catch (error) {
+    await takeBack(edit, error);
+    throw error;
+  }
+  pendingEdits.delete(edit);
+  if (result.created?.length && targetIsShown(target) && selectionIsFree(edit)) state.selection = lastCreated = result.created;
+  // The response carries the document when the server offers it: the
+  // read-after-write round trip disappears, and the version the next
+  // queued action sends is the one this write produced.
+  if (!result.document) await refreshAfter(doc, result, () => refresh());
+  else if (targetIsShown(target)) {
+    const { document } = result;
+    await refreshAfter(doc, result, async () => applyDocument(document));
+  }
+  return result;
 }
 
-/**
- * Echoes operations when their page is on the screen. Returns how to take the
- * echo back.
- */
-function echoOnPage(target: EditTarget, operations: api.OperationBatchCommand[]): () => void {
-  if (!targetIsShown(target)) return () => {};
-  const restore = snapshotForEcho();
-  echoOperations(operations);
-  return restore;
+/** The selection that the last own edit made, as long as the person selects nothing else. */
+let lastCreated: string[] | null = null;
+
+/** Whether new layers can become the selection. They do not take it away from the person. */
+function selectionIsFree(edit: PendingEdit): boolean {
+  if (contextMenuController.isOpen() || positionPopoverIsOpen() || palette.isOpen() || state.editingText) return false;
+  if (state.selection === lastCreated) return true;
+  const there = new Set(api.flatten(state.document ? api.layersOf(state.document) : []).map(({ layer }) => layer.id));
+  return state.selection.join() === edit.selection.filter((id) => there.has(id)).join();
+}
+
+/** Puts an edit in the queue. Answers whether it was saved. */
+async function queueEdit(what: string, edit: PendingEdit, attempt: EditAttempt, { key = null, needs, done, onRefusal, silent = false }: {
+  key?: string | null;
+  needs?: (doc: Document) => boolean;
+  /** Says what was done. The usual message names the version. */
+  done?: (result: WriteResult) => void;
+  /** Gets the refusal too, so that a control can keep what the person typed. */
+  onRefusal?: (error: unknown) => void;
+  /** The control has a message of its own. */
+  silent?: boolean;
+} = {}): Promise<boolean> {
+  let saved = false;
+  await queue.enqueue({
+    label: what,
+    coalesceKey: key,
+    run: async () => {
+      const result = await writeEdit(edit, attempt, needs);
+      saved = true;
+      if (done || !refusalStands || edit.started > refusedAt) {
+        refusalStands = false;
+        if (done) done(result);
+        else say(translate("status.editDone", { version: result.version }));
+      }
+    },
+    onError: (error) => {
+      // The message of the edit before it is still there.
+      const covered = edit.dropped && error instanceof api.ApiError && error.code === "editDropped";
+      if (!covered && !silent) report(what, error);
+      if (edit.opened) renew(edit.opened);
+      // The message is about the layers of the tools too, and they show no values.
+      const tools = openedFor.get("tools");
+      if (tools && edit.layers.some((id) => tools.ids?.includes(id))) renew(tools);
+      onRefusal?.(error);
+    },
+    onSuperseded: () => { pendingEdits.delete(edit); },
+  });
+  return saved;
 }
 
 /**
@@ -4370,7 +4875,7 @@ function echoOnPage(target: EditTarget, operations: api.OperationBatchCommand[])
  * never replaces the status-bar report; it adds the control-side message.
  */
 function runsCapture(project: string, doc: Document, layer: Extract<Layer, { type: "text" }>): RunsCapture {
-  return { project, document: doc.id, layer: layer.id, version: api.versionOf(doc), text: layer.text, runs: layer.runs ?? [] };
+  return { project, document: doc.id, layer: layer.id, version: api.versionOf(doc), revision: api.revisionOf(answerOf(doc)) ?? undefined, text: layer.text, runs: layer.runs ?? [] };
 }
 
 async function submitRuns(draft: RunsDraft): Promise<RunsSubmit> {
@@ -4379,15 +4884,17 @@ async function submitRuns(draft: RunsDraft): Promise<RunsSubmit> {
   let acknowledged = false;
   const outcome = await queue.outcome("apply runs", async () => {
     const capture = draft.capture;
-    if (state.project !== capture.project || state.document?.id !== capture.document || state.selection.length !== 1 || state.selection[0] !== capture.layer) throw new Error(translate("runs.notSent"));
+    if (state.project !== capture.project || state.document?.id !== capture.document) throw new Error(translate("runs.notSent"));
     const layer = api.flatten(api.layersOf(state.document)).find((entry) => entry.layer.id === capture.layer)?.layer;
     if (!layer || layerGuardReason(layer)) throw new Error(translate("runs.notSent"));
-    const result = await api.applyOperation(capture.project, pageOf(capture), operation, capture.version);
+    const from = answerOf(state.document);
+    const result = await api.applyOperation(capture.project, pageOf(capture), operation, capture.version, false, capture.revision ?? null);
     acknowledged = true;
     const doc = result.document ?? await api.getDocument(capture.project, pageOf(capture));
     if (state.project !== capture.project || state.document?.id !== capture.document) throw new Error(translate("runs.notSent"));
     // Clear before rendering the authoritative response, which remounts the inspector.
     runsDrafts.delete(runsKey(capture));
+    takeOver(from, doc);
     applyDocument(doc);
     say(translate("status.editDone", { version: result.version }));
   });
@@ -4398,80 +4905,25 @@ async function submitRuns(draft: RunsDraft): Promise<RunsSubmit> {
 
 async function send(
   what: string,
-  // A function makes the operation when it is sent, from the document that is
-  // on the page then: an earlier action in the queue can change it.
-  operation: Operation | ((doc: Document) => Operation),
+  // A function makes the operation from the document that it goes to: an own
+  // edit before it in the queue can change a list that it replaces. It answers
+  // `null` when there is nothing left to change.
+  operation: Operation | ((doc: Document) => Operation | null),
   onRefusal?: (error: unknown) => void,
-  // The project and the page the edit belongs to are read here, at intent
-  // time: dispatch may wait behind earlier actions, and by then the screen may
-  // show another page or project. An edit is never re-targeted at the one that
-  // happens to be there when it leaves. A dialog or a form that opened earlier
-  // passes the page it opened on.
+  // A dialog or a form that opened earlier passes the page it opened on.
   target: EditTarget | null = shownTarget(),
-  // For an operation that a function makes: whether to make it again when
-  // somebody else changed the page before it arrived.
-  again: (before: Document, now: Document) => boolean = () => false,
+  // A draft that started earlier passes the state it started from.
+  basis?: Basis | null,
 ): Promise<void> {
   if (!target) return;
-  const restore = echoOnPage(target, typeof operation === "function" ? [] : [operation]);
-  let applied = false;
-  await queue.enqueue({
-    label: what,
-    coalesceKey: typeof operation === "function" ? null : coalesceKeyOf(operation),
-    run: async () => {
-      const doc = requireShown(target);
-      const result = typeof operation === "function" ? await applyMade(target, doc, operation, again)
-        : await api.applyOperation(target.project, pageOf(target), operation, api.versionOf(doc));
-      applied = true;
-      say(translate("status.editDone", { version: result.version }));
-      if (result.created?.length) state.selection = result.created;
-      // The response carries the document when the server offers it: the
-      // read-after-write round trip disappears, and the version the next
-      // queued action sends is the one this write produced.
-      if (result.document) applyDocument(result.document);
-      else await refresh();
+  const made = typeof operation === "function";
+  await queueEdit(what, startEdit(target, made ? [] : [operation], basis),
+    async (on, doc) => {
+      const now = made ? operation(doc) : operation;
+      if (!now) return { version: api.versionOf(doc), revision: api.revisionOf(doc) ?? undefined };
+      return api.applyOperation(on.project, pageOf(on), now, api.versionOf(doc), false, api.revisionOf(doc));
     },
-    onError: (error) => {
-      // The engine accepted the change if `applied` is set: only the read
-      // afterwards failed. Rolling the echo back would hide an accepted edit.
-      if (!applied) restore();
-      if (onRefusal) onRefusal(error);
-      report(what, error);
-    },
-    onSuperseded: restore,
-  });
-}
-
-/**
- * Applies an operation that is made from the whole document, such as a list
- * that it replaces. It goes only onto the exact content it was made from: the
- * version number alone can be the one of other content after an undo.
- *
- * When somebody else changed the page, the page shows that change first. Then
- * the operation is made again on top of it, or it is refused.
- */
-async function applyMade(
-  target: EditTarget,
-  shown: Document,
-  make: (doc: Document) => Operation,
-  again: (before: Document, now: Document) => boolean,
-): Promise<api.OperationResult> {
-  const read = async (): Promise<Document> => {
-    const fresh = await api.getDocument(target.project, pageOf(target));
-    if (targetIsShown(target)) applyDocument(fresh);
-    return fresh;
-  };
-  let doc = api.revisionOf(shown) === null ? await read() : shown;
-  for (let left = 2; ; left--) {
-    try {
-      return await api.applyOperation(target.project, pageOf(target), make(doc), api.versionOf(doc), false, api.revisionOf(doc));
-    } catch (error) {
-      if (!(error instanceof api.ApiError && error.code === "versionConflict")) throw error;
-      const now = await read();
-      if (left === 0 || !again(doc, now)) throw error;
-      doc = now;
-    }
-  }
+    { key: made || basis ? null : coalesceKeyOf(operation), onRefusal });
 }
 
 /**
@@ -4487,60 +4939,58 @@ async function sendSequence(what: string, operations: Operation[]): Promise<void
 async function sendBatch(
   what: string,
   operations: api.OperationBatchCommand[],
-  resize?: NonNullable<State["drag"]>,
-  target: EditTarget | null = resize ?? shownTarget(),
+  target: EditTarget | null = shownTarget(),
+  // For a gesture: the state of its layers at its start.
+  basis?: Basis | null,
+  needs?: (doc: Document) => boolean,
 ): Promise<void> {
   if (!target || operations.length === 0) return;
   // A batch is a delta intent — one drag, one paste — so it never coalesces:
   // every pointerup is one journalled transaction, and the journal must match
   // the edits a fast human actually made. As with `send`, the target is read
   // at intent time so a queued edit is never re-targeted by a later open.
-  const restore = echoOnPage(target, operations);
-  let applied = false;
-  await queue.enqueue({
-    label: what,
-    coalesceKey: null,
-    run: async () => {
-      const doc = requireShown(target);
-      if (resize && !resizeContextValid(resize)) {
-        restore();
-        unmountDragPreview();
-        say(translate("status.editNotSent"), "error");
-        return;
-      }
-      const result = await api.applyOperationBatch(
-        target.project,
-        pageOf(target),
-        what,
-        operations,
-        resize?.version ?? api.versionOf(doc),
-      );
-      applied = true;
-      if (result.created?.length) state.selection = result.created;
-      say(translate("status.editDone", { version: result.version }));
-      if (result.document) applyDocument(result.document);
-      else await refresh();
-    },
-    onError: (error) => {
-      if (!applied) restore();
-      report(what, error);
-    },
-  });
+  await queueEdit(what, startEdit(target, operations, basis),
+    (on, doc) => api.applyOperationBatch(on.project, pageOf(on), what, operations, api.versionOf(doc), api.revisionOf(doc)), { needs });
+}
+
+/** The boxes of the layers of a drag, in canvas pixels. */
+function dragLayers(
+  placed: Array<{ layer: Layer; x: number; y: number; width: number; height: number }>,
+): Pick<NonNullable<State["drag"]>, "bounds" | "box" | "origins"> {
+  const box = selectionBounds(placed.map(({ layer, x, y, width, height }) => ({ x, y, width, height, rotation: layer.transform.rotation ?? 0 })));
+  const one = placed.length === 1 ? placed[0]! : null;
+  return {
+    // The handles of one layer turn with it, so they use its own box.
+    bounds: one ? { x: one.x, y: one.y, width: one.width, height: one.height } : box,
+    box,
+    origins: placed.map(({ layer, x, y, width, height }) => ({
+      id: layer.id,
+      x: layer.transform.x,
+      y: layer.transform.y,
+      absoluteX: x,
+      absoluteY: y,
+      width,
+      height,
+      rotation: layer.transform.rotation ?? 0,
+      layer: structuredClone(layer),
+    })),
+  };
 }
 
 function beginDrag(
   event: PointerEvent,
   selected: Array<{ layer: Layer; x: number; y: number; width: number; height: number }>,
-  bounds: { x: number; y: number; width: number; height: number },
   mode: "move" | "resize" | "rotate",
   handle?: string,
 ): void {
+  if (event.button !== 0) return;
   event.preventDefault();
   if (!state.document || dom.canvas.getBoundingClientRect().width === 0) return;
   if (state.drag && state.drag.pointerId !== event.pointerId) return;
   if (mode === "resize" && !canvasResizeAvailable()) return;
   cancelResizeGesture();
   const capture = dom.canvas;
+  const place = dom.canvas.getBoundingClientRect();
   state.drag = {
     ids: selected.map(({ layer }) => layer.id),
     mode,
@@ -4552,22 +5002,18 @@ function beginDrag(
     project: state.project!,
     document: state.document.id,
     version: api.versionOf(state.document),
+    basis: basisOf(shownTarget(), selected.map(({ layer }) => layer.id)),
     generation: ++dragGeneration,
     shift: event.shiftKey,
     alt: event.altKey,
     epoch: 0,
-    bounds,
-    origins: selected.map(({ layer, x, y, width, height }) => ({
-      id: layer.id,
-      x: layer.transform.x,
-      y: layer.transform.y,
-      absoluteX: x,
-      absoluteY: y,
-      width,
-      height,
-      rotation: layer.transform.rotation ?? 0,
-      layer: structuredClone(layer),
-    })),
+    moved: false,
+    pointer: { x: event.clientX, y: event.clientY },
+    start: { left: place.left, top: place.top, scale: dragScale() },
+    free: event.ctrlKey || event.metaKey,
+    marks: [],
+    turn: 0,
+    ...dragLayers(selected),
     preserveSelectionScale:
       mode === "resize" && selected.length === 1 && selected[0]?.layer.type === "text",
   };
@@ -4585,7 +5031,7 @@ function beginDrag(
     }
   }
   try { capture.setPointerCapture?.(event.pointerId); }
-  catch { if (event.isTrusted) cancelResizeGesture(); }
+  catch { if (event.isTrusted) cancelDrag(); }
 }
 
 /**
@@ -4717,13 +5163,8 @@ function resizeRatio(drag: NonNullable<State["drag"]>): boolean {
 }
 
 function resizeContextValid(drag: NonNullable<State["drag"]>): boolean {
-  if (drag.cancelled || drag.generation !== dragGeneration || !targetIsShown(drag) ||
-      !state.document || api.versionOf(state.document) !== drag.version) return false;
-  const flat = api.flatten(api.layersOf(state.document));
-  return drag.ids.every((id) => {
-    const found = flat.find((entry) => entry.layer.id === id);
-    return found && editableLayer(found.layer) && canvasAncestorOffset(flat, found.parent) !== null;
-  });
+  return !drag.cancelled && drag.generation === dragGeneration && targetIsShown(drag) && state.document !== null &&
+    drag.basis !== null && basisHolds(drag.basis, answerOf(state.document));
 }
 
 function releaseDragCapture(drag: NonNullable<State["drag"]>): void {
@@ -4740,6 +5181,19 @@ function cancelResizeGesture(): void {
   releaseDragCapture(active);
   unmountDragPreview();
   delete dom.canvas.dataset["resizePreview"];
+  drawOverlay();
+}
+
+/** Ends each drag of layers and changes nothing. */
+function cancelDrag(): void {
+  const drag = state.drag;
+  if (!drag || drag.mode === "resize") return cancelResizeGesture();
+  drag.cancelled = true;
+  state.drag = null;
+  releaseDragCapture(drag);
+  // The pixels of the edit before this drag stay, where that edit left them.
+  if (drag.adoptedDelta) updateDragPreview(drag, 0, 0);
+  else unmountDragPreview();
   drawOverlay();
 }
 
@@ -4796,7 +5250,9 @@ function refreshResizePreview(drag: NonNullable<State["drag"]>): void {
   const surface = dom.canvasImage.getBoundingClientRect();
   // A scaled or letterboxed browser image has a different sampling grid.
   const exactPixels = surface.width === state.document.canvas.width && surface.height === state.document.canvas.height;
-  if (!next || !layers || outside || !exactPixels) {
+  // The pixels are from the server. They do not have the edits on their way.
+  const ahead = [...pendingEdits].some((edit) => targetIsShown(edit.target) && hasGeometry(edit));
+  if (!next || !layers || outside || !exactPixels || ahead) {
     resizeHandlesOnly(drag);
     return;
   }
@@ -4852,7 +5308,7 @@ function refreshResizePreview(drag: NonNullable<State["drag"]>): void {
 }
 
 function refreshResizeDrag(drag: NonNullable<State["drag"]>): void {
-  if (!resizeContextValid(drag)) { cancelResizeGesture(); return; }
+  if (!resizeContextValid(drag)) { loseGesture(drag); return; }
   const next = dragResizedBounds(drag, drag.lastDelta?.x ?? 0, drag.lastDelta?.y ?? 0);
   drag.invalid = next === null;
   drag.next = next ?? undefined;
@@ -4878,13 +5334,8 @@ function updateDragPreview(drag: NonNullable<State["drag"]>, dx: number, dy: num
   if (drag.mode === "move") {
     selection.style.transform = `translate(${((drag.adoptedDelta?.x ?? 0) + dx) / canvas.width * 100}%, ${((drag.adoptedDelta?.y ?? 0) + dy) / canvas.height * 100}%)`;
   } else {
-    const rect = dom.canvas.getBoundingClientRect();
-    const centreX = rect.left + (drag.bounds.x + drag.bounds.width / 2) / canvas.width * rect.width;
-    const centreY = rect.top + (drag.bounds.y + drag.bounds.height / 2) / canvas.height * rect.height;
-    const start = Math.atan2(drag.startY - centreY, drag.startX - centreX);
-    const current = Math.atan2(drag.startY + dy / dragScale() - centreY, drag.startX + dx / dragScale() - centreX);
     selection.style.transformOrigin = `${(drag.bounds.x + drag.bounds.width / 2) / canvas.width * 100}% ${(drag.bounds.y + drag.bounds.height / 2) / canvas.height * 100}%`;
-    selection.style.transform = `rotate(${(current - start) * 180 / Math.PI}deg)`;
+    selection.style.transform = `rotate(${drag.turn}deg)`;
   }
 }
 
@@ -4893,59 +5344,210 @@ function dragScale(): number {
   return state.document && rect.width !== 0 ? state.document.canvas.width / rect.width : 1;
 }
 
-function resizeModifierEvent(event: KeyboardEvent): boolean {
+/** A key during a drag of layers. Answers whether the key belongs to the drag. */
+function dragKeyEvent(event: KeyboardEvent): boolean {
   const drag = state.drag;
-  if (drag?.mode !== "resize") return false;
-  if (event.key === "Escape") { event.preventDefault(); cancelResizeGesture(); return true; }
-  if (event.key !== "Shift" && event.key !== "Alt") return false;
-  const shift = event.key === "Shift" ? event.type === "keydown" : event.shiftKey;
-  const alt = event.key === "Alt" ? event.type === "keydown" : event.altKey;
-  if (shift !== drag.shift || alt !== drag.alt) {
-    drag.shift = shift; drag.alt = alt; drag.epoch += 1; drag.measurement = undefined;
-    refreshResizeDrag(drag);
+  if (!drag) return false;
+  const down = event.type === "keydown";
+  if (event.key === "Escape") {
+    if (down) { event.preventDefault(); cancelDrag(); }
+    return true;
   }
+  if (event.key === "Control" || event.key === "Meta") {
+    const free = down || event.ctrlKey || event.metaKey;
+    if (free !== drag.free) { drag.free = free; followPointer(drag); }
+    return true;
+  }
+  if (event.key !== "Shift" && event.key !== "Alt") return false;
+  resizeModifiers(drag, event.key === "Shift" ? down : event.shiftKey, event.key === "Alt" ? down : event.altKey);
+  followPointer(drag);
   return true;
 }
 
-window.addEventListener("pointermove", (event) => {
-  const drag = state.drag;
-  if (!drag || !state.document || event.pointerId !== drag.pointerId) return;
-  let dx = (event.clientX - drag.startX) * dragScale();
-  let dy = (event.clientY - drag.startY) * dragScale();
-  dom.overlay.querySelectorAll(".smart-guide").forEach((guide) => guide.remove());
-  if (drag.mode === "move") ({ dx, dy } = snapMove(dx, dy, drag.bounds, drag.ids, dragScale()));
-  if (drag.mode === "resize" && (drag.shift !== event.shiftKey || drag.alt !== event.altKey)) {
-    drag.shift = event.shiftKey; drag.alt = event.altKey; drag.epoch += 1; drag.measurement = undefined;
+function resizeModifiers(drag: NonNullable<State["drag"]>, shift: boolean, alt: boolean): void {
+  if (drag.shift === shift && drag.alt === alt) return;
+  drag.shift = shift; drag.alt = alt; drag.epoch += 1; drag.measurement = undefined;
+}
+
+/** The part of the canvas that the window shows between the panels, in whole canvas pixels. */
+function canvasInWindow(): { x: number; y: number; width: number; height: number } {
+  const view = viewportBox(), insets = stageInsets(), own = dom.canvas.getBoundingClientRect(), scale = dragScale();
+  const x = Math.floor((view.left + insets.left - own.left) * scale), y = Math.floor((view.top + insets.top - own.top) * scale);
+  return {
+    x, y,
+    width: Math.ceil((view.left + view.width - insets.right - own.left) * scale) - x,
+    height: Math.ceil((view.top + view.height - insets.bottom - own.top) * scale) - y,
+  };
+}
+
+/** The lines that attract the layers of a drag now, or `null` with snapping off. */
+function dragLines(drag: NonNullable<State["drag"]>): SnapLines | null {
+  const { snap, guides, margins } = overlaySwitches();
+  // The side of a rotated box is not parallel to a line, so its resize is free.
+  if (!state.document || drag.free || !snap || (drag.mode === "resize" && drag.origins.some(({ rotation }) => rotation % 360 !== 0))) return null;
+  const canvas = guideCanvas(state.document);
+  const view = canvasInWindow();
+  const key = `${documentRevision}:${guides}:${margins}:${Object.values(view).join()}:${canvas === state.document.canvas ? "" : JSON.stringify(canvas.guides)}`;
+  if (drag.snap?.key !== key) {
+    drag.snap = { key, lines: snapLines({ canvas, layers: api.layersOf(state.document), moving: new Set(drag.ids), guides, margins, view }) };
+  }
+  return drag.snap.lines;
+}
+
+/** Whether the lines that a drag snapped to are still on the page. */
+function dragHolds({ marks, ids }: NonNullable<State["drag"]>): (doc: Document) => boolean {
+  return (doc) => {
+    if (!marks.length) return true;
+    const lines = snapLines({ canvas: doc.canvas, layers: api.layersOf(doc), moving: new Set(ids), guides: true, margins: true });
+    return marks.every((mark) => hasLine(lines, mark));
+  };
+}
+
+/** Takes the layers of a drag as the page has them now. False when one of them is gone or cannot change. */
+function refreshDragLayers(drag: NonNullable<State["drag"]>): boolean {
+  if (!state.document || !targetIsShown(drag)) return false;
+  const flat = api.flatten(api.layersOf(state.document));
+  const placed = drag.ids.flatMap((id) => {
+    const entry = flat.find(({ layer }) => layer.id === id);
+    const offset = entry ? canvasAncestorOffset(flat, entry.parent) : null;
+    if (!entry || !offset || !editableLayer(entry.layer)) return [];
+    const { x, y, width, height } = entry.layer.transform;
+    return [{ layer: entry.layer, x: x + offset.x, y: y + offset.y, width, height }];
+  });
+  if (placed.length !== drag.ids.length) return false;
+  Object.assign(drag, dragLayers(placed));
+  return true;
+}
+
+/** Ends a drag that cannot be saved any more, and says so. */
+function loseGesture(drag: NonNullable<State["drag"]>): void {
+  // With a broken basis, the edit before it has the message.
+  const silent = drag.cancelled || drag.basis?.broken || !targetIsShown(drag);
+  if (state.drag) cancelDrag();
+  else cancelResizeGesture();
+  if (silent) return;
+  noteRefusal();
+  say(translate("status.layersChanged"), "error");
+}
+
+/**
+ * The page changed below a drag, for example with the answer to the edit
+ * before it. The drag goes on over the new page. It ends when its layers are
+ * not as the person saw them at its start.
+ */
+function gesturesFollowPage(): void {
+  const drag = state.drag ?? pendingResize;
+  if (!drag || !state.document) return;
+  if (!drag.basis || !basisHolds(drag.basis, answerOf(state.document)) || !refreshDragLayers(drag)) {
+    loseGesture(drag);
+    return;
+  }
+  drag.version = api.versionOf(state.document);
+  drag.snap = undefined;
+  if (state.drag !== drag) return refreshResizeDrag(drag);
+  if (!drag.previewActive && drag.mode !== "resize") void prepareDragPreview(drag.ids).then(() => { if (state.drag === drag) mountDragPreview(drag); });
+  if (drag.moved) followPointer(drag);
+}
+
+/** The snap lines on the page. */
+let markLines: { key: string; nodes: HTMLElement[] } = { key: "", nodes: [] };
+function drawMarks(marks: readonly SnapMark[]): void {
+  if (!state.document) return;
+  const { canvas } = state.document;
+  const key = marks.map(({ axis, at }) => `${axis}${at}`).join();
+  if (key === markLines.key && markLines.nodes.every((node) => node.isConnected)) return;
+  for (const node of markLines.nodes) node.remove();
+  markLines = { key, nodes: marks.map(({ axis, at }) => {
+    const node = document.createElement("div");
+    node.className = `smart-guide ${axis}`;
+    node.dataset["position"] = String(at);
+    node.dataset["paper"] = darkPaper(canvas.background) ? "dark" : "light";
+    node.style[axis === "vertical" ? "left" : "top"] = guidePlace(canvas, { axis, position: at });
+    return node;
+  }) };
+  dom.overlay.append(...markLines.nodes);
+}
+
+/**
+ * Moves the layers of a drag to the pointer. Runs for each pointer move, and
+ * when the canvas moved or got another size below a pointer that rests.
+ */
+function followPointer(drag: NonNullable<State["drag"]>, event?: PointerEvent): void {
+  if (!state.document) return;
+  if (event) {
+    drag.pointer = { x: event.clientX, y: event.clientY };
+    drag.free = event.ctrlKey || event.metaKey;
+    if (drag.mode === "resize") resizeModifiers(drag, event.shiftKey, event.altKey);
+  }
+  if (!drag.moved && Math.hypot(drag.pointer.x - drag.startX, drag.pointer.y - drag.startY) <= DRAG_START) return;
+  const rect = dom.canvas.getBoundingClientRect();
+  if (rect.width === 0) return;
+  drag.moved = true;
+  const scale = dragScale();
+  const { start } = drag;
+  // The way of the pointer on the canvas. The first form has no rounding
+  // error for a canvas that has its size from the start.
+  const way = (now: number, from: number, side: number, before: number): number =>
+    scale === start.scale ? (now - from - (side - before)) * scale : (now - side) * scale - (from - before) * start.scale;
+  let dx = way(drag.pointer.x, drag.startX, rect.left, start.left);
+  let dy = way(drag.pointer.y, drag.startY, rect.top, start.top);
+  drag.marks = [];
+  if (drag.mode === "move") {
+    ({ dx, dy, marks: drag.marks } = snapMove(drag.box, dx, dy, dragLines(drag), SNAP_DISTANCE * scale));
+  } else if (drag.mode === "resize") {
+    const lines = dragLines(drag);
+    if (lines) ({ dx, dy, marks: drag.marks } = snapResize(drag.box, drag.handle ?? "se", dx, dy, { ratio: resizeRatio(drag), centre: drag.alt }, lines, SNAP_DISTANCE * scale));
+  } else {
+    const centre = { x: drag.bounds.x + drag.bounds.width / 2, y: drag.bounds.y + drag.bounds.height / 2 };
+    const from = { x: (drag.startX - start.left) * start.scale - centre.x, y: (drag.startY - start.top) * start.scale - centre.y };
+    drag.turn = (Math.atan2(from.y + dy, from.x + dx) - Math.atan2(from.y, from.x)) * 180 / Math.PI;
   }
   drag.lastDelta = { x: dx, y: dy };
   updateDragPreview(drag, dx, dy);
+  if (drag.mode === "resize") {
+    if (state.drag !== drag) return;
+    drag.marks = drag.next ? resizeMarks(drag.next, drag.marks) : [];
+  }
+  drawMarks(drag.marks);
   const box = dom.overlay.querySelector<HTMLElement>(".handle-box");
   if (!box) return;
   if (drag.mode === "move") {
     box.style.left = `${(drag.bounds.x + dx) / state.document.canvas.width * 100}%`;
     box.style.top = `${(drag.bounds.y + dy) / state.document.canvas.height * 100}%`;
   } else if (drag.mode === "rotate") {
-    const rect = dom.canvas.getBoundingClientRect();
-    const x = rect.left + (drag.bounds.x + drag.bounds.width / 2) / state.document.canvas.width * rect.width;
-    const y = rect.top + (drag.bounds.y + drag.bounds.height / 2) / state.document.canvas.height * rect.height;
-    const delta = (Math.atan2(event.clientY - y, event.clientX - x) - Math.atan2(drag.startY - y, drag.startX - x)) * 180 / Math.PI;
-    box.style.transform = `rotate(${(drag.origins.length === 1 ? drag.origins[0]!.rotation : 0) + delta}deg)`;
+    box.style.transform = `rotate(${(drag.origins.length === 1 ? drag.origins[0]!.rotation : 0) + drag.turn}deg)`;
   }
+}
+
+/** The selected layers without those inside another selected layer: a group moves its children. */
+function outermost(ids: readonly string[]): string[] {
+  if (!state.document || ids.length < 2) return [...ids];
+  const parents = new Map(api.flatten(api.layersOf(state.document)).map(({ layer, parent }) => [layer.id, parent]));
+  return ids.filter((id) => {
+    for (let parent = parents.get(id); parent; parent = parents.get(parent)) if (ids.includes(parent)) return false;
+    return true;
+  });
+}
+
+window.addEventListener("pointermove", (event) => {
+  if (state.drag && event.pointerId === state.drag.pointerId) followPointer(state.drag, event);
 });
 
 window.addEventListener("pointerup", async (event) => {
   const drag = state.drag;
   if (!drag || event.pointerId !== drag.pointerId) return;
+  followPointer(drag, event);
+  if (state.drag !== drag) return;
+  drawMarks([]);
   if (drag.mode === "resize") {
-    if (drag.shift !== event.shiftKey || drag.alt !== event.altKey) {
-      drag.shift = event.shiftKey; drag.alt = event.altKey; drag.epoch += 1; drag.measurement = undefined;
-    }
-    drag.lastDelta = { x: (event.clientX - drag.startX) * dragScale(), y: (event.clientY - drag.startY) * dragScale() };
+    drag.lastDelta ??= { x: 0, y: 0 };
     refreshResizeDrag(drag);
     state.drag = null; pendingResize = drag;
     releaseDragCapture(drag);
     await drag.measurement?.pending;
-    if (!resizeContextValid(drag) || drag.invalid) { if (pendingResize === drag) cancelResizeGesture(); return; }
+    if (pendingResize !== drag) return;
+    if (!resizeContextValid(drag)) { loseGesture(drag); return; }
+    if (drag.invalid) { cancelResizeGesture(); return; }
     const next = dragResizedBounds(drag, drag.lastDelta.x, drag.lastDelta.y);
     if (!next) { cancelResizeGesture(); return; }
     if (next.x === drag.bounds.x && next.y === drag.bounds.y && next.width === drag.bounds.width && next.height === drag.bounds.height) {
@@ -4961,163 +5563,28 @@ window.addEventListener("pointerup", async (event) => {
     if (!operations.length) { unmountDragPreview(); drawOverlay(); return; }
     paintedPreviewVersion = drag.previewActive ? drag.version + 1 : null;
     paintedPreviewOrigin = null;
-    await sendBatch("resize selection", operations, drag);
+    await sendBatch("resize selection", operations, drag, drag.basis, dragHolds(drag));
     delete dom.canvas.dataset["resizePreview"];
     return;
   }
   state.drag = null;
   releaseDragCapture(drag);
-  const dx = Math.round(drag.lastDelta?.x ?? (event.clientX - drag.startX) * dragScale());
-  const dy = Math.round(drag.lastDelta?.y ?? (event.clientY - drag.startY) * dragScale());
-  if (dx === 0 && dy === 0) { if (paintedPreviewVersion === null) unmountDragPreview(); return; }
+  const { x: dx, y: dy } = drag.lastDelta ?? { x: 0, y: 0 };
+  const operations = drag.mode === "move"
+    ? dx === 0 && dy === 0 ? [] : outermost(drag.ids).map((id) => ({ op: "move", id, dx, dy } as Operation))
+    : !drag.turn ? [] : drag.origins.map((origin) => ({ op: "rotate", id: origin.id, degrees: Math.round((origin.rotation + drag.turn) * 10) / 10 } as Operation));
+  if (!operations.length) {
+    if (paintedPreviewVersion === null) unmountDragPreview();
+    return;
+  }
   paintedPreviewVersion = api.versionOf(state.document!) + 1;
   paintedPreviewOrigin = drag.mode === "move" ? { x: (drag.adoptedDelta?.x ?? 0) + dx, y: (drag.adoptedDelta?.y ?? 0) + dy } : null;
-  if (drag.mode === "move") {
-    void sendBatch("move selection", drag.ids.map((id) => ({ op: "move", id, dx, dy } as Operation)), undefined, drag);
-  } else {
-    const rect = dom.canvas.getBoundingClientRect();
-    const x = rect.left + (drag.bounds.x + drag.bounds.width / 2) / state.document!.canvas.width * rect.width;
-    const y = rect.top + (drag.bounds.y + drag.bounds.height / 2) / state.document!.canvas.height * rect.height;
-    const delta = (Math.atan2(event.clientY - y, event.clientX - x) - Math.atan2(drag.startY - y, drag.startX - x)) * 180 / Math.PI;
-    void sendBatch("rotate selection", drag.origins.map((origin) => ({ op: "rotate", id: origin.id, degrees: Math.round((origin.rotation + delta) * 10) / 10 } as Operation)), undefined, drag);
-  }
+  void sendBatch(drag.mode === "move" ? "move selection" : "rotate selection", operations, drag, drag.basis, dragHolds(drag));
 });
 
-window.addEventListener("pointercancel", (event) => { if (state.drag?.pointerId === event.pointerId) cancelResizeGesture(); });
-window.addEventListener("lostpointercapture", (event) => { if (state.drag?.pointerId === event.pointerId) cancelResizeGesture(); }, true);
-window.addEventListener("blur", cancelResizeGesture);
-
-function snapMove(
-  dx: number,
-  dy: number,
-  bounds: { x: number; y: number; width: number; height: number },
-  ids: string[],
-  screenScale: number,
-): { dx: number; dy: number } {
-  if (!state.document) return { dx, dy };
-  const threshold = 6 * screenScale;
-  // This runs on every pointermove of a drag, so the layer tree is walked
-  // once here and every lookup below reads that one pass.
-  const flat = api.flatten(api.layersOf(state.document));
-  // A single selection's handle DOM is its local box plus CSS rotation. Use
-  // its actual canvas extents for snapping while leaving that DOM geometry
-  // untouched. Multi-selection bounds already contain rotated extents.
-  let snappingBounds = bounds;
-  if (ids.length === 1) {
-    const one = flat.find(({ layer }) => layer.id === ids[0]);
-    const offset = one ? ancestorOffset(flat, one.parent) : null;
-    if (one && offset) {
-      snappingBounds = rotatedRectBounds({
-        x: one.layer.transform.x + offset.x,
-        y: one.layer.transform.y + offset.y,
-        width: one.layer.transform.width,
-        height: one.layer.transform.height,
-        rotation: one.layer.transform.rotation ?? 0,
-      });
-    }
-  }
-  const movingX = [
-    snappingBounds.x + dx,
-    snappingBounds.x + snappingBounds.width / 2 + dx,
-    snappingBounds.x + snappingBounds.width + dx,
-  ];
-  const movingY = [
-    snappingBounds.y + dy,
-    snappingBounds.y + snappingBounds.height / 2 + dy,
-    snappingBounds.y + snappingBounds.height + dy,
-  ];
-  const targetsX = [0, state.document.canvas.width / 2, state.document.canvas.width];
-  const targetsY = [0, state.document.canvas.height / 2, state.document.canvas.height];
-  const otherBounds: Array<{ left: number; right: number; top: number; bottom: number }> = [];
-  for (const { layer, parent } of flat) {
-    if (ids.includes(layer.id)) continue;
-    const offset = ancestorOffset(flat, parent);
-    if (!offset) continue;
-    const visual = rotatedRectBounds({
-      x: layer.transform.x + offset.x,
-      y: layer.transform.y + offset.y,
-      width: layer.transform.width,
-      height: layer.transform.height,
-      rotation: layer.transform.rotation ?? 0,
-    });
-    otherBounds.push({
-      left: visual.x,
-      right: visual.x + visual.width,
-      top: visual.y,
-      bottom: visual.y + visual.height,
-    });
-    targetsX.push(visual.x, visual.x + visual.width / 2, visual.x + visual.width);
-    targetsY.push(visual.y, visual.y + visual.height / 2, visual.y + visual.height);
-  }
-  const snapAxis = (moving: number[], targets: number[]): { delta: number; target: number } | null => {
-    let best: { delta: number; target: number } | null = null;
-    for (const movingValue of moving) for (const target of targets) {
-      const delta = target - movingValue;
-      if (Math.abs(delta) <= threshold && (!best || Math.abs(delta) < Math.abs(best.delta))) best = { delta, target };
-    }
-    return best;
-  };
-  const horizontal = snapAxis(movingX, targetsX);
-  const vertical = snapAxis(movingY, targetsY);
-  if (horizontal) {
-    dx += horizontal.delta;
-    addSmartGuide("vertical", horizontal.target);
-  }
-  if (vertical) {
-    dy += vertical.delta;
-    addSmartGuide("horizontal", vertical.target);
-  }
-
-
-  // Equal-spacing snap: when the moving bounds sit between two neighbours,
-  // offer the point that gives both gaps the same size. The same normal move
-  // operation commits it, so the renderer and history still own the result.
-  const movedLeft = snappingBounds.x + dx;
-  const movedRight = movedLeft + snappingBounds.width;
-  const left = otherBounds
-    .filter((one) => one.right <= movedLeft + threshold)
-    .sort((a, b) => b.right - a.right)[0];
-  const right = otherBounds
-    .filter((one) => one.left >= movedRight - threshold)
-    .sort((a, b) => a.left - b.left)[0];
-  if (left && right) {
-    const equalLeft = left.right + (right.left - left.right - snappingBounds.width) / 2;
-    const correction = equalLeft - movedLeft;
-    if (Math.abs(correction) <= threshold) {
-      dx += correction;
-      addSmartGuide("vertical", left.right);
-      addSmartGuide("vertical", right.left);
-    }
-  }
-
-  const movedTop = snappingBounds.y + dy;
-  const movedBottom = movedTop + snappingBounds.height;
-  const above = otherBounds
-    .filter((one) => one.bottom <= movedTop + threshold)
-    .sort((a, b) => b.bottom - a.bottom)[0];
-  const below = otherBounds
-    .filter((one) => one.top >= movedBottom - threshold)
-    .sort((a, b) => a.top - b.top)[0];
-  if (above && below) {
-    const equalTop = above.bottom + (below.top - above.bottom - snappingBounds.height) / 2;
-    const correction = equalTop - movedTop;
-    if (Math.abs(correction) <= threshold) {
-      dy += correction;
-      addSmartGuide("horizontal", above.bottom);
-      addSmartGuide("horizontal", below.top);
-    }
-  }
-  return { dx, dy };
-}
-
-function addSmartGuide(axis: "horizontal" | "vertical", position: number): void {
-  if (!state.document) return;
-  const guide = document.createElement("div");
-  guide.className = `smart-guide ${axis}`;
-  if (axis === "vertical") guide.style.left = `${(position / state.document.canvas.width) * 100}%`;
-  else guide.style.top = `${(position / state.document.canvas.height) * 100}%`;
-  dom.overlay.append(guide);
-}
+window.addEventListener("pointercancel", (event) => { if (state.drag?.pointerId === event.pointerId) cancelDrag(); });
+window.addEventListener("lostpointercapture", (event) => { if (state.drag?.pointerId === event.pointerId) cancelDrag(); }, true);
+window.addEventListener("blur", cancelDrag);
 
 function selectionGeometry(): Array<{
   layer: Layer;
@@ -5129,7 +5596,7 @@ function selectionGeometry(): Array<{
   if (!state.document) return [];
   const flat = api.flatten(api.layersOf(state.document));
   return flat.flatMap(({ layer, parent }) => {
-    if (!state.selection.includes(layer.id)) return [];
+    if (!chosenIds().includes(layer.id)) return [];
     const offset = ancestorOffset(flat, parent);
     return offset
       ? [{
@@ -5579,17 +6046,26 @@ function setZoom(next: number | null, anchor = viewportCentre()): void {
   touchView();
 }
 
-function beginInlineTextEdit(layer: Extract<Layer, { type: "text" }>): void {
+function beginInlineTextEdit(id: string): void {
   const target = shownTarget();
-  if (!state.document || !target || !editableLayer(layer)) return;
-  dom.overlay.querySelector(".inline-text-editor")?.remove();
+  if (!state.document || !target) return;
+  // The text and the basis come from the same document, the one on the page now.
   const flat = api.flatten(api.layersOf(state.document));
-  const found = flat.find(({ layer: one }) => one.id === layer.id);
+  const found = flat.find(({ layer: one }) => one.id === id);
+  const layer = found?.layer;
+  if (layer?.type !== "text" || !editableLayer(layer)) return;
   const offset = ancestorOffset(flat, found?.parent ?? null);
-  if (!offset) return;
+  const basis = basisOf(target);
+  if (!offset || !basis) return;
+  dom.overlay.querySelector(".inline-text-editor")?.remove();
+  // Text that was not saved comes back. When it was typed on another text than
+  // the layer has now, a warning stays beside it, and only Ctrl+Enter saves it.
+  const key = textDraftKey(target, layer.id);
+  const draft = textDrafts.get(key);
+  const old = draft !== undefined && draft.from !== layer.text;
   const textarea = document.createElement("textarea");
   textarea.className = "inline-text-editor";
-  textarea.value = layer.text;
+  textarea.value = draft?.text ?? layer.text;
   textarea.setAttribute("aria-label", translate("canvas.editText"));
     textarea.dataset["i18nAttr"] = "aria-label:canvas.editText";
   textarea.style.left = `${((layer.transform.x + offset.x) / state.document.canvas.width) * 100}%`;
@@ -5606,39 +6082,92 @@ function beginInlineTextEdit(layer: Extract<Layer, { type: "text" }>): void {
   textarea.style.textAlign = layer.align ?? "left";
   textarea.style.color = solidColour(layer.color) ?? "#000000";
   dom.overlay.append(textarea);
-  state.editingText = { id: layer.id, original: layer.text };
+  const warning = document.createElement("p");
+  if (old) {
+    warning.id = "text-draft-warning";
+    warning.className = "inline-text-warning";
+    warning.setAttribute("role", "alert");
+    warning.dataset["i18n"] = "status.textDraftOld";
+    warning.textContent = translate("status.textDraftOld");
+    warning.style.left = textarea.style.left;
+    warning.style.top = textarea.style.top;
+    textarea.setAttribute("aria-describedby", warning.id);
+    dom.overlay.append(warning);
+  }
+  const own = state;
+  own.editingText = { id: layer.id, original: layer.text };
+  heldBases.add(basis);
   textarea.focus();
   textarea.select();
   let finished = false;
-  const finish = (commit: boolean): void => {
+  const finish = (action: "save" | "leave" | "discard"): void => {
     if (finished) return;
     finished = true;
     const next = textarea.value;
     textarea.remove();
-    state.editingText = null;
-    if (commit && next !== layer.text) {
-      void send("edit text", { op: "update", id: layer.id, text: next } as Operation, undefined, target);
-    } else {
+    warning.remove();
+    own.editingText = null;
+    closeTextEditor = null;
+    heldBases.delete(basis);
+    if (action === "leave" && old && next !== layer.text) {
+      textDrafts.set(key, { text: next, from: draft.from });
+      say(translate("status.textKept"), "error");
       drawOverlay();
+      return;
     }
+    textDrafts.delete(key);
+    if (action === "discard" || next === layer.text) return drawOverlay();
+    void send("edit text", { op: "update", id: layer.id, text: next } as Operation, (error) => {
+      const shown = state.document && targetIsShown(target) ? state.document : null;
+      const now = shown && api.flatten(api.layersOf(shown)).find((one) => one.layer.id === layer.id)?.layer;
+      // The answer was lost, but the text was saved.
+      if (now?.type === "text" && now.text === next) return;
+      if (shown && !now) {
+        // The layer is gone: the message is the only place for the text.
+        say(translate("status.textLayerGone", { text: next }), "error");
+        return;
+      }
+      textDrafts.set(key, { text: next, from: layer.text });
+      if (now?.type === "text" && !state.drag && !pendingResize && !state.editingText && !queue.size) beginInlineTextEdit(now.id);
+      if (state.editingText?.id !== layer.id) say(translate("status.textKept"), "error");
+      else if (error instanceof api.ApiError && error.code === "versionConflict") say(translate("status.textKeptOpen"), "error");
+    }, target, basis);
   };
+  closeTextEditor = () => finish("leave");
   textarea.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
       event.preventDefault();
-      finish(false);
+      finish("discard");
     } else if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
       event.preventDefault();
-      finish(true);
+      finish("save");
     }
   });
-  textarea.addEventListener("blur", () => finish(true));
+  textarea.addEventListener("blur", () => finish("leave"));
 }
+
+/** Ends the open text editor, as a press beside it does. */
+let closeTextEditor: (() => void) | null = null;
+/** Text that was typed on the canvas and not saved, by page and layer, with the text that it changes. */
+const textDrafts = new Map<string, { text: string; from: string }>();
+const textDraftKey = (target: EditTarget, layer: string): string => `${target.project}\n${target.document}\n${layer}`;
 
 function renderPositionFields(layers: Layer[]): void {
-  batchMantinePortals(() => renderPositionFieldsContent(layers));
+  // An open panel keeps its layers.
+  let opened = positionPopoverIsOpen() ? openedFor.get("popover") : undefined;
+  const doc = state.document;
+  if (opened && !(doc && targetIsShown(opened.target) && api.flatten(api.layersOf(doc)).some(({ layer }) => opened!.ids!.includes(layer.id)))) {
+    // Its layers are gone, so there is nothing left to place.
+    setPositionPopoverOpen(false);
+    opened = undefined;
+  }
+  if (!opened) return batchMantinePortals(() => renderPositionFieldsContent(layers, null));
+  const before = actingFor;
+  actingFor = opened;
+  try { batchMantinePortals(() => renderPositionFieldsContent(selectedLayers(), opened)); } finally { actingFor = before; }
 }
 
-function renderPositionFieldsContent(layers: Layer[]): void {
+function renderPositionFieldsContent(layers: Layer[], opened: Basis | null): void {
   for (const unmount of mountedPositionWidgets) unmount();
   mountedPositionWidgets = [];
   const geometry = selectionGeometry();
@@ -5660,9 +6189,12 @@ function renderPositionFieldsContent(layers: Layer[]): void {
       value: String(Math.round(value * 10) / 10),
       className: "position-field-input",
       disabled: layers.some((layer) => !editableLayer(layer)) || (property === "rotation" && layers.length > 1),
-      onCommit: async (raw) => {
-      const next = Number(raw);
-      if (!Number.isFinite(next)) return;
+      onCommit: (raw) => {
+        const next = Number(raw);
+        if (Number.isFinite(next) && !actOn(opened, () => commit(next))) renderPositionFields(selectedLayers());
+      },
+    });
+    const commit = (next: number): void => {
       if (property === "x" || property === "y") {
         const dx = property === "x" ? next - bounds.x : 0;
         const dy = property === "y" ? next - bounds.y : 0;
@@ -5673,22 +6205,17 @@ function renderPositionFieldsContent(layers: Layer[]): void {
         if (
           property === "width" &&
           layers.length === 1 &&
-          layers[0]?.type === "text" &&
-          state.project
+          layers[0]?.type === "text"
         ) {
-          try {
-            const target = shownTarget();
-            const layout = await api.textLayout(state.project, layers[0].id, next);
-            void sendBatch("resize text box", [{
-              op: "resize",
-              id: layers[0].id,
-              width: Math.max(1, next),
-              height: Math.max(1, Math.ceil(layout.height)),
-            } as Operation], undefined, target);
-            return;
-          } catch {
-            // Fall through to the ordinary resize if measurement is refused.
-          }
+          // The measure is a part of the edit, so a drag directly after it stays behind it.
+          const { id, transform: { height } } = layers[0];
+          const width = Math.max(1, next);
+          void guardEdit("resize text box", async (on, doc) => {
+            const measured = await api.textLayout(on.project, id, next).then((layout) => Math.max(1, Math.ceil(layout.height)), () => height);
+            return api.applyOperationBatch(on.project, pageOf(on), "resize text box",
+              [{ op: "resize", id, width, height: measured } as Operation], api.versionOf(doc), api.revisionOf(doc));
+          });
+          return;
         }
         const resizedSelection = {
           ...bounds,
@@ -5717,8 +6244,7 @@ function renderPositionFieldsContent(layers: Layer[]): void {
         }
         void sendBatch("resize selection", operations);
       }
-    },
-    });
+    };
     mountedPositionWidgets.push(unmount);
   }
 }
@@ -5729,6 +6255,7 @@ function togglePositionPopover(force?: boolean): void {
   const open = force ?? !positionPopoverIsOpen();
   setPositionPopoverOpen(open);
   if (!open) return;
+  openFor("popover");
   renderPositionFields(selectedLayers());
   // Spacing exception: these are placement numbers, measured from the trigger
   // and the dock edge — not gaps from the spacing scale.
@@ -5745,9 +6272,9 @@ function togglePositionPopover(force?: boolean): void {
 const clipboardKey = "assemblash-layer-clipboard-v1";
 
 function copySelection(): boolean {
-  if (!state.project || !state.document || state.selection.length === 0) return false;
+  if (!state.project || !state.document || chosenIds().length === 0) return false;
   const flat = api.flatten(api.layersOf(state.document));
-  const selected = new Set(state.selection);
+  const selected = new Set(chosenIds());
   const roots = flat
     .filter(({ layer, parent }) => selected.has(layer.id) && (!parent || !selected.has(parent)))
     .map(({ layer }) => structuredClone(layer));
@@ -5792,46 +6319,48 @@ function deleteSelection(label = "delete selection"): void {
 }
 
 function moveLayerOrder(where: "front" | "forward" | "backward" | "back"): void {
-  if (!state.document || state.selection.length !== 1) return;
-  const id = state.selection[0];
-  const flat = api.flatten(api.layersOf(state.document));
-  const found = flat.find(({ layer }) => layer.id === id);
-  if (!found || !editableLayer(found.layer)) return;
-  const parentLayer = found.parent ? flat.find(({ layer }) => layer.id === found.parent)?.layer : null;
-  const siblings = parentLayer?.type === "group" ? parentLayer.children ?? [] : api.layersOf(state.document);
-  const index = siblings.findIndex((layer) => layer.id === id);
-  let target = index;
-  if (where === "front") target = siblings.length - 1;
-  if (where === "forward") target = Math.min(siblings.length - 1, index + 1);
-  if (where === "backward") target = Math.max(0, index - 1);
-  if (where === "back") target = 0;
-  if (target === index) return;
-  const to = found.parent
-    ? { at: "in" as const, parent: found.parent, index: target }
-    : { at: "root" as const, index: target };
-  void send(`send ${where}`, { op: "reorder", id, to } as Operation);
+  const id = chosenIds()[0];
+  if (!state.document || !id || chosenIds().length !== 1) return;
+  // The place comes from the page that the edit goes to, so two quick steps go two places.
+  const step = (doc: Document): Operation | null => {
+    const flat = api.flatten(api.layersOf(doc));
+    const found = flat.find(({ layer }) => layer.id === id);
+    if (!found || !editableLayer(found.layer)) return null;
+    const parentLayer = found.parent ? flat.find(({ layer }) => layer.id === found.parent)?.layer : null;
+    const siblings = parentLayer?.type === "group" ? parentLayer.children ?? [] : api.layersOf(doc);
+    const index = siblings.findIndex((layer) => layer.id === id);
+    const last = siblings.length - 1;
+    const to = { front: last, forward: Math.min(last, index + 1), backward: Math.max(0, index - 1), back: 0 }[where];
+    if (to === index) return null;
+    return { op: "reorder", id, to: found.parent ? { at: "in", parent: found.parent, index: to } : { at: "root", index: to } } as Operation;
+  };
+  if (!pendingEdits.size && !step(state.document)) return;
+  void send(`send ${where}`, step);
 }
 
 function openContextMenu(x: number, y: number): void {
-  contextMenuController.open(selectionCommands(selectedLayers()), x, y);
+  contextMenuController.open(selectionCommands(selectedLayers(), openFor("menu")), x, y);
 }
 
-/** The context menu, selection toolbar and palette share the same guards and actions. */
-function selectionCommands(layers: Layer[]): ContextMenuItem[] {
+/**
+ * The context menu, selection toolbar and palette share the same guards and
+ * actions. `opened` has the layers from the moment when it opened.
+ */
+function selectionCommands(layers: Layer[], opened: Basis | null): ContextMenuItem[] {
   const editable = layers.length > 0 && layers.every(editableLayer);
   const one = layers.length === 1 ? layers[0] : null;
   const items: ContextMenuItem[] = [];
-  const add = (labelKey: MessageKey, icon: string, run: () => void, disabled = false): void => {
-    items.push({ kind: "item", key: labelKey, icon, disabled, run });
+  const add = (labelKey: MessageKey, icon: string, run: () => void, disabled = false, needs?: "layers" | "page"): void => {
+    items.push({ kind: "item", key: labelKey, icon, disabled, run: () => { actOn(opened, run, needs); } });
   };
   const divider = (): void => { items.push({ kind: "separator" }); };
   if (one?.type === "text") {
-    add("context.editText", "ph-pencil-simple", () => beginInlineTextEdit(one), !editable);
+    add("context.editText", "ph-pencil-simple", () => beginInlineTextEdit(one.id), !editable, "layers");
     divider();
   }
   add("context.cut", "ph-scissors", () => { if (copySelection()) deleteSelection("cut layers"); }, !editable);
-  add("context.copy", "ph-copy", () => { copySelection(); }, layers.length === 0);
-  add("context.paste", "ph-clipboard-text", pasteClipboard, !clipboardLayers());
+  add("context.copy", "ph-copy", () => { copySelection(); }, layers.length === 0, "layers");
+  add("context.paste", "ph-clipboard-text", pasteClipboard, !clipboardLayers(), "page");
   add("context.duplicate", "ph-copy-simple", () => void sendBatch("duplicate", layers.map((layer) => ({ op: "duplicate", id: layer.id } as Operation))), !editable);
   add("context.delete", "ph-trash", () => deleteSelection(), !editable);
   divider();
@@ -5860,7 +6389,7 @@ function selectionCommands(layers: Layer[]): ContextMenuItem[] {
       row.focus();
       row.dispatchEvent(new KeyboardEvent("keydown", { key: "F2", bubbles: true }));
     }
-  }, !one || !editable);
+  }, !one || !editable, "layers");
   divider();
   add("context.alignLeft", "ph-align-left-simple", () => alignFromContextMenu("left"), !editable);
   add("context.alignHorizontalCenters", "ph-align-center-horizontal", () => alignFromContextMenu("centerHorizontal"), !editable);
@@ -5909,8 +6438,8 @@ function alignFromContextMenu(
  * on their own project, and the open follows them.
  */
 function openFromQueue(project: string | null): void {
-  cancelResizeGesture();
-  void guard("open", () => openTab(project));
+  cancelDrag();
+  void guard("open", () => openTab(project), "read");
 }
 
 // --- project tabs ----------------------------------------------------------------
@@ -5939,11 +6468,11 @@ const projectTabs = mountProjectTabs({
   images: tabImages,
   activate: (id) => {
     if (tabs.active?.id === id) return;
-    cancelResizeGesture();
-    void guard("switch tab", () => openTab(id));
+    cancelDrag();
+    void guard("switch tab", () => openTab(id), "read");
   },
   close: (id) => {
-    cancelResizeGesture();
+    cancelDrag();
     void guard("close tab", () => closeTab(id));
   },
   move: (id, to) => {
@@ -6090,10 +6619,11 @@ function saveOpenTabs(): void {
  */
 function stashVisibleTab(): void {
   cancelStageSelection();
+  closeTextEditor?.();
   const entry = tabs.active;
   if (!entry) return;
   const record = entry.record;
-  cancelResizeGesture();
+  cancelDrag();
   guideGesture.cancel();
   settleCamera();
   notePan();
@@ -6413,7 +6943,7 @@ async function openProject(templateDraft: TemplateDraft | null = null): Promise<
 dom.reload.addEventListener("click", () => void guard("reload", async () => {
   await refresh();
   say(translate("projects.refreshed"));
-}));
+}, "read"));
 
 dom.newProject.addEventListener("click", () => {
   projectPicker.setOpen(false);
@@ -6441,8 +6971,8 @@ function requestHome(): void {
     dom.canvasEmpty.scrollTop = 0;
     return;
   }
-  cancelResizeGesture();
-  void guard("home", showHome);
+  cancelDrag();
+  void guard("home", showHome, "read");
 }
 
 dom.home.addEventListener("click", requestHome);
@@ -6589,7 +7119,7 @@ dom.addText.addEventListener("click", () => showAddSection("add-text-section", d
 dom.addShape.addEventListener("click", () => showAddSection("add-shape-section", dom.addShape));
 dom.addImage.addEventListener("click", () => showAddSection("add-upload-section", dom.addImage));
 dom.templatesToggle.addEventListener("click", () => showAddSection("add-template-section", dom.templatesToggle));
-dom.addFonts.addEventListener("click", () => void guard("fonts", () => openFontManager()));
+dom.addFonts.addEventListener("click", () => void guard("fonts", () => openFontManager(), "read"));
 
 /**
  * Shows the font manager, with the store as it is right now.
@@ -6620,20 +7150,35 @@ async function monoFamily(families: readonly string[]): Promise<string | undefin
   }
 }
 
-async function createTextPreset(preset: TextPreset, target: EditTarget | null): Promise<void> {
-  const families = await api.fonts();
-  const family = (preset === "caption" ? await monoFamily(families) : undefined) ?? families[0];
-  if (!family) {
+/** Says that there is no font for a text layer. */
+class NoFonts extends Error {}
+
+async function createTextPreset(preset: TextPreset): Promise<void> {
+  const target = shownTarget();
+  if (!target) return;
+  await queueEdit(`add ${preset}`, startEdit(target, []), (on, doc) => writeTextPreset(preset, on, doc), {
+    done: ({ created }) => {
+      const presetKey = { plain: "text.plain", heading: "text.heading", subheading: "text.subheading", body: "text.body", caption: "text.caption" }[preset] as MessageKey;
+      say(translate("editor.addedText", { preset: translate(presetKey) }));
+      // The editor opens only for the new text. The person can have selected
+      // another layer while the new text was on its way.
+      const [added] = created ?? [];
+      if (added && state.selection.join() === added) beginInlineTextEdit(added);
+    },
     // Text needs a font, and this is a browser: sending somebody to a command
     // line for the one thing the page just refused to do is the defect, not
     // the fix. The panel that installs fonts opens instead, on the button,
     // where the full explanation of the install is written.
-    say(translate("fonts.noneInstalled"), "error");
-    await openFontManager(true);
-    return;
-  }
-  if (!target) return;
-  const doc = requireShown(target);
+    onRefusal: (error) => {
+      if (error instanceof NoFonts) void openFontManager(true).catch((failure: unknown) => report("fonts", failure));
+    },
+  });
+}
+
+async function writeTextPreset(preset: TextPreset, target: EditTarget, doc: Document): Promise<WriteResult> {
+  const families = await api.fonts();
+  const family = (preset === "caption" ? await monoFamily(families) : undefined) ?? families[0];
+  if (!family) throw new NoFonts();
   const settings = {
     plain: { text: "Add text", fontSize: 24, width: 460, height: 80 },
     heading: { text: "Add a heading", fontSize: 64, width: 600, height: 100 },
@@ -6647,7 +7192,7 @@ async function createTextPreset(preset: TextPreset, target: EditTarget | null): 
     width: settings.width,
     height: settings.height,
   };
-  const result = await api.applyOperation(
+  return api.applyOperation(
     target.project,
     pageOf(target),
     {
@@ -6661,15 +7206,8 @@ async function createTextPreset(preset: TextPreset, target: EditTarget | null): 
       lineHeight: 1.15,
       color: "#101820",
     } as Operation,
-    api.versionOf(doc),
+    api.versionOf(doc), false, api.revisionOf(doc),
   );
-  const created = result.created?.[0];
-  if (created) state.selection = [created];
-  const presetKey = { plain: "text.plain", heading: "text.heading", subheading: "text.subheading", body: "text.body", caption: "text.caption" }[preset] as MessageKey;
-  say(translate("editor.addedText", { preset: translate(presetKey) }));
-  await refresh();
-  const layer = selectedLayer();
-  if (layer?.type === "text") beginInlineTextEdit(layer);
 }
 
 /**
@@ -6682,7 +7220,7 @@ async function createTextPreset(preset: TextPreset, target: EditTarget | null): 
  * (design §1), so a taller box costs the picture nothing and leaves the
  * selection handles far enough apart to grab.
  */
-async function createShape(kind: "rect" | "ellipse" | "line", target: EditTarget, doc: Document): Promise<void> {
+async function createShape(kind: "rect" | "ellipse" | "line", target: EditTarget, doc: Document): Promise<WriteResult> {
   const settings = {
     rect: { width: 320, height: 240 },
     ellipse: { width: 320, height: 240 },
@@ -6701,7 +7239,7 @@ async function createShape(kind: "rect" | "ellipse" | "line", target: EditTarget
     ? { stroke: { color: SHAPE_STROKE_COLOUR, width: SHAPE_STROKE_WIDTH } }
     : { fill: SHAPE_FILL_COLOUR };
   const shape = kind === "rect" ? { kind: "rect", cornerRadius: 0 } : { kind };
-  const result = await api.applyOperation(
+  return api.applyOperation(
     target.project,
     pageOf(target),
     {
@@ -6712,13 +7250,8 @@ async function createShape(kind: "rect" | "ellipse" | "line", target: EditTarget
       shape,
       ...paint,
     } as Operation,
-    api.versionOf(doc),
+    api.versionOf(doc), false, api.revisionOf(doc),
   );
-  const created = result.created?.[0];
-  if (created) state.selection = [created];
-  const shapeKey = { rect: "shapes.rectangle", ellipse: "shapes.ellipse", line: "shapes.line" }[kind] as MessageKey;
-  say(translate("editor.addedShape", { kind: translate(shapeKey) }));
-  await refresh();
 }
 
 /**
@@ -6729,8 +7262,7 @@ async function createShape(kind: "rect" | "ellipse" | "line", target: EditTarget
  * the queue, and nothing is created when it fires. The box is the same fixed,
  * centred box the primitives use: the path sits in its box, scaled by it.
  */
-async function createPath(d: string, target: EditTarget): Promise<void> {
-  const doc = requireShown(target);
+async function createPath(d: string, target: EditTarget, doc: Document): Promise<WriteResult> {
   const width = 320;
   const height = 240;
   const transform = {
@@ -6739,7 +7271,7 @@ async function createPath(d: string, target: EditTarget): Promise<void> {
     width,
     height,
   };
-  const result = await api.applyOperation(
+  return api.applyOperation(
     target.project,
     pageOf(target),
     {
@@ -6750,12 +7282,8 @@ async function createPath(d: string, target: EditTarget): Promise<void> {
       shape: { kind: "path", d },
       fill: SHAPE_FILL_COLOUR,
     } as Operation,
-    api.versionOf(doc),
+    api.versionOf(doc), false, api.revisionOf(doc),
   );
-  const created = result.created?.[0];
-  if (created) state.selection = [created];
-  say(translate("editor.addedPath"));
-  await refresh();
 }
 
 dom.addPanel.addEventListener("click", (event) => {
@@ -6763,26 +7291,30 @@ dom.addPanel.addEventListener("click", (event) => {
   const button = target.closest<HTMLButtonElement>("[data-text-preset]");
   const preset = button?.dataset["textPreset"] as TextPreset | undefined;
   const pageTarget = shownTarget();
-  if (preset) void guard(`add ${preset}`, () => createTextPreset(preset, pageTarget));
+  if (preset) void createTextPreset(preset);
   const shape = target.closest<HTMLButtonElement>("[data-shape]")?.dataset["shape"];
   if (shape === "rect" || shape === "ellipse" || shape === "line") {
-    guardEdit(`add ${shape}`, (on, doc) => createShape(shape, on, doc));
+    const shapeKey = { rect: "shapes.rectangle", ellipse: "shapes.ellipse", line: "shapes.line" }[shape] as MessageKey;
+    void guardEdit(`add ${shape}`, (on, doc) => createShape(shape, on, doc), pageTarget,
+      () => say(translate("editor.addedShape", { kind: translate(shapeKey) })));
   }
   // A path needs its `d` from the person, so a small form asks for it; the
   // engine validates it when the create is applied.
   if (shape === "path" && pageTarget) {
     requestName("editor.addPathTitle", "editor.pathDataLabel", "editor.addPathButton", (d) => {
-      void guard("add path", () => createPath(d, pageTarget));
+      void guardEdit("add path", (on, doc) => createPath(d, on, doc), pageTarget, () => say(translate("editor.addedPath")));
     });
   }
 });
 
 dom.undo.addEventListener("click", () => {
-  void guard("undo", () => takeStep("undo", api.undo));
+  // An edit that is not saved is not there to undo: the step before it stays.
+  const last = [...pendingEdits].at(-1);
+  void guardProject("undo", async (project) => { if (!last?.dropped) await takeStep(project, "undo", api.undo); });
 });
 
 dom.redo.addEventListener("click", () => {
-  void guard("redo", () => takeStep("redo", api.redo));
+  void guardProject("redo", (project) => takeStep(project, "redo", api.redo));
 });
 
 /**
@@ -6791,27 +7323,32 @@ dom.redo.addEventListener("click", () => {
  * own: the server answers with the version of the root page.
  */
 async function takeStep(
+  project: string,
   direction: "undo" | "redo",
   request: (project: string) => Promise<api.OperationResult>,
 ): Promise<void> {
-  const project = state.project;
-  if (!project) return;
   // Read before the request: the event of the step can bring the new list first.
   const before = visiblePageIds();
   const shown = shownPage();
+  const from = state.document && answerOf(state.document);
   const result = await request(project);
   await syncPages(project);
   if (state.project !== project) return;
   const root = pageLists.get(project)?.root;
   const step = root && shown ? pageAfterStep(root, before, visiblePageIds(), shown, result.pageId ?? null) : null;
   if (step?.list) {
+    movePageBases(project, before, visiblePageIds());
     await refresh(step.page);
     say(translate(direction === "undo" ? "status.undoPagesDone" : "status.redoPagesDone"));
     return;
   }
   say(translate(direction === "undo" ? "status.undoDone" : "status.redoDone", { version: result.version }));
   if (step && step.page !== shown) await showPage(step.page);
-  else await refresh();
+  else {
+    // Another version says that the step was not the one after this page.
+    const next = from && result.version === api.versionOf(from) + (direction === "undo" ? -1 : 1);
+    await refreshAfter(next ? from : null, result, () => refresh());
+  }
 }
 
 dom.exportButton.addEventListener("click", () => exporter.open());
@@ -6827,51 +7364,54 @@ setAssetInsertHandler(insertProjectAsset);
  * picture, in the middle of the canvas. No file is copied.
  */
 function insertProjectAsset(asset: api.Asset): void {
-  guardEdit("add asset", async (target, doc) => {
-    const { width, height } = placedAssetSize(asset, doc.canvas);
-    const transform = {
-      x: Math.round((doc.canvas.width - width) / 2),
-      y: Math.round((doc.canvas.height - height) / 2),
-      width,
-      height,
-    };
-    const create = asset.mediaType === "image/svg+xml"
-      ? { op: "create", position: { at: "root" }, transform, type: "svg", asset: asset.id }
-      : { op: "create", position: { at: "root" }, transform, type: "image", asset: asset.id, fit: "contain" };
-    const result = await api.applyOperation(target.project, pageOf(target), create as Operation, api.versionOf(doc));
-    if (result.created?.length) state.selection = result.created;
-    say(translate("uploads.addedVersion", { name: assetLabel(asset), version: result.version }));
-    await refresh();
-  });
+  void guardEdit("add asset", (on, doc) => createAssetLayer(on, doc, asset, api.revisionOf(doc)), undefined,
+    (result) => say(translate("uploads.addedVersion", { name: assetLabel(asset), version: result.version })));
+}
+
+/** Adds the layer that draws an asset. An upload just before it gives the page a new revision, so it passes none. */
+function createAssetLayer(target: EditTarget, doc: Document, asset: api.Asset, revision: string | null,
+  svg = asset.mediaType === "image/svg+xml", point?: { x: number; y: number }): Promise<WriteResult> {
+  // The importer recorded the file's own dimensions, so the layer arrives at
+  // the picture's shape rather than at a fixed box that squashed it.
+  const { width, height } = placedAssetSize(asset, doc.canvas);
+  const transform = {
+    x: Math.round(point?.x ?? (doc.canvas.width - width) / 2),
+    y: Math.round(point?.y ?? (doc.canvas.height - height) / 2),
+    width,
+    height,
+  };
+  return api.applyOperation(target.project, pageOf(target), {
+    op: "create", position: { at: "root" }, transform, asset: asset.id, ...(svg ? { type: "svg" } : { type: "image", fit: "contain" }),
+  } as Operation, api.versionOf(doc), false, revision);
+}
+
+/** Copies a file into the project of an edit. The page must still have the version of the edit. */
+async function uploadFor(target: EditTarget, doc: Document, file: File): Promise<api.Asset> {
+  const { asset, version } = await api.uploadAsset(target.project, pageOf(target), file);
+  if (version !== api.versionOf(doc)) throw new api.ApiError("versionConflict", "edit not made", null);
+  return asset;
 }
 
 /**
- * Runs a dialog's action in the queue and gives its refusal back to the dialog.
- *
- * `guard` reports a refusal on the status line and settles. A dialog needs the
- * refusal itself, so that the person can correct the spec without starting
- * again.
+ * Queues the edit of a dialog and gives its refusal back to the dialog, so
+ * that the person can correct the spec without starting again.
  */
-function runForDialog(what: string, run: () => Promise<void>): Promise<void> {
+function editForDialog(what: string, target: EditTarget, opened: Basis | null, write: EditAttempt, done: (result: WriteResult) => void): Promise<void> {
   return new Promise((resolve, reject) => {
-    void queue.enqueue({
-      label: what,
-      coalesceKey: null,
-      run: async () => {
-        try {
-          await run();
-          resolve();
-        } catch (error) {
-          // A malformed spec gets the parser's own words: the generic
-          // message would not say which field to correct.
-          const message = error instanceof api.ApiError
-            ? (error.code === "malformedRequest" ? error.message : apiErrorMessage(error))
-            : String(error);
-          reject(new Error(message));
-        }
-      },
-      onError: (error) => reject(error instanceof Error ? error : new Error(String(error))),
-    });
+    // The dialog changes a layer: it must be the one that the dialog showed.
+    // It shows what it opened with, so after another change only a new dialog helps.
+    const outdated = (): boolean => Boolean(opened && state.document && targetIsShown(target) && !basisHolds(opened, answerOf(state.document)));
+    let edit = opened ? null : startEdit(target, []);
+    if (opened && !actOn(opened, () => { edit = startEdit(target, []); })) return reject(new Error(translate(outdated() ? "status.dialogOld" : state.project === target.project ? "status.editNotSentPage" : "status.editNotSent")));
+    void queueEdit(what, edit!, write, {
+      done,
+      silent: true,
+      onRefusal: (error) => reject(new Error(outdated() ? translate("status.dialogOld") : error instanceof api.ApiError
+        // A malformed spec gets the parser's own words: the generic
+        // message would not say which field to correct.
+        ? (error.code === "malformedRequest" ? error.message : apiErrorMessage(error))
+        : error instanceof api.ConnectionError ? connectionMessage(error) : String(error))),
+    }).then((saved) => { if (saved) resolve(); });
   });
 }
 
@@ -6881,14 +7421,11 @@ el<HTMLButtonElement>("open-generated").addEventListener("click", () => {
     say(translate("generated.needsProject"), "error");
     return;
   }
-  generatedDialog.insert((source) => runForDialog("insert generated layer", async () => {
-    const doc = requireShown(target);
-    // At the generated size, in the middle of the canvas, in one transaction.
-    const result = await api.addGeneratedLayer(target.project, pageOf(target), source, api.versionOf(doc));
-    state.selection = [result.layer];
-    say(translate("generated.addedVersion", { version: result.version }));
-    await refresh();
-  }));
+  // At the generated size, in the middle of the canvas, in one transaction.
+  generatedDialog.insert((source) => editForDialog("insert generated layer", target, null, async (on, doc) => {
+    const result = await api.addGeneratedLayer(on.project, pageOf(on), source, api.versionOf(doc));
+    return { version: result.version, created: [result.layer] };
+  }, (result) => say(translate("generated.addedVersion", { version: result.version }))));
 });
 
 function addAssetFile(
@@ -6898,52 +7435,17 @@ function addAssetFile(
 ): void {
   if (!file) return;
 
-  guardEdit(preferredType === "svg" ? "add vector" : "add image", async (target, doc) => {
-    // Two steps, because importing a file and adding a layer are different
-    // things: the import copies bytes into the project and is not undoable,
-    // and the layer that draws them is an ordinary operation that is.
+  // Two steps, because importing a file and adding a layer are different
+  // things: the import copies bytes into the project and is not undoable,
+  // and the layer that draws them is an ordinary operation that is.
+  void guardEdit(preferredType === "svg" ? "add vector" : "add image", async (on, doc) => {
     dom.uploadFeedback.textContent = translate("uploads.uploading", { name: file.name });
-    try {
-    const uploaded = await api.uploadAsset(target.project, pageOf(target), file);
-    const isSvg = uploaded.asset.mediaType === "image/svg+xml" || preferredType === "svg";
-    // The importer recorded the file's own dimensions, so the layer arrives at
-    // the picture's shape rather than at a fixed box that squashed it.
-    const { width: layerWidth, height: layerHeight } = placedAssetSize(
-      uploaded.asset,
-      doc.canvas,
-    );
-    const x = Math.round(point?.x ?? (doc.canvas.width - layerWidth) / 2);
-    const y = Math.round(point?.y ?? (doc.canvas.height - layerHeight) / 2);
-    const create = isSvg
-      ? {
-          op: "create",
-          position: { at: "root" },
-          transform: { x, y, width: layerWidth, height: layerHeight },
-          type: "svg",
-          asset: uploaded.asset.id,
-        }
-      : {
-          op: "create",
-          position: { at: "root" },
-          transform: { x, y, width: layerWidth, height: layerHeight },
-          type: "image",
-          asset: uploaded.asset.id,
-          fit: "contain",
-        };
-    const result = await api.applyOperation(
-      target.project,
-      pageOf(target),
-      create as Operation,
-      uploaded.version,
-    );
-    if (result.created?.length) state.selection = result.created;
+    const asset = await uploadFor(on, doc, file);
+    return createAssetLayer(on, doc, asset, null, asset.mediaType === "image/svg+xml" || preferredType === "svg", point);
+  }, undefined, (result) => {
     say(translate("uploads.addedVersion", { name: file.name, version: result.version }));
-    dom.uploadFeedback.textContent = translate("uploads.added", { name: file.name });
-    await refresh();
-    } catch (error) {
-      dom.uploadFeedback.textContent = translate("uploads.failed", { name: file.name });
-      throw error;
-    }
+  }).then((saved) => {
+    dom.uploadFeedback.textContent = translate(saved ? "uploads.added" : "uploads.failed", { name: file.name });
   });
 }
 
@@ -6992,11 +7494,17 @@ dom.selectTool.addEventListener("click", () => {
 
 dom.positionClose.addEventListener("click", () => togglePositionPopover(false));
 dom.positionPopover.addEventListener("click", (event) => {
+  const opened = openedFor.get("popover");
+  if (!opened || !(event.target as HTMLElement).closest("[data-canvas-anchor], [data-layout]")) return;
+  if (!actOn(opened, () => placeFromPopover(event))) renderPositionFields(selectedLayers());
+});
+
+function placeFromPopover(event: MouseEvent): void {
   const button = (event.target as HTMLElement).closest(
     "[data-canvas-anchor], [data-layout]",
   ) as HTMLButtonElement | null;
   const anchor = button?.dataset["canvasAnchor"];
-  if (anchor && !button.disabled && state.selection.length > 0 && state.document) {
+  if (anchor && !button.disabled && chosenIds().length > 0 && state.document) {
     const geometry = selectionGeometry();
     const bounds = visualCollectiveBounds(geometry);
     if (!bounds) return;
@@ -7038,8 +7546,8 @@ dom.positionPopover.addEventListener("click", (event) => {
     return;
   }
   const action = button?.dataset["layout"];
-  if (!action || button.disabled || state.selection.length === 0) return;
-  const ids = [...state.selection];
+  if (!action || button.disabled || chosenIds().length === 0) return;
+  const ids = [...chosenIds()];
   let operation: Operation | null = null;
   switch (action) {
     case "center-horizontal":
@@ -7077,7 +7585,7 @@ dom.positionPopover.addEventListener("click", (event) => {
     togglePositionPopover(false);
     void send("arrange layers", operation);
   }
-});
+}
 
 document.addEventListener("pointerdown", (event) => {
   const target = event.target as Node;
@@ -7232,7 +7740,7 @@ function focusCanvasFromPointer(event: PointerEvent): void {
 }
 
 window.addEventListener("keyup", (event) => {
-  if (resizeModifierEvent(event)) return;
+  if (dragKeyEvent(event)) return;
   if (event.code === "Space") {
     // The key was the pan key: it must not also activate a button on release.
     if (spacePressed) event.preventDefault();
@@ -7367,7 +7875,7 @@ function showCommands(): void {
   action("settings.openButton", "ph-gear-six", () => dom.settings.click());
   action("shortcuts.title", "ph-keyboard", palette.shortcuts);
   action("agents.dialogTitle", "ph-plugs-connected", () => dom.agents.click());
-  action("fonts.openTools", "ph-text-aa", () => { void guard("fonts", () => openFontManager()); });
+  action("fonts.openTools", "ph-text-aa", () => { void guard("fonts", () => openFontManager(), "read"); });
   const doc = state.document;
   if (doc) {
     action("home.button", "ph-house", requestHome);
@@ -7399,7 +7907,7 @@ function showCommands(): void {
     for (const [, key, button] of addSections) {
       if (button !== dom.addFonts) action(key, "ph-plus", () => button.click());
     }
-    for (const item of selectionCommands(selectedLayers())) {
+    for (const item of selectionCommands(selectedLayers(), openFor("palette"))) {
       if (item.kind === "item" && !item.disabled) action(item.key, item.icon, item.run, "editor.selectionTools");
     }
     action("canvas.zoomFitButton", "ph-corners-out", () => dom.zoomFit.click(), "canvas.zoomLabel");
@@ -7430,17 +7938,18 @@ function showCommands(): void {
   }
   const layer = selectedLayer();
   const apply = layer?.type === "text" && editableLayer(layer);
+  const openedFont = openedFor.get("palette") ?? null;
   for (const family of fontStore.families) {
     commands.push({ id: `font-${family}`, group: translate(apply ? "commands.font" : "commands.browseFont"),
       label: family, icon: "ph-text-aa", run: () => {
-        if (apply && layer === selectedLayer() && editableLayer(layer)) {
-          if (layer.fontFamily !== family) void send("change font", { op: "update", id: layer.id, fontFamily: family } as Operation);
+        if (apply) {
+          if (layer.fontFamily !== family) actOn(openedFont, () => void send("change font", { op: "update", id: layer.id, fontFamily: family } as Operation));
         } else {
           void guard("fonts", async () => {
             await openFontManager();
             const row = document.querySelector<HTMLElement>(`#font-list [data-family="${CSS.escape(family)}"]`);
             if (row) { row.tabIndex = -1; row.focus(); }
-          });
+          }, "read");
         }
       } });
   }
@@ -7458,6 +7967,10 @@ window.addEventListener("keydown", (event) => {
     if (event.key === "Escape") guideGesture.cancel();
     return;
   }
+  if (state.drag) {
+    if (!dragKeyEvent(event)) event.preventDefault();
+    return;
+  }
   const matches = (id: ShortcutId) => shortcutScopes(id, event).length > 0;
   const inDialog = event.target instanceof Element && event.target.closest(KEYBOARD_OWNERS);
   if (!inDialog && !settings.isOpen() && !state.editingText && !state.drag && !pendingResize &&
@@ -7470,7 +7983,6 @@ window.addEventListener("keydown", (event) => {
   if (!state.project && event.key !== "Escape") return;
   // Mantine dialogs and menus own navigation, deletion and dismissal.
   if (inDialog && !settings.isOpen() && !contextMenuController.isOpen()) return;
-  if (resizeModifierEvent(event)) return;
   if (event.key === "Escape" && pendingResize) {
     event.preventDefault();
     cancelResizeGesture();
@@ -7599,7 +8111,7 @@ window.addEventListener("keydown", (event) => {
   const layers = selectedLayers();
   if (matches("edit") && layer?.type === "text" && editableLayer(layer)) {
     event.preventDefault();
-    beginInlineTextEdit(layer);
+    beginInlineTextEdit(layer.id);
     return;
   }
   if (layers.length === 0 || layers.some((one) => !editableLayer(one))) return;
@@ -7622,12 +8134,9 @@ window.addEventListener("keydown", (event) => {
   const nudge = nudges[event.key];
   if (nudge && (matches("nudge") || matches("nudgeLarge"))) {
     event.preventDefault();
-    void sendBatch("nudge selection", layers.map((one) => ({
-      op: "move",
-      id: one.id,
-      dx: nudge[0],
-      dy: nudge[1],
-    } as Operation)));
+    const ids = outermost(layers.map((one) => one.id));
+    const target = shownTarget();
+    void sendBatch("nudge selection", ids.map((id) => ({ op: "move", id, dx: nudge[0], dy: nudge[1] } as Operation)), target, basisOf(target, ids));
   }
 });
 
@@ -7636,7 +8145,7 @@ window.addEventListener("keydown", (event) => {
  * and the picker keeps listing what the workspace still holds.
  */
 function showNoProject(): void {
-  cancelResizeGesture();
+  cancelDrag();
   // The button that shows the panels again is in the zoom pill, and the
   // zoom pill shows only with a project.
   setPanelsHidden(false, false);
@@ -7923,7 +8432,7 @@ configureActivity({
     void guard("focus layer", async () => {
       if (!entry.canFocus || !entry.layerId || !await activityTarget(entry)) return;
       focusLayer(entry.layerId);
-    });
+    }, "read");
   },
   undo(entry) {
     void guard("undo agent step", async () => {
@@ -8074,10 +8583,11 @@ document.addEventListener("focusout", (event) => {
   if (event.target === typingIn) typingIn = null;
 }, true);
 
-/** Whether the person is still typing. A field that was removed from the
- * page (an inline editor that closed) does not always report focusout. */
+/** Whether the person is still typing. A field that was removed from the page
+ * or hidden does not always report focusout. Without the focus it is not in
+ * use, and the page must follow the other clients again. */
 function stillTyping(): boolean {
-  if (typingIn instanceof Node && !typingIn.isConnected) typingIn = null;
+  if (typingIn !== document.activeElement) typingIn = null;
   // The number fields of the canvas form keep their text and the focus.
   if (typingIn instanceof HTMLInputElement && typingIn.type === "number" && canvasForm?.form.contains(typingIn)) return false;
   // The list of guides follows in place too.
@@ -8169,7 +8679,7 @@ async function followDocument(change: Change): Promise<void> {
     // the contents too, since undo can reuse a version. The journal can
     // still have a new head even when the document is identical.
     const unchanged = api.versionOf(held) === api.versionOf(doc) && JSON.stringify(held) === JSON.stringify(doc);
-    if (unchanged) api.noteRevision(held, api.revisionOf(doc));
+    if (unchanged) for (const one of [held, answerOf(held)]) api.noteRevision(one, api.revisionOf(doc));
     if (entry === tabs.active) {
       if (unchanged) refreshDocumentPanels();
       else applyDocument(doc);
@@ -8338,4 +8848,4 @@ void guard("start", async () => {
         returned.rolledBack ? "error" : "info");
     }
   } else say(translate("status.ready", { version: info.version }));
-});
+}, "read");

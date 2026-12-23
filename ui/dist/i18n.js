@@ -78,6 +78,7 @@ const s = {
   "shortcuts.pan": "Pan the canvas while dragging",
   "shortcuts.nudge": "Move selection by 1 px",
   "shortcuts.nudgeLarge": "Move selection by 10 px",
+  "shortcuts.snapOff": "Hold during a drag: no snapping",
   "shortcuts.apply": "Apply the text edit",
   "shortcuts.select": "Select the focused layer",
   "shortcuts.tabsFocus": "Focus another project tab",
@@ -585,7 +586,9 @@ const s = {
   "errors.unauthorized": "Access token required.",
   "errors.noSuchProject": "Project not found.",
   "errors.projectExists": "A project with this name exists.",
-  "errors.versionConflict": "The project changed. Refresh it and try again.",
+  "errors.versionConflict": "The last change was not saved, because the project changed first. The page shows the current state.",
+  "errors.connectionCut": "The connection was cut. The page shows the saved state. Later changes that build on the last change were not saved.",
+  "errors.connectionCutUnknown": "The connection was cut. The last change was possibly not saved. Reload the page when the connection is back.",
   "errors.saveUncertain": "The disk did not confirm the save. The change may have been saved. Open the project again to see its state.",
   "errors.projectFilesChanged": "The project files changed outside Assemblash. Nothing was saved. Close the project and open it again.",
   "errors.projectLocked": "Another process has this project open.",
@@ -653,6 +656,12 @@ const s = {
   "common.delete": "Delete",
   "status.editDone": "Edit complete (version {version}).",
   "status.editNotSent": "Edit not sent because another project is open.",
+  "status.layersChanged": "The last change was not saved, because another change came first. The page shows the current state.",
+  "status.dialogOld": "Not saved: this layer changed after the dialog opened. Close the dialog and open it again to see the current state.",
+  "status.textDraftOld": "The text of this layer changed while you typed. Press Ctrl+Enter to replace it with yours, or Escape to discard yours. A click outside keeps yours for later.",
+  "status.textKeptOpen": "Your text was not saved, because the page changed first. It is still in the editor. Press Ctrl+Enter to save it, or Escape to discard it.",
+  "status.textKept": "Your text was not saved. Studio keeps it: open the text of the layer to continue.",
+  "status.textLayerGone": "Your text was not saved, because its layer is gone. You typed: {text}",
   "status.editNotSentPage": "Edit not sent because another page is open.",
   "status.undoPagesDone": "Page change undone.",
   "status.redoPagesDone": "Page change redone.",
@@ -1002,6 +1011,8 @@ const s = {
   "canvas.invalidColor": "Enter a colour such as #1a2b3c.",
   "updates.canvasDropped": "Canvas values that you did not apply before the update were not kept.",
   "view.guides": "Show guides",
+  "view.snap": "Snap to guides and layers",
+  "view.snapHint": "Also to margins and page edges. Hold {key} while you drag to turn it off.",
   "guides.section": "Guides",
   "guides.hint": "Drag a line from a ruler to the page, or enter a position. An export does not show guides.",
   "guides.vertical": "Vertical",
@@ -1105,6 +1116,7 @@ const s = {
   "shortcuts.pan": "Déplacer le canevas en faisant glisser",
   "shortcuts.nudge": "Déplacer la sélection de 1 px",
   "shortcuts.nudgeLarge": "Déplacer la sélection de 10 px",
+  "shortcuts.snapOff": "Maintenir pendant le déplacement : sans aimantation",
   "shortcuts.apply": "Appliquer le texte",
   "shortcuts.select": "Sélectionner le calque actif",
   "shortcuts.tabsFocus": "Activer un autre onglet de projet",
@@ -1611,7 +1623,9 @@ const s = {
   "errors.unauthorized": "Un jeton d’accès est requis.",
   "errors.noSuchProject": "Projet introuvable.",
   "errors.projectExists": "Un projet portant ce nom existe déjà.",
-  "errors.versionConflict": "Le projet a changé. Actualisez-le et réessayez.",
+  "errors.versionConflict": "La dernière modification n’a pas été enregistrée, car le projet a changé avant. La page montre l’état actuel.",
+  "errors.connectionCut": "La connexion a été coupée. La page montre l’état enregistré. Les modifications suivantes qui dépendent de la dernière n’ont pas été enregistrées.",
+  "errors.connectionCutUnknown": "La connexion a été coupée. La dernière modification n’a peut-être pas été enregistrée. Rechargez la page quand la connexion est revenue.",
   "errors.saveUncertain": "Le disque n’a pas confirmé l’enregistrement. La modification a peut-être été enregistrée. Rouvrez le projet pour voir son état.",
   "errors.projectFilesChanged": "Les fichiers du projet ont changé en dehors d’Assemblash. Rien n’a été enregistré. Fermez le projet, puis rouvrez-le.",
   "errors.projectLocked": "Un autre processus a ouvert ce projet.",
@@ -1680,6 +1694,12 @@ const s = {
   "canvas.settingsLabel": "Paramètres du canevas",
   "status.editDone": "Modification terminée (version {version}).",
   "status.editNotSent": "Modification non envoyée : un autre projet est ouvert.",
+  "status.layersChanged": "La dernière modification n’a pas été enregistrée, car une autre modification est arrivée avant. La page montre l’état actuel.",
+  "status.dialogOld": "Non enregistré : ce calque a changé après l’ouverture de la fenêtre. Fermez-la et ouvrez-la à nouveau pour voir l’état actuel.",
+  "status.textDraftOld": "Le texte de ce calque a changé pendant votre saisie. Appuyez sur Ctrl+Entrée pour le remplacer par le vôtre, ou sur Échap pour abandonner le vôtre. Un clic à côté garde le vôtre pour plus tard.",
+  "status.textKeptOpen": "Votre texte n’a pas été enregistré, car la page a changé avant. Il est encore dans l’éditeur. Appuyez sur Ctrl+Entrée pour l’enregistrer ou sur Échap pour l’abandonner.",
+  "status.textKept": "Votre texte n’a pas été enregistré. Studio le conserve : ouvrez le texte du calque pour continuer.",
+  "status.textLayerGone": "Votre texte n’a pas été enregistré, car son calque n’existe plus. Vous avez saisi : {text}",
   "status.editNotSentPage": "Modification non envoyée : une autre page est ouverte.",
   "status.undoPagesDone": "Modification des pages annulée.",
   "status.redoPagesDone": "Modification des pages rétablie.",
@@ -2029,6 +2049,8 @@ const s = {
   "canvas.invalidColor": "Saisissez une couleur, par exemple #1a2b3c.",
   "updates.canvasDropped": "Les valeurs du canevas non appliquées avant la mise à jour n’ont pas été conservées.",
   "view.guides": "Afficher les repères",
+  "view.snap": "Aimanter aux repères et aux calques",
+  "view.snapHint": "Aussi aux marges et aux bords de la page. Maintenez {key} pendant le déplacement pour la désactiver.",
   "guides.section": "Repères",
   "guides.hint": "Faites glisser une ligne d’une règle vers la page, ou saisissez une position. Un export n’affiche pas les repères.",
   "guides.vertical": "Vertical",
@@ -2132,6 +2154,7 @@ const s = {
   "shortcuts.pan": "Beim Ziehen die Arbeitsfläche verschieben",
   "shortcuts.nudge": "Auswahl um 1 px verschieben",
   "shortcuts.nudgeLarge": "Auswahl um 10 px verschieben",
+  "shortcuts.snapOff": "Beim Ziehen halten: kein Einrasten",
   "shortcuts.apply": "Text übernehmen",
   "shortcuts.select": "Fokussierte Ebene auswählen",
   "shortcuts.tabsFocus": "Anderen Projekt-Tab fokussieren",
@@ -2639,7 +2662,9 @@ const s = {
   "errors.unauthorized": "Zugriffstoken erforderlich.",
   "errors.noSuchProject": "Projekt nicht gefunden.",
   "errors.projectExists": "Ein Projekt mit diesem Namen ist bereits vorhanden.",
-  "errors.versionConflict": "Das Projekt wurde geändert. Laden Sie es neu und versuchen Sie es erneut.",
+  "errors.versionConflict": "Die letzte Änderung wurde nicht gespeichert, weil sich das Projekt vorher geändert hat. Die Seite zeigt den aktuellen Stand.",
+  "errors.connectionCut": "Die Verbindung wurde unterbrochen. Die Seite zeigt den gespeicherten Stand. Spätere Änderungen, die auf der letzten aufbauen, wurden nicht gespeichert.",
+  "errors.connectionCutUnknown": "Die Verbindung wurde unterbrochen. Die letzte Änderung wurde möglicherweise nicht gespeichert. Laden Sie die Seite neu, sobald die Verbindung wieder besteht.",
   "errors.saveUncertain": "Die Festplatte hat das Speichern nicht bestätigt. Die Änderung wurde möglicherweise gespeichert. Öffnen Sie das Projekt erneut, um den Stand zu sehen.",
   "errors.projectFilesChanged": "Die Projektdateien wurden außerhalb von Assemblash geändert. Es wurde nichts gespeichert. Schließen Sie das Projekt und öffnen Sie es erneut.",
   "errors.projectLocked": "Ein anderer Prozess hat dieses Projekt geöffnet.",
@@ -2707,6 +2732,12 @@ const s = {
   "common.delete": "Löschen",
   "status.editDone": "Bearbeitung abgeschlossen (Version {version}).",
   "status.editNotSent": "Änderungen konnten nicht gesendet werden.",
+  "status.layersChanged": "Die letzte Änderung wurde nicht gespeichert, weil eine andere Änderung zuerst ankam. Die Seite zeigt den aktuellen Stand.",
+  "status.dialogOld": "Nicht gespeichert: Diese Ebene hat sich geändert, nachdem der Dialog geöffnet wurde. Schließen Sie den Dialog und öffnen Sie ihn erneut, um den aktuellen Stand zu sehen.",
+  "status.textDraftOld": "Der Text dieser Ebene hat sich geändert, während Sie getippt haben. Drücken Sie Strg+Eingabe, um ihn durch Ihren zu ersetzen, oder Escape, um Ihren zu verwerfen. Ein Klick daneben behält Ihren für später.",
+  "status.textKeptOpen": "Ihr Text wurde nicht gespeichert, weil sich die Seite vorher geändert hat. Er steht noch im Editor. Drücken Sie Strg+Eingabe zum Speichern oder Escape zum Verwerfen.",
+  "status.textKept": "Ihr Text wurde nicht gespeichert. Studio behält ihn: Öffnen Sie den Text der Ebene, um weiterzuarbeiten.",
+  "status.textLayerGone": "Ihr Text wurde nicht gespeichert, weil seine Ebene nicht mehr da ist. Sie haben eingegeben: {text}",
   "status.editNotSentPage": "Änderung nicht gesendet: Eine andere Seite ist geöffnet.",
   "status.undoPagesDone": "Seitenänderung rückgängig gemacht.",
   "status.redoPagesDone": "Seitenänderung wiederholt.",
@@ -3056,6 +3087,8 @@ const s = {
   "canvas.invalidColor": "Geben Sie eine Farbe wie #1a2b3c ein.",
   "updates.canvasDropped": "Leinwandwerte, die Sie vor der Aktualisierung nicht angewendet haben, wurden nicht behalten.",
   "view.guides": "Hilfslinien anzeigen",
+  "view.snap": "An Hilfslinien und Ebenen einrasten",
+  "view.snapHint": "Auch an Rändern und Seitenkanten. Beim Ziehen {key} halten, um es auszuschalten.",
   "guides.section": "Hilfslinien",
   "guides.hint": "Ziehen Sie eine Linie aus einem Lineal auf die Seite, oder geben Sie eine Position ein. Ein Export zeigt keine Hilfslinien.",
   "guides.vertical": "Vertikal",
@@ -3079,7 +3112,7 @@ const s = {
   "guides.tooMany": "Eine Seite kann {limit} Hilfslinien haben. Entfernen Sie zuerst eine.",
   "guides.gone": "Eine andere Änderung hat diese Hilfslinie verschoben oder entfernt. Ihre Änderung wurde nicht ausgeführt.",
   "guides.unreadable": "Ein anderes Programm hat auf dieser Seite Hilfslinien gespeichert, die Studio nicht lesen kann. Entfernen Sie zuerst alle Hilfslinien, um eine hinzuzufügen."
-}, v = "assemblash.language", k = {
+}, v = "assemblash.language", x = {
   en: s,
   fr: S,
   de: y
@@ -3087,14 +3120,14 @@ const s = {
 function b(e) {
   return e === "fr" || e === "de" || e === "pseudo" ? e : "en";
 }
-function x() {
+function k() {
   try {
     return b(window.localStorage.getItem(v));
   } catch {
     return "en";
   }
 }
-let o = typeof window > "u" ? "en" : x();
+let o = typeof window > "u" ? "en" : k();
 function A() {
   return o;
 }
@@ -3104,7 +3137,7 @@ function z(e) {
     window.localStorage.setItem(v, o);
   } catch {
   }
-  document.documentElement.lang = o === "pseudo" ? "en" : o, m(), window.dispatchEvent(new Event("assemblash:localechange"));
+  document.documentElement.lang = o === "pseudo" ? "en" : o, h(), window.dispatchEvent(new Event("assemblash:localechange"));
 }
 function w(e) {
   return `⟦${e.replace(
@@ -3113,7 +3146,7 @@ function w(e) {
   )}⟧`;
 }
 function g(e, t = {}) {
-  const a = (o === "pseudo" ? s[e] : k[o][e]) ?? s[e] ?? `[${e}]`;
+  const a = (o === "pseudo" ? s[e] : x[o][e]) ?? s[e] ?? `[${e}]`;
   return (o === "pseudo" ? w(a) : a).replace(
     /\{([a-zA-Z][a-zA-Z0-9]*)\}/g,
     (r, i) => Object.hasOwn(t, i) ? String(t[i]) : r
@@ -3144,7 +3177,7 @@ function C(e, t, n = {}) {
   return g(l, { ...n, count: P(t) });
 }
 const j = /* @__PURE__ */ new Set(["title", "placeholder", "aria-label", "aria-description", "alt"]);
-function m(e = document) {
+function h(e = document) {
   const t = [];
   e instanceof Element && t.push(e), t.push(...e.querySelectorAll("[data-i18n], [data-i18n-attr], [data-i18n-count]"));
   for (const n of t) {
@@ -3157,24 +3190,24 @@ function m(e = document) {
       for (const d of l.split(";")) {
         const c = d.indexOf(":");
         if (c < 0) continue;
-        const h = d.slice(0, c).trim(), f = d.slice(c + 1).trim();
-        j.has(h) && Object.hasOwn(s, f) && n.setAttribute(h, g(f));
+        const m = d.slice(0, c).trim(), f = d.slice(c + 1).trim();
+        j.has(m) && Object.hasOwn(s, f) && n.setAttribute(m, g(f));
       }
   }
 }
 if (typeof document < "u") {
   document.documentElement.lang = o === "pseudo" ? "en" : o;
   const e = () => {
-    m(), new MutationObserver((t) => {
+    h(), new MutationObserver((t) => {
       for (const n of t)
         for (const a of n.addedNodes)
-          a instanceof Element && m(a);
+          a instanceof Element && h(a);
     }).observe(document.body, { childList: !0, subtree: !0 });
   };
   document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", e, { once: !0 }) : e();
 }
 export {
-  m as bindTranslations,
+  h as bindTranslations,
   C as formatCount,
   P as formatNumber,
   A as getLocale,

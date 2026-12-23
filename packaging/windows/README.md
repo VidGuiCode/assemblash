@@ -25,7 +25,7 @@ The engine includes the files in `ui/dist`.
 4. Build and test the packages.
 
    ```powershell
-   python -B scripts/windows_distribution.py --version 1.17.5 --target $target --output "target/packages/$target" --setup --fetch-nsis
+   python -B scripts/windows_distribution.py --version 1.17.6 --target $target --output "target/packages/$target" --setup --fetch-nsis
    ```
 
 The script downloads [NSIS 3.13](https://nsis.sourceforge.io/) and checks its SHA-256 digest.
@@ -44,7 +44,7 @@ Check the file hashes before you use the build.
 
 ## Check the files
 
-The file prefix is `assemblash-v1.17.5-` followed by the target name.
+The file prefix is `assemblash-v1.17.6-` followed by the target name.
 
 | Suffix | Function |
 | --- | --- |

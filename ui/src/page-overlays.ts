@@ -24,19 +24,21 @@ export interface OverlaySwitches {
   bleed: boolean;
   /** The saved guides of the page. */
   guides: boolean;
+  /** Not a line: whether a layer snaps to the lines and to other layers. */
+  snap: boolean;
 }
 export type OverlayName = keyof OverlaySwitches;
 
 const KEY = "assemblash-overlays-v1";
 /** The page looks as before 1.17.4 until it has margins or bleed. */
-const DEFAULTS: OverlaySwitches = { rulers: false, grid: false, margins: true, bleed: true, guides: true };
+const DEFAULTS: OverlaySwitches = { rulers: false, grid: false, margins: true, bleed: true, guides: true, snap: true };
 
 function stored(): OverlaySwitches {
   try {
     const value: unknown = JSON.parse(pagePreference(KEY) ?? "{}");
     const kept = value && typeof value === "object" ? value as Record<string, unknown> : {};
     const read = (name: OverlayName): boolean => typeof kept[name] === "boolean" ? kept[name] : DEFAULTS[name];
-    return { rulers: read("rulers"), grid: read("grid"), margins: read("margins"), bleed: read("bleed"), guides: read("guides") };
+    return { rulers: read("rulers"), grid: read("grid"), margins: read("margins"), bleed: read("bleed"), guides: read("guides"), snap: read("snap") };
   } catch {
     return DEFAULTS;
   }

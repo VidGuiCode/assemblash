@@ -472,7 +472,9 @@ prints the whole array as JSON on stdout instead and leaves stderr quiet.
 - `canvas.guides` (1.17.5 and newer) is an optional list of
   `{axis: "vertical" | "horizontal", position}` lines for a person in Studio.
   A vertical position is from the left edge, a horizontal one from the top.
-  No export, preview, or thumbnail shows a guide, and nothing snaps to it.
+  No export, preview, or thumbnail shows a guide. In Studio 1.17.6 and newer,
+  a dragged layer snaps to it. `snapTo` / `snap_layer` cannot: read the
+  position and the bounds of the layer, and send a `move`.
   Set it with `updateCanvas` / MCP `update_canvas` (`guides`: omit to keep,
   `[]` to clear) or `assemblash canvas set --guides v:120,h:337.5`
   (`--no-guides` clears). The list replaces all guides: read the document

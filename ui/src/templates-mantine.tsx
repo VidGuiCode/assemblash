@@ -13,7 +13,8 @@ export interface Host {
   project(): string | null;
   document(): Document | null;
   say(message: string, kind?: "info" | "error"): void;
-  guard(what: string, run: () => Promise<void>): Promise<void>;
+  /** Queues an action for the project on the screen now. */
+  guard(what: string, run: (project: string) => Promise<void>): Promise<void>;
   refresh(): Promise<void>;
 }
 
@@ -93,9 +94,7 @@ function TemplatesPanel({ host, projectController }: {
 
   /** Saves the full-size file of one variant, not its preview. */
   async function download(variant: api.RenderedVariant): Promise<void> {
-    await host.guard(t("templates.downloadButton"), async () => {
-      const project = host.project();
-      if (!project) return;
+    await host.guard(t("templates.downloadButton"), async (project) => {
       const url = URL.createObjectURL(await api.fetchExport(api.exportUrl(project, variant.name), variant));
       const anchor = document.createElement("a");
       anchor.href = url;
@@ -107,9 +106,7 @@ function TemplatesPanel({ host, projectController }: {
   }
 
   async function render(what: string, variants: api.Variant[]): Promise<void> {
-    await host.guard(what, async () => {
-      const project = host.project();
-      if (!project) return;
+    await host.guard(what, async (project) => {
       const rendered = await api.renderVariants(project, variants, 1, GALLERY_PREVIEW_SIDE);
       await drawGallery(project, rendered);
       host.say(formatCount("templates.renderedCount", rendered.variants.length, {
@@ -175,12 +172,10 @@ function TemplatesPanel({ host, projectController }: {
     const file = event.currentTarget.files?.[0];
     event.currentTarget.value = "";
     if (!file) return;
-    await host.guard(t("templates.loadValues"), async () => {
+    await host.guard(t("templates.loadValues"), async (project) => {
       // A CSV file is read by the engine, so the panel uses the same rules
       // as the CLI, HTTP and MCP; a column that is not a slot is refused.
       if (file.name.toLowerCase().endsWith(".csv")) {
-        const project = host.project();
-        if (!project) return;
         const loaded = await api.readVariantsCsv(project, await file.text());
         setBatch(loaded);
         host.say(formatCount("templates.loadedVariants", loaded.length, { file: file.name }));
@@ -207,9 +202,7 @@ function TemplatesPanel({ host, projectController }: {
     const slot = uploadingFor;
     setUploadingFor(null);
     if (!file || !slot) return;
-    const project = host.project();
-    if (!project) return;
-    await host.guard(t("templates.importImage"), async () => {
+    await host.guard(t("templates.importImage"), async (project) => {
       // A template is the root page of its project, so the image goes there.
       const uploaded = await api.uploadAsset(project, null, file);
       setSlotValue(slot, uploaded.asset.id);
