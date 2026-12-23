@@ -13,7 +13,7 @@
 use std::path::{Path, PathBuf};
 
 use assemblash_core::session::SessionError;
-use assemblash_core::Document;
+use assemblash_core::{AssetId, Document};
 use assemblash_renderer::raster::PngMetadata;
 use assemblash_renderer::{doc_to_svg, document_to_png, ExportWarning, FontStore, LoadedFonts};
 
@@ -139,9 +139,12 @@ const HREF_CACHE_PROJECTS: usize = 16;
 /// A data URI is a pure function of the file's bytes. Reading the bytes to
 /// compare them would defeat the cache, so the entry is keyed by what a stat
 /// can tell about them: the path, the length, and the mtime. A file replaced
-/// between two renders changes at least one of the three.
+/// between two renders changes at least one of the three. The built strings are
+/// stored for each asset id, so the id is part of the identity too.
 #[derive(Clone, PartialEq)]
 struct AssetIdentity {
+    /// Two pages can name the same file with different ids.
+    id: AssetId,
     file: PathBuf,
     len: u64,
     modified: Option<std::time::SystemTime>,
@@ -216,6 +219,7 @@ impl HrefCache {
                 }
             })?;
             fingerprint.push(AssetIdentity {
+                id: asset.id.clone(),
                 file,
                 len: metadata.len(),
                 modified: metadata.modified().ok(),

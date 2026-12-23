@@ -4324,6 +4324,46 @@ fn an_asset_change_never_gets_an_old_preview() {
     assert_eq!(error_code(&missing), error_code(&ordinary));
 }
 
+// The copy of a page has its own asset ids for the same files. Each page must
+// get its picture, in each order of the requests, and so must an export of both.
+#[test]
+fn two_pages_with_the_same_picture_both_show_it() {
+    let harness = Harness::start();
+    create_project(&harness, "poster");
+    let upload = http::post_bytes(
+        &harness.url("/api/projects/poster/assets?filename=background.png"),
+        "image/png",
+        &png_of(1, 1, [10, 20, 30, 255]),
+    );
+    assert_eq!(upload.status, 201, "{}", upload.json());
+    let placed = http::post_json(
+        &harness.url("/api/projects/poster/operations"),
+        &json!({"operation": {
+            "op": "updateCanvas",
+            "backgroundImage": { "asset": upload.json()["asset"]["id"] }
+        }}),
+    );
+    assert_eq!(placed.status, 200, "{}", placed.json());
+    let pages = harness.url("/api/projects/poster/pages");
+    let root = http::get(&pages).json()["pages"][0]["pageId"].clone();
+    let copied = http::post_json(&pages, &json!({ "action": "duplicate", "pageId": root }));
+    assert_eq!(copied.status, 200, "{}", copied.json());
+    let list = http::get(&pages).json();
+    let copy = &list["pages"][1]["pageId"];
+    for page in [&root, copy, &root, copy] {
+        let page = page.as_str().expect("a page id");
+        let (_, _, pixels) = png(&harness, "poster", &format!("pageId={page}"));
+        assert_eq!(&pixels[..4], &[10, 20, 30, 255], "{page}");
+    }
+    for mode in ["raster", "vector"] {
+        let export = http::post_json(
+            &harness.url("/api/projects/poster/export"),
+            &json!({ "name": mode, "format": "pdf", "pdfMode": mode }),
+        );
+        assert_eq!(export.status, 200, "{mode}: {}", export.json());
+    }
+}
+
 // A removed font is refused on every request, also on one that was answered
 // a moment before. A font that comes back is loaded again, and the document
 // is parsed again with it.
