@@ -229,6 +229,62 @@ testCase("a press that began before the change does not count", { size: [900, 60
   }
 });
 
+testCase("a finger, a second pointer and another key during a press", { size: [900, 600], canvas: { guides: [v(10)] }, layer: true }, async (at) => {
+  const touch = (type, points = []) => at.page.send("Input.dispatchTouchEvent", { type, touchPoints: points });
+  const calm = JSON.stringify(await at.document());
+  const nothing = async (what) => {
+    await pause(200);
+    at.check(!at.sent.length && await at.isOpen() && (await at.dialog()).inside, `${what}: ${at.sent}`);
+    if (!await at.isOpen()) await at.openDialog();
+  };
+  await at.openDialog();
+  await at.focusApply();
+  await at.keyDown(" "); await at.key("Tab"); await at.keyUp(" ");
+  await nothing("Tab during Space");
+  await at.focusApply();
+  await at.keyDown(" "); await at.key("Delete"); await at.page.evaluate(`document.querySelector("[data-layout-cancel]").focus()`); await at.keyUp(" ");
+  await nothing("the focus goes to Cancel during Space");
+  const apply = await at.place("[data-layout-apply]");
+  // The release is beside the button.
+  await at.mouse("mousePressed", apply, 1); await at.mouse("mouseReleased", { x: apply.x, y: apply.y - 80 }, 1);
+  await nothing("a release beside the button");
+  await touch("touchStart", [{ ...apply, id: 1 }]); await touch("touchCancel");
+  await nothing("a finger that is lost");
+  // The page changes below the finger.
+  await touch("touchStart", [{ ...apply, id: 1 }]);
+  await call(at.id, "/operations", { actor, operation: { op: "updateCanvas", guides: [v(11)] } });
+  await at.wait(`document.querySelector('#layout-guides [data-fact="changed"]')`, "the alert");
+  await touch("touchEnd");
+  await nothing("a change below the finger");
+  // A tap beside the dialog does not close it. A tap on the button is one layout, also with a second finger.
+  await touch("touchStart", [{ x: 5, y: 500, id: 1 }]); await touch("touchEnd");
+  await nothing("a tap beside the dialog");
+  const now = await at.place("[data-layout-apply]");
+  await touch("touchStart", [{ ...now, id: 1 }]); await touch("touchEnd");
+  await touch("touchStart", [{ ...now, id: 2 }]); await touch("touchEnd");
+  await at.closed(); await at.quiet();
+  at.check(at.sent.length === 1 && equal(await at.guides(), [v(300), v(600)]), `${at.sent} ${JSON.stringify(await at.guides())}`);
+  await at.click("#undo"); await at.quiet();
+  at.check(equal(await at.guides(), [v(11)]) && JSON.stringify((await at.document()).layers) === JSON.stringify(JSON.parse(calm).layers), "the first state");
+});
+
+testCase("the guides become unreadable while the dialog is open", { size: [900, 600], canvas: { guides: "grid" } }, async (at) => {
+  // The other client removes what Studio cannot read, and takes that back later.
+  await call(at.id, "/operations", { actor, operation: { op: "updateCanvas", guides: null } });
+  await at.wait(`document.querySelector("#guides-layout")`, "the button");
+  await at.openDialog();
+  await at.focusApply();
+  await call(at.id, "/undo", { actor });
+  await at.wait(`/cannot read/.test(document.querySelector('#layout-guides [data-fact="problem"]')?.textContent ?? "")`, "the message");
+  const seen = await at.dialog();
+  at.check(seen.off && seen.inside && !seen.preview, JSON.stringify(seen));
+  await at.key("Enter"); await at.key(" ");
+  await pause(200);
+  at.check(!at.sent.length && await at.guides() === "grid", `${at.sent}`);
+  await at.key("Escape");
+  await at.closed();
+});
+
 testCase("another client writes between the press and the send", { size: [900, 600], canvas: { guides: [v(10)] } }, async (at) => {
   await at.openDialog();
   await at.page.evaluate("gate.hold = true");

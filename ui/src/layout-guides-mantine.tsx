@@ -97,6 +97,12 @@ function Content({ view, waits, apply, close, focus }: {
   /** The canvas that the person chose for. Another one gives a message until the next choice. */
   const [chosenFor, setChosenFor] = useState(key);
   const [refused, setRefused] = useState<GuideProblem | null>(null);
+  /**
+   * The canvas that was drawn when the last press began. A press confirms only
+   * the drawing that it began on. New buttons are not enough: a browser gives
+   * the click of a finger to what is below it at the end of the press.
+   */
+  const pressedOn = useRef<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const alert = useRef<HTMLParagraphElement>(null);
 
@@ -134,9 +140,10 @@ function Content({ view, waits, apply, close, focus }: {
   useLayoutEffect(() => { if (!inDialog(document.activeElement)) focus.current(); });
 
   const fact = (id: string, label: ReactNode, value: ReactNode) => <><dt>{label}</dt><dd data-fact={id}>{value}</dd></>;
-  return <Stack ref={root} gap="md" data-layout-key={key} onKeyDownCapture={(event) => {
+  return <Stack ref={root} gap="md" data-layout-key={key} onPointerDownCapture={() => { pressedOn.current = key; }} onKeyDownCapture={(event) => {
     // A key that is still down is not an answer.
     if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+    if (!event.repeat) pressedOn.current = key;
   }}>
     <Radio.Group name="layout-name" value={name} onChange={choose(setName)} label={t("layouts.layout")}>
       <Flex gap="md" wrap="wrap" mt="xs">
@@ -166,10 +173,14 @@ function Content({ view, waits, apply, close, focus }: {
       {refused ? guideProblemMessage(refused) : t("layouts.changed")}
     </Text>}
     {problem && <Text size="sm" role="status" data-fact="problem">{problem}</Text>}
-    {/* Another canvas gets new buttons: a press that began on the old ones does not reach them. */}
+    {/* Another canvas gets new buttons, so the focus goes to the message and Enter does not confirm. */}
     <Flex key={`buttons ${key}`} justify="flex-end" gap="sm" wrap="wrap">
       <Button type="button" variant="default" data-layout-cancel onClick={close}>{t("common.cancel")}</Button>
       <Button type="button" data-layout-apply data-once disabled={problem !== null} onClick={() => {
+        // A click without a press, as from a screen reader, has nothing to compare.
+        const old = pressedOn.current !== null && pressedOn.current !== key;
+        pressedOn.current = null;
+        if (old) return;
         const reason = edit && apply(edit);
         if (reason) setRefused(reason);
         else close();
