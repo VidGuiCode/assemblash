@@ -30,6 +30,7 @@ The checks ran in a headless browser, on Linux. They did not run on a real scree
 
 - HTTP and MCP: a page change with `expectedRevision` beside another action than `removeUnchanged` is refused. Before, the field was ignored, and `remove` removed the page.
 - The MCP server refuses each check that the running editor is too old for, and names the version.
+- An edit, an undo, a redo and the page list take less time than in 1.17.6, by approximately 10 to 20 % in a project with 1000 steps on one Linux computer. The program is 1.2 MB larger.
 - Scripts: the browser checks wait for the new page after a reload. The check of the guides does not read a file that the editor renames.
 
 ### Fixed
@@ -48,7 +49,8 @@ Each of these faults was also in earlier releases.
 - In the **Properties** and **Position** panels, a field keeps the keyboard and the typed text when an earlier edit is saved. Before, the text was lost, and **Backspace** could delete the layer.
 - Two quick changes of one layer stay, such as X and then Y, the stroke width and then the dash pattern, or two effects. Before, the second change put the old value of the first one back.
 - A typed decimal point and the place of the caret stay when an earlier edit is saved. Before, `12.5` could become `125`.
-- A quick change back to an earlier value is saved. Before, it could be ignored.
+- A quick change back to an earlier value is saved. Before, it could be ignored. The same value again makes no undo step.
+- When a number is refused, you can type the same number again.
 - A colour that you type is saved with **Enter** or when you leave the field. Before, a part of it could be saved as a step of its own.
 - A new width or colour of a stroke keeps its dash pattern and its ends.
 - **Redo** is available while an **Undo** waits for its answer. Before, a quick **Redo** was ignored, and the next **Undo** took one step too many.
