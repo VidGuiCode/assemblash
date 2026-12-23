@@ -398,6 +398,39 @@ testCase("held Enter after the command does not open the text of a layer", { siz
   at.check(await at.page.evaluate(`document.querySelectorAll(".layer.selected").length`) === 1 && await at.focus() === "canvas", `the selection or the focus: ${await at.focus()}`);
 });
 
+testCase("held Escape closes only the dialog", { size: [900, 600], layer: true }, async (at) => {
+  for (const from of ["command", "button"]) {
+    if (from === "button") await at.openDialog(); else { await at.select(); await at.command(); }
+    await at.keyDown("Escape");
+    await at.closed();
+    for (let turn = 0; turn < 5; turn += 1) { await pause(30); await at.keyDown("Escape", true); }
+    await at.keyUp("Escape");
+    await pause(60);
+    if (from === "command") at.check(await at.has(".layer.selected"), "the layer is not selected any more");
+    else at.check(await at.focus() === "guides-layout", `the focus is at ${await at.focus()}`);
+    // The next presses are ordinary ones: one for the drawer, one for the selection.
+    if (from === "command") { await at.key("Escape", 0, 2); await pause(60); at.check(!await at.has(".layer.selected"), "a new Escape does nothing"); await at.canvasPanel(); }
+  }
+});
+
+testCase("an edit that is refused while the person types the name of the copy", { size: [900, 600] }, async (at) => {
+  await at.openDialog();
+  await at.page.evaluate("gate.hold = true");
+  await at.click("[data-layout-apply]");
+  await at.closed();
+  await at.wait("gate.held.length", "the layout");
+  await at.click("#duplicate-project");
+  await at.wait(`document.querySelector("#name-dialog-input")?.getClientRects().length`, "the name");
+  await call(at.id, "/operations", { actor, operation: { op: "updateCanvas", background: "#dddddd" } });
+  await at.page.evaluate("gate.hold = false, gate.held.shift()('pass')");
+  await at.quiet(); await pause(300);
+  await at.page.evaluate(`type(document.querySelector("#name-dialog-input"), "${at.id}-no")`);
+  await pause(50);
+  await at.click("#name-dialog-confirm");
+  await pause(800);
+  at.check(!existsSync(folder(`${at.id}-no`)) && /not saved.*No copy was made/.test(await at.status()), `the message is ${await at.status()}`);
+});
+
 testCase("no key and no press reaches the page behind the dialog", { size: [900, 600], layer: true }, async (at) => {
   await at.select();
   const calm = JSON.stringify(await at.document());

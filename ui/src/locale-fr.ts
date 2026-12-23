@@ -1062,7 +1062,7 @@ export const fr: Record<keyof typeof en, string> = {
   "guides.unreadable": "Un autre programme a enregistré sur cette page des repères que Studio ne peut pas lire. Pour ajouter un repère, supprimez d’abord tous les repères.",
   "layouts.open": "Repères de mise en page…",
   "layouts.title": "Repères de mise en page",
-  "layouts.words": "grille colonnes mise en page",
+  "layouts.words": "grille colonnes mise en page tiers 3x3 12 zone de sécurité",
   "layouts.layout": "Mise en page",
   "layouts.columns3": "3 colonnes",
   "layouts.columns12": "12 colonnes",

@@ -10429,19 +10429,20 @@ function HE(e, t) {
       r && n();
     }, 0);
   };
-  let r = !0;
-  const s = (i) => {
-    i.preventDefault(), i.stopImmediatePropagation();
-  }, a = (i) => {
+  let r = !0, s = 0;
+  const a = (c) => {
+    c.preventDefault(), c.stopImmediatePropagation();
+  }, i = (c) => {
     if (!r) {
-      if (i.type === "keydown" && i.repeat) return s(i);
-      window.removeEventListener("keydown", a, !0), window.removeEventListener("keyup", a, !0);
+      if (c.timeStamp <= s) return;
+      if (c.type === "keydown" && c.repeat) return a(c);
+      window.removeEventListener("keydown", i, !0), window.removeEventListener("keyup", i, !0);
       return;
     }
-    i.type === "keydown" && (i.target instanceof Element && Bi(i.target) || (s(i), i.key === "Escape" ? t() : n()));
+    c.type === "keydown" && (c.target instanceof Element && Bi(c.target) || (a(c), c.key === "Escape" ? t() : n()));
   };
-  return window.addEventListener("keydown", a, !0), window.addEventListener("keyup", a, !0), document.addEventListener("focusin", o, !0), document.addEventListener("focusout", o, !0), () => {
-    r = !1, document.removeEventListener("focusin", o, !0), document.removeEventListener("focusout", o, !0);
+  return window.addEventListener("keydown", i, !0), window.addEventListener("keyup", i, !0), document.addEventListener("focusin", o, !0), document.addEventListener("focusout", o, !0), () => {
+    r = !1, s = performance.now(), document.removeEventListener("focusin", o, !0), document.removeEventListener("focusout", o, !0);
   };
 }
 function qE({ canvas: e, lines: t }) {
@@ -20057,16 +20058,17 @@ function sw(e, t) {
   });
 }
 function kf(e, t) {
-  Pa("projects.duplicateTitle", "common.name", "projects.duplicate", (n) => {
-    const o = e === b.project ? Et.unsettledWrites : [];
+  const n = () => e === b.project ? Et.unsettledWrites : [], o = n();
+  Pa("projects.duplicateTitle", "common.name", "projects.duplicate", (r) => {
+    const s = [...o, ...n()];
     He("copy project", async () => {
-      if (o.some((s) => s.failed)) {
+      if (s.some((i) => i.failed)) {
         me(`${Xc()} ${f("projects.notDuplicated")}`, "error");
         return;
       }
       if (!Sf()) return;
-      const r = await Qx(e, n);
-      await ow(r.id) && me(f("projects.duplicated", { name: t ?? e, newName: r.id }));
+      const a = await Qx(e, r);
+      await ow(a.id) && me(f("projects.duplicated", { name: t ?? e, newName: a.id }));
     });
   });
 }

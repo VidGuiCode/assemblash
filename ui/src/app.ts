@@ -8715,10 +8715,13 @@ function renameProjectFlow(id: string, currentName: string | null): void {
  * edit that the page showed is not what the person asked for, so it is not made.
  */
 function duplicateProjectFlow(id: string, currentName: string | null): void {
+  // The person copies the project as the page shows it, with the edits that
+  // wait. Only the project on the screen can have such edits. One of them can
+  // be refused while the person types the name.
+  const waiting = () => id === state.project ? queue.unsettledWrites : [];
+  const asked = waiting();
   requestName("projects.duplicateTitle", "common.name", "projects.duplicate", (name) => {
-    // The person copies the project as the page shows it, with the edits that
-    // wait. Only the project on the screen can have such edits.
-    const edits = id === state.project ? queue.unsettledWrites : [];
+    const edits = [...asked, ...waiting()];
     void guard("copy project", async () => {
       if (edits.some((edit) => edit.failed)) {
         // The message of the refusal stays: it says what is not in the project.

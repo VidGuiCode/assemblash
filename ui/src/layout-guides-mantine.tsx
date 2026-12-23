@@ -48,9 +48,12 @@ function keepKeyboard(focus: () => void, close: () => void): () => void {
   const back = (): void => { if (!inDialog(document.activeElement)) focus(); };
   const later = (): void => { window.setTimeout(() => { if (open) back(); }, 0); };
   let open = true;
+  let closedAt = 0;
   const stop = (event: Event): void => { event.preventDefault(); event.stopImmediatePropagation(); };
   const key = (event: KeyboardEvent): void => {
     if (!open) {
+      // The dialog can close before this listener gets the same press.
+      if (event.timeStamp <= closedAt) return;
       if (event.type === "keydown" && event.repeat) return stop(event);
       window.removeEventListener("keydown", key, true);
       window.removeEventListener("keyup", key, true);
@@ -68,6 +71,7 @@ function keepKeyboard(focus: () => void, close: () => void): () => void {
   document.addEventListener("focusout", later, true);
   return () => {
     open = false;
+    closedAt = performance.now();
     document.removeEventListener("focusin", later, true);
     document.removeEventListener("focusout", later, true);
   };
