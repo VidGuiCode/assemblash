@@ -61,7 +61,7 @@ Each of these faults was also in earlier releases.
 - In the **Layers** panel, a layer that you drag up takes the place above the layer where you drop it. Before, it went one place too high, or the move to the top was refused.
 - The CLI changes an open project with a space or a percent sign in its name. Before, a space was refused, and a name such as `a%20b` could change the project `a b`.
 - **Undo** and **Redo** do not look disabled when they are available.
-- An agent that uses `assemblash mcp` does not work in a different workspace when its editor was killed and the editor of that workspace has the same port. Before, it could change projects there.
+- An agent that uses `assemblash mcp` does not work in a different workspace when its editor was killed and the editor of that workspace has the same port. Before, it could change projects there. An editor always gives the complete path of its workspace now. When an older editor gives a relative path, the agent gets an error that says what to do, and nothing changes. A second editor for this workspace does not start.
 - The second click of a double click on **Group**, on **Delete** or on the confirmation of an undo does nothing.
 - A tap with a finger selects a layer and does not open its menu. A long press opens the menu.
 
