@@ -141,7 +141,7 @@ Set the list with the `updateCanvas` operation, the MCP tool `update_canvas`, or
 
 If a different program can edit the project at the same time, send `expectedRevision` with the list (HTTP and MCP). The engine refuses the change when the document is not the one that you read. Without it, your list replaces the guides that the other program added. `expectedVersion` alone is not sufficient: after an undo and a new edit, the same version number has other content. See [One operation layer](automation.md#one-operation-layer). `canvas set` has no such check. It reads and changes the project in one step, and it replaces the full list.
 
-Use a number that JavaScript can hold exactly for a value that your program adds to a guide. Studio sends the full list, and it rounds a larger integer, such as `9007199254740993`. A text keeps its value.
+Use a number that JavaScript can hold exactly for a value that your program adds to a guide. For a larger whole number, such as `9007199254740993`, use a text. Studio sends the full list, and it does not change the guides while such a number stays in the list. Studio 1.17.7 and earlier releases round the number.
 
 The engine refuses these requests, and nothing changes:
 
@@ -171,9 +171,9 @@ assemblash canvas set ./poster --no-guides
 
 The layout replaces all guides of the page that Studio knows. An entry of a different program stays. The change is one `updateCanvas` operation, and one undo brings the old guides back. After it, the lines are usual guides: move, add, or remove each one. The document does not store the layout. If you change the page size, the guides stay in their position. Use the dialog again.
 
-If the size, the margins, or the guides of the page change while the dialog is open, Studio shows the new page and asks you to check the preview. If one of them changes before the layout is saved, Studio does not replace the guides. A change of a layer does not stop the layout.
+If the size, the margins, or the guides of the page change while the dialog is open, Studio shows the new page and asks you to check the preview. A change of a layer while the dialog is open does not stop the layout. If a different client changes the page after you confirm and before the layout is saved, Studio does not replace the guides, also when only a layer changed. Studio gives the reason.
 
-If an entry that stays in the list has a whole number above 9007199254740991 or below -9007199254740991, Studio does not change the guides, because a browser cannot keep each such number exactly. You can remove the guide that has the number.
+If an entry that stays in the list has a whole number above 9007199254740991 or below -9007199254740991, Studio does not change the guides, because a browser cannot keep each such number exactly. You can remove the guide that has the number, if no other entry in the list has such a number.
 
 For each axis, Studio divides the area into equal cells:
 
@@ -201,7 +201,7 @@ When the rulers show, a drag that starts on a guide moves the guide, not the lay
 
 **Duplicate**, **Copy project**, **Use template**, and **Duplicate page** copy the guides, the margins, and the bleed of each page. The copy has no link to its source: a change to the copy never changes the source.
 
-A project is a template only when it has a slot. **Copy project** also copies a project that has only a layout. If an edit of this project that waits is refused before the copy is made, Studio makes no copy and gives the reason.
+A project is a template only when it has a slot. **Copy project** also copies a project that has only a layout. If Studio cannot confirm that an edit that waits before the copy was saved, it makes no copy and gives the reason.
 
 ## Pages of a project
 

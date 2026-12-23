@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { draggedPosition, editedGuides, guidesOf, layoutKey, layoutLines, LAYOUTS, sameLayout, guidesOperation, GuideProblem, MAX_GUIDES, onPage } from "./.test-dist/guides.js";
+import { draggedPosition, editedGuides, guidesOf, layoutOffers, layoutLines, LAYOUTS, sameLayout, guidesOperation, GuideProblem, MAX_GUIDES, onPage } from "./.test-dist/guides.js";
 import { formatNumber, numberText, readNumber, setLocale } from "./.test-dist/i18n.js";
 import { GuideGesture } from "./.test-dist/guide-gesture.js";
 
@@ -294,7 +294,7 @@ test("each line of a layout is on the page, one time, in order, and the engine t
   assert.ok(made > 50000, String(made));
 });
 
-const layoutOf = (on, name = "columns3", area = "page") => ({ kind: "layout", seen: layoutKey(on), lines: layoutLines(on, name, area).lines });
+const layoutOf = (on, name = "columns3", area = "page") => ({ kind: "layout", name, area, seen: layoutOffers(on).key });
 
 test("a layout replaces the known guides and keeps every other entry", () => {
   const strange = [{ axis: "diagonal", angle: 45 }, "text", null];
@@ -311,9 +311,40 @@ test("a layout goes only to the canvas that the person saw", () => {
   for (const other of [{ guides: [v(11)] }, { guides: [v(10, { label: "new" })] }, { guides: [] }, { width: 601 }, { height: 801 }, { margins: inset(5, 6) }, { margins: null }]) {
     assert.equal(fault(edit, { ...seen, ...other }), "changed", JSON.stringify(other));
   }
-  // Bleed, a colour and an unknown entry do not change the result of a layout.
-  assert.equal(fault(edit, { ...seen, background: "#fff", bleed: inset(9, 9), guides: [v(10), "text"] }), null);
-  for (const guides of ["grid", 7, {}]) assert.equal(fault({ ...edit, seen: layoutKey(canvas(guides)) }, canvas(guides)), "unreadable");
+  // The operation has the unknown entries too.
+  assert.equal(fault(edit, { ...seen, guides: [v(10), "text"] }), "changed");
+  // Bleed and a colour do not change the result of a layout.
+  assert.equal(fault(edit, { ...seen, background: "#fff", bleed: inset(9, 9) }), null);
+  for (const guides of ["grid", 7, {}]) assert.equal(fault(layoutOf(canvas(guides)), canvas(guides)), "unreadable");
+});
+
+test("the key of the offers names each operation, each refusal and what goes away", () => {
+  const page = { width: 900, height: 600, margins: inset(30, 30) };
+  const key = (guides, more) => layoutOffers({ ...page, guides, ...more }).key;
+  const others = (count) => Array.from({ length: count }, (_, at) => ({ id: at }));
+  const base = key([v(44)]);
+  // Finding 2 of the review: the button was off because of these, and then on.
+  assert.notEqual(key([v(44), { other: 9007199254740992 }]), base);
+  assert.notEqual(key([v(44), ...others(199)]), base);
+  // The new lines are the same, but another guide goes away.
+  for (const guides of [[v(45)], [v(44, { label: "a" })], [v(44), v(44)], [], "grid"]) assert.notEqual(key(guides), base, JSON.stringify(guides));
+  for (const more of [{ width: 901 }, { height: 601 }, { margins: inset(30, 31) }, { margins: null }]) assert.notEqual(key([v(44)], more), base, JSON.stringify(more));
+  assert.equal(key([v(44)], { background: "#000", bleed: inset(3, 3) }), base);
+  // An own removal shows as an empty list, and the server writes none.
+  assert.equal(key([]), key(undefined));
+  assert.equal(key([]), key(null));
+});
+
+test("the operation that the dialog shows is the one that is sent", () => {
+  const strange = [{ axis: "diagonal", angle: 45 }, { id: 1.5 }];
+  for (const guides of [undefined, [v(10)], [...strange, v(300, { label: "a" })], [v(300), v(600)], Array.from({ length: 195 }, (_, id) => ({ id }))]) {
+    const on = { width: 900, height: 600, margins: inset(30, 30), guides }, offers = layoutOffers(on);
+    for (const name of Object.keys(LAYOUTS)) for (const area of ["page", "safe"]) {
+      const { result } = offers.of(name, area);
+      if (result.op) assert.deepEqual(guidesOperation(layoutOf(on, name, area), on), result);
+      else assert.equal(fault(layoutOf(on, name, area), on), result.fault);
+    }
+  }
 });
 
 test("the same lines in another order are the same layout", () => {

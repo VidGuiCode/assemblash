@@ -2,22 +2,22 @@
 //
 // It shows the page of the store of `showGuides`, so it always draws the size,
 // margins and guides that Studio has now. What the person confirms is exactly
-// what is drawn: `layoutKey` goes with the edit, and `editedGuides` refuses the
-// edit when the canvas has another key. `offers.ts` refuses a press that began
-// on something else than what is drawn when it ends.
+// what is drawn: the button is one of the `layoutOffers`. Their key goes with
+// the edit, and `editedGuides` refuses it when the canvas has another key now.
+// `offers.ts` refuses a press that began on another key.
 //
 // While it is open, no key reaches the page behind it: see `keepKeyboard`.
 
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { Button, Flex, Modal, Radio, Stack, Text } from "@mantine/core";
 import { guideProblemMessage, useGuideView, type GuideView } from "./guides-mantine.js";
-import { guidesOf, layoutKey, layoutLines, LAYOUTS, MAX_GUIDES, onPage, sameLayout, unreadableGuides, editedGuides, GuideProblem,
+import { guidesOf, layoutOffers, LAYOUTS, onPage, unreadableGuides, GuideProblem,
   type GuideEdit, type LayoutArea, type LayoutName } from "./guides.js";
 import { formatCount, formatNumber, t, type MessageKey } from "./i18n.js";
 import { mountMantinePortal, useLocaleRevision } from "./mantine-root.js";
 import { safeMargins } from "./measure.js";
-import { guardPresses, useOffer } from "./offers.js";
+import { closeOnce, guardPresses, useOffer } from "./offers.js";
 
 export const LAYOUT_BUTTON = "guides-layout";
 
@@ -82,11 +82,13 @@ function Preview({ canvas, lines }: { canvas: GuideView["canvas"]; lines: readon
   </svg>;
 }
 
-function Content({ view, opening, waits, apply, close, focus }: {
-  view: GuideView; opening: number; waits: boolean; apply(edit: GuideEdit): GuideProblem | null; close(): void; focus: { current: () => void };
+function Content({ view, opening, closing, waits, apply, close, focus }: {
+  view: GuideView; opening: number; closing: { readonly current: boolean }; waits: boolean; apply(edit: GuideEdit): GuideProblem | null; close(): void; focus: { current: () => void };
 }) {
   const { canvas } = view;
-  const key = layoutKey(canvas);
+  const offers = useMemo(() => layoutOffers(canvas), [canvas]);
+  const { key } = offers;
+  const safe = safeMargins(canvas);
   const [name, setName] = useState<LayoutName>("columns3");
   const [area, setArea] = useState<LayoutArea>("page");
   /** The canvas that the person chose for. Another one gives a message until the next choice. */
@@ -94,26 +96,13 @@ function Content({ view, opening, waits, apply, close, focus }: {
   const [refused, setRefused] = useState<GuideProblem | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const alert = useRef<HTMLParagraphElement>(null);
-  useOffer(JSON.stringify([opening, view.page, key]), `${name} ${area}`);
+  useOffer(JSON.stringify([opening, view.page, key]), closing, `${name} ${area}`);
 
-  const unreadable = unreadableGuides(canvas);
-  const safe = safeMargins(canvas);
   const guides = guidesOf(canvas);
   const outside = guides.filter((guide) => !onPage(canvas, guide)).length;
-  const layout = unreadable || (area === "safe" && !safe) ? null : layoutLines(canvas, name, area);
-  const edit: GuideEdit | null = layout && { kind: "layout", seen: key, lines: layout.lines };
-  let problem: string | null = null;
-  if (unreadable) problem = t("guides.unreadable");
-  else if (area === "safe" && !safe) problem = t("layouts.marginsGone");
-  else if (!edit) problem = t("layouts.tooSmall");
-  else if (sameLayout(canvas, layout!.lines)) problem = t("layouts.same");
-  else {
-    // The rules of the edit itself, so that the button is off for each refusal.
-    try { editedGuides(edit, canvas); } catch (error) {
-      if (!(error instanceof GuideProblem)) throw error;
-      problem = guideProblemMessage(error);
-    }
-  }
+  const { layout, result } = offers.of(name, area);
+  const unreadable = unreadableGuides(canvas);
+  const problem = result instanceof GuideProblem ? guideProblemMessage(result) : null;
   const changed = chosenFor !== key;
   const choose = <Choice,>(set: (value: Choice) => void) => (value: string): void => {
     set(value as Choice);
@@ -164,9 +153,9 @@ function Content({ view, opening, waits, apply, close, focus }: {
     {problem && <Text size="sm" role="status" data-fact="problem">{problem}</Text>}
     {/* Another canvas gets new buttons, so the focus goes to the message and Enter does not confirm. */}
     <Flex key={`buttons ${key}`} justify="flex-end" gap="sm" wrap="wrap">
-      <Button type="button" variant="default" data-layout-cancel onClick={close}>{t("common.cancel")}</Button>
+      <Button type="button" variant="default" data-layout-cancel data-once onClick={close}>{t("common.cancel")}</Button>
       <Button type="button" data-layout-apply data-once disabled={problem !== null} onClick={() => {
-        const reason = edit && apply(edit);
+        const reason = apply({ kind: "layout", name, area, seen: key });
         if (reason) setRefused(reason);
         else close();
       }}>{t(guides.length ? "layouts.replace" : "layouts.add")}</Button>
@@ -183,15 +172,18 @@ function LayoutGuides<Target>({ host, controller }: { host: LayoutHost<Target>; 
   const focus = useRef<() => void>(() => {});
   controller.open = () => {
     const shown = host.target();
+    closing.current = false;
     if (shown) setAsked((before) => ({ ...shown, count: (before?.count ?? 0) + 1 }));
   };
-  const close = (): void => setAsked(null);
+  const closing = useRef(false);
+  /** The person closes it. Another page or dialog does it with `setAsked` alone. */
+  const close = (): void => { closing.current = true; setAsked(null); };
   // At once: what opens next gets the keyboard, and gives it back to the canvas.
   // The panel with the button can be drawn again before that.
   const other = useRef(false);
   controller.close = () => {
     other.current = true;
-    flushSync(close);
+    flushSync(() => setAsked(null));
     other.current = false;
   };
   // Another page, project or no page closes the dialog, and it stays closed.
@@ -212,8 +204,8 @@ function LayoutGuides<Target>({ host, controller }: { host: LayoutHost<Target>; 
   }, [opened]);
   return <Modal id="layout-guides" data-state={opened ? "open" : "closed"} opened={opened} onClose={close} title={t("layouts.title")}
     centered size="min(34rem, calc(100vw - 2rem))" padding="lg" closeOnClickOutside={false} returnFocus={false}
-    transitionProps={{ duration: 0 }} closeButtonProps={{ "aria-label": t("common.close") }}>
-    {asked && view && <Content key={asked.count} opening={asked.count} view={view} waits={host.waits(asked.target)} apply={(edit) => host.apply(edit, asked.target)} close={close} focus={focus} />}
+    transitionProps={{ duration: 0 }} closeButtonProps={closeOnce()}>
+    {asked && view && <Content key={asked.count} opening={asked.count} closing={closing} view={view} waits={host.waits(asked.target)} apply={(edit) => host.apply(edit, asked.target)} close={close} focus={focus} />}
   </Modal>;
 }
 

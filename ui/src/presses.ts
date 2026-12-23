@@ -35,15 +35,13 @@ export interface PressClock {
 
 /** How long a press that ended waits for its click, in milliseconds. */
 const CLICK_WAIT = 1000;
-/** An event that is older has a clock that cannot be compared. */
-const OLDEST = 10_000;
 
 interface Press { began: number; pointerType: string | undefined; ended: number | null }
 
 export interface PressJudge {
   /** Gets each event in its order. `false`: this click or this repeated key does nothing. */
   counts(event: PressEvent): boolean;
-  /** An offer opened, changed or closed. `own`: the person made a choice in it, and nothing else changed. */
+  /** An offer opened, changed or closed. `own`: the person made a choice in it or closed it, and nothing else changed. */
   changed(own?: boolean): void;
   /** How many presses are kept. */
   readonly size: number;
@@ -67,7 +65,9 @@ export function judgePresses(clock: PressClock): PressJudge {
   const old = (began: number): boolean => changedAt !== -Infinity && (changing || began <= changedAt);
   const timeOf = ({ timeStamp }: PressEvent): number => {
     const now = clock.now();
-    return timeStamp > 0 && timeStamp <= now && now - timeStamp <= OLDEST ? timeStamp : now;
+    // Only a time that cannot be of this clock is replaced. An old one stays: a
+    // page that stopped for a long time gets its presses late.
+    return timeStamp > 0 && timeStamp <= now ? timeStamp : now;
   };
   /** The press of a click that has no number of its pointer. */
   const lastEnded = (at: number): Press | undefined => {
@@ -140,7 +140,11 @@ export function judgePresses(clock: PressClock): PressJudge {
             if (press) act(press.began);
             else acting = null;
           }
-          return acting === null || !old(acting.began);
+          const mine = acting;
+          // One key makes one click. A native dialog that the click opens can
+          // take the `keyup`, so this does not wait for it.
+          clock.later(() => { if (acting === mine) acting = null; });
+          return mine === null || !old(mine.began);
         }
         default:
           return true;

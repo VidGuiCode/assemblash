@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { judgePresses } from "./.test-dist/presses.js";
 
 // A line is [time, what, answer]. "change" is an offer that opens, changes or
-// closes, "choice" is a choice of the person in it, and "shown" is one frame of
+// closes, "choice" is a choice of the person in it, or its end, and "shown" is one frame of
 // the page: each change waits for its own. Without a word the
 // answer is `true`. Between two times, each event has ended.
 const down = (pointerId, more) => ({ type: "pointerdown", pointerId, pointerType: "touch", ...more });
@@ -45,7 +45,12 @@ const TABLE = {
   "a clock with another base, zero": [[30, change], [31, shown], [40, down(1), true, 0], [50, click(1), true]],
   "a clock with another base, negative": [[30, change], [31, shown], [40, down(1), true, -9000], [50, click(1), true]],
   "a clock with another base, later than now": [[30, change], [31, shown], [40, down(1), true, 1.8e12], [50, click(1), true]],
-  "a clock with another base, long ago": [[30000, change], [30001, shown], [30040, down(1), true, 5], [30050, click(1), true]],
+  "a page that stopped for eleven seconds": [[1, change], [2, shown], [15600, choice], [15610, down(1), true, 5067], [15700, up(1)], [15700, click(1), false], [15800, down(1)], [15810, click(1), true]],
+  "a dialog that the person closes, and the next button at once": [[1, change], [2, shown], [10, down(1)], [20, up(1)], [20, click(1), true], [20, choice], [21, down(1)], [22, up(1)], [22, click(1), true]],
+  "a finger is down, and Escape closes the dialog": [[1, change], [2, shown], [10, down(7)], [20, key("Escape")], [20, choice], [40, up(7)], [40, click(7), false]],
+  "the person closes a dialog, and another one opens in the same drawing": [[1, change], [2, shown], [20, choice], [20, change], [21, down(1)], [22, click(1), false], [30, shown], [40, down(1)], [41, click(1), true]],
+  "a native dialog takes the end of Enter, then a tool": [[1, change], [2, shown], [10, key("Enter")], [10, bare, true], [900, change], [901, shown], [950, bare, true]],
+  "a native dialog takes the end of Enter, and Enter is still down": [[1, change], [2, shown], [10, key("Enter")], [10, bare, true], [900, change], [901, shown], [950, key("Enter", repeat), false], [950, bare, false]],
   "a finger that stays down for a long time": [[1, change], [2, shown], [10, down(7)], [60000, up(7)], [60000, click(7), true]],
   "a finger, a change, then a second finger": [[10, down(7)], [20, change], [21, shown], [30, down(8, { isPrimary: false })], [40, click(7), false], [50, click(8), true]],
   "the second finger goes up first": [[10, down(7)], [20, change], [21, shown], [30, down(8, { isPrimary: false })], [40, up(8)], [40, click(8), true], [50, up(7)], [50, click(7), false]],

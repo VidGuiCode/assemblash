@@ -41,6 +41,9 @@ export function guideProblemMessage(problem: GuideProblem): string {
     case "unreadable": return t("guides.unreadable");
     case "number": return t("guides.number");
     case "changed": return t("layouts.refused");
+    case "noArea": return t("layouts.marginsGone");
+    case "tooSmall": return t("layouts.tooSmall");
+    case "same": return t("layouts.same");
     case "noRoom": return t("layouts.noRoom", { count: formatNumber(problem.count), limit: formatNumber(MAX_GUIDES) });
   }
 }
@@ -176,11 +179,15 @@ function GuidePanel({ edit, refused, layout }: { edit: Edit; refused: (message: 
         after={(next) => { focus.current = next ? { row: `${next.axis}:${next.position}:0` } : { index }; }} />)}
     </div>}
     {(rows.length > 0 || unreadable) && <Button id="guides-clear" type="button" size="xs" variant="subtle"
-      onClick={() => { edit({ kind: "clear", guides }); focus.current = { index: 0 }; }}>{t("guides.clear")}</Button>}
+      onClick={() => {
+        const problem = edit({ kind: "clear", guides });
+        if (problem) refused(problem);
+        else focus.current = { index: 0 };
+      }}>{t("guides.clear")}</Button>}
   </Stack>;
 }
 
-/** `refused` gets the reason when a field lost the focus and its text did not become an edit. */
+/** `refused` gets the reason of a refusal that no field can show. */
 export function mountGuidePanel(target: HTMLElement, edit: Edit, refused: (message: string) => void, layout: () => void): () => void {
   return mountMantinePortal("guide-panel", target, <GuidePanel edit={edit} refused={refused} layout={layout} />);
 }

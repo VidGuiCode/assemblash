@@ -113,9 +113,9 @@ test("queue outcomes preserve captured versions and retain refused drafts behind
   let version = 7;
   const calls = [];
   let release;
-  const first = queue.outcome("base", async () => { await new Promise((resolve) => { release = resolve; }); version++; return version; }, { edits: "p" });
-  const refused = queue.outcome("runs", async () => { calls.push(draft.capture.version); if (draft.capture.version !== version) throw new Error("versionConflict"); }, { edits: "p" });
-  const later = queue.outcome("later", async () => "done", { edits: "p" });
+  const first = queue.outcome("base", async () => { await new Promise((resolve) => { release = resolve; }); version++; return version; });
+  const refused = queue.outcome("runs", async () => { calls.push(draft.capture.version); if (draft.capture.version !== version) throw new Error("versionConflict"); });
+  const later = queue.outcome("later", async () => "done");
   release();
   assert.deepEqual(await first, { status: "applied", value: 8 });
   const result = await refused;

@@ -2,6 +2,7 @@
 // layout dialog and the question about a step. `presses.ts` has the rule.
 
 import { useLayoutEffect } from "react";
+import { t } from "./i18n.js";
 import { judgePresses, type PressEvent } from "./presses.js";
 
 /** A hidden page has no next frame, and its presses must count again too. */
@@ -38,12 +39,16 @@ export function guardPresses(): void {
 /**
  * `offer` names all that the person can confirm now and that somebody else can
  * change. `null`: nothing is open. `choice` is what only the person changes in it.
+ * `closing` is `true` when the person closes it, and not a page that goes away.
  */
-export function useOffer(offer: string | null, choice = ""): void {
+export function useOffer(offer: string | null, closing: { readonly current: boolean }, choice = ""): void {
   useLayoutEffect(() => {
     if (offer === null) return;
     presses.changed();
-    return () => presses.changed();
+    return () => presses.changed(closing.current);
   }, [offer]);
   useLayoutEffect(() => { if (offer !== null) presses.changed(true); }, [choice]);
 }
+
+/** For the cross of a dialog. A second click of a double click is not for what is behind it. */
+export const closeOnce = () => ({ "aria-label": t("common.close"), "data-once": "" });

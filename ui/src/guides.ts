@@ -25,10 +25,10 @@ export type GuideEdit =
   | { kind: "remove"; guide: Guide }
   /** Removes the guides that the person saw. */
   | { kind: "clear"; guides: readonly Guide[] }
-  /** Replaces the guides that Studio knows. `seen` is the `layoutKey` of the canvas that the person saw. */
-  | { kind: "layout"; seen: string; lines: readonly GuideLine[] };
+  /** Replaces the guides that Studio knows. `seen` is the key of the offers that the person saw. */
+  | { kind: "layout"; name: LayoutName; area: LayoutArea; seen: string };
 
-export type GuideFault = "duplicate" | "outside" | "tooMany" | "gone" | "unreadable" | "changed" | "noRoom" | "number";
+export type GuideFault = "duplicate" | "outside" | "tooMany" | "gone" | "unreadable" | "changed" | "noRoom" | "number" | "noArea" | "tooSmall" | "same";
 /** Why an edit cannot be made. Nothing was sent. */
 export class GuideProblem extends Error {
   constructor(readonly fault: GuideFault, readonly axis: GuideAxis | null = null, readonly size = 0, readonly count = 0) {
@@ -106,10 +106,44 @@ export function layoutLines(canvas: Canvas, name: LayoutName, area: LayoutArea):
   };
 }
 
-/** All that a layout depends on and replaces. Two canvases with the same key get the same result. */
-export function layoutKey(canvas: Canvas): string {
-  return JSON.stringify([canvas.width, canvas.height, canvas.margins ?? null, unreadableGuides(canvas), guidesOf(canvas)]);
+/** What one layout would do to a canvas: the finished operation, or why there is none. */
+export interface LayoutOffer {
+  layout: Layout | null;
+  result: { op: "updateCanvas"; guides: unknown[] } | GuideProblem;
 }
+/** The offers for a canvas. The button of the dialog takes its operation from here. */
+export interface LayoutOffers {
+  of(name: LayoutName, area: LayoutArea): LayoutOffer;
+  /**
+   * The text of each operation or refusal, and of what they replace. So it
+   * changes when an offer changes, for any reason. It has all of them, and not
+   * only the selected one: a choice of the person does not change it.
+   */
+  key: string;
+}
+
+export function layoutOffers(canvas: Canvas): LayoutOffers {
+  const all = new Map<string, LayoutOffer>();
+  for (const name of Object.keys(LAYOUTS) as LayoutName[]) for (const area of ["page", "safe"] as const) all.set(`${name} ${area}`, layoutOffer(canvas, name, area));
+  const texts = [...all].map(([choice, { result }]) => [choice, result instanceof GuideProblem ? [result.fault, result.count] : result]);
+  // The server writes no empty list, and the page shows an own removal as one.
+  return { of: (name, area) => all.get(`${name} ${area}`)!, key: JSON.stringify([canvas.guides ?? [], texts]) };
+}
+
+function layoutOffer(canvas: Canvas, name: LayoutName, area: LayoutArea): LayoutOffer {
+  if (unreadableGuides(canvas)) return { layout: null, result: new GuideProblem("unreadable") };
+  if (area === "safe" && !safeMargins(canvas)) return { layout: null, result: new GuideProblem("noArea") };
+  const layout = layoutLines(canvas, name, area);
+  if (!layout) return { layout, result: new GuideProblem("tooSmall") };
+  if (sameLayout(canvas, layout.lines)) return { layout, result: new GuideProblem("same") };
+  const others = guideList(canvas).filter((entry) => !isGuide(entry));
+  const guides = layoutList(canvas, others, layout.lines);
+  if (guides.length > Math.max(MAX_GUIDES, guideList(canvas).length)) return { layout, result: new GuideProblem("noRoom", null, 0, others.length) };
+  if (isRounded(guides)) return { layout, result: new GuideProblem("number") };
+  return { layout, result: { op: "updateCanvas", guides } };
+}
+
+const guideList = (canvas: Canvas): unknown[] => Array.isArray(canvas.guides) ? canvas.guides : [];
 
 /** Whether the guides of the page are these lines already, in any order. */
 export function sameLayout(canvas: Canvas, lines: readonly GuideLine[]): boolean {
@@ -117,18 +151,13 @@ export function sameLayout(canvas: Canvas, lines: readonly GuideLine[]): boolean
   return places(guidesOf(canvas)) === places(lines);
 }
 
-function layoutList(canvas: Canvas, seen: string, lines: readonly GuideLine[]): unknown[] {
-  if (layoutKey(canvas) !== seen) throw new GuideProblem("changed");
-  const present: unknown[] = Array.isArray(canvas.guides) ? canvas.guides : [];
+function layoutList(canvas: Canvas, others: readonly unknown[], lines: readonly GuideLine[]): unknown[] {
   const known = guidesOf(canvas);
-  const others = present.filter((entry) => !isGuide(entry));
   // A guide that stays in its place keeps the keys that Studio does not know.
-  const list = [...others, ...lines.map(({ axis, position }) => {
+  return [...others, ...lines.map(({ axis, position }) => {
     const at = known.findIndex((guide) => guide.axis === axis && guide.position === position);
     return at < 0 ? { axis, position } : known.splice(at, 1)[0]!;
   })];
-  if (list.length > Math.max(MAX_GUIDES, present.length)) throw new GuideProblem("noRoom", null, 0, others.length);
-  return list;
 }
 
 /**
@@ -156,7 +185,13 @@ function newList(edit: GuideEdit, canvas: Canvas): unknown[] {
   if (edit.kind === "clear" && unreadableGuides(canvas)) return [];
   if (unreadableGuides(canvas)) throw new GuideProblem("unreadable");
   const list: unknown[] = Array.isArray(canvas.guides) ? [...canvas.guides] : [];
-  if (edit.kind === "layout") return layoutList(canvas, edit.seen, edit.lines);
+  if (edit.kind === "layout") {
+    const offers = layoutOffers(canvas);
+    if (offers.key !== edit.seen) throw new GuideProblem("changed");
+    const { result } = offers.of(edit.name, edit.area);
+    if (result instanceof GuideProblem) throw result;
+    return result.guides;
+  }
   const take = (guide: Guide): number => list.findIndex((entry) => same(entry, guide));
   if (edit.kind === "clear") {
     for (const guide of edit.guides) {

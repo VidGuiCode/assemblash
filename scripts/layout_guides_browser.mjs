@@ -654,7 +654,7 @@ testCase("only an edit that failed stops a copy, and the message has the reason"
   await call(at.id, "/operations", { actor, operation: { op: "updateCanvas", background: "#dddddd" } });
   await at.page.evaluate("gate.hold = false, gate.held.shift()('pass')");
   await at.quiet(); await pause(500);
-  at.check(!existsSync(folder(`${at.id}-no`)) && await at.status() === "No copy was made, because an edit of this project was not saved. The last change was not saved, because the project changed first. The page shows the current state.", `the message is ${await at.status()}`);
+  at.check(!existsSync(folder(`${at.id}-no`)) && await at.status() === "No copy was made. Studio could not confirm that an edit of this project was saved. The last change was not saved, because the project changed first. The page shows the current state.", `the message is ${await at.status()}`);
   // A copy that fails is no edit.
   await at.page.evaluate("gate.holdCopy = true");
   await copy(at.id);
@@ -824,7 +824,7 @@ testCase("an edit that is refused while the person types the name of the copy", 
   await pause(50);
   await at.click("#name-dialog-confirm");
   await pause(800);
-  at.check(!existsSync(folder(`${at.id}-no`)) && /No copy was made.*not saved\. ./.test(await at.status()), `the message is ${await at.status()}`);
+  at.check(!existsSync(folder(`${at.id}-no`)) && /No copy was made\. .*was saved\. ./.test(await at.status()), `the message is ${await at.status()}`);
 });
 
 testCase("no key and no press reaches the page behind the dialog", { size: [900, 600], layer: true }, async (at) => {
@@ -958,7 +958,7 @@ testCase("a copy gets each edit and its own name, or it is not made", { size: [9
   await call(at.id, "/operations", { actor, operation: { op: "updateCanvas", background: "#dddddd" } });
   await at.page.evaluate("gate.hold = false, gate.held.shift()('pass')");
   await at.quiet(); await pause(300);
-  at.check(!existsSync(folder(`${at.id}-no`)) && /No copy was made.*not saved\. ./.test(await at.status()), `the message is ${await at.status()}`);
+  at.check(!existsSync(folder(`${at.id}-no`)) && /No copy was made\. .*was saved\. ./.test(await at.status()), `the message is ${await at.status()}`);
   // Now the layout is there, and the copy has it.
   await at.openDialog();
   await at.click("[data-layout-apply]");
@@ -1006,6 +1006,186 @@ testCase("a template with a layout: the copy has the typed text, and the templat
   await at.click("#undo"); await at.quiet();
   await at.click("#redo"); await at.quiet();
   at.check((await call(`${at.id}-made`, "/document")).canvas.guides.length === 11 && source() === before, "the template changed");
+});
+
+// --- the steps of the third review ----------------------------------------------
+
+const nameCopy = async (at, name) => {
+  await at.click("#duplicate-project");
+  await at.wait(`document.querySelector("#name-dialog-input")?.getClientRects().length`, "the name");
+  await at.page.evaluate(`type(document.querySelector("#name-dialog-input"), "${name}")`);
+  await pause(50);
+};
+const rectangle = async (at) => { await at.page.evaluate(`document.querySelector('[data-shape="rect"]').click()`); await at.quiet(); };
+
+for (const direction of ["undo", "redo"]) testCase(`a copy that fails, and ${direction === "undo" ? "an undo" : "a redo"} that waits behind it`, { size: [900, 600] }, async (at) => {
+  await rectangle(at);
+  if (direction === "redo") { await at.click("#undo"); await at.quiet(); }
+  const calm = JSON.stringify((await at.document()).layers);
+  at.sent.length = 0;
+  await at.page.evaluate("gate.holdCopy = true");
+  await nameCopy(at, "zz-other");
+  await at.click("#name-dialog-confirm");
+  await at.wait("gate.held.length", "the copy");
+  await at.page.evaluate(`document.querySelector("#${direction}").click()`);
+  await pause(80);
+  await at.page.evaluate("gate.holdCopy = false, gate.held.shift()('pass')");
+  await at.quiet(); await pause(300);
+  at.check(JSON.stringify((await at.document()).layers) === calm && !at.sent.some((one) => /undo|redo/.test(one)), `${at.sent}`);
+  at.check(/already|exists/.test(await at.status()), `the message is ${await at.status()}`);
+});
+
+const others = (count) => Array.from({ length: count }, (_, id) => ({ id }));
+for (const [what, more] of [["a number that is too large", [{ other: 9007199254740992 }]], ["199 entries of another program", others(199)]]) {
+  testCase(`a finger is down on the button that is off, and another client takes ${what} away`, { size: [900, 600], canvas: { guides: [v(44), ...more] } }, async (at) => {
+    await at.openDialog();
+    at.check((await at.dialog()).off, "the button is on");
+    const box = await at.page.evaluate(`(() => { const { x, y, width, height } = document.querySelector("[data-layout-apply]").getBoundingClientRect(); return { x: x + width / 2, y, height }; })()`);
+    // The message goes away and the dialog gets lower, so the finger is where both buttons are.
+    let put = null;
+    for (const part of [0.1, 0.3, 0.5, 0.7, 0.9]) {
+      const place = { x: box.x, y: box.y + box.height * part };
+      await finger(at)("touchStart", [{ ...place, id: 1 }]);
+      await theirs(at, 44);
+      await at.wait(`document.querySelector("[data-layout-apply]")?.disabled === false`, "the button that is on");
+      await pause(100);
+      if (await at.page.evaluate(`document.elementFromPoint(${place.x}, ${place.y})?.closest("[data-layout-apply]") !== null`)) put = place;
+      await release(at);
+      at.check(!at.sent.length && await at.isOpen() && equal(await at.guides(), [v(44)]), `${part}: ${at.sent}`);
+      if (!await at.isOpen()) return;
+      await call(at.id, "/undo", { actor });
+      await at.wait(`document.querySelector("[data-layout-apply]")?.disabled`, "the button that is off");
+      await pause(100);
+    }
+    at.check(put, "the finger was never on the new button");
+    await theirs(at, 44); await alerted(at); await pause(100);
+    await at.tap("[data-layout-apply]"); await at.closed(); await at.quiet();
+    at.check(equal(await at.guides(), [v(300), v(600)]), `a new press: ${JSON.stringify(await at.guides())}`);
+  });
+}
+
+testCase("a page that stops for eleven seconds during a key: a press from that time does not confirm", { size: [900, 600] }, async (at) => {
+  await at.openDialog();
+  const apply = await at.place("[data-layout-apply]");
+  await at.mouse("mouseMoved", apply);
+  await at.page.evaluate(`window.addEventListener("keydown", () => { const end = performance.now() + 10700; while (performance.now() < end); }, { capture: true, once: true })`);
+  const key = at.key("ArrowRight");
+  await pause(300);
+  const press = at.mouse("mousePressed", apply, 1);
+  await Promise.all([key, press]);
+  await at.mouse("mouseReleased", await at.place("[data-layout-apply]"), 1);
+  await pause(300); await at.quiet();
+  at.check((await at.dialog()).name === "columns12", "the key chose nothing");
+  at.check(!at.sent.length && await at.isOpen(), `${at.sent}`);
+});
+
+testCase("an undo of an agent step that cannot be done, then a copy", { size: [900, 600], pages: true }, async (at) => {
+  await theirs(at, 44);
+  await at.page.evaluate(`document.querySelector("#activity-tab").click()`);
+  const undo = `document.querySelector("#activity-view .activity-undo:enabled")`;
+  await at.wait(`${undo}?.getClientRects().length`, "the step");
+  await at.page.evaluate(`gate.slowReads = 1500, document.querySelector("#page-next").click()`);
+  await pause(50);
+  await at.page.evaluate(`${undo}.click()`);
+  await nameCopy(at, `${at.id}-no`);
+  await at.click("#name-dialog-confirm");
+  await pause(1800);
+  await at.page.evaluate("gate.slowReads = 0");
+  await at.quiet(); await pause(500);
+  at.check(!existsSync(folder(`${at.id}-no`)) && /No copy was made/.test(await at.status()), `the message is ${await at.status()}`);
+  at.check(!at.sent.length, `${at.sent}`);
+});
+
+testCase("Remove all guides says why it did nothing", { size: [900, 600], canvas: { guides: [v(100), { x: [{ test: 9007199254740992 }] }] } }, async (at) => {
+  await at.click("#guides-clear"); await pause(150);
+  at.check(!at.sent.length && /too large for a browser/.test(await at.status()), `the message is ${await at.status()}`);
+});
+
+for (const fate of ["lose", "drop"]) testCase(`an edit whose answer does not come, then a copy: ${fate}`, { size: [900, 600] }, async (at) => {
+  await at.page.evaluate(`gate.hold = true, document.querySelector('[data-shape="rect"]').click()`);
+  await at.wait("gate.held.length", "the rectangle");
+  await nameCopy(at, `${at.id}-no`);
+  await at.page.evaluate(`gate.hold = false, gate.held.shift()("${fate}")`);
+  await at.quiet(); await pause(300);
+  await at.click("#name-dialog-confirm"); await pause(600);
+  at.check((await at.document()).layers.length === (fate === "lose" ? 1 : 0), "the layer");
+  const status = await at.status();
+  at.check(!existsSync(folder(`${at.id}-no`)) && /No copy was made. Studio could not confirm that an edit of this project was saved\. ./.test(status), `the message is ${status}`);
+  const state = await at.page.evaluate(`document.querySelector("#save-state").textContent`);
+  at.check(/attention/.test(state), `the save indicator is ${state}`);
+});
+
+testCase("a second form does not take the reason from a copy that waits", { size: [900, 600] }, async (at) => {
+  await at.page.evaluate(`gate.hold = true, document.querySelector('[data-shape="rect"]').click()`);
+  await at.wait("gate.held.length", "the rectangle");
+  await nameCopy(at, `${at.id}-no`);
+  await at.click("#name-dialog-confirm"); await pause(100);
+  await nameCopy(at, `${at.id}-two`);
+  await at.page.evaluate(`gate.hold = false, gate.held.shift()("drop")`);
+  await at.quiet(); await pause(300);
+  at.check(!existsSync(folder(`${at.id}-no`)), "the first copy was made");
+  await at.click("#name-dialog-confirm"); await pause(500);
+  at.check(!existsSync(folder(`${at.id}-two`)), "the second copy was made");
+  // The person saw the message. The next copy is for what shows now.
+  await nameCopy(at, `${at.id}-three`); await at.click("#name-dialog-confirm");
+  await at.wait(`document.querySelector('[role=tab][data-tab-id="${at.id}-three"][aria-selected=true]')`, "the third copy");
+});
+
+testCase("the last undo and the last redo keep the keyboard on the page", { size: [900, 600] }, async (at) => {
+  // The only step is the one of another client, so Studio asks.
+  await theirs(at, 77); await at.wait(`!document.querySelector("#undo").disabled`, "the step");
+  for (const direction of ["undo", "redo"]) {
+    await at.page.evaluate(`document.querySelector("#${direction}").focus()`);
+    await at.key("Enter");
+    await pause(300);
+    if (await at.has("[data-step-confirm]")) await at.tap("[data-step-confirm]");
+    await at.wait(`document.querySelector("#${direction}").disabled`, "the button that is off");
+    await at.quiet(); await pause(200);
+    const seen = await at.page.evaluate(`({ tag: document.activeElement.tagName, near: Boolean(document.activeElement.querySelector?.("#undo")), body: document.activeElement === document.body })`);
+    at.check(!seen.body && seen.near, `${direction}: ${JSON.stringify(seen)}`);
+    // Tab goes on from there. On the canvas it hides the panels.
+    await at.key("Tab"); await pause(50);
+    at.check(!await at.has(".panels-hidden") && await at.page.evaluate(`document.activeElement.closest(".topbar-history") !== null`), `Tab after ${direction}: ${await at.focus()}`);
+  }
+});
+
+testCase("after Cancel, the next button takes a click at once, and a double click does nothing more", { size: [900, 600] }, async (at) => {
+  await at.openDialog(); await pause(100);
+  // No frame comes, so a change from outside would wait for 250 ms.
+  await at.page.evaluate("window.realFrame = window.requestAnimationFrame, window.requestAnimationFrame = () => 0");
+  const next = await at.place("#guide-axis input[value=horizontal] + label");
+  await at.tap("[data-layout-cancel]");
+  await at.closed();
+  await at.mouse("mousePressed", next, 1); await at.mouse("mouseReleased", next, 1);
+  const chosen = await at.page.evaluate(`document.querySelector("#guide-axis input:checked").value`);
+  await at.page.evaluate("window.requestAnimationFrame = realFrame");
+  at.check(chosen === "horizontal", `the choice is ${chosen}`);
+});
+
+testCase("an own removal of the only guide waits, then a layout", { size: [900, 600], canvas: { guides: [v(10)] } }, async (at) => {
+  for (const how of ["#guides-clear", '[data-guide="vertical:10:0"] .guide-remove']) {
+    await at.page.evaluate(`gate.hold = true, document.querySelector('${how}').click()`);
+    await at.wait("gate.held.length", "the removal");
+    await at.openDialog();
+    await at.tap("[data-layout-apply]"); await at.closed();
+    await at.page.evaluate(`gate.hold = false, gate.held.shift()("pass")`);
+    await at.quiet(); await pause(200);
+    at.check(equal(await at.guides(), [v(300), v(600)]), `${how}: ${JSON.stringify(await at.guides())} ${await at.status()}`);
+    // And the answer comes while a finger is down.
+    await theirs(at, 10); await at.wait(`document.querySelector('[data-guide="vertical:10:0"]')`, "the guide");
+    await at.page.evaluate(`gate.hold = true, document.querySelector('${how}').click()`);
+    await at.wait("gate.held.length", "the removal");
+    await at.openDialog();
+    // The mouse: a long touch makes no click.
+    const apply = await at.place("[data-layout-apply]");
+    await at.mouse("mouseMoved", apply); await at.mouse("mousePressed", apply, 1);
+    await at.page.evaluate(`gate.hold = false, gate.held.shift()("pass")`);
+    await at.quiet(); await pause(150);
+    at.check(!(await at.dialog()).alert, `${how}: a message without a change`);
+    await at.mouse("mouseReleased", apply, 1); await at.closed(); await at.quiet();
+    at.check(equal(await at.guides(), [v(300), v(600)]), `${how}, a press: ${JSON.stringify(await at.guides())}`);
+    await theirs(at, 10); await at.wait(`document.querySelector('[data-guide="vertical:10:0"]')`, "the guide");
+  }
 });
 
 testCase("after a layout, each guide is an ordinary guide", { size: [1000, 600], layer: true }, async (at) => {

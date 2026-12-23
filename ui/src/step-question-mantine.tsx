@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { Button, Flex, Modal, Stack, Text } from "@mantine/core";
 import { t } from "./i18n.js";
 import { mountMantinePortal, useLocaleRevision } from "./mantine-root.js";
-import { guardPresses, useOffer } from "./offers.js";
+import { guardPresses, closeOnce, useOffer } from "./offers.js";
 import type { Direction } from "./steps.js";
 
 /** One step, in words. A function, so a new language draws it again. */
@@ -20,7 +20,8 @@ interface Question {
 }
 
 interface Asked extends Question { number: number }
-interface Controller { show?(question: Asked | null): void; closed?(): void }
+/** `own`: the person closes the question. */
+interface Controller { show?(question: Asked | null, own?: boolean): void; closed?(): void }
 
 function StepQuestionView({ controller }: { controller: Controller }) {
   useLocaleRevision();
@@ -28,7 +29,8 @@ function StepQuestionView({ controller }: { controller: Controller }) {
   const [question, setQuestion] = useState<Asked | null>(null);
   const [opened, setOpened] = useState(false);
   const cancel = useRef<HTMLButtonElement>(null);
-  const close = useCallback(() => { controller.closed?.(); setOpened(false); }, [controller]);
+  const closing = useRef(false);
+  const close = useCallback(() => { controller.closed?.(); closing.current = true; setOpened(false); }, [controller]);
   // What had the keyboard before the question gets it back. It can be gone or
   // off by then, and a key for the page needs the canvas.
   const before = useRef<Element | null>(null);
@@ -43,12 +45,14 @@ function StepQuestionView({ controller }: { controller: Controller }) {
       }
     };
   }, [opened]);
-  controller.show = (next) => {
+  controller.show = (next, own = false) => {
+    closing.current = own;
     if (next && !opened) before.current = document.activeElement;
     if (next) setQuestion(next);
     setOpened(next !== null);
   };
-  useOffer(opened && question ? String(question.number) : null);
+  // The step that the answer takes.
+  useOffer(opened && question ? JSON.stringify([question.number, question.project, question.direction, question.transaction]) : null, closing);
   const undoing = question?.direction !== "redo";
   const text = question?.text();
   return (
@@ -64,7 +68,7 @@ function StepQuestionView({ controller }: { controller: Controller }) {
       closeOnClickOutside={false}
       returnFocus={false}
       transitionProps={{ duration: 0 }}
-      closeButtonProps={{ "aria-label": t("common.close") }}
+      closeButtonProps={closeOnce()}
     >
       {question && text && (
         // A new step gets new buttons: a press on an old one does not reach it.
@@ -82,7 +86,7 @@ function StepQuestionView({ controller }: { controller: Controller }) {
             <dt>{t("steps.by")}</dt><dd data-fact="by"><bdi>{text.by}</bdi></dd>
           </dl>
           <Flex justify="flex-end" gap="sm" wrap="wrap">
-            <Button ref={cancel} type="button" variant="default" data-autofocus data-step-cancel onClick={close}>
+            <Button ref={cancel} type="button" variant="default" data-autofocus data-step-cancel data-once onClick={close}>
               {t("common.cancel")}
             </Button>
             <Button type="button" data-step-confirm data-once onClick={() => { close(); question.confirm(); }}>
@@ -130,7 +134,7 @@ export function mountStepQuestion(): StepQuestion {
   escape = () => {
     if (!current) return false;
     current = null;
-    controller.show?.(null);
+    controller.show?.(null, true);
     return true;
   };
   return {
