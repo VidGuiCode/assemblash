@@ -62,7 +62,11 @@ import { formatCount, formatNumber, getLocale, setLocale, t as translate, type M
 import { ActionQueue } from "./queue.js";
 import type { QueueSettlement } from "./queue.js";
 import { mountProjectCreate } from "./project-create-mantine.js";
+import { stepActor, stepLabel } from "./activity-view.js";
 import { mountNamePrompt } from "./name-prompt-mantine.js";
+import { mountStepQuestion } from "./step-question-mantine.js";
+import { StepLedger, type Direction } from "./steps.js";
+import { pressHold } from "./press-hold.js";
 import { CHART_TYPE_LABELS, mountGeneratedDialog } from "./generated-mantine.js";
 import { mountSettings, type SettingsGroup } from "./settings-mantine.js";
 import { updates } from "./studio-update.js";
@@ -527,6 +531,8 @@ const palette = mountCommandPalette(el("command-palette-root"));
 let layerQuery = "";
 let historySnapshot: api.HistoryResponse | null = null;
 let activeDock: DockView = "layers";
+/** The layers and their order from the start of a drag in the Layers panel. */
+let layerDrag: Basis | null = null;
 const structurePanel = mountStructurePanel(el<HTMLElement>("structure-panel"), {
   document: null,
   selectedIds: [],
@@ -561,11 +567,26 @@ const structurePanel = mountStructurePanel(el<HTMLElement>("structure-panel"), {
   rename(id, name) {
     actOn(openedFor.get("rename") ?? null, () => void send("rename layer", { op: "rename", id, name: name || undefined } as Operation));
   },
-  reorder(draggedId, _targetId, position: ReorderPosition) {
+  dragStarts() {
+    // The target is not known yet, so this has every layer with its place in its list.
+    const doc = state.document;
+    layerDrag = doc && openFor("drag", api.flatten(api.layersOf(doc)).map(({ layer }) => layer.id));
+  },
+  dragEnds() {
+    if (layerDrag) heldBases.delete(layerDrag);
+    layerDrag = null;
+  },
+  reorder(draggedId, targetId, position: ReorderPosition) {
+    const drag = layerDrag;
+    layerDrag = null;
+    if (!drag) return;
+    heldBases.delete(drag);
+    // The layer and the list that it goes to must be as they were at the start.
+    const opened: Basis = { ...drag, ids: [draggedId, targetId], seen: new Map([draggedId, targetId].map((id) => [id, drag.seen.get(id) ?? ""])), checked: null };
     const to = position.at === "root"
       ? { at: "root" as const, index: position.index }
       : { at: "in" as const, parent: position.parent, index: position.index };
-    void send("reorder layer", { op: "reorder", id: draggedId, to } as Operation);
+    actOn(opened, () => void send("reorder layer", { op: "reorder", id: draggedId, to } as Operation));
   },
   presses: {
     down: (event) => selectionPresses.down(event),
@@ -722,6 +743,7 @@ dom.projectMenu.addEventListener("focusout", (event) => {
 });
 
 const namePrompt = mountNamePrompt();
+const stepQuestion = mountStepQuestion();
 const generatedDialog = mountGeneratedDialog();
 
 function requestName(
@@ -863,6 +885,7 @@ const knownApiErrors = {
   layerNotFound: "errors.layerNotFound",
   invalidExportName: "errors.invalidExportName",
   pageNotSupported: "pages.generatedRootOnly",
+  editorTooOld: "errors.editorTooOld",
 } as const;
 
 function apiErrorMessage(error: api.ApiError): string {
@@ -1219,24 +1242,35 @@ function wireLongPressMenu(
 ): void {
   let timer = 0;
   let start = { x: 0, y: 0 };
+  let pointer = -1;
+  // A tap selects the layer, and the page draws it again: the release then goes
+  // to another element. So the window hears it.
+  const moved = (event: PointerEvent): void => {
+    if (event.pointerId === pointer && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 8) cancel();
+  };
+  const released = (event: PointerEvent): void => { if (event.pointerId === pointer) cancel(); };
   const cancel = (): void => {
     window.clearTimeout(timer);
     timer = 0;
+    window.removeEventListener("pointermove", moved, true);
+    window.removeEventListener("pointerup", released, true);
+    window.removeEventListener("pointercancel", released, true);
   };
   target.addEventListener("pointerdown", (event) => {
     if (event.pointerType !== "touch" && event.pointerType !== "pen") return;
+    cancel();
+    pointer = event.pointerId;
     start = { x: event.clientX, y: event.clientY };
+    window.addEventListener("pointermove", moved, true);
+    window.addEventListener("pointerup", released, true);
+    window.addEventListener("pointercancel", released, true);
     timer = window.setTimeout(() => {
+      cancel();
       beforeOpen?.();
       openContextMenu(start.x, start.y);
       navigator.vibrate?.(20);
     }, 550);
   });
-  target.addEventListener("pointermove", (event) => {
-    if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 8) cancel();
-  });
-  target.addEventListener("pointerup", cancel);
-  target.addEventListener("pointercancel", cancel);
 }
 
 // --- rendering ---------------------------------------------------------------
@@ -1302,6 +1336,18 @@ async function refresh(wanted: string | null = null, only = false): Promise<void
 
 /** The page list of each open project, as last read. */
 const pageLists = new Map<string, api.PageList | null>();
+/** The undo steps that the person knows, for each open project. */
+const stepLedgers = new Map<string, StepLedger>();
+api.watchWrites({
+  wrote(project, transaction) {
+    stepLedgers.get(project)?.wrote(transaction);
+    // An own edit that waited is the newest step now. The question is old.
+    stepQuestion.close(project);
+  },
+  took: (project, direction, transaction, answer) => stepLedgers.get(project)?.took(direction, transaction, answer),
+  lostWrite: (project, request) => stepLedgers.get(project)?.lostWrite(request),
+  lostStep: (project, direction, transaction) => stepLedgers.get(project)?.lost(direction, transaction),
+});
 const pageListReads = new PageListReads();
 let pagesBusy = false;
 
@@ -1329,6 +1375,8 @@ async function syncPages(project: string, wanted: string | null = null): Promise
   const before = stackKey(pageLists.get(project), shown);
   if (ended(true)) {
     pageLists.set(project, answer);
+    // The first list is read before the document, so the page shows these steps.
+    if (answer?.undoStep !== undefined && !stepLedgers.has(project)) stepLedgers.set(project, new StepLedger(answer));
     api.setPageRoot(project, answer?.root ?? null);
     if (answer && shown) pageStack.note(project, answer.pages, shown, true);
   }
@@ -1393,6 +1441,8 @@ function recheckPages(): void {
 function releasePages(project: string): void {
   pageStack.forget(project);
   pageLists.delete(project);
+  stepLedgers.delete(project);
+  stepQuestion.close(project);
   pageListReads.release(project);
   api.setPageRoot(project, null);
   api.setActivePage(project, null);
@@ -1437,6 +1487,8 @@ function drawUndoState(): void {
 function carryPages(from: string, to: string): void {
   const list = pageLists.get(from) ?? null;
   pageLists.set(to, list);
+  const steps = stepLedgers.get(from);
+  if (steps) stepLedgers.set(to, steps);
   api.setPageRoot(to, list?.root ?? null);
   api.setActivePage(to, api.activePage(from));
   rememberPage(to, rememberedPage(from));
@@ -1760,8 +1812,14 @@ function pageBasis(): PageBasis | null {
   return state.project ? { project: state.project, pages: visiblePageIds() } : null;
 }
 
-/** The page and the page list from the moment when the page menu opened. */
-let openedPages: { page: string; basis: PageBasis } | null = null;
+/**
+ * The page, its content and the page list from the moment when the page menu
+ * opened. Own edits move the content on, as for everything that is open.
+ */
+interface OpenedPage { page: string; basis: PageBasis; content: Basis | null }
+let openedPages: OpenedPage | null = null;
+/** The same, from the moment when the dialog for the image files opened. */
+let imagesFor: OpenedPage | null = null;
 
 /**
  * Queues one change of the page list, then shows a page. `plan` gets the list
@@ -1835,8 +1893,10 @@ document.body.append(pageImagesInput);
 pageImagesInput.addEventListener("change", () => {
   const files = [...(pageImagesInput.files ?? [])];
   pageImagesInput.value = "";
-  if (!files.length || !openedPages) return;
-  const { page, basis } = openedPages;
+  const opened = imagesFor ?? openedPages;
+  imagesFor = null;
+  if (!files.length || !opened) return;
+  const { page, basis } = opened;
   editPages("add images as pages", (pages, project) => ({
     change: (async () => {
       const assets: string[] = [];
@@ -1854,26 +1914,41 @@ setPageActions({
   // These name the page that the person saw, also when the action waits.
   add: () => addPageAfter(shownPage()),
   menuOpens: () => {
-    if (openedPages) pageBases.delete(openedPages.basis);
-    const page = shownPage(), basis = pageBasis();
-    openedPages = page && basis ? { page, basis } : null;
+    if (openedPages) {
+      if (openedPages !== imagesFor) pageBases.delete(openedPages.basis);
+      if (openedPages.content) heldBases.delete(openedPages.content);
+    }
+    const page = shownPage(), basis = pageBasis(), content = basisOf(shownTarget());
+    openedPages = page && basis ? { page, basis, content } : null;
     if (basis) pageBases.add(basis);
+    if (content) heldBases.add(content);
   },
   duplicate: () => { if (openedPages) duplicatePageOf(openedPages.page, openedPages.basis); },
-  addImages: () => pageImagesInput.click(),
+  addImages: () => { imagesFor = openedPages; pageImagesInput.click(); },
   moveUp: () => movePage(-1),
   moveDown: () => movePage(1),
-  remove: () => { if (openedPages) removePage(openedPages.page, openedPages.basis); },
+  remove: () => { if (openedPages) removePage(openedPages); },
 });
 
-function removePage(page: string, basis: PageBasis): void {
+/** Removes the page only while it has the content that the person saw in the menu. */
+function removePage({ page, basis, content: seen }: OpenedPage): void {
+  // The menu can open again while this waits.
+  const content = seen && { ...seen, seen: new Map(seen.seen) };
+  if (content) heldBases.add(content);
   editPages("remove page", (pages, project) => {
+    if (content) heldBases.delete(content);
     const index = pages.indexOf(page);
     const list = pageLists.get(project);
     if (!list || index < 0) throw new api.ApiError("pageListChanged", "the page is not in the list", null);
     if (!window.confirm(translate("pages.removeConfirm", { index: index + 1 }))) return null;
     const after = page === shownPage() ? pageAfterRemoval(list, page) : null;
-    return { change: { action: "remove", pageId: page }, show: () => after, message: () => translate("pages.removed") };
+    const expectedRevision = content && !content.broken ? content.seen.get("page") : undefined;
+    if (!expectedRevision) throw new api.ApiError("versionConflict", "the page is not known", null);
+    const change = async (): Promise<api.PageChange> => {
+      await api.requireEditor([1, 17, 7]);
+      return { action: "removeUnchanged", pageId: page, expectedRevision };
+    };
+    return { change: change(), show: () => after, message: () => translate("pages.removed") };
   }, basis);
 }
 
@@ -2885,8 +2960,8 @@ function drawCanvasInspector(target: HTMLElement): void {
     onUpload(file) {
       const fit = backgroundImage?.fit ?? "fill";
       void guardEdit("upload canvas background image", async (on, doc) => {
-        const asset = await uploadFor(on, doc, file);
-        return api.applyOperation(on.project, pageOf(on), { op: "updateCanvas", backgroundImage: { asset: asset.id, fit } } as Operation, api.versionOf(doc));
+        const { asset, revision } = await uploadFor(on, doc, file);
+        return api.applyOperation(on.project, pageOf(on), { op: "updateCanvas", backgroundImage: { asset: asset.id, fit } } as Operation, api.versionOf(doc), false, revision);
       }, pageTarget);
     },
   }));
@@ -3111,7 +3186,65 @@ function syncSelectedTextProperties(layers: Layer[]): void {
   lastPropertiesSelection = key;
 }
 
+/**
+ * A press on a button of the toolbar or of the Properties panel. These are
+ * drawn again for each new page. During a press they stay, and the click is
+ * for the page as it was at the press.
+ */
+interface PanelPress { basis: Basis; doc: Document }
+let inspectorWaits = false;
+const panelPress = pressHold<PanelPress>(
+  (target) => target instanceof Element && [dom.inspector, dom.advancedInspector].some((panel) => panel.contains(target))
+    ? target.closest("button, summary, label, input[type=checkbox], input[type=radio]") : null,
+  () => {
+    const basis = basisOf(shownTarget());
+    return basis && state.document ? { basis, doc: answerOf(state.document) } : null;
+  },
+  () => {
+    if (!inspectorWaits) return;
+    inspectorWaits = false;
+    drawInspector();
+  },
+);
+
+/**
+ * The basis of an edit that starts now: the one from the press, when a click
+ * on a held button makes the edit.
+ */
+function basisNow(target: EditTarget, operations: readonly api.OperationBatchCommand[]): Basis | null {
+  const press = panelPress.clicking();
+  if (!press || press.basis.target.project !== target.project || press.basis.target.document !== target.document) return basisOf(target);
+  const basis = { ...press.basis, seen: new Map(press.basis.seen) };
+  // The button shows a list, such as the effects, from the press. An own edit
+  // that was saved since can have changed it, and the click would put the old
+  // list back.
+  const now = state.document && targetIsShown(target) ? layersById(answerOf(state.document)) : new Map<string, Layer>();
+  const then = layersById(press.doc);
+  for (const entry of operations) {
+    const { id, op: _op, ...values } = entry as { id?: string; op: string } & Record<string, unknown>;
+    const [old, current] = [then.get(id ?? ""), now.get(id ?? "")] as unknown as Array<Record<string, unknown> | undefined>;
+    if (!old || !current) continue;
+    for (const [key, value] of Object.entries(values)) {
+      if (value !== null && typeof value === "object" && JSON.stringify(old[key]) !== JSON.stringify(current[key])) basis.broken = true;
+    }
+  }
+  return basis;
+}
+
+function layersById(doc: Document): Map<string, Layer> {
+  return new Map(api.flatten(api.layersOf(doc)).map(({ layer }) => [layer.id, layer]));
+}
+
 function drawInspector(): void {
+  const press = panelPress.held();
+  if (press && targetIsShown(press.basis.target)) {
+    inspectorWaits = true;
+    drawSelectionTools();
+    renderPositionFields(selectedLayers());
+    return;
+  }
+  panelPress.drop();
+  inspectorWaits = false;
   batchMantinePortals(drawInspectorContent);
 }
 
@@ -3284,9 +3417,11 @@ function drawInspectorContent(): void {
   );
   // Group needs two layers or more. With one layer the control does not show.
   if (ids.length > 1) {
-    dom.inspector.append(action("layers.groupButton", "ph-stack", () => {
+    const group = action("layers.groupButton", "ph-stack", () => {
       void send("group", { op: "group", ids } as Operation);
-    }));
+    });
+    group.toggleAttribute("data-once", true);
+    dom.inspector.append(group);
   }
   dom.inspector.append(action("editor.duplicate", "ph-copy", () => {
     void sendBatch("duplicate", ids.map((id) => ({ op: "duplicate", id } as Operation)));
@@ -3629,7 +3764,7 @@ function drawInspectorContent(): void {
         (next) => {
           if (next === current) return;
           void guardEdit("change chart type", (on, doc) => api.regenerateLayer(on.project, pageOf(on), layer.id,
-            { chartType: next as api.ChartType }, api.versionOf(doc)), undefined,
+            { chartType: next as api.ChartType }, api.versionOf(doc), api.revisionOf(doc)), undefined,
           (result) => say(translate("generated.regeneratedVersion", { version: result.version })));
         });
     }
@@ -3649,7 +3784,7 @@ function drawInspectorContent(): void {
         if (!target || !opened) return;
         generatedDialog.replace(generated.kind, generated.spec, (source) =>
           "spec" in source ? editForDialog("replace generated spec", target, opened, (on, doc) => api.regenerateLayer(on.project, pageOf(on), layer.id,
-            { spec: source.spec }, api.versionOf(doc)),
+            { spec: source.spec }, api.versionOf(doc), api.revisionOf(doc)),
           (result) => say(translate("generated.regeneratedVersion", { version: result.version }))) : Promise.resolve());
       },
     }));
@@ -4500,8 +4635,12 @@ function statesOf(doc: Document, { ids, content }: Pick<Basis, "ids" | "content"
     if (content && own) chain.push(own.layer, orderIn(own.parent ?? null), doc.canvas.width, doc.canvas.height);
     // The layer, then the groups around it. A new name or colour does not matter to a gesture.
     for (let entry = own; entry; entry = flat.get(entry.parent ?? "")) {
-      const { id: own, transform, visible, locked, protected: guarded, readOnly } = entry.layer;
-      chain.push([own, transform, visible, locked, guarded, readOnly]);
+      const { id: one, transform, visible, locked, protected: guarded, readOnly } = entry.layer;
+      chain.push([one, transform, visible, locked, guarded, readOnly]);
+      if (entry === own) continue;
+      // What a group hides or changes of the layers in it.
+      const { clip, opacity, blendMode, effects } = entry.layer;
+      chain.push(content ? [clip, opacity, blendMode, effects] : [clip]);
     }
     return [id, chain.length ? JSON.stringify(chain) : ""];
   }));
@@ -4524,7 +4663,7 @@ function basisHolds(basis: Basis, doc: Document): boolean {
 }
 
 function liveBases(): Basis[] {
-  return [...[...pendingEdits].map(({ basis }) => basis), ...heldBases, ...selectionPresses.commands().map(({ basis }) => basis), state.drag?.basis, pendingResize?.basis].filter((one) => one != null);
+  return [...[...pendingEdits].map(({ basis }) => basis), ...heldBases, ...selectionPresses.commands().map(({ basis }) => basis), panelPress.held()?.basis, state.drag?.basis, pendingResize?.basis].filter((one) => one != null);
 }
 
 /**
@@ -4552,7 +4691,7 @@ function takeOver(from: Document, to: Document): void {
  * person's own saved edits move the basis on. When a different client changed
  * what the command changes, nothing is done and the normal message says so.
  */
-type Surface = "menu" | "popover" | "palette" | "tools" | "dialog" | "rename";
+type Surface = "menu" | "popover" | "palette" | "tools" | "dialog" | "rename" | "drag";
 const openedFor = new Map<Surface, Basis>();
 /** What the command that runs now belongs to. */
 let actingFor: Basis | null = null;
@@ -4707,7 +4846,7 @@ function showEdits(doc: Document): boolean {
 }
 
 /** Puts an edit on its way and shows it, when its page is on the screen. */
-function startEdit(target: EditTarget, operations: api.OperationBatchCommand[], basis = basisOf(target)): PendingEdit {
+function startEdit(target: EditTarget, operations: api.OperationBatchCommand[], basis = basisNow(target, operations)): PendingEdit {
   const edit: PendingEdit = { target, operations, layers: layersOfEdit(operations), basis, dropped: false, started: ++editsStarted, selection: state.selection, opened: actingFor };
   pendingEdits.add(edit);
   if (state.document && targetIsShown(target) && hasGeometry(edit) && showEdits(state.document)) {
@@ -7307,15 +7446,98 @@ dom.addPanel.addEventListener("click", (event) => {
   }
 });
 
-dom.undo.addEventListener("click", () => {
-  // An edit that is not saved is not there to undo: the step before it stays.
-  const last = [...pendingEdits].at(-1);
-  void guardProject("undo", async (project) => { if (!last?.dropped) await takeStep(project, "undo", api.undo); });
-});
+dom.undo.addEventListener("click", () => startStep("undo"));
+dom.redo.addEventListener("click", () => startStep("redo"));
 
-dom.redo.addEventListener("click", () => {
-  void guardProject("redo", (project) => takeStep(project, "redo", api.redo));
-});
+// The second click of a double click is not a second Group or Delete, and not
+// an answer to a question that appeared under the pointer. It is also not a
+// click for another button that took the place of the first one.
+let clickedOnce = false;
+window.addEventListener("click", (event) => {
+  const once = event.target instanceof Element && event.target.closest("[data-once]") !== null;
+  if (event.detail <= 1) clickedOnce = once;
+  else if (once || clickedOnce) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+}, true);
+
+/**
+ * Undo or redo, for the step that the person knows. When another client changed
+ * the project, nothing is done at first: Studio shows the step and asks.
+ */
+function startStep(direction: Direction): void {
+  if (stepQuestion.isOpen()) return;
+  const before = queue.lastWrite;
+  const questions = stepQuestion.count();
+  void guardProject(direction, async (project) => {
+    // An edit that is not saved is not there to undo: the step before it stays.
+    // And a press from before a question is not an answer to it.
+    if (before?.failed || stepQuestion.count() !== questions) return;
+    await takeKnownStep(project, direction);
+  });
+}
+
+async function takeKnownStep(project: string, direction: Direction): Promise<void> {
+  const ledger = stepLedgers.get(project);
+  // The second round is for own work whose answer got lost.
+  for (let round = 0; round < 2; round++) {
+    const next = ledger?.next(direction);
+    if (next && "take" in next) {
+      try {
+        return await takeStep(project, direction, next.take);
+      } catch (error) {
+        if (!stepIsAnother(error)) throw error;
+      }
+    }
+    const list = await readSteps(project);
+    if (!ledger?.find(list)) return askStep(project, direction, list);
+  }
+  askStep(project, direction, await readSteps(project));
+}
+
+function stepIsAnother(error: unknown): boolean {
+  return error instanceof api.ApiError && error.code === "historyStepChanged";
+}
+
+/** What undo and redo would take now. */
+async function readSteps(project: string): Promise<api.PageList> {
+  // The answer of this read, and not a list that another read brought before.
+  const list = await api.listPages(project);
+  if (!list || list.undoStep === undefined) throw new api.ApiError("editorTooOld", "no steps", null);
+  return list;
+}
+
+/** Shows the step that is next, and takes exactly this one after a yes. */
+function askStep(project: string, direction: Direction, list: api.PageList, changed = false): void {
+  if (state.project !== project) return;
+  const step = direction === "undo" ? list.undoStep : list.redoStep;
+  if (!step) {
+    stepLedgers.get(project)?.none(direction);
+    say(translate(direction === "undo" ? "steps.nothingToUndo" : "steps.nothingToRedo"));
+    return;
+  }
+  const index = list.pages.findIndex((page) => page.pageId === step.pageId);
+  stepQuestion.ask({
+    direction, project, changed, transaction: step.transaction,
+    text: () => ({
+      change: stepLabel(step),
+      page: step.pageId === undefined ? translate("steps.pageList")
+        : index < 0 ? translate("steps.otherPage") : translate("pages.pageName", { index: index + 1 }),
+      by: stepActor(step),
+    }),
+    confirm: () => void guardProject(direction, async () => {
+      try {
+        await takeStep(project, direction, step.transaction);
+      } catch (error) {
+        if (!stepIsAnother(error)) throw error;
+        askStep(project, direction, await readSteps(project), true);
+      }
+    }),
+  });
+  // The page can show what the other client made while the person decides.
+  void guard("follow", () => refresh(), "background");
+}
 
 /**
  * Undoes or redoes one step of the project and shows the page it changed, so
@@ -7324,14 +7546,14 @@ dom.redo.addEventListener("click", () => {
  */
 async function takeStep(
   project: string,
-  direction: "undo" | "redo",
-  request: (project: string) => Promise<api.OperationResult>,
+  direction: Direction,
+  transaction: string,
 ): Promise<void> {
   // Read before the request: the event of the step can bring the new list first.
   const before = visiblePageIds();
   const shown = shownPage();
   const from = state.document && answerOf(state.document);
-  const result = await request(project);
+  const result = await api.takeStep(project, direction, transaction);
   await syncPages(project);
   if (state.project !== project) return;
   const root = pageLists.get(project)?.root;
@@ -7353,8 +7575,9 @@ async function takeStep(
 
 dom.exportButton.addEventListener("click", () => exporter.open());
 
-setAssetUploadHandler((file) => addAssetFile(file,
-  file.type === "image/svg+xml" || file.name.toLowerCase().endsWith(".svg") ? "svg" : "image"));
+setAssetUploadHandler((file, chosenFor) => addAssetFile(file,
+  file.type === "image/svg+xml" || file.name.toLowerCase().endsWith(".svg") ? "svg" : "image",
+  undefined, chosenFor ? chosenFor as EditTarget : undefined), shownTarget);
 setAssetInsertHandler(insertProjectAsset);
 
 /**
@@ -7368,7 +7591,7 @@ function insertProjectAsset(asset: api.Asset): void {
     (result) => say(translate("uploads.addedVersion", { name: assetLabel(asset), version: result.version })));
 }
 
-/** Adds the layer that draws an asset. An upload just before it gives the page a new revision, so it passes none. */
+/** Adds the layer that draws an asset. An upload just before it gives the page a new revision. */
 function createAssetLayer(target: EditTarget, doc: Document, asset: api.Asset, revision: string | null,
   svg = asset.mediaType === "image/svg+xml", point?: { x: number; y: number }): Promise<WriteResult> {
   // The importer recorded the file's own dimensions, so the layer arrives at
@@ -7385,11 +7608,15 @@ function createAssetLayer(target: EditTarget, doc: Document, asset: api.Asset, r
   } as Operation, api.versionOf(doc), false, revision);
 }
 
-/** Copies a file into the project of an edit. The page must still have the version of the edit. */
-async function uploadFor(target: EditTarget, doc: Document, file: File): Promise<api.Asset> {
-  const { asset, version } = await api.uploadAsset(target.project, pageOf(target), file);
-  if (version !== api.versionOf(doc)) throw new api.ApiError("versionConflict", "edit not made", null);
-  return asset;
+/**
+ * Copies a file into the project of an edit. The page must have had the content
+ * of the edit until the import. Answers its revision for the next step.
+ */
+async function uploadFor(target: EditTarget, doc: Document, file: File): Promise<{ asset: api.Asset; revision: string }> {
+  const { asset, version, previousRevision, revision } = await api.uploadAsset(target.project, pageOf(target), file);
+  if (!previousRevision || !revision) throw new api.ApiError("editorTooOld", "no revision", null);
+  if (version !== api.versionOf(doc) || previousRevision !== api.revisionOf(doc)) throw new api.ApiError("versionConflict", "edit not made", null);
+  return { asset, revision };
 }
 
 /**
@@ -7423,8 +7650,8 @@ el<HTMLButtonElement>("open-generated").addEventListener("click", () => {
   }
   // At the generated size, in the middle of the canvas, in one transaction.
   generatedDialog.insert((source) => editForDialog("insert generated layer", target, null, async (on, doc) => {
-    const result = await api.addGeneratedLayer(on.project, pageOf(on), source, api.versionOf(doc));
-    return { version: result.version, created: [result.layer] };
+    const result = await api.addGeneratedLayer(on.project, pageOf(on), source, api.versionOf(doc), api.revisionOf(doc));
+    return { ...result, created: [result.layer] };
   }, (result) => say(translate("generated.addedVersion", { version: result.version }))));
 });
 
@@ -7432,6 +7659,7 @@ function addAssetFile(
   file: File,
   preferredType: "image" | "svg",
   point?: { x: number; y: number },
+  target = shownTarget(),
 ): void {
   if (!file) return;
 
@@ -7440,9 +7668,9 @@ function addAssetFile(
   // and the layer that draws them is an ordinary operation that is.
   void guardEdit(preferredType === "svg" ? "add vector" : "add image", async (on, doc) => {
     dom.uploadFeedback.textContent = translate("uploads.uploading", { name: file.name });
-    const asset = await uploadFor(on, doc, file);
-    return createAssetLayer(on, doc, asset, null, asset.mediaType === "image/svg+xml" || preferredType === "svg", point);
-  }, undefined, (result) => {
+    const { asset, revision } = await uploadFor(on, doc, file);
+    return createAssetLayer(on, doc, asset, revision, asset.mediaType === "image/svg+xml" || preferredType === "svg", point);
+  }, target, (result) => {
     say(translate("uploads.addedVersion", { name: file.name, version: result.version }));
   }).then((saved) => {
     dom.uploadFeedback.textContent = translate(saved ? "uploads.added" : "uploads.failed", { name: file.name });
@@ -8438,10 +8666,7 @@ configureActivity({
     void guard("undo agent step", async () => {
       if (!entry.canUndo || !await activityTarget(entry)) return;
       try {
-        const result = await api.undo(entry.project, {
-          agentTransaction: entry.transaction,
-          expectedVersion: entry.version,
-        });
+        const result = await api.undoAgentStep(entry.project, entry.transaction, entry.version);
         say(translate("status.undoDone", { version: result.version }));
       } catch (error) {
         if (error instanceof api.ApiError && (error.code === "agentStepChanged" || error.code === "versionConflict")) {

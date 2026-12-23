@@ -6,11 +6,20 @@ import { mountMantinePortal, useLocaleRevision } from "./mantine-root.js";
 import { ProjectAssets } from "./project-assets.js";
 import { shortcutHint } from "./shortcuts.js";
 
-let uploadFile: ((file: File) => void) | null = null;
+let uploadFile: ((file: File, chosenFor?: unknown) => void) | null = null;
+let uploadTarget: (() => unknown) | null = null;
+/** The page from the moment when the file dialog opened. */
+let chosenFor: unknown;
 
-/** Connect the upload control to the editor's existing asset command. */
-export function setAssetUploadHandler(handler: (file: File) => void): void {
+/**
+ * Connect the upload control to the editor's existing asset command. `target`
+ * names the page on the screen: a file from the dialog goes to the page that
+ * the person saw when the dialog opened, and a dropped file to the page of the
+ * drop.
+ */
+export function setAssetUploadHandler(handler: (file: File, chosenFor?: unknown) => void, target: () => unknown): void {
   uploadFile = handler;
+  uploadTarget = target;
 }
 
 const icon = (name: string) => <i className={`ph ${name}`} aria-hidden="true" />;
@@ -213,8 +222,16 @@ function AddPanel() {
           multiple={false} dragEventsBubbling={false}
           accept={{ "image/png": [".png"], "image/jpeg": [".jpg", ".jpeg"], "image/webp": [".webp"], "image/gif": [".gif"], "image/svg+xml": [".svg"] }}
           inputProps={{ id: "image-file" }}
-          onDrop={(files) => { if (files[0]) uploadFile?.(files[0]); }}
+          onFileDialogOpen={() => { chosenFor = uploadTarget?.(); }}
+          onFileDialogCancel={() => { chosenFor = undefined; }}
+          onDragEnter={() => { chosenFor = undefined; }}
+          onDrop={(files) => {
+            const target = chosenFor;
+            chosenFor = undefined;
+            if (files[0]) uploadFile?.(files[0], target);
+          }}
           onReject={(files) => {
+            chosenFor = undefined;
             const feedback = document.getElementById("upload-feedback");
             if (feedback && files[0]) feedback.textContent = t("uploads.failed", { name: files[0].file.name });
           }}>

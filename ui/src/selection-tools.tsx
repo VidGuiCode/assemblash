@@ -22,7 +22,7 @@ function SelectionTools({ commands, protectedLayer, presses }: { commands: Actio
       const label = t(shield ? "layers.protectedMark" : command.key);
       return <Tooltip key={command.key} label={label} openDelay={350} withArrow>
         <ActionIcon size={30} variant="subtle" color={command.key === "context.delete" ? "red" : "gray"}
-          aria-label={label} data-selection-action={command.key} disabled={command.disabled}
+          aria-label={label} data-selection-action={command.key} data-once={command.key === "context.delete" ? "" : undefined} disabled={command.disabled}
           onClick={(event) => presses.click(event.nativeEvent)}>
           <i className={`ph ${shield ? "ph-shield-check" : command.icon}`} aria-hidden="true" />
         </ActionIcon>

@@ -1,7 +1,7 @@
 import { memo, useCallback, useId, useMemo, useState } from "react";
 import { Button, Modal } from "@mantine/core";
 import { activityCommands, useActivity, type ActivityEntry } from "./activity.js";
-import type { Operation } from "./api.js";
+import type { Operation, StepInfo } from "./api.js";
 import { formatCount, getLocale, t, type MessageKey } from "./i18n.js";
 import { useLocaleRevision } from "./mantine-root.js";
 
@@ -33,7 +33,12 @@ const operations = {
   removeSlot: "activity.removeSlot",
   applyPreset: "activity.applyPreset",
   setLayerMeta: "activity.metadata",
-} satisfies Record<Operation["op"], MessageKey>;
+  insertPage: "activity.pageInserted",
+  insertPages: "activity.pagesInserted",
+  movePage: "activity.pageMoved",
+  removePage: "activity.pageRemoved",
+  batch: "activity.batch",
+} satisfies Record<Operation["op"] | "insertPage" | "insertPages" | "movePage" | "removePage" | "batch", MessageKey>;
 
 export function operationLabel({ kind, operation }: Pick<ActivityEntry, "kind" | "operation">): string {
   if (kind === "undone") return t("activity.undone");
@@ -43,6 +48,22 @@ export function operationLabel({ kind, operation }: Pick<ActivityEntry, "kind" |
     ? t(operations[operation as keyof typeof operations])
     : t("activity.changed");
 }
+
+/** The kind of change of an undo step. A batch has a name of its own from its client. */
+export function stepLabel(step: StepInfo): string {
+  const kind = operationLabel({ kind: "applied", operation: step.operation ?? null });
+  return step.operation === "batch" && step.label && step.actor.detail !== STUDIO ? `${kind}: ${step.label}` : kind;
+}
+
+/** Who made an undo step. Two windows of Studio have the same name. */
+export function stepActor({ actor }: StepInfo): string {
+  if (actor.kind === "human" && actor.detail === STUDIO) return t("steps.studio");
+  const kind = actor.kind === "human" ? t("steps.person") : actorLabel(actor.kind);
+  return actor.detail ? `${kind} (${actor.detail})` : kind;
+}
+
+/** The name that this interface gives with its changes. */
+const STUDIO = "reference UI";
 
 export function actorLabel(actor: string): string {
   switch (actor) {

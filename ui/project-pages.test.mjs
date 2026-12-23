@@ -5,6 +5,7 @@
 // the page an edit goes to are always the same page.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
@@ -59,6 +60,13 @@ async function startPageServer() {
   };
   reset();
 
+  const revisionOf = (page) => `r-${createHash("sha256").update(JSON.stringify(page)).digest("hex").slice(0, 12)}`;
+  // Each step has a name, and keeps it over undo and redo.
+  let named = 0;
+  const did = (entry) => { done.push({ ...entry, name: `tx_${++named}` }); return `tx_${named}`; };
+  const nameOf = (entry) => entry ? { transaction: entry.name, ...(entry.id ? { pageId: entry.id } : {}), actor: { kind: "human", detail: "reference UI" } } : null;
+  const steps = () => ({ undoStep: nameOf(done.at(-1)), redoStep: nameOf(undone.at(-1)) });
+
   const layerPage = (id) => pages.find((page) => page.layers.some((layer) => layer.id === id));
   /** The page rule of the engine: the page named, else the page of the layers, else the root page. */
   function targetOf(pageId, commands) {
@@ -93,28 +101,28 @@ async function startPageServer() {
   function step(from, to, side) {
     const entry = from.pop();
     if (entry.pages) {
-      to.push({ pages: structuredClone(pages) });
+      to.push({ pages: structuredClone(pages), name: entry.name });
       pages = entry.pages;
       return { version: pages[0].version, dryRun: false, pageId: ONE };
     }
     const index = pages.findIndex((page) => page.id === entry.id);
-    to.push({ id: entry.id, document: structuredClone(pages[index]) });
+    to.push({ id: entry.id, document: structuredClone(pages[index]), name: entry.name });
     pages[index] = entry.document;
     if (entry.id === ONE) rootHistory.position += side;
     return { version: entry.document.version, dryRun: false, pageId: entry.id };
   }
 
   function changeList(change) {
-    done.push({ pages: structuredClone(pages) });
+    const transaction = did({ pages: structuredClone(pages) });
     undone.length = 0;
     const index = pages.findIndex((page) => page.id === change.pageId);
     const made = [];
     if (change.action === "insert") {
       made.push(`doc_NEW_${pages.length}`);
       pages.splice(change.at, 0, pageDocument(made[0], 600));
-    } else if (change.action === "remove") pages.splice(index, 1);
+    } else if (change.action === "removeUnchanged") pages.splice(index, 1);
     else if (change.action === "move") pages.splice(change.to, 0, ...pages.splice(index, 1));
-    return { dryRun: false, transaction: "tx", pageIds: made, pages: pages.map((page) => page.id) };
+    return { dryRun: false, transaction, pageIds: made, pages: pages.map((page) => page.id) };
   }
 
   /** The answers after an update of Studio, with the deck as the open project. */
@@ -135,7 +143,7 @@ async function startPageServer() {
     };
     const get = request.method === "GET";
     if (root === "api") {
-      if (collection === "version") return send(200, { name: "assemblash", version: "1.16.0", schemaVersion: 1, canShutdown: false });
+      if (collection === "version") return send(200, { name: "assemblash", version: "1.17.7", schemaVersion: 1, canShutdown: false });
       if (collection === "fonts" && project === "catalogue") return send(200, { packs: { default: [], display: [], mono: [], text: [] }, families: [] });
       if (collection === "fonts") {
         return send(200, { families: ["Noto Sans"], faces: [{ family: "Noto Sans", style: "normal", weight: 400, file: "a.ttf", hash: "sha256:a", faceIndex: 0 }] });
@@ -165,7 +173,7 @@ async function startPageServer() {
         if (route === "document") return send(200, plain);
         if (route === "history") return send(200, { position: 0, head: 0, entries: [] });
         if (route === "pages") {
-          return send(200, { root: plain.id, pages: [{ pageId: plain.id, width: 640, height: 700, version: 1, layers: 0 }], canUndo: false, canRedo: false });
+          return send(200, { root: plain.id, pages: [{ pageId: plain.id, width: 640, height: 700, version: 1, layers: 0, revision: revisionOf(plain) }], canUndo: false, canRedo: false, undoStep: null, redoStep: null });
         }
       }
       if (route === "history") return send(200, { ...rootHistory, entries: [] });
@@ -173,24 +181,30 @@ async function startPageServer() {
       if (route === "pages") {
         return send(200, {
           root: ONE,
-          pages: pages.map((page) => ({ pageId: page.id, width: page.canvas.width, height: page.canvas.height, version: page.version, layers: page.layers.length })),
-          canUndo: done.length > 0, canRedo: undone.length > 0,
+          pages: pages.map((page) => ({ pageId: page.id, width: page.canvas.width, height: page.canvas.height, version: page.version, revision: revisionOf(page), layers: page.layers.length })),
+          canUndo: done.length > 0, canRedo: undone.length > 0, ...steps(),
         });
       }
       if (route === "document") {
         const id = url.searchParams.get("pageId") ?? ONE;
         asked.push(id);
         if (failing.has(id)) return send(500, { error: { code: "io", message: "the page file cannot be read" } });
-        const answer = () => send(200, pages.find((page) => page.id === id));
+        const answer = () => {
+          const page = pages.find((page) => page.id === id);
+          if (page) response.setHeader("x-assemblash-revision", revisionOf(page));
+          send(200, page);
+        };
         const gate = held.get(id);
         if (gate) return void gate.promise.then(answer);
         return answer();
       }
       if (route === "undo" || route === "redo") {
-        return body(() => {
+        return body((raw) => {
           const from = route === "undo" ? done : undone;
+          if (JSON.parse(raw).expectedTransaction !== from.at(-1)?.name) return refuse([409, "historyStepChanged", "another step is next"]);
           if (!from.length) return refuse([409, "nothingToUndo", "no step"]);
-          return send(200, step(from, route === "undo" ? undone : done, route === "undo" ? -1 : 1));
+          const answer = step(from, route === "undo" ? undone : done, route === "undo" ? -1 : 1);
+          return send(200, { ...answer, ...steps(), revision: revisionOf(pages.find((page) => page.id === answer.pageId)) });
         });
       }
       if (route === "assets") {
@@ -198,10 +212,11 @@ async function startPageServer() {
           const target = targetOf(url.searchParams.get("pageId"), []);
           if (target.refusal) return refuse(target.refusal);
           const asset = { id: "asset_one", path: "asset_one.png", hash: "sha256:one", mediaType: "image/png", width: 80, height: 40 };
+          const previousRevision = revisionOf(target.page);
+          // An import changes the revision of the page, and not its version.
           target.page.assets.push(asset);
-          target.page.version += 1;
           writes.push({ route, page: target.page.id });
-          return send(201, { asset, version: target.page.version });
+          return send(201, { asset, version: target.page.version, previousRevision, revision: revisionOf(target.page) });
         });
       }
       if (route === "operations" || route === "operation-batches") {
@@ -212,14 +227,14 @@ async function startPageServer() {
           if (target.refusal) return refuse(target.refusal);
           const { page } = target;
           if (message.expectedVersion !== page.version) return refuse([409, "versionConflict", "the page changed"]);
-          done.push({ id: page.id, document: structuredClone(page) });
+          const transaction = did({ id: page.id, document: structuredClone(page) });
           undone.length = 0;
           const created = [];
           for (const command of commands) apply(page, command, created);
           page.version += 1;
           if (page.id === ONE) rootHistory = { position: rootHistory.position + 1, head: rootHistory.position + 1 };
           writes.push({ route, page: page.id, commands });
-          return send(200, { version: page.version, dryRun: false, transaction: "tx", transactionId: "tx", created, pageId: page.id, document: page });
+          return send(200, { version: page.version, dryRun: false, revision: revisionOf(page), transaction, transactionId: transaction, created, pageId: page.id, document: page });
         });
       }
       return send(404, { error: { code: "notFound", message: url.pathname } });

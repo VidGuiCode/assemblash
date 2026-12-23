@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { listenToEvents } from "./.test-dist/live-events.js";
 import { mergeActivity, prependActivity, projectActivity, workspaceActivity } from "./.test-dist/activity-feed.js";
-import { activity, undo } from "./.test-dist/api.js";
+import { activity, takeStep, undoAgentStep, watchWrites } from "./.test-dist/api.js";
 
 function fixture(t) {
   const sources = [], events = [], notices = [], timers = new Map(), intervals = new Map();
@@ -178,20 +178,24 @@ test("a cold journal works without a stream and never enables unsafe legacy undo
   assert.equal(read(1).canFocus, false);
 });
 
-test("guarded undo sends both checks and ordinary undo keeps its old request", async (t) => {
+test("each undo and redo names the step that it takes", async (t) => {
   const calls = [];
   t.mock.method(globalThis, "fetch", async (path, init) => {
     calls.push({ path, init });
-    return Response.json({ version: 1 });
+    return Response.json({ version: 1, undoStep: null, redoStep: null });
   });
+  const took = [];
+  watchWrites({ took: (...step) => took.push(step.slice(0, 3)) });
   const guard = { agentTransaction: "tx", expectedVersion: 2 };
-  await undo("a b", guard);
-  await undo("a b");
+  await undoAgentStep("a b", "tx", 2);
+  await takeStep("a b", "redo", "other");
   await activity();
   assert.equal(calls[0].path, "/api/projects/a%20b/undo");
   const actor = { kind: "human", name: "reference UI" };
   assert.deepEqual(JSON.parse(calls[0].init.body), { actor, ...guard });
-  assert.deepEqual(JSON.parse(calls[1].init.body), { actor });
+  assert.deepEqual(JSON.parse(calls[1].init.body), { actor, expectedTransaction: "other" });
+  assert.equal(calls[1].path, "/api/projects/a%20b/redo");
+  assert.deepEqual(took, [["a b", "undo", "tx"], ["a b", "redo", "other"]]);
   assert.equal(calls[2].path, "/api/activity");
   assert.equal(calls[2].init.cache, "no-store");
 });

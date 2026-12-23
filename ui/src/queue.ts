@@ -63,9 +63,13 @@ export interface QueueSettlement {
 /** Explicit outcomes for controls that retain a draft after a refused write. */
 export type ActionOutcome<T> = { status: "applied"; value: T } | { status: "refused"; error: unknown };
 
+/** How the last writing action ended, for an action that builds on it. */
+export interface WriteFate { failed: boolean }
+
 /** An action waiting in the queue, with its settlement and its timestamp. */
 interface PendingEntry {
   action: QueuedAction;
+  fate: WriteFate;
   settled: { resolve: () => void };
   queuedAt: number;
 }
@@ -77,6 +81,7 @@ interface PendingEntry {
 export class ActionQueue {
   private readonly pending: PendingEntry[] = [];
   private running: QueuedAction | null = null;
+  private runningFate: WriteFate = { failed: false };
 
   /**
    * Observers for page chrome: busy indicators, instrumentation. Called on
@@ -93,6 +98,15 @@ export class ActionQueue {
   /** Whether an action that can change something is running or waiting. */
   get writing(): boolean {
     return Boolean(this.running && !this.running.reads) || this.pending.some(({ action }) => !action.reads);
+  }
+
+  /**
+   * The newest writing action that is not settled, or `null`. An undo right
+   * behind an edit is for that edit: when it fails, there is nothing to undo.
+   */
+  get lastWrite(): WriteFate | null {
+    const waiting = this.pending.filter(({ action }) => !action.reads).at(-1);
+    return waiting?.fate ?? (this.running && !this.running.reads ? this.runningFate : null);
   }
 
   /** How many actions are waiting. Exposed for diagnostics, not decisions. */
@@ -141,6 +155,7 @@ export class ActionQueue {
       }
       this.pending.push({
         action,
+        fate: { failed: false },
         settled,
         queuedAt: performance.now(),
       });
@@ -151,18 +166,21 @@ export class ActionQueue {
 
   private async pump(): Promise<void> {
     this.running = this.pending[0]?.action ?? null;
+    this.runningFate = this.pending[0]?.fate ?? this.runningFate;
     this.emitActive();
     try {
       for (;;) {
         const next = this.pending.shift();
         if (!next) break;
         this.running = next.action;
+        this.runningFate = next.fate;
         const startedAt = performance.now();
         try {
           await next.action.run();
           next.settled.resolve();
           this.emitSettled(next.action.label, true, false, next.queuedAt, startedAt);
         } catch (error) {
+          next.fate.failed = true;
           // One refusal must not discard the actions behind it: they are
           // separate intents, each still owed a dispatch. Report and go on.
           try {

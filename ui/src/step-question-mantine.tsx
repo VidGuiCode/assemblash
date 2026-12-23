@@ -1,0 +1,112 @@
+import { useCallback, useRef, useState } from "react";
+import { Button, Flex, Modal, Stack, Text } from "@mantine/core";
+import { t } from "./i18n.js";
+import { mountMantinePortal, useLocaleRevision } from "./mantine-root.js";
+import type { Direction } from "./steps.js";
+
+/** One step, in words. A function, so a new language draws it again. */
+export interface StepText { change: string; page: string; by: string }
+
+interface Question {
+  direction: Direction;
+  project: string;
+  /** The step that the person sees and confirms. */
+  transaction: string;
+  text(): StepText;
+  /** Another step took the place of the one that was shown. */
+  changed: boolean;
+  confirm(): void;
+}
+
+interface Controller { show?(question: Question | null): void; closed?(): void }
+
+function StepQuestionView({ controller }: { controller: Controller }) {
+  useLocaleRevision();
+  // The text stays while the dialog closes.
+  const [question, setQuestion] = useState<Question | null>(null);
+  const [opened, setOpened] = useState(false);
+  const cancel = useRef<HTMLButtonElement>(null);
+  const close = useCallback(() => { controller.closed?.(); setOpened(false); }, [controller]);
+  controller.show = (next) => {
+    if (next) setQuestion(next);
+    setOpened(next !== null);
+  };
+  const undoing = question?.direction !== "redo";
+  const text = question?.text();
+  return (
+    <Modal
+      id="step-question"
+      data-state={opened ? "open" : "closed"}
+      opened={opened}
+      onClose={close}
+      title={t(undoing ? "steps.undoTitle" : "steps.redoTitle")}
+      centered
+      size="min(30rem, calc(100vw - 2rem))"
+      padding="lg"
+      closeOnClickOutside={false}
+      transitionProps={{ duration: 0 }}
+      closeButtonProps={{ "aria-label": t("common.close") }}
+    >
+      {question && text && (
+        // A new step gets new buttons: a press on an old one does not reach it.
+        <Stack key={question.transaction} gap="md" data-step={question.transaction}
+          onKeyDownCapture={(event) => {
+            // A key that is still down is not an answer to this question.
+            if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+          }}>
+          <Text size="sm" role={question.changed ? "alert" : undefined}>
+            {t(question.changed ? "steps.changed" : undoing ? "steps.undoLead" : "steps.redoLead")}
+          </Text>
+          <dl className="step-facts">
+            <dt>{t("steps.change")}</dt><dd data-fact="change"><bdi>{text.change}</bdi></dd>
+            <dt>{t("steps.page")}</dt><dd data-fact="page">{text.page}</dd>
+            <dt>{t("steps.by")}</dt><dd data-fact="by"><bdi>{text.by}</bdi></dd>
+          </dl>
+          <Flex justify="flex-end" gap="sm" wrap="wrap">
+            <Button ref={cancel} type="button" variant="default" data-autofocus data-step-cancel onClick={close}>
+              {t("common.cancel")}
+            </Button>
+            <Button type="button" data-step-confirm data-once onClick={() => { close(); question.confirm(); }}>
+              {t(undoing ? "steps.undoThis" : "steps.redoThis")}
+            </Button>
+          </Flex>
+        </Stack>
+      )}
+    </Modal>
+  );
+}
+
+export interface StepQuestion {
+  /** Shows a step. It never waits: `confirm` runs when the person says yes. */
+  ask(question: Omit<Question, "changed"> & { changed?: boolean }): void;
+  isOpen(): boolean;
+  /** How many questions there were, to know a press from before the last one. */
+  count(): number;
+  /** Closes the question of a project, or any question. */
+  close(project?: string): void;
+}
+
+export function mountStepQuestion(): StepQuestion {
+  const root = window.document.createElement("div");
+  root.dataset["island"] = "step-question";
+  window.document.body.append(root);
+  const controller: Controller = {};
+  mountMantinePortal("step-question", root, <StepQuestionView controller={controller} />);
+  let asked = 0;
+  let current: Question | null = null;
+  controller.closed = () => { current = null; };
+  return {
+    ask(question) {
+      asked++;
+      current = { ...question, changed: question.changed ?? false };
+      controller.show?.(current);
+    },
+    isOpen: () => current !== null,
+    count: () => asked,
+    close(project) {
+      if (!current || (project !== undefined && current.project !== project)) return;
+      current = null;
+      controller.show?.(null);
+    },
+  };
+}
