@@ -496,7 +496,18 @@ impl RemoteProject {
     }
 
     fn url(&self, route: &str) -> String {
-        format!("{}/api/projects/{}/{route}", self.base, self.id)
+        // A project id is a folder name: it can have a space or an accent.
+        let id: String = self
+            .id
+            .bytes()
+            .map(|byte| match byte {
+                b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                    char::from(byte).to_string()
+                }
+                other => format!("%{other:02X}"),
+            })
+            .collect();
+        format!("{}/api/projects/{id}/{route}", self.base)
     }
 
     fn agent() -> ureq::Agent {
