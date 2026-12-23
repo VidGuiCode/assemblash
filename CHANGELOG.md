@@ -43,6 +43,12 @@ Each of these faults was also in earlier releases.
 - A file from **Uploads**, from **Add images as pages** and from the templates goes to the page or the project where you opened the file dialog. If a different page shows by then, Studio changes nothing and says so. A file that you drop goes to the page of the drop.
 - A layer that you drag in the **Layers** panel takes its place in the list from the start of the drag. When a different client changed the layer or its place in the meantime, Studio changes nothing and says so.
 - A press on a button of the toolbar above the page or of the **Properties** panel has its effect when an own edit is saved during the press. Before, the press was lost.
+- A press of Space on such a button has its effect when an own edit is saved during the press.
+- Two pages can show the same picture. Before, the copy of a page with a picture was empty in Studio, and the export of all pages failed. The saved project was correct.
+- **Redo** is available while an **Undo** waits for its answer. Before, a quick **Redo** was ignored, and the next **Undo** took one step too many.
+- In the **Layers** panel, a layer that you drag up takes the place above the layer where you drop it. Before, it went one place too high, or the move to the top was refused.
+- The CLI changes an open project with a space or an accent in its name.
+- **Undo** and **Redo** do not look disabled when they are available.
 - The second click of a double click on **Group**, on **Delete** or on the confirmation of an undo does nothing.
 - A tap with a finger selects a layer and does not open its menu. A long press opens the menu.
 
