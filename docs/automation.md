@@ -409,9 +409,9 @@ A write can be saved although its answer is lost. To find such a write again:
 
 When the same request comes again, with the same address, value and content, the server changes nothing. A browser can send a request again by itself when the connection closes. So never use one value for two different writes. These rules apply:
 
-- The server gives the first answer again. It keeps the last 100 successful answers in memory, up to 8 MB together. It gives an answer only while the project has the change, and only to a request with the same `x-assemblash-find`.
+- The server gives the first answer again. It has two memories for this, one for uploads and one for all other writes. Each one keeps the last 100 successful answers, up to 8 MB together. It gives an answer only while the project has the change, and only to a request with the same `x-assemblash-find`.
 - When the server cannot give the first answer, it answers `409` with `requestRepeated`. The first request can have changed the project. Read the project. Then send the change with a new value, if it is not there.
-- The server forgets a refused request and a dry run, because they changed nothing. It knows each other request until it stops, also when the answer was a `500`.
+- The server forgets a refused request and a dry run, because they changed nothing. It knows each other request until it stops, also when the answer was a `500`. This list has no limit. Each request in it takes 32 bytes and a small addition for the list.
 - A request without `Content-Length` has no such protection. A write of more than 2 MB also has none. For an upload, the limit is the largest size of a file.
 
 The server shows a value only to a request that names it. It keeps the last 10 000 values of each project in memory, until it stops. The MCP tools do not have these headers.
@@ -560,6 +560,10 @@ An error has one envelope. The common codes are:
 - `409` with `historyStepChanged` (from 1.17.7) when the step to undo or redo is not the one in `expectedTransaction`. `details` has `expected` and `actual`. `actual` is `null` when there is no step.
 - `409` with `requestRepeated` (from 1.17.7) when the server got the same request before and cannot give its answer again. This request changes nothing.
 - `409` with `projectFilesChanged` (from 1.17.5) when another program replaced the history of the project after a failed write. The engine changes nothing. Open the project again.
+- `409` with `folderReplaced` (from 1.17.7) when the path of the workspace leads to a different folder than at the start. The engine changes nothing. Put the folder back, or start Assemblash again.
+- `409` with `projectReplaced` (from 1.17.7) when the folder of an open project was replaced, for example by a backup. The engine changes nothing. Read the document or the page list again. The engine then opens the new folder. The earlier changes are in the old folder.
+
+  The engine examines folders on ext2, ext3, ext4, Btrfs, XFS, F2FS, ZFS, bcachefs, tmpfs, APFS, HFS+ and a local NTFS disk. A different file system, such as a network share, FUSE or an overlay, can change the number of a folder. There is no check there, and the engine works as before.
 - `500` with `saveUncertain` (from 1.17.5) when the disk did not confirm an edit and the engine could not take it back. The edit may have been saved. Do not send it again. Open the project again and read it first.
 - `409` for a project name that is not free: `projectExists` when a project has it, or `projectNameNotFree` when its folder has other files. `details` has the `id` and the `reason`: `leftovers`, `unfinishedCopy`, `claimed`, or `notEmpty`. Choose another name.
 - `404` for `pageSetNotFound` or `noSuchPage`.
@@ -601,7 +605,8 @@ The relay obeys these rules:
 
 - It uses the server that the workspace records. It does this only when the address is loopback and the server confirms the same workspace. It ignores a record for another workspace.
 - An editor before 1.17.7 can give a relative path for its workspace. The relay cannot know which folder that is. It then refuses each request and changes nothing. Stop that editor. Then start the editor of 1.17.7, or start the older editor with the complete path of the workspace.
-- Each request names the folder of the relay in the header `x-assemblash-workspace`. An editor from 1.17.7 compares it with the folder that it works in at that moment. When a folder got a new name or a link has a new target, they can be different. The editor then answers `421` with `otherWorkspace` and changes nothing. Send the request again. The relay then chooses the correct target. Only the relay uses this header. An older editor ignores it.
+- From 1.17.7, the relay and the editor keep to the folder that they started in. When a link has a new target or another folder has the name now, the program that sees it refuses each request and says that the folder was replaced. The HTTP code is `folderReplaced`. Nothing changes. It continues when the path leads to its folder again. To work in the new folder, start the editor and the agent again. When only one of the two sees a different folder, the agent gets the refusal too.
+- When the editor does not confirm its workspace, the relay asks again about once a second.
 - It sends the workspace access token when the workspace has one.
 - A server bound to a wider address is not recorded. Connect to its URL directly, with the token.
 - The editor ends an MCP session after five minutes without activity. The relay starts a new session. A client that connects to the URL directly must start a new session.
