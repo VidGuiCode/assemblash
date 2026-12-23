@@ -12,7 +12,7 @@
 //   --only <text>    run only the cases with a name that matches
 //   --shots <folder> write a screenshot of each theme, language and width
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startBrowser } from "../ui/browser-harness.mjs";
@@ -361,6 +361,63 @@ testCase("the question about an undo gives the keyboard back", { size: [900, 600
     await at.quiet(); await pause(150);
     at.check(await at.focus() === "canvas", `${answer}: the focus is at ${await at.focus()}`);
   }
+});
+
+// The folder or a file below the dialog changes. Nothing goes over it, and no
+// message says that something was saved.
+const bytes = (path) => ["document.json", "history/journal.jsonl"].map((name) => existsSync(join(path, name)) ? readFileSync(join(path, name), "utf8") : "none").join("\n");
+const paths = {
+  "a backup is in the place of the project": { swap: (id) => { renameSync(folder(id), `${folder(id)}-old`); cpSync(`${folder(id)}-backup`, folder(id), { recursive: true }); },
+    back: (id) => { rmSync(folder(id), { recursive: true }); renameSync(`${folder(id)}-old`, folder(id)); }, now: folder, says: /folder of this project was replaced/ },
+  "one file of the project is restored": { swap: (id) => writeFileSync(join(folder(id), "document.json"), readFileSync(join(`${folder(id)}-backup`, "document.json"))),
+    back: () => {}, now: folder, says: /project files changed outside/ },
+  "the workspace has another name": { swap: () => renameSync(workspace, `${workspace}-moved`),
+    back: () => { rmSync(workspace, { recursive: true, force: true }); renameSync(`${workspace}-moved`, workspace); }, now: (id) => join(`${workspace}-moved`, "projects", id), says: /workspace folder was replaced|not saved/ },
+};
+for (const [what, { swap, back, now, says }] of Object.entries(paths)) testCase(`${what} while the dialog is open`, { size: [900, 600], canvas: { guides: [v(10)] } }, async (at) => {
+  cpSync(folder(at.id), `${folder(at.id)}-backup`, { recursive: true });
+  await call(at.id, "/operations", { actor, operation: { op: "updateCanvas", guides: [v(11)] } });
+  await at.wait(`document.querySelector('.guide-row[data-guide="vertical:11:0"]')`, "the guide");
+  await at.openDialog();
+  const saved = bytes(folder(at.id));
+  swap(at.id);
+  try {
+    const before = bytes(now(at.id));
+    await at.click("[data-layout-apply]");
+    await at.closed(); await at.quiet(); await pause(200);
+    const status = await at.status();
+    at.check(says.test(status), `the message is ${status}`);
+    at.check(bytes(now(at.id)) === before, "something was written");
+    // A copy cannot have what the page shows. It is refused, or it has what is on the disk.
+    const copy = `${at.id}-copy`;
+    await at.click("#duplicate-project");
+    await at.wait(`document.querySelector("#name-dialog-input")?.getClientRects().length`, "the name");
+    await at.page.evaluate(`type(document.querySelector("#name-dialog-input"), "${copy}")`);
+    await pause(50);
+    await at.click("#name-dialog-confirm");
+    await pause(900); await at.quiet();
+    const made = existsSync(join(now(copy), "document.json"));
+    (result.copyAfter ??= {})[what] = { made, guides: made ? JSON.parse(readFileSync(join(now(copy), "document.json"), "utf8")).canvas.guides : null, status: await at.status() };
+    // When a project opens again, the engine makes the document from its history. That is no work of the copy.
+    at.check([before, saved].includes(bytes(now(at.id))), "the copy changed its source");
+    at.check(existsSync(workspace) !== existsSync(`${workspace}-moved`), "a new folder is at the old path");
+  } finally { back(at.id); }
+});
+
+testCase("a preview of a variant that fails does not stop a copy", { size: [900, 600], layer: "text" }, async (at) => {
+  await call(at.id, "/operations", { actor, operation: { op: "defineSlot", slot: { name: "headline", layer: at.layer, kind: "text", required: true } } });
+  await at.reload();
+  await at.page.evaluate("gate.holdVariants = true");
+  await at.page.evaluate(`document.querySelector("#preview-variant").click()`);
+  await at.wait("gate.held.length", "the preview");
+  await at.click("#duplicate-project");
+  await at.wait(`document.querySelector("#name-dialog-input")?.getClientRects().length`, "the name");
+  await at.page.evaluate(`type(document.querySelector("#name-dialog-input"), "${at.id}-made")`);
+  await pause(50);
+  await at.click("#name-dialog-confirm");
+  await pause(50);
+  await at.page.evaluate("gate.holdVariants = false, gate.held.shift()('pass')");
+  await at.wait(`document.querySelector('[role=tab][data-tab-id="${at.id}-made"][aria-selected=true]')`, "the copy");
 });
 
 testCase("with hidden panels, the canvas gets the keyboard back", { size: [900, 600] }, async (at) => {
@@ -900,6 +957,7 @@ try {
     window.gate = { held: [], hold: false, slowReads: 0 };
     window.fetch = async (path, init) => {
       if ((init?.method ?? "GET") === "GET" && gate.slowReads && /\\/document([?]|$)/.test(String(path))) await new Promise((go) => setTimeout(go, gate.slowReads));
+      if (gate.holdVariants && /\\/variants([/?]|$)/.test(String(path))) await new Promise((go) => gate.held.push(go));
       if (gate.holdCopy && /\\/duplicate([?]|$)/.test(String(path))) await new Promise((go) => gate.held.push(go));
       if (init?.method !== "POST" || !/\\/(operations|operation-batches|undo|redo)([/?]|$)/.test(String(path))) return real(path, init);
       const fate = gate.hold ? await new Promise((go) => gate.held.push(go)) : "pass";
@@ -991,7 +1049,7 @@ try {
       },
     };
     try {
-      await page.evaluate("gate.hold = false, gate.holdCopy = false, gate.slowReads = 0, gate.held.length = 0");
+      await page.evaluate("gate.hold = false, gate.holdCopy = gate.holdVariants = false, gate.slowReads = 0, gate.held.length = 0");
       if (setup.layer) {
         const text = setup.layer === "text";
         const { created } = await call(id, "/operations", { actor, operation: { op: "create", position: { at: "root" }, transform: { x: 100, y: 100, width: 200, height: 100 },
