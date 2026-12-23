@@ -30,7 +30,7 @@ The checks ran in a headless browser, on Linux. They did not run on a real scree
 
 - HTTP and MCP: a page change with `expectedRevision` beside another action than `removeUnchanged` is refused. Before, the field was ignored, and `remove` removed the page.
 - The MCP server refuses each check that the running editor is too old for, and names the version.
-- An edit, an undo, a redo and the page list take less time than in 1.17.6, by approximately 10 to 20 % in a project with 1000 steps on one Linux computer. The program is 1.2 MB larger.
+- An edit, an undo, a redo and the page list take less time. In a project with 1000 steps on one Linux computer, an undo took 5 to 10 % less than in 1.17.6, and the others at least 14 % less. The program is 1.2 MB larger.
 - Scripts: the browser checks wait for the new page after a reload. The check of the guides does not read a file that the editor renames.
 
 ### Fixed
@@ -51,6 +51,8 @@ Each of these faults was also in earlier releases.
 - A typed decimal point and the place of the caret stay when an earlier edit is saved. Before, `12.5` could become `125`.
 - A quick change back to an earlier value is saved. Before, it could be ignored. The same value again makes no undo step.
 - When a number is refused, you can type the same number again.
+- A list in the **Properties** panel keeps the keyboard when an earlier edit is saved. Before, **Delete** removed the layer.
+- Two quick clicks on the button for a new effect add two effects. Before, the second one was lost.
 - A colour that you type is saved with **Enter** or when you leave the field. Before, a part of it could be saved as a step of its own.
 - A new width or colour of a stroke keeps its dash pattern and its ends.
 - **Redo** is available while an **Undo** waits for its answer. Before, a quick **Redo** was ignored, and the next **Undo** took one step too many.
@@ -67,6 +69,7 @@ Each of these faults was also in earlier releases.
 - The CLI commands `undo` and `redo` take the newest step without a check. The CLI has no option for `expectedTransaction`, `removeUnchanged` or `expectedRevision` of a chart.
 - Studio 1.17.7 in a window that stays open while an earlier editor starts again does not undo, redo, remove a page or add a picture from a file. It says that the editor is older.
 - When a chart or a picture is refused after its file was imported, the file stays in the assets of the page, as in earlier releases.
+- The text of a gradient (JSON) that you did not apply is lost when an edit of the same layer is saved. The draft of styled runs is refused when you opened it before an earlier edit of the layer was saved. This was also in earlier releases.
 - `snapTo`, `assemblash snap` and `snap_layer` have the canvas and other layers as targets, not a guide. Releases before 1.17.6 cannot read a history with a new target.
 - A rotated layer snaps when you move it. When you change its size, it does not.
 - The grid and the bleed line do not attract. The lines of other pages do not attract.
