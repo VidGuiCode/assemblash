@@ -17,18 +17,28 @@
  */
 
 /** One interface action, queued until every earlier action has settled. */
-export interface QueuedAction {
+/**
+ * How an edit ended: `saved` made a step of the history, and `nothing` made
+ * none. An edit that was refused throws.
+ */
+export type Outcome = "saved" | "nothing";
+
+/** The rule for an action that edits a project: it says how it ended. */
+type Work =
+  /** `edits` is the project that it edits. */
+  | { edits: string | null; run: () => Promise<Outcome> }
+  /** A read, or work that does not edit the project on the page, as a preview or a copy. */
+  | { edits: null; run: () => Promise<unknown> };
+
+export type QueuedAction = ActionRules & Work;
+
+interface ActionRules {
   /** What this action is called in status and error messages. */
   label: string;
   /** A read that must not clear a refusal or claim a save is in progress. */
   background?: boolean;
   /** Changes nothing on the server. The other actions count as `writing`. */
   reads?: boolean;
-  /**
-   * `false` for work that writes but does not edit the project, as a preview
-   * or a copy. Without a word an action is an edit: see `unsettledEdits`.
-   */
-  edits?: boolean;
   /**
    * Latest-wins coalescing key. Two actions that are queued but not yet
    * dispatched and share a key do not both run: the newer replaces the
@@ -40,8 +50,6 @@ export interface QueuedAction {
    * delta would silently lose the distance it carried.
    */
   coalesceKey: string | null;
-  /** Performs the action. Never called for an action that was superseded. */
-  run: () => Promise<void>;
   /** Called when the action failed, with the error `run` rejected with. */
   onError?: (error: unknown) => void;
   /**
@@ -68,13 +76,26 @@ export interface QueueSettlement {
 /** Explicit outcomes for controls that retain a draft after a refused write. */
 export type ActionOutcome<T> = { status: "applied"; value: T } | { status: "refused"; error: unknown };
 
-/** How the last writing action ended, for an action that builds on it. */
-export interface WriteFate { failed: boolean }
+/** One edit, for an action that builds on it. `null` until it is settled. */
+export interface EditFate { outcome: Outcome | "refused" | null }
+
+/**
+ * Whether the edit that an undo is for was refused. An edit that made no step
+ * says nothing about it, so the one before it does.
+ */
+export function refusedLast(edits: readonly EditFate[]): boolean {
+  return edits.filter(({ outcome }) => outcome !== "nothing").at(-1)?.outcome === "refused";
+}
+
+/** The refused edits that are kept for each project. */
+const REFUSALS = 20;
 
 /** An action waiting in the queue, with its settlement and its timestamp. */
 interface PendingEntry {
   action: QueuedAction;
-  fate: WriteFate;
+  /** Edits have numbers in their order. */
+  number: number;
+  fate: EditFate;
   settled: { resolve: () => void };
   queuedAt: number;
 }
@@ -85,8 +106,9 @@ interface PendingEntry {
  */
 export class ActionQueue {
   private readonly pending: PendingEntry[] = [];
-  private running: QueuedAction | null = null;
-  private runningFate: WriteFate = { failed: false };
+  private running: PendingEntry | null = null;
+  private next = 1;
+  private readonly refusals = new Map<string, { number: number; error: unknown }[]>();
 
   /**
    * Observers for page chrome: busy indicators, instrumentation. Called on
@@ -102,26 +124,26 @@ export class ActionQueue {
 
   /** Whether an action that can change something is running or waiting. */
   get writing(): boolean {
-    return Boolean(this.running && !this.running.reads) || this.pending.some(({ action }) => !action.reads);
+    return Boolean(this.running && !this.running.action.reads) || this.pending.some(({ action }) => !action.reads);
   }
 
-  /**
-   * The newest writing action that is not settled, or `null`. An undo right
-   * behind an edit is for that edit: when it fails, there is nothing to undo.
-   */
-  get lastWrite(): WriteFate | null {
-    const waiting = this.pending.filter(({ action }) => !action.reads).at(-1);
-    return waiting?.fate ?? (this.running && !this.running.reads ? this.runningFate : null);
+  private unsettled(project: string): PendingEntry[] {
+    return [...(this.running ? [this.running] : []), ...this.pending].filter(({ action }) => action.edits === project);
   }
 
-  /**
-   * Each edit that is not settled. For an action that needs the result of all
-   * of them: a later one can succeed after an earlier refusal.
-   */
-  get unsettledEdits(): WriteFate[] {
-    const edits = (action: QueuedAction): boolean => !action.reads && action.edits !== false;
-    const waiting = this.pending.filter(({ action }) => edits(action)).map(({ fate }) => fate);
-    return this.running && edits(this.running) ? [this.runningFate, ...waiting] : waiting;
+  /** The edits of a project that are not settled, in their order: see `refusedLast`. */
+  editsBefore(project: string): EditFate[] {
+    return this.unsettled(project).map(({ fate }) => fate);
+  }
+
+  /** The number of the first edit of a project that is not settled, or of the next one. */
+  mark(project: string): number {
+    return this.unsettled(project)[0]?.number ?? this.next;
+  }
+
+  /** The first edit of a project that was refused since a `mark`. */
+  refusedSince(project: string, mark: number): { error: unknown } | null {
+    return this.refusals.get(project)?.find(({ number }) => number >= mark) ?? null;
   }
 
   /** How many actions are waiting. Exposed for diagnostics, not decisions. */
@@ -130,11 +152,11 @@ export class ActionQueue {
   }
 
   /** Use the same queue without coalescing or treating refusal as success. */
-  async outcome<T>(label: string, run: () => Promise<T>, options: { background?: boolean; reads?: boolean; edits?: boolean } = {}): Promise<ActionOutcome<T>> {
+  async outcome<T>(label: string, run: () => Promise<T>, options: { background?: boolean; reads?: boolean; edits: string | null }): Promise<ActionOutcome<T>> {
     let outcome: ActionOutcome<T> | undefined;
     await this.enqueue({
       label, coalesceKey: null, background: options.background ?? false, reads: options.reads ?? options.background ?? false, edits: options.edits,
-      run: async () => { outcome = { status: "applied", value: await run() }; },
+      run: async () => { outcome = { status: "applied", value: await run() }; return "saved" as const; },
       onError: (error) => { outcome = { status: "refused", error }; },
     });
     return outcome!;
@@ -150,6 +172,7 @@ export class ActionQueue {
   enqueue(action: QueuedAction): Promise<void> {
     return new Promise<void>((resolve) => {
       const settled = { resolve };
+      const entry: PendingEntry = { action, number: this.next++, fate: { outcome: null }, settled, queuedAt: performance.now() };
       if (action.coalesceKey !== null) {
         // Latest-wins, but only against the last waiting action. An older
         // same-key action further back sits before other actions — an undo,
@@ -159,6 +182,9 @@ export class ActionQueue {
         const earlier = this.pending[last];
         if (earlier && earlier.action.coalesceKey === action.coalesceKey) {
           this.pending.splice(last, 1);
+          // What waits for the older one gets the end of this one.
+          entry.number = earlier.number;
+          entry.fate = earlier.fate;
           try {
             earlier.action.onSuperseded?.();
           } catch {
@@ -168,34 +194,29 @@ export class ActionQueue {
           this.emitSettled(earlier.action.label, false, true, earlier.queuedAt, null);
         }
       }
-      this.pending.push({
-        action,
-        fate: { failed: false },
-        settled,
-        queuedAt: performance.now(),
-      });
+      this.pending.push(entry);
       if (!this.running) void this.pump();
       else this.emitActive();
     });
   }
 
   private async pump(): Promise<void> {
-    this.running = this.pending[0]?.action ?? null;
-    this.runningFate = this.pending[0]?.fate ?? this.runningFate;
+    this.running = this.pending[0] ?? null;
     this.emitActive();
     try {
       for (;;) {
         const next = this.pending.shift();
         if (!next) break;
-        this.running = next.action;
-        this.runningFate = next.fate;
+        this.running = next;
         const startedAt = performance.now();
         try {
-          await next.action.run();
+          const outcome = await next.action.run();
+          next.fate.outcome = outcome === "nothing" ? "nothing" : "saved";
           next.settled.resolve();
           this.emitSettled(next.action.label, true, false, next.queuedAt, startedAt);
         } catch (error) {
-          next.fate.failed = true;
+          next.fate.outcome = "refused";
+          this.refuse(next, error);
           // One refusal must not discard the actions behind it: they are
           // separate intents, each still owed a dispatch. Report and go on.
           try {
@@ -211,6 +232,12 @@ export class ActionQueue {
       this.running = null;
       this.emitActive();
     }
+  }
+
+  private refuse({ action, number }: PendingEntry, error: unknown): void {
+    if (action.edits === null || action.edits === undefined) return;
+    const list = [...(this.refusals.get(action.edits) ?? []), { number, error }];
+    this.refusals.set(action.edits, list.slice(-REFUSALS));
   }
 
   private emitActive(): void {

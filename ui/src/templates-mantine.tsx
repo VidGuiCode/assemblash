@@ -7,6 +7,7 @@ import * as api from "./api.js";
 import { formatCount, formatNumber, t } from "./i18n.js";
 import type { Document, Slot } from "./api.js";
 import { mountMantinePortal, useLocaleRevision } from "./mantine-root.js";
+import type { Outcome } from "./queue.js";
 
 /** What the template panel needs from the rest of the interface. */
 export interface Host {
@@ -15,7 +16,8 @@ export interface Host {
   say(message: string, kind?: "info" | "error"): void;
   /** Queues an action for the project on the screen now. */
   /** `work` does not edit the project. */
-  guard(what: string, run: (project: string) => Promise<void>, kind?: "write" | "work"): Promise<void>;
+  guard(what: string, run: (project: string) => Promise<void>, kind: "work"): Promise<void>;
+  guard(what: string, run: (project: string) => Promise<Outcome>, kind: "write"): Promise<void>;
   refresh(): Promise<void>;
 }
 
@@ -222,7 +224,9 @@ function TemplatesPanel({ host, projectController }: {
       await host.refresh();
       setValues((previous) => new Map(previous));
       host.say(t("templates.importedImage", { file: file.name, slot }));
-    });
+      // The image is in the project, and Undo does not take it out.
+      return "nothing";
+    }, "write");
   }
 
   const assets = host.document()?.assets ?? [];

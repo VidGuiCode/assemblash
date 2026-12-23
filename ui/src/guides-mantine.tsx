@@ -39,6 +39,7 @@ export function guideProblemMessage(problem: GuideProblem): string {
     case "tooMany": return t("guides.tooMany", { limit: formatNumber(MAX_GUIDES) });
     case "gone": return t("guides.gone");
     case "unreadable": return t("guides.unreadable");
+    case "number": return t("guides.number");
     case "changed": return t("layouts.refused");
     case "noRoom": return t("layouts.noRoom", { count: formatNumber(problem.count), limit: formatNumber(MAX_GUIDES) });
   }

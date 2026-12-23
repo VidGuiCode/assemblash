@@ -59,8 +59,8 @@ import type { FontSelector } from "./fonts.js";
 import { mountFontSelectorMantine as mountFontSelector } from "./font-selector-mantine.js";
 import { mountFontsMantine } from "./fonts-mantine.js";
 import { formatCount, formatNumber, getLocale, setLocale, t as translate, type MessageKey } from "./i18n.js";
-import { ActionQueue } from "./queue.js";
-import type { QueueSettlement } from "./queue.js";
+import { ActionQueue, refusedLast } from "./queue.js";
+import type { Outcome, QueueSettlement } from "./queue.js";
 import { mountProjectCreate } from "./project-create-mantine.js";
 import { stepActor, stepLabel } from "./activity-view.js";
 import { mountNamePrompt } from "./name-prompt-mantine.js";
@@ -805,20 +805,24 @@ let shapeControlErrorsSelection = "";
  * earlier ones. Busy chrome and error text are the queue's and `report`'s
  * business now, so nothing here decides whether "now" is a good moment.
  */
-/** `work` writes something, but does not edit the project: a preview, a copy. */
-type GuardKind = "write" | "work" | "read" | "background";
+/** `work` writes something, but does not edit the project: a preview, a copy, a font. */
+type GuardKind = "work" | "read" | "background";
 
-async function guard(what: string, run: () => Promise<void>, kind: GuardKind = "write"): Promise<void> {
+async function guard(what: string, run: () => Promise<void>, kind: GuardKind): Promise<void>;
+/** An edit of a project says how it ended. A refusal throws: see `Outcome`. */
+async function guard(what: string, run: () => Promise<Outcome>, kind: { edits: string }): Promise<void>;
+async function guard(what: string, run: () => Promise<Outcome | void>, kind: GuardKind | { edits: string }): Promise<void> {
+  const edits = typeof kind === "string" ? null : kind.edits;
   await queue.enqueue({
     label: what,
     coalesceKey: null,
     background: kind === "background",
     reads: kind === "read" || kind === "background",
-    edits: kind === "write",
+    edits,
     run: async () => {
       const target = shownTarget();
       try {
-        await run();
+        return await run() as Outcome;
       } catch (error) {
         // The message says that the page shows the current state.
         const cut = error instanceof api.ConnectionError;
@@ -928,17 +932,15 @@ function connectionMessage(error: api.ConnectionError): string {
 function report(_what: string, error: unknown): void {
   noteRefusal();
   setSaveState("ph-warning-circle", "save.needsAttention");
-  if (error instanceof api.ApiError) {
-    say(apiErrorMessage(error), "error");
-  } else if (error instanceof NoFonts) {
-    say(translate("fonts.noneInstalled"), "error");
-  } else if (error instanceof GuideProblem) {
-    say(guideProblemMessage(error), "error");
-  } else if (error instanceof api.ConnectionError) {
-    say(connectionMessage(error), "error");
-  } else {
-    say(translate("errors.unexpected", { message: String(error) }), "error");
-  }
+  say(errorMessage(error), "error");
+}
+
+function errorMessage(error: unknown): string {
+  if (error instanceof api.ApiError) return apiErrorMessage(error);
+  if (error instanceof NoFonts) return translate("fonts.noneInstalled");
+  if (error instanceof GuideProblem) return guideProblemMessage(error);
+  if (error instanceof api.ConnectionError) return connectionMessage(error);
+  return translate("errors.unexpected", { message: String(error) });
 }
 
 /**
@@ -972,7 +974,8 @@ const fontsPanel = mountFontsMantine({
   project: () => state.project,
   document: () => state.document,
   say,
-  guard,
+  // A font is in the store and not in the project.
+  guard: (what, run) => guard(what, run, "work"),
   refresh: () => refresh(),
   fontsChanged: (listing) => {
     setFontCount(listing.families.length);
@@ -1827,13 +1830,17 @@ el("rulers").addEventListener("pointerdown", (event) => {
 });
 
 /** Queues an action that belongs to the project on the screen now. */
-async function guardProject(what: string, run: (project: string) => Promise<void>, kind: GuardKind = "write"): Promise<void> {
+async function guardProject(what: string, run: (project: string) => Promise<void>, kind: GuardKind): Promise<void>;
+async function guardProject(what: string, run: (project: string) => Promise<Outcome>, kind: "write"): Promise<void>;
+async function guardProject(what: string, run: (project: string) => Promise<Outcome | void>, kind: GuardKind | "write"): Promise<void> {
   const project = state.project;
   if (!project) return;
-  await guard(what, async () => {
+  const checked = async (): Promise<Outcome | void> => {
     requireProject(project);
-    await run(project);
-  }, kind);
+    return run(project);
+  };
+  if (kind === "write") await guard(what, checked as () => Promise<Outcome>, { edits: project });
+  else await guard(what, checked as () => Promise<void>, kind);
 }
 
 /**
@@ -1878,7 +1885,7 @@ function editPages(what: string, plan: (pages: readonly string[], project: strin
   void guardProject(what, async (project) => {
     try {
       const planned = plan(basis.pages, project);
-      if (!planned) return;
+      if (!planned) return "nothing";
       pagesBusy = true;
       drawPageControls();
       const before = basis.pages;
@@ -1886,12 +1893,13 @@ function editPages(what: string, plan: (pages: readonly string[], project: strin
       movePageBases(project, before, result.pages);
       await refresh(planned.show(result));
       say(planned.message(result));
+      return "saved";
     } finally {
       pageBases.delete(basis);
       pagesBusy = false;
       drawPageControls();
     }
-  });
+  }, "write");
 }
 
 /** Adds a blank page after another one, or at the start, and shows it. */
@@ -3797,7 +3805,7 @@ function drawInspectorContent(): void {
             if (!current || current.type !== "text") throw new Error(translate("runs.notSent"));
             runsDrafts.set(runsKey(capture), startRuns(runsCapture(capture.project, doc, current)));
             applyDocument(doc);
-          }, { reads: true });
+          }, { reads: true, edits: null });
           return outcome.status === "refused" ? String(outcome.error) : null;
         },
       }));
@@ -5097,7 +5105,11 @@ async function readPage(target: EditTarget): Promise<Document> {
 }
 
 /** What a write answers. */
-type WriteResult = { version: number; revision?: string; created?: string[]; document?: Document };
+type WriteResult = {
+  version: number; revision?: string; created?: string[]; document?: Document;
+  /** The page has the value already, and nothing was sent. */
+  unchanged?: true;
+};
 /** Writes an edit to `target`, for exactly the page `doc`. */
 type EditAttempt = (target: EditTarget, doc: Document) => Promise<WriteResult>;
 
@@ -5175,6 +5187,7 @@ async function queueEdit(what: string, edit: PendingEdit, attempt: EditAttempt, 
   await queue.enqueue({
     label: what,
     coalesceKey: key,
+    edits: edit.target.project,
     run: async () => {
       const result = await writeEdit(edit, attempt, needs);
       saved = true;
@@ -5183,6 +5196,7 @@ async function queueEdit(what: string, edit: PendingEdit, attempt: EditAttempt, 
         if (done) done(result);
         else say(translate("status.editDone", { version: result.version }));
       }
+      return result.unchanged ? "nothing" : "saved";
     },
     onError: (error) => {
       // The message of the edit before it is still there.
@@ -5222,7 +5236,7 @@ async function submitRuns(draft: RunsDraft): Promise<RunsSubmit> {
     takeOver(from, doc);
     applyDocument(doc);
     say(translate("status.editDone", { version: result.version }));
-  });
+  }, { edits: draft.capture.project });
   if (outcome.status === "applied") return { status: "applied" };
   report("apply runs", outcome.error);
   return { status: acknowledged ? "committed" : outcome.error instanceof api.ApiError && !api.isUncertain(outcome.error) ? "refused" : "unknown", error: acknowledged ? translate("runs.committed") : outcome.error instanceof api.ApiError ? apiErrorMessage(outcome.error) : `${translate("runs.failed")} ${String(outcome.error)}` };
@@ -5263,7 +5277,7 @@ async function send(
   await queueEdit(what, startEdit(target, made ? [] : [operation], basis),
     async (on, doc) => {
       const now = made ? operation(doc) : operation;
-      if (!now || isThere(doc, now)) return { version: api.versionOf(doc), revision: api.revisionOf(doc) ?? undefined };
+      if (!now || isThere(doc, now)) return { version: api.versionOf(doc), revision: api.revisionOf(doc) ?? undefined, unchanged: true };
       return api.applyOperation(on.project, pageOf(on), now, api.versionOf(doc), false, api.revisionOf(doc));
     },
     { key: made || basis ? null : coalesceKeyOf(operation), onRefusal });
@@ -6940,7 +6954,7 @@ updates.configure({
           };
         }),
       });
-    }, { background: true });
+    }, { background: true, edits: null });
     if (result.status !== "applied") throw result.error;
   },
 });
@@ -7684,7 +7698,7 @@ window.addEventListener("click", (event) => {
  */
 function startStep(direction: Direction): void {
   if (stepQuestion.isOpen() || !state.project) return;
-  const before = queue.lastWrite;
+  const before = queue.editsBefore(state.project);
   const questions = stepQuestion.count();
   // An undo that waits is what a redo after it takes, and the opposite.
   const last = [...waitingSteps].filter((step) => step.project === state.project).at(-1);
@@ -7695,31 +7709,38 @@ function startStep(direction: Direction): void {
   void guardProject(direction, async (project) => {
     // An edit that is not saved is not there to undo: the step before it stays.
     // And a press from before a question is not an answer to it.
-    if (before?.failed || stepQuestion.count() !== questions || opposite && !opposite.done) return;
-    await takeKnownStep(project, direction);
+    if (refusedLast(before) || stepQuestion.count() !== questions || opposite && !opposite.done) return "nothing";
+    const taken = await takeKnownStep(project, direction);
     own.done = stepQuestion.count() === questions;
-  }).finally(() => {
+    return taken ? "saved" : "nothing";
+  }, "write").finally(() => {
     waitingSteps.delete(own);
     drawUndoState();
   });
 }
 
-async function takeKnownStep(project: string, direction: Direction): Promise<void> {
+/** Answers whether a step was taken, and not only shown. */
+async function takeKnownStep(project: string, direction: Direction): Promise<boolean> {
   const ledger = stepLedgers.get(project);
   // The second round is for own work whose answer got lost.
   for (let round = 0; round < 2; round++) {
     const next = ledger?.next(direction);
     if (next && "take" in next) {
       try {
-        return await takeStep(project, direction, next.take);
+        await takeStep(project, direction, next.take);
+        return true;
       } catch (error) {
         if (!stepIsAnother(error)) throw error;
       }
     }
     const list = await readSteps(project);
-    if (!ledger?.find(list)) return askStep(project, direction, list);
+    if (!ledger?.find(list)) {
+      askStep(project, direction, list);
+      return false;
+    }
   }
   askStep(project, direction, await readSteps(project));
+  return false;
 }
 
 function stepIsAnother(error: unknown): boolean {
@@ -7755,14 +7776,16 @@ function askStep(project: string, direction: Direction, list: api.PageList, chan
     }),
     confirm: () => void guardProject(direction, async (shown) => {
       // The answer is for the project that the person sees.
-      if (shown !== project) return;
+      if (shown !== project) return "nothing";
       try {
         await takeStep(project, direction, step.transaction);
+        return "saved";
       } catch (error) {
         if (!stepIsAnother(error)) throw error;
         askStep(project, direction, await readSteps(project), true);
+        return "nothing";
       }
-    }),
+    }, "write"),
   });
   // The page can show what the other client made while the person decides.
   void guard("follow", () => refresh(), "background");
@@ -8723,16 +8746,14 @@ function renameProjectFlow(id: string, currentName: string | null): void {
  */
 function duplicateProjectFlow(id: string, currentName: string | null): void {
   // The person copies the project as the page shows it, with the edits that
-  // wait. Only the project on the screen can have such edits. One of them can
-  // be refused while the person types the name.
-  const waiting = () => id === state.project ? queue.unsettledEdits : [];
-  const asked = waiting();
+  // wait. One of them can be refused while the person types the name.
+  const since = queue.mark(id);
   requestName("projects.duplicateTitle", "common.name", "projects.duplicate", (name) => {
-    const edits = [...asked, ...waiting()];
     void guard("copy project", async () => {
-      if (edits.some((edit) => edit.failed)) {
-        // An own message: a later action can have replaced the one of the refusal.
-        say(translate("projects.notDuplicated"), "error");
+      const refused = queue.refusedSince(id, since);
+      if (refused) {
+        // With the reason: a later action can have replaced the message of the refusal.
+        say(translate("projects.notDuplicated", { reason: errorMessage(refused.error) }), "error");
         return;
       }
       if (!roomForProject()) return;
@@ -8920,7 +8941,7 @@ configureActivity({
   },
   undo(entry) {
     void guard("undo agent step", async () => {
-      if (!entry.canUndo || !await activityTarget(entry)) return;
+      if (!entry.canUndo || !await activityTarget(entry)) return "nothing";
       try {
         const result = await api.undoAgentStep(entry.project, entry.transaction, entry.version);
         say(translate("status.undoDone", { version: result.version }));
@@ -8928,13 +8949,13 @@ configureActivity({
         if (error instanceof api.ApiError && (error.code === "agentStepChanged" || error.code === "versionConflict")) {
           await refresh();
           void readActivity();
-          say(translate("activity.agentStepChanged"), "error");
-          return;
+          throw new api.ApiError("agentStepChanged", "step not undone", null);
         }
         throw error;
       }
       await refresh();
-    });
+      return "saved";
+    }, { edits: entry.project });
   },
 });
 
@@ -9190,7 +9211,7 @@ async function followDocument(change: Change): Promise<void> {
       if (!state.project) drawActivity();
       drawTabs();
     }
-  }, { background: true });
+  }, { background: true, edits: null });
   if (result.status === "refused") {
     const error = result.error;
     if (error instanceof api.ApiError && error.code === "noSuchProject") {

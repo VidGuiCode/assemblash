@@ -2,6 +2,7 @@ import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { Button, Flex, Modal, Stack, Text } from "@mantine/core";
 import { t } from "./i18n.js";
 import { mountMantinePortal, useLocaleRevision } from "./mantine-root.js";
+import { guardPresses, useOffer } from "./offers.js";
 import type { Direction } from "./steps.js";
 
 /** One step, in words. A function, so a new language draws it again. */
@@ -18,12 +19,13 @@ interface Question {
   confirm(): void;
 }
 
-interface Controller { show?(question: Question | null): void; closed?(): void }
+interface Asked extends Question { number: number }
+interface Controller { show?(question: Asked | null): void; closed?(): void }
 
 function StepQuestionView({ controller }: { controller: Controller }) {
   useLocaleRevision();
   // The text stays while the dialog closes.
-  const [question, setQuestion] = useState<Question | null>(null);
+  const [question, setQuestion] = useState<Asked | null>(null);
   const [opened, setOpened] = useState(false);
   const cancel = useRef<HTMLButtonElement>(null);
   const close = useCallback(() => { controller.closed?.(); setOpened(false); }, [controller]);
@@ -46,6 +48,7 @@ function StepQuestionView({ controller }: { controller: Controller }) {
     if (next) setQuestion(next);
     setOpened(next !== null);
   };
+  useOffer(opened && question ? String(question.number) : null);
   const undoing = question?.direction !== "redo";
   const text = question?.text();
   return (
@@ -102,6 +105,18 @@ export interface StepQuestion {
   close(project?: string): void;
 }
 
+/** Closes the question, when there is one. */
+let escape = (): boolean => false;
+
+// The question can open above another dialog, which listens for Escape too. One
+// Escape closes one dialog. So this listener starts with the module: each dialog
+// adds its own later, when it mounts.
+if (typeof window !== "undefined") window.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || event.isComposing || !escape()) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+}, true);
+
 export function mountStepQuestion(): StepQuestion {
   const root = window.document.createElement("div");
   root.dataset["island"] = "step-question";
@@ -111,11 +126,19 @@ export function mountStepQuestion(): StepQuestion {
   let asked = 0;
   let current: Question | null = null;
   controller.closed = () => { current = null; };
+  guardPresses();
+  escape = () => {
+    if (!current) return false;
+    current = null;
+    controller.show?.(null);
+    return true;
+  };
   return {
     ask(question) {
       asked++;
-      current = { ...question, changed: question.changed ?? false };
-      controller.show?.(current);
+      const next = { ...question, changed: question.changed ?? false, number: asked };
+      current = next;
+      controller.show?.(next);
     },
     isOpen: () => current !== null,
     count: () => asked,

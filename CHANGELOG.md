@@ -25,10 +25,12 @@ The checks ran in a headless browser, on Linux. They did not run on a real scree
 
 Each of these faults was also in earlier releases.
 
-- Studio can edit the guides of a page that has an entry of another program with a number such as `45.0`. Before, each edit of the guides was refused. An entry with a whole number above 9007199254740991 still stops the edit, because a browser would change that number.
+- Studio can edit the guides of a page that has an entry of another program with a number such as `45.0`. Before, each edit of the guides was refused.
+- When a guide or an entry that stays in the list has a whole number above 9007199254740991 or below -9007199254740991, Studio does not change the guides and gives the reason. A browser cannot keep each such number exactly. You can still remove the guide that has the number. Before, an edit of the guides could change such a number without a warning: 1.17.7 stored 9007199254740993 as 9007199254740992.
 - A copy of a project has the name that you type. Before, it had the name of its source.
-- When an edit of the project is refused before a copy of the project is made, Studio does not make the copy. It says that an edit was not saved and that no copy was made. Before, the copy was made without the edit, and its message replaced the refusal.
-- After the question about the **Undo** or **Redo** of a step of another client, the keyboard is for the page again. Before, no part of the page had it.
+- When an edit that waits is refused before a copy of the project is made, Studio does not make the copy, and the message gives the reason of the refusal. This includes **Undo** of an agent step in the activity list. Before, the copy was made without the edit, and its message replaced the refusal.
+- An **Undo** that waits behind a refused edit does not take an older step when there is an action between them that makes no step, such as a copy or a page removal that you cancel.
+- After the question about the **Undo** or **Redo** of a step of another client, the keyboard is for the page again. Before, no part of the page had it. When the question is above another dialog, **Escape** closes only the question.
 
 ### Known limits
 

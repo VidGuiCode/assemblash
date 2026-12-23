@@ -3,7 +3,8 @@
 // It shows the page of the store of `showGuides`, so it always draws the size,
 // margins and guides that Studio has now. What the person confirms is exactly
 // what is drawn: `layoutKey` goes with the edit, and `editedGuides` refuses the
-// edit when the canvas has another key.
+// edit when the canvas has another key. `offers.ts` refuses a press that began
+// on something else than what is drawn when it ends.
 //
 // While it is open, no key reaches the page behind it: see `keepKeyboard`.
 
@@ -16,7 +17,7 @@ import { guidesOf, layoutKey, layoutLines, LAYOUTS, MAX_GUIDES, onPage, sameLayo
 import { formatCount, formatNumber, t, type MessageKey } from "./i18n.js";
 import { mountMantinePortal, useLocaleRevision } from "./mantine-root.js";
 import { safeMargins } from "./measure.js";
-import { judgePresses, type PressEvent } from "./presses.js";
+import { guardPresses, useOffer } from "./offers.js";
 
 export const LAYOUT_BUTTON = "guides-layout";
 
@@ -42,60 +43,29 @@ const inDialog = (element: Element | null): boolean =>
  * Keeps the keyboard in the dialog until it closes. A control that goes away or
  * goes off gives the focus to the page, where Delete removes a layer. So each
  * key passes here first: one that is not for a dialog does nothing.
- *
- * The key that closed the dialog can still be down. Its repeats are not for the
- * button or the page that has the focus then.
  */
 function keepKeyboard(focus: () => void, close: () => void): () => void {
   const back = (): void => { if (!inDialog(document.activeElement)) focus(); };
   const later = (): void => { window.setTimeout(() => { if (open) back(); }, 0); };
   let open = true;
-  let closedAt = 0;
   const stop = (event: Event): void => { event.preventDefault(); event.stopImmediatePropagation(); };
   const key = (event: KeyboardEvent): void => {
-    if (!open) {
-      // The dialog can close before this listener gets the same press.
-      if (event.timeStamp <= closedAt) return;
-      if (event.type === "keydown" && event.repeat) return stop(event);
-      window.removeEventListener("keydown", key, true);
-      window.removeEventListener("keyup", key, true);
-      return;
-    }
-    if (event.type !== "keydown") return;
+    // The dialog can close before this listener gets the same press.
+    if (!open) return;
     if (event.target instanceof Element && inDialog(event.target)) return;
     stop(event);
     if (event.key === "Escape") close();
     else back();
   };
   window.addEventListener("keydown", key, true);
-  window.addEventListener("keyup", key, true);
   document.addEventListener("focusin", later, true);
   document.addEventListener("focusout", later, true);
   return () => {
     open = false;
-    closedAt = performance.now();
+    window.removeEventListener("keydown", key, true);
     document.removeEventListener("focusin", later, true);
     document.removeEventListener("focusout", later, true);
   };
-}
-
-/** The canvas that the dialog draws, or `null` when it is closed. */
-const drawing = (): string | null => document.querySelector<HTMLElement>("#layout-guides [data-layout-key]")?.dataset["layoutKey"] ?? null;
-
-/**
- * The page can change below a press, and a browser gives the click of a finger
- * to what is there at its end. So no control of the dialog gets a click whose
- * press began on another drawing. `presses.ts` has the rule.
- */
-function guardPresses(): void {
-  const counts = judgePresses((run) => { window.setTimeout(run, 0); });
-  for (const type of ["pointerdown", "pointercancel", "keydown", "keyup", "click"]) {
-    window.addEventListener(type, (event) => {
-      if (counts(event as PressEvent, drawing()) || !(event.target instanceof Element) || !event.target.closest("[data-layout-key]")) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-    }, true);
-  }
 }
 
 function Preview({ canvas, lines }: { canvas: GuideView["canvas"]; lines: readonly { axis: string; position: number }[] }) {
@@ -112,8 +82,8 @@ function Preview({ canvas, lines }: { canvas: GuideView["canvas"]; lines: readon
   </svg>;
 }
 
-function Content({ view, waits, apply, close, focus }: {
-  view: GuideView; waits: boolean; apply(edit: GuideEdit): GuideProblem | null; close(): void; focus: { current: () => void };
+function Content({ view, opening, waits, apply, close, focus }: {
+  view: GuideView; opening: number; waits: boolean; apply(edit: GuideEdit): GuideProblem | null; close(): void; focus: { current: () => void };
 }) {
   const { canvas } = view;
   const key = layoutKey(canvas);
@@ -124,6 +94,7 @@ function Content({ view, waits, apply, close, focus }: {
   const [refused, setRefused] = useState<GuideProblem | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const alert = useRef<HTMLParagraphElement>(null);
+  useOffer(JSON.stringify([opening, view.page, key]), `${name} ${area}`);
 
   const unreadable = unreadableGuides(canvas);
   const safe = safeMargins(canvas);
@@ -183,7 +154,7 @@ function Content({ view, waits, apply, close, focus }: {
         ? fact("cell", t("layouts.cell"), t("layouts.size", { width: formatNumber(layout.cell.width), height: formatNumber(layout.cell.height) }))
         : fact("cell", t("layouts.column"), t("guides.readout", { position: formatNumber(layout.cell.width) })))}
     </dl>
-    {guides.length > 0 && <Text size="sm" data-fact="replaces">
+    {guides.length > 0 && problem === null && <Text size="sm" data-fact="replaces">
       {[formatCount("layouts.replaces", guides.length), outside ? formatCount("layouts.outside", outside) : "", t("layouts.undo")].filter(Boolean).join(" ")}
     </Text>}
     {waits && <Text size="sm" role="status" data-fact="waits">{t("layouts.waits")}</Text>}
@@ -242,7 +213,7 @@ function LayoutGuides<Target>({ host, controller }: { host: LayoutHost<Target>; 
   return <Modal id="layout-guides" data-state={opened ? "open" : "closed"} opened={opened} onClose={close} title={t("layouts.title")}
     centered size="min(34rem, calc(100vw - 2rem))" padding="lg" closeOnClickOutside={false} returnFocus={false}
     transitionProps={{ duration: 0 }} closeButtonProps={{ "aria-label": t("common.close") }}>
-    {asked && view && <Content key={asked.count} view={view} waits={host.waits(asked.target)} apply={(edit) => host.apply(edit, asked.target)} close={close} focus={focus} />}
+    {asked && view && <Content key={asked.count} opening={asked.count} view={view} waits={host.waits(asked.target)} apply={(edit) => host.apply(edit, asked.target)} close={close} focus={focus} />}
   </Modal>;
 }
 

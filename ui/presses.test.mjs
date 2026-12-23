@@ -3,55 +3,121 @@ import assert from "node:assert/strict";
 
 import { judgePresses } from "./.test-dist/presses.js";
 
-// One line is [event, what shows]. "turn" ends the event that runs, as the
-// browser does. The answer of a click is `true` when it counts.
-const down = (pointerId) => ({ type: "pointerdown", pointerId });
+// A line is [time, what, answer]. "change" is an offer that opens, changes or
+// closes, "choice" is a choice of the person in it, and "shown" is one frame of
+// the page: each change waits for its own. Without a word the
+// answer is `true`. Between two times, each event has ended.
+const down = (pointerId, more) => ({ type: "pointerdown", pointerId, pointerType: "touch", ...more });
+const up = (pointerId) => ({ type: "pointerup", pointerId });
 const cancel = (pointerId) => ({ type: "pointercancel", pointerId });
 const click = (pointerId) => ({ type: "click", pointerId, detail: 1 });
-const tool = { type: "click", pointerId: -1, detail: 0 };
-const press = (code, repeat = false) => ({ type: "keydown", code, repeat });
+/** The click of a key, and of an assistive tool. */
+const bare = { type: "click", pointerId: -1, detail: 0 };
+const key = (code, more) => ({ type: "keydown", code, key: code === "Space" ? " " : code, ...more });
 const release = (code) => ({ type: "keyup", code });
-const turn = "turn";
-const [A, B, closed] = ["a", "b", null];
+const [change, choice, shown, blur] = ["change", "choice", "shown", { type: "blur" }];
+const repeat = { repeat: true };
 
-const TABLE = [
-  ["a pointer, nothing changes", [[down(1), A], turn, [click(1), A, true]]],
-  ["a pointer, a change during the press", [[down(1), A], turn, [click(1), B, false]]],
-  ["a pointer, a new press after the change", [[down(1), A], turn, [click(1), B, false], turn, [down(1), B], turn, [click(1), B, true]]],
-  ["a pointer, a change and the same drawing again", [[down(1), A], turn, [click(1), A, true]]],
-  ["a finger, a change, then Tab, then the finger goes up", [[down(7), A], turn, [press("Tab"), B], turn, [release("Tab"), B], turn, [click(7), B, false]]],
-  ["the same, and no turn ends between the events", [[down(7), A], [press("Tab"), B], [release("Tab"), B], [click(7), B, false]]],
-  ["a finger, a change, then a second finger", [[down(7), A], turn, [down(8), B], turn, [click(7), B, false], turn, [click(8), B, true]]],
-  ["a second finger does not lend its press", [[down(7), A], turn, [down(8), B], turn, [click(8), B, true], turn, [click(7), B, false]]],
-  ["a finger that is lost", [[down(7), A], turn, [cancel(7), A], turn, [click(7), A, false]]],
-  ["a press from before the dialog opened", [[down(1), closed], turn, [click(1), A, false]]],
-  ["a pointer that nobody saw go down", [[click(3), A, false]]],
-  ["Enter", [[press("Enter"), A], [tool, A, true]]],
-  ["Enter that opened the dialog, and its repeat", [[press("Enter"), closed], turn, [press("Enter", true), A], [tool, A, false]]],
-  ["a repeat of a press that nobody saw", [[press("Enter", true), A], [tool, A, false]]],
-  ["Space, nothing changes", [[press("Space"), A], turn, [release("Space"), A], [tool, A, true]]],
-  ["Space, a change during the press", [[press("Space"), A], turn, [release("Space"), B], [tool, B, false]]],
-  ["Space, a change, then a pointer goes down and up", [[press("Space"), A], turn, [down(1), B], turn, [click(1), B, true], turn, [release("Space"), B], [tool, B, false]]],
-  ["Space, a change, then Tab, then Space goes up", [[press("Space"), A], turn, [press("Tab"), B], turn, [release("Space"), B], [tool, B, false]]],
-  ["a held arrow key, a change between two repeats", [[press("ArrowRight"), A], [tool, A, true], turn, [press("ArrowRight", true), B], [tool, B, false]]],
-  ["a label makes a second click", [[down(1), A], turn, [click(1), A, true], [tool, A, true]]],
-  ["a label makes a second click, after a change", [[down(1), A], turn, [click(1), B, false], [tool, B, false]]],
-  ["a tool, no press", [[tool, A, true]]],
-  ["a tool, after an earlier press and a change", [[down(1), A], turn, [click(1), A, true], turn, [tool, B, true]]],
-  ["a tool, after a press that ended beside a control", [[down(1), A], turn, [tool, B, true]]],
-  ["a tool, after a key and a change", [[press("Tab"), A], turn, [release("Tab"), A], turn, [tool, B, true]]],
-  ["a tool, while a finger is down since before the change", [[down(7), A], turn, [tool, B, true], turn, [click(7), B, false]]],
-  ["a click without a pointer number", [[{ type: "pointerdown" }, A], turn, [{ type: "click", detail: 1 }, B, false]]],
-];
+const TABLE = {
+  "nothing was offered yet": [[10, down(1)], [20, up(1)], [20, click(1), true], [30, key("ArrowLeft", repeat), true]],
+  "a pointer, no change": [[1, change], [2, shown], [10, down(1)], [20, up(1)], [20, click(1), true]],
+  "a press from before the dialog opened": [[10, down(1)], [20, change], [25, shown], [30, up(1)], [30, click(1), false]],
+  "a press during a change, then a new press": [[10, down(1)], [20, change], [25, shown], [30, click(1), false], [40, down(1)], [50, click(1), true]],
+  "an offer that looks the same again": [[10, down(1)], [20, change], [21, shown], [30, change], [31, shown], [40, click(1), false]],
+  "a dialog that closes below a finger, and what is under it": [[1, change], [2, shown], [10, down(7)], [20, change], [25, shown], [30, up(7)], [30, click(7), false]],
+  "a finger, then an arrow key that changes the choice": [[1, change], [2, shown], [10, down(7)], [20, key("ArrowRight")], [20, bare, true], [20, choice], [25, shown], [30, release("ArrowRight")], [40, up(7)], [40, click(7), false]],
+  "a press before the page shows the change": [[20, change], [22, down(1)], [30, shown], [40, up(1)], [40, click(1), false]],
+  "a click before the page shows the change": [[20, change], [22, down(1)], [24, click(1), false]],
+  "a key before the page shows the change": [[20, change], [22, key("Enter")], [22, bare, false]],
+  "a choice, and a press for it before the page shows it": [[1, change], [2, shown], [10, down(1)], [20, up(1)], [20, click(1), true], [20, choice], [22, down(1)], [24, up(1)], [24, click(1), true]],
+  "the choice of a key, and Enter at once": [[1, change], [2, shown], [10, key("ArrowRight")], [10, bare, true], [10, choice], [11, release("ArrowRight")], [12, key("Enter")], [12, bare, true]],
+  "a choice, then a change of another client before the page shows it": [[1, change], [2, shown], [10, down(1)], [20, up(1)], [20, click(1), true], [20, choice], [21, change], [22, down(1)], [24, click(1), false]],
+  "a choice and a change of another client in one drawing": [[1, change], [2, shown], [10, down(1)], [20, up(1)], [20, click(1), true], [20, change], [20, choice], [22, down(1)], [24, click(1), false], [30, shown], [30, shown], [40, down(1)], [41, click(1), true]],
+  "a choice and a change of another client in the event of the choice": [[1, change], [2, shown], [20, down(1)], [20, click(1), true], [20, choice], [20, change], [22, down(1)], [24, click(1), false]],
+  "a change of another client, then a choice, in one frame": [[1, change], [2, shown], [20, change], [21, choice], [22, down(1)], [24, click(1), false], [30, shown], [30, shown], [40, down(1)], [41, click(1), true]],
+  "a held Enter, and a change of another client": [[1, change], [2, shown], [10, key("Enter")], [10, bare, true], [15, change], [16, down(1)], [17, click(1), false]],
+  "a click that does not count, and a change in it": [[10, down(1)], [20, change], [21, shown], [30, click(1), false], [30, change], [32, down(1)], [33, click(1), false]],
+  "a tool chooses while a change of another client does not show yet": [[20, change], [21, bare, true], [21, choice], [22, down(1)], [23, click(1), false], [30, shown], [30, shown], [40, down(1)], [41, click(1), true]],
+  "a second change before the page shows the first": [[20, change], [25, change], [26, shown], [27, shown], [30, down(1)], [35, click(1), true]],
+  "a press between two changes": [[20, change], [21, shown], [22, down(1)], [25, change], [26, shown], [35, click(1), false]],
+  "a busy page gets the press after the change": [[30, change], [31, shown], [40, down(1), true, 10], [41, click(1), false]],
+  "the same page, a press after the change": [[30, change], [31, shown], [90, down(1), true, 50], [91, click(1), true]],
+  "a clock with another base, zero": [[30, change], [31, shown], [40, down(1), true, 0], [50, click(1), true]],
+  "a clock with another base, negative": [[30, change], [31, shown], [40, down(1), true, -9000], [50, click(1), true]],
+  "a clock with another base, later than now": [[30, change], [31, shown], [40, down(1), true, 1.8e12], [50, click(1), true]],
+  "a clock with another base, long ago": [[30000, change], [30001, shown], [30040, down(1), true, 5], [30050, click(1), true]],
+  "a finger that stays down for a long time": [[1, change], [2, shown], [10, down(7)], [60000, up(7)], [60000, click(7), true]],
+  "a finger, a change, then a second finger": [[10, down(7)], [20, change], [21, shown], [30, down(8, { isPrimary: false })], [40, click(7), false], [50, click(8), true]],
+  "the second finger goes up first": [[10, down(7)], [20, change], [21, shown], [30, down(8, { isPrimary: false })], [40, up(8)], [40, click(8), true], [50, up(7)], [50, click(7), false]],
+  "a finger, a change, then a mouse": [[10, down(7)], [20, change], [21, shown], [30, down(1, { pointerType: "mouse", isPrimary: true })], [40, click(1), true], [50, up(7)], [50, click(7), false]],
+  "a cancelled finger has no press": [[10, down(7)], [15, cancel(7)], [20, change], [21, shown], [30, click(7), true]],
+  "a label makes a second click": [[1, change], [2, shown], [10, down(1)], [20, click(1), true], [20, bare, true]],
+  "a label makes a second click, after a change": [[10, down(1)], [15, change], [16, shown], [20, click(1), false], [20, bare, false]],
+  "a browser without the number of the pointer, before and after a change": [[10, down(3)], [20, change], [21, shown], [30, up(3)], [30, { type: "click", detail: 1 }, false], [40, down(4)], [50, up(4)], [50, { type: "click", detail: 1 }, true]],
+  "the same browser, a tool one second later": [[10, down(3)], [15, up(3)], [15, { type: "click", detail: 1 }, true], [20, change], [21, shown], [1016, { type: "click", detail: 1 }, true]],
+  "the same browser, a click just before that": [[10, down(3)], [15, up(3)], [20, change], [21, shown], [1015, { type: "click", detail: 1 }, false]],
+  "Enter": [[1, change], [2, shown], [10, key("Enter")], [10, bare, true]],
+  "Enter opens the dialog and stays down": [[10, key("Enter")], [10, bare, true], [10, change], [15, shown], [500, key("Enter", repeat), false], [500, bare, false]],
+  "Enter closes the dialog and stays down": [[1, change], [2, shown], [10, key("Enter")], [10, bare, true], [10, change], [15, shown], [500, key("Enter", repeat), false], [600, release("Enter")], [700, key("Enter"), true], [700, bare, true]],
+  "the click of Enter is an event of its own": [[10, key("Enter")], [12, change], [13, shown], [14, bare, false]],
+  "Enter with Cmd whose end nobody saw, then a tool": [[10, key("Enter", { metaKey: true })], [20, change], [21, shown], [30, bare, true]],
+  "a repeat of a key that nobody saw go down": [[1, change], [2, shown], [10, key("Enter", repeat), false], [10, bare, false]],
+  "a held key, the window loses the keyboard, then its repeats": [[1, change], [2, shown], [10, key("Enter")], [20, blur], [30, key("Enter", repeat), false], [30, bare, false]],
+  "Space, no change": [[1, change], [2, shown], [10, key("Space")], [20, release("Space")], [20, bare, true]],
+  "Space, a change": [[10, key("Space")], [15, change], [16, shown], [20, release("Space")], [20, bare, false]],
+  "Space, a change, then a pointer": [[10, key("Space")], [15, change], [16, shown], [20, down(1)], [25, click(1), true], [30, release("Space")], [30, bare, false]],
+  "Enter is down, then Space": [[10, key("Enter")], [15, change], [16, shown], [20, key("Space")], [30, release("Space")], [30, bare, true]],
+  "a held arrow key makes one choice": [[1, change], [2, shown], [10, key("ArrowRight")], [10, bare, true], [10, choice], [15, shown], [500, key("ArrowRight", repeat), false]],
+  "a tool, no press": [[1, change], [2, shown], [10, bare, true]],
+  "a tool, before the page shows the change": [[1, change], [2, bare, true]],
+  "a tool that gives number 0": [[1, change], [2, shown], [10, { type: "click", pointerId: 0, detail: 0 }, true]],
+  "a tool, while a finger is down since before the change": [[10, down(7)], [20, change], [21, shown], [30, bare, true], [40, click(7), false]],
+  "a tool, after a key and a change": [[10, key("Tab")], [12, release("Tab")], [20, change], [21, shown], [30, bare, true]],
+  "a click that a program makes": [[10, down(7)], [20, change], [22, { ...click(7), isTrusted: false }, true]],
+  "a press that a program makes is none": [[10, { ...down(0), isTrusted: false }], [20, change], [21, shown], [30, down(3)], [35, up(3)], [35, { type: "click", detail: 1 }, true]],
+};
 
-for (const [name, events] of TABLE) {
-  test(`a press: ${name}`, () => {
-    let waiting = [];
-    const judge = judgePresses((run) => waiting.push(run));
-    for (const one of events) {
-      if (one === turn) { for (const run of waiting.splice(0)) run(); continue; }
-      const [event, shows, counts] = one;
-      assert.equal(judge(event, shows), counts ?? true, `${JSON.stringify(event)} on ${shows}`);
-    }
-  });
+function player() {
+  let now = 0, ended = [], frames = [];
+  const judge = judgePresses({ now: () => now, later: (run) => ended.push(run), shown: (run) => frames.push(run) });
+  return {
+    judge,
+    waiting: () => frames.length,
+    play([at, what, counts = true, stamp = at]) {
+      if (at !== now) for (const run of ended.splice(0)) run();
+      now = at;
+      if (what === change) judge.changed();
+      else if (what === choice) judge.changed(true);
+      // The frames come in their order, so the oldest one is the first.
+      // A choice needs none.
+      else if (what === shown) frames.shift()?.();
+      else assert.equal(judge.counts({ timeStamp: stamp, ...what }), counts, `${JSON.stringify(what)} at ${at}`);
+    },
+  };
 }
+
+for (const [name, lines] of Object.entries(TABLE)) {
+  test(`a press: ${name}`, () => { const page = player(); for (const line of lines) page.play(line); });
+}
+
+test("presses that ended go away, and those that are down stay", () => {
+  const page = player();
+  page.play([1, down(1000, { pointerType: "pen" })]);
+  for (let i = 0; i < 500; i++) {
+    page.play([10 + i * 100, down(i, { isPrimary: true })]);
+    page.play([30 + i * 100, up(i)]);
+    page.play([30 + i * 100, click(i)]);
+    page.play([40 + i * 100, key("Tab")]);
+    page.play([50 + i * 100, release("Tab")]);
+    assert.ok(page.judge.size <= 13, `${page.judge.size} presses are kept`);
+  }
+  page.play([60000, change]);
+  page.play([60001, shown]);
+  page.play([60010, click(1000), false]);
+});
+
+test("a finger whose end nobody saw goes away with the next one", () => {
+  const page = player();
+  for (let i = 0; i < 50; i++) page.play([10 + i, down(i, { isPrimary: true })]);
+  assert.equal(page.judge.size, 1);
+});

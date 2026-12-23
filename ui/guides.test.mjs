@@ -335,3 +335,31 @@ test("a layout respects the limit of the engine", () => {
   const long = { ...wide, guides: [...others(290), ...Array.from({ length: 13 }, (_, at) => v(at))] };
   assert.equal(fault(layoutOf(long, "columns12", "safe"), long), null);
 });
+
+test("no guide edit sends a whole number that this page rounded", () => {
+  const read = (text) => canvas(JSON.parse(text));
+  const line = (more, at = 300) => `{"axis":"vertical","position":${at}${more}}`;
+  const edits = (on) => ({
+    add: { kind: "add", axis: "vertical", position: 33 },
+    move: { kind: "move", guide: on.guides[1], position: 34 },
+    remove: { kind: "remove", guide: on.guides[1] },
+    clear: { kind: "clear", guides: [on.guides[1]] },
+  });
+  for (const number of ["9007199254740993", "-9007199254740993", "9007199254740992", "18446744073709551615", "1e19", "1e300"]) {
+    for (const kept of [line(`,"code":${number}`), line(`,"a":{"b":[1,{"c":${number}}]}`), `{"other":${number}}`, number]) {
+      const on = read(`[${kept},${line("", 20)}]`);
+      for (const [kind, edit] of Object.entries(edits(on))) assert.equal(fault(edit, on), "number", `${kind} beside ${kept}`);
+    }
+    const on = read(`[${line(`,"code":${number}`)},${line("", 20)}]`);
+    assert.equal(fault({ kind: "move", guide: on.guides[0], position: 7 }, on), "number", "the keys of a guide move with it");
+    assert.deepEqual(editedGuides({ kind: "remove", guide: on.guides[0] }, on), [v(20)], "a guide that goes away is not sent");
+    // 200 and 400 are the lines of the layout. The guide at 300 goes away.
+    assert.equal(fault(layoutOf(on), on), null);
+    const stays = read(`[${line(`,"code":${number}`, 200)}]`);
+    assert.equal(fault(layoutOf(stays), stays), "number", "a guide that stays in its place keeps its keys");
+  }
+  for (const number of ["9007199254740991", "-9007199254740991", "45.0", "1e2", "0.1", "1e-300", "-0.0", "123456789.123456789"]) {
+    const on = read(`[${line(`,"code":${number}`)},${line("", 20)}]`);
+    for (const [kind, edit] of Object.entries(edits(on))) assert.equal(fault(edit, on), null, `${kind} beside ${number}`);
+  }
+});

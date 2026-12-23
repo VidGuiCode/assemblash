@@ -171,7 +171,9 @@ assemblash canvas set ./poster --no-guides
 
 The layout replaces all guides of the page that Studio knows. An entry of a different program stays. The change is one `updateCanvas` operation, and one undo brings the old guides back. After it, the lines are usual guides: move, add, or remove each one. The document does not store the layout. If you change the page size, the guides stay in their position. Use the dialog again.
 
-If the page changes while the dialog is open, Studio shows the new page and asks you to check the preview. If it changes before the layout is saved, Studio does not replace the guides.
+If the size, the margins, or the guides of the page change while the dialog is open, Studio shows the new page and asks you to check the preview. If one of them changes before the layout is saved, Studio does not replace the guides. A change of a layer does not stop the layout.
+
+If an entry that stays in the list has a whole number above 9007199254740991 or below -9007199254740991, Studio does not change the guides, because a browser cannot keep each such number exactly. You can remove the guide that has the number.
 
 For each axis, Studio divides the area into equal cells:
 
@@ -199,7 +201,7 @@ When the rulers show, a drag that starts on a guide moves the guide, not the lay
 
 **Duplicate**, **Copy project**, **Use template**, and **Duplicate page** copy the guides, the margins, and the bleed of each page. The copy has no link to its source: a change to the copy never changes the source.
 
-A project is a template only when it has a slot. **Copy project** also copies a project that has only a layout. If an edit that you made before the copy is refused, Studio makes no copy and tells you.
+A project is a template only when it has a slot. **Copy project** also copies a project that has only a layout. If an edit of this project that waits is refused before the copy is made, Studio makes no copy and gives the reason.
 
 ## Pages of a project
 

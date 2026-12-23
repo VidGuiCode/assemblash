@@ -28,7 +28,7 @@ export type GuideEdit =
   /** Replaces the guides that Studio knows. `seen` is the `layoutKey` of the canvas that the person saw. */
   | { kind: "layout"; seen: string; lines: readonly GuideLine[] };
 
-export type GuideFault = "duplicate" | "outside" | "tooMany" | "gone" | "unreadable" | "changed" | "noRoom";
+export type GuideFault = "duplicate" | "outside" | "tooMany" | "gone" | "unreadable" | "changed" | "noRoom" | "number";
 /** Why an edit cannot be made. Nothing was sent. */
 export class GuideProblem extends Error {
   constructor(readonly fault: GuideFault, readonly axis: GuideAxis | null = null, readonly size = 0, readonly count = 0) {
@@ -131,8 +131,28 @@ function layoutList(canvas: Canvas, seen: string, lines: readonly GuideLine[]): 
   return list;
 }
 
-/** The complete new list for one edit, on top of `canvas`. */
+/**
+ * Whether a value has a whole number that this page cannot have exactly. A
+ * larger one was rounded when the document was read, and it is still too large
+ * after that. A number with decimals does not change.
+ */
+function isRounded(value: unknown): boolean {
+  if (typeof value === "number") return Number.isInteger(value) && !Number.isSafeInteger(value);
+  return typeof value === "object" && value !== null && Object.values(value).some(isRounded);
+}
+
+/**
+ * The complete new list for one edit, on top of `canvas`. An entry that stays
+ * goes back to the server as this page read it, so an entry with a number that
+ * the page changed stops the edit.
+ */
 export function editedGuides(edit: GuideEdit, canvas: Canvas): unknown[] {
+  const list = newList(edit, canvas);
+  if (isRounded(list)) throw new GuideProblem("number");
+  return list;
+}
+
+function newList(edit: GuideEdit, canvas: Canvas): unknown[] {
   if (edit.kind === "clear" && unreadableGuides(canvas)) return [];
   if (unreadableGuides(canvas)) throw new GuideProblem("unreadable");
   const list: unknown[] = Array.isArray(canvas.guides) ? [...canvas.guides] : [];

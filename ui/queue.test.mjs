@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { ActionQueue } from "./.test-dist/queue.js";
+import { ActionQueue, refusedLast } from "./.test-dist/queue.js";
 
 /** A promise the test resolves when it chooses to. */
 function deferred() {
@@ -197,8 +197,8 @@ test("a background refresh preserves the refusal indicator until a user action s
   const queue = new ActionQueue();
   const states = [];
   queue.onActiveChange = (active, background) => states.push({ active, background });
-  const read = queue.outcome("follow", async () => {}, { background: true });
-  const action = queue.outcome("edit", async () => {});
+  const read = queue.outcome("follow", async () => {}, { background: true, edits: null });
+  const action = queue.outcome("edit", async () => {}, { edits: "p" });
   await Promise.all([read, action]);
   assert.deepEqual(states, [
     { active: true, background: true },
@@ -207,33 +207,115 @@ test("a background refresh preserves the refusal indicator until a user action s
   ]);
 });
 
-test("an action can know each writing action before it, not only the last one", async () => {
-  const queue = new ActionQueue();
-  const first = deferred();
-  const write = (label, run, reads = false) => queue.enqueue({ label, coalesceKey: null, reads, run });
-  write("refused", async () => { await first.promise; throw new Error("no"); });
-  write("a read", async () => {}, true);
-  write("saved", async () => {});
-  const before = queue.unsettledEdits;
-  assert.equal(before.length, 2);
-  const last = queue.lastWrite;
-  const copy = write("copy", async () => {});
-  first.resolve();
-  await copy;
-  assert.deepEqual(before.map((one) => one.failed), [true, false]);
-  assert.equal(last.failed, false, "the last write alone hides the refusal");
-  assert.deepEqual(queue.unsettledEdits, []);
-});
+// --- the end of an edit, for an undo, a redo or a copy behind it ----------------
 
-test("a preview, a read and a copy are no edits, and an action without a word is one", async () => {
+/**
+ * Plays actions that all wait, as `startStep` and `duplicateProjectFlow` use
+ * the queue. The answer lists what an undo or a redo took: `A`, `B` ... are
+ * edits of this run, and `older` is a step from before it.
+ */
+async function orders(list) {
   const queue = new ActionQueue();
   const gate = deferred();
-  const add = (more) => queue.enqueue({ label: "one", coalesceKey: null, run: () => gate.promise, ...more });
-  const all = [add({ edits: false }), add({ reads: true }), add({ edits: false })];
-  assert.equal(queue.unsettledEdits.length, 0);
-  assert.equal(queue.writing, true, "a copy still holds the page open");
-  all.push(add({}));
-  assert.equal(queue.unsettledEdits.length, 1);
+  queue.enqueue({ label: "gate", coalesceKey: null, reads: true, edits: null, run: () => gate.promise });
+  const done = ["older"], undone = ["undone before"], took = [], steps = [];
+  let copies = 0, questions = 0;
+  const no = () => { throw new Error("refused"); };
+  const add = (edits, run, key = null) => queue.enqueue({ label: "one", coalesceKey: key, edits, run });
+  const step = (direction, fate) => {
+    const before = queue.editsBefore("p"), asked = questions;
+    const last = steps.filter((one) => !one.settled).at(-1);
+    const opposite = last && last.direction !== direction ? last : null;
+    const own = { direction, done: false, settled: false };
+    steps.push(own);
+    add("p", async () => {
+      if (refusedLast(before) || questions !== asked || opposite && !opposite.done) return "nothing";
+      if (fate === "refused") no();
+      if (fate === "asks") { questions++; return "nothing"; }
+      const [from, to] = direction === "undo" ? [done, undone] : [undone, done];
+      own.done = true;
+      const taken = from.pop();
+      if (!taken) return "nothing";
+      to.push(taken);
+      took.push(taken);
+      return "saved";
+    }).then(() => { own.settled = true; });
+  };
+  for (const [what, name] of list.map((one) => one.split(" "))) {
+    if (what === "edit") add("p", async () => { done.push(name); undone.length = 0; return "saved"; });
+    if (what === "refused") add("p", async () => no());
+    if (what === "same") add("p", async () => "nothing");
+    if (what === "replaced") { add("p", async () => { done.push("replaced"); return "saved"; }, "key"); add("p", async () => no(), "key"); }
+    if (what === "elsewhere") add("q", async () => no());
+    if (what === "font") add(null, async () => no());
+    if (what === "undo" || what === "redo") step(what, name);
+    if (what === "copy") {
+      const since = queue.mark("p");
+      add(null, async () => { if (name === "fails") no(); if (!queue.refusedSince("p", since)) copies++; });
+    }
+  }
   gate.resolve();
-  await Promise.all(all);
+  await queue.enqueue({ label: "end", coalesceKey: null, edits: null, run: async () => {} });
+  return { took: took.join(), copies };
+}
+
+for (const [list, took, copies = 0] of [
+  ["edit A, undo", "A"],
+  ["refused, undo", ""],
+  // Finding 4 of the review: the older layer went.
+  ["refused, copy, undo", "", 0],
+  ["refused, copy, redo", "", 0],
+  ["edit A, copy, undo", "A", 1],
+  ["edit A, copy fails, undo", "A"],
+  ["edit A, font, undo", "A"],
+  ["refused, font, undo", ""],
+  ["refused, same, undo", ""],
+  ["edit A, same, undo", "A"],
+  ["same, undo", "older"],
+  ["edit A, refused, undo", ""],
+  ["refused, edit A, undo", "A"],
+  ["replaced, undo", ""],
+  ["replaced, copy", "", 0],
+  ["elsewhere, undo", "older"],
+  ["elsewhere, copy", "", 1],
+  ["refused, undo, undo", ""],
+  ["refused, refused, undo, undo", ""],
+  ["refused, undo, undo, redo", ""],
+  ["edit A, undo, redo", "A,A"],
+  ["edit A, undo, undo", "A,older"],
+  ["refused, redo", ""],
+  ["edit A, undo refused, redo", ""],
+  ["edit A, undo refused, undo", ""],
+  ["undo refused, edit A, undo", "A"],
+  ["edit A, undo asks, undo", ""],
+  ["refused, copy, copy, undo", "", 0],
+  ["refused, edit A, copy", "", 0],
+  ["copy, refused", "", 1],
+  // As in 1.17.7. The second undo is for the refused edit.
+  ["refused, edit B, undo, undo", "B,older"],
+]) {
+  test(`all wait: ${list}`, async () => {
+    assert.deepEqual(await orders(list.split(", ")), { took, copies });
+  });
+}
+
+test("an edit that is refused while the name of a copy is typed stops the copy", async () => {
+  const queue = new ActionQueue();
+  const since = queue.mark("p");
+  await queue.enqueue({ label: "one", coalesceKey: null, edits: "p", run: async () => { throw new Error("first"); } });
+  await queue.enqueue({ label: "two", coalesceKey: null, edits: "p", run: async () => { throw new Error("second"); } });
+  await queue.enqueue({ label: "three", coalesceKey: null, edits: "p", run: async () => "saved" });
+  assert.equal(queue.refusedSince("p", since).error.message, "first", "the first reason explains the ones behind it");
+  assert.equal(queue.refusedSince("p", queue.mark("p")), null, "the person saw these");
+  assert.equal(queue.refusedSince("q", 0), null);
+});
+
+test("a copy still holds the page open", async () => {
+  const queue = new ActionQueue();
+  const gate = deferred();
+  const copy = queue.enqueue({ label: "copy", coalesceKey: null, edits: null, run: () => gate.promise });
+  assert.equal(queue.writing, true);
+  assert.deepEqual(queue.editsBefore("p"), []);
+  gate.resolve();
+  await copy;
 });
