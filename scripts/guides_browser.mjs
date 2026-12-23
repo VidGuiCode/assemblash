@@ -132,7 +132,7 @@ try {
   const type = (text) => page.send("Input.insertText", { text });
   async function still(name) {
     await pause(120);
-    await page.waitFor(`document.querySelector("#canvas").dataset.view === "settled" && document.querySelector("#canvas-image")?.naturalWidth > 0 && !document.querySelector("#save-state").textContent.includes("Working")`, name, 20000);
+    await page.waitFor(`document.querySelector("#canvas").dataset.view === "settled" && document.querySelector("#canvas-image")?.naturalWidth > 0 && !/Working|Saving/.test(document.querySelector("#save-state").textContent)`, name, 20000);
   }
   const open = async (project) => {
     await page.click("#project-add");
