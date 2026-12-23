@@ -171,7 +171,7 @@ try {
   await currentView();
   assert.deepEqual((await text()).runs,original);
   result.checks.nativeIconAndSpace=true;
-  await page.send("Page.reload");
+  await page.reload();
   await page.waitFor(`document.querySelector('#status')?.textContent?.toLowerCase().includes('ready')`,"reload ready");
   await open();
   await currentView();

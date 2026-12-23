@@ -164,7 +164,7 @@ try {
   result.checks.undoShowsItsPage = true;
 
   // A reload shows the same page again.
-  await page.evaluate(`location.reload()`);
+  await page.reload();
   await page.waitFor(`document.querySelector("#canvas-image")?.naturalWidth > 0`, "preview after reload", 15000);
   await page.waitFor(`document.querySelector("#page-indicator")?.textContent.trim() === "2 / 2"`, "the same page after reload");
   result.checks.reloadKeepsPage = true;
@@ -341,7 +341,7 @@ try {
   await until(async () => (await talk(talkTwo)).canvas.width === 420, "the width of page 2");
   await page.click("#page-previous");
   await page.waitFor(`document.querySelector("#page-indicator").textContent.trim() === "1 / 2"`, "page 1 for the undo check");
-  await page.evaluate(`location.reload()`);
+  await page.reload();
   await page.waitFor(`!window.pageGate && document.querySelector("#page-indicator")?.textContent.trim() === "1 / 2"`, "page 1 after the reload", 15000);
   await quiet();
   await page.waitFor(`!document.querySelector("#undo").disabled && document.querySelector("#redo").disabled`, "Undo only");
@@ -430,7 +430,7 @@ try {
   await quiet();
   for (const id of [talkTwo, talkThree]) assert.equal(readFileSync(fileOf(id), "utf8"), damaged, "the edit reaches page 1 only");
   // The project does not open again before its files are repaired.
-  await page.evaluate(`location.reload()`);
+  await page.reload();
   await page.waitFor(`document.readyState === "complete" && document.querySelector("#project-add") && document.querySelector("#status")?.textContent`, "the reload", 15000);
   await quiet();
   await page.click("#project-add");

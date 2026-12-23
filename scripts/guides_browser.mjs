@@ -74,6 +74,8 @@ function projectFiles(project) {
   const files = {};
   const walk = (at) => {
     for (const entry of readdirSync(at, { withFileTypes: true })) {
+      // The editor writes a file beside the old one, then renames it: it can be gone now.
+      if (entry.name.endsWith(".tmp")) continue;
       const path = join(at, entry.name);
       if (entry.isDirectory()) { if (entry.name !== "exports") walk(path); }
       else files[relative(folder(project), path).replaceAll("\\", "/")] = createHash("sha256").update(readFileSync(path)).digest("hex");
@@ -708,8 +710,8 @@ try {
   check("noPreviewOrThumbnailHasAGuide", equal(zero.pictures, full.pictures), { zero: zero.pictures, twelve: full.pictures });
 
   // 10. A reload keeps the guides. Themes, languages and narrow windows.
-  await page.send("Page.reload");
-  await page.waitFor(`document.readyState === "complete" && document.querySelectorAll(".page-guide").length === 12`, "the guides after a reload", 20000);
+  await page.reload();
+  await page.waitFor(`document.querySelectorAll(".page-guide").length === 12`, "the guides after a reload", 20000);
   await still("after a reload");
   const looks = [];
   for (const [theme, language, width] of [["light", "en", 1400], ["dark", "fr", 1100], ["light", "de", 720], ["dark", "de", 390]]) {

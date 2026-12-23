@@ -97,7 +97,8 @@ function projectState(id) {
   const walk = (folder, name) => {
     for (const entry of readdirSync(folder, { withFileTypes: true })) {
       const path = name ? `${name}/${entry.name}` : entry.name;
-      if (path === "exports" || entry.name === ".assemblash-lock") continue;
+      // The editor writes a file beside the old one, then renames it: it can be gone now.
+      if (path === "exports" || entry.name === ".assemblash-lock" || entry.name.endsWith(".tmp")) continue;
       if (entry.isDirectory()) walk(join(folder, entry.name), path);
       else state[path] = hash(readFileSync(join(folder, entry.name)));
     }
@@ -347,7 +348,8 @@ try {
   await fits("pdf-selected-720");
   await page.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   for (const language of ["fr", "de"]) {
-    await page.evaluate(`localStorage.setItem("assemblash.language", ${JSON.stringify(language)}); location.reload()`);
+    await page.evaluate(`localStorage.setItem("assemblash.language", ${JSON.stringify(language)})`);
+    await page.reload();
     await page.waitFor(`document.querySelector("#canvas-image")?.naturalWidth > 0`, "the page again", 20000);
     await openExport();
     await choose("format", "pdf");
@@ -356,7 +358,8 @@ try {
     await picture(`dialog-${language}`);
     await closeExport();
   }
-  await page.evaluate(`localStorage.setItem("assemblash.language", "en"); location.reload()`);
+  await page.evaluate(`localStorage.setItem("assemblash.language", "en")`);
+  await page.reload();
   await page.waitFor(`document.querySelector("#canvas-image")?.naturalWidth > 0`, "the page again", 20000);
   result.checks.dialogFits = true;
 

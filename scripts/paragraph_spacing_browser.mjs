@@ -134,7 +134,7 @@ try {
   await commit(-1);
   await page.waitFor(`document.querySelector('#status').dataset.kind==='error'`,"invalid refusal");
   assert.deepEqual(readFileSync(join(project,"document.json")),before);
-  await page.send("Page.reload");
+  await page.reload();
   await page.waitFor(`document.querySelector('#status')?.textContent?.toLowerCase().includes('ready')`,"reload ready");
   await open();
   assert.equal(await page.evaluate(`document.querySelector('${selector}').value`),"9.25");

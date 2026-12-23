@@ -341,8 +341,7 @@ try {
   // 7. Without the event connection the studio polls. The same version number
   // with other content shows then too, on another page and on the canvas.
   await page.send("Network.setBlockedURLs", { urls: ["*/api/events*"] });
-  await page.send("Page.reload");
-  await pause(300);
+  await page.reload();
   await page.waitFor(`document.querySelector("#canvas-image")?.naturalWidth > 0 && document.querySelector("#page-indicator").textContent.trim().startsWith("2 ")`, "page 2 after the reload", 15000);
   await page.evaluate(probe);
   await page.click("#zoom-fit");

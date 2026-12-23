@@ -105,7 +105,7 @@ try{
  await select([shapeId,childId]);assert.equal(await page.evaluate("document.querySelectorAll('.resize-handle').length"),0);
  await select([groupId,childId]);assert.equal(await page.evaluate("document.querySelectorAll('.resize-handle').length"),0);
  await select([lockedId]);assert.equal(await page.evaluate("document.querySelectorAll('.resize-handle').length"),0);result.checks.coherentBoundariesAndGuards=true;
- await page.send("Page.reload");await page.waitFor("document.querySelector('#status')?.textContent?.toLowerCase().includes('ready')","reload ready");await open();await select([shapeId]);
+ await page.reload();await page.waitFor("document.querySelector('#status')?.textContent?.toLowerCase().includes('ready')","reload ready");await open();await select([shapeId]);
  for(const locale of ["en","fr","de","pseudo"]){await page.evaluate(`import('/i18n.js').then(m=>m.setLocale('${locale}'))`);await page.send("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:1,mobile:false});const title=await page.evaluate("document.querySelector('[data-resize-handle]').title");assert.ok(title.length>20);result[locale]=title;}
  result.checks.reloadLocalizedHelp=true;
  result.glyphCorePixels=glyphBefore.core.length;result.glyphCoreSha256=hash(JSON.stringify(glyphBefore.core));result.ok=true;
