@@ -1217,6 +1217,32 @@ try {
     await step("redo");
     check(!await asks() && await xOf("b") === 301 && layer(await read(), "t").text === "Theirs", "a redo of a confirmed undo needs no question");
   });
+  await testCase("undo, redo, undo: the redo is pressed while the first undo waits", async (check) => {
+    await ownMove();
+    await ownMove();
+    check(await xOf("b") === 302, "the start is another place");
+    await run("gate.hold = true;");
+    await page.click("#undo");
+    await pause(100);
+    check(await page.evaluate(`!document.querySelector("#redo").disabled && !document.querySelector("#redo").hasAttribute("data-disabled")`), "Redo is not available");
+    await page.click("#redo");
+    await page.click("#undo");
+    await release("pass", false);
+    await quiet();
+    check(await xOf("b") === 301 && !await asks(), `the layer is at ${await xOf("b")}`);
+  });
+  await testCase("undo, redo: the undo is refused", async (check) => {
+    await ownMove();
+    await ownMove();
+    await step();
+    await run("gate.hold = true;");
+    await page.click("#undo");
+    await pause(100);
+    await page.click("#redo");
+    await release("drop", false);
+    await quiet();
+    check(await xOf("b") === 301, `the redo took an older step: the layer is at ${await xOf("b")}`);
+  });
   await testCase("undo: the step on another page, and a step of the page list", async (check) => {
     const [, second] = await pagesOf();
     await ownMove();
@@ -1433,6 +1459,22 @@ try {
     await ownMove();
     check(await xOf("b") === 302 && await page.evaluate(`document.querySelector("#transform-x").value`) === "302", "the panel stayed as it was at the press");
   });
+  for (const [panel, label] of [["#inspector", "Duplicate"], ["#advanced-inspector", "None"]]) await testCase(`${label} of ${panel}, an own edit is saved during a press on Space`, async (check) => {
+    await page.click("#properties-tab");
+    await run("gate.hold = true;");
+    await moveB();
+    const before = content(await read());
+    await mouse("mouseMoved", { x: 700, y: 10 });
+    await run(`[...document.querySelectorAll("${panel} button")].find((one) => (one.getAttribute("aria-label") ?? one.textContent).includes("${label}")).focus();`);
+    await rawKey("keyDown", " ", "Space");
+    await release("pass", false);
+    await pause(400);
+    await rawKey("keyUp", " ", "Space");
+    await quiet();
+    const after = await read();
+    check(content(after) !== before && await xOf("b") === 301 && (await spoken()).length === 0, "the move was not saved");
+    check(label === "None" ? layer(after, "b").fill == null : after.layers.length === 5, "the press had no effect");
+  });
   await testCase("toolbar, another client changes the page during a press", async (check) => {
     await select("b");
     const point = await toolbar("Duplicate");
@@ -1520,6 +1562,17 @@ try {
     const after = (await read()).layers.map((one) => one.id).join();
     if (other) check(after === before && (await spoken()).length > 0, "the layer went to a place in a list that the person did not see");
     else check(after !== before && (await spoken()).length === 0, "an own edit stopped the drag");
+  });
+
+  for (const [moved, to, order] of [["a", "t", "bcta"], ["a", "b", "bact"], ["t", "a", "atbc"], ["a", "c", "bcat"]]) await testCase(`Layers panel, ${moved} dropped on ${to}`, async (check) => {
+    await page.click("#layers-tab");
+    const names = Object.fromEntries(["a", "b", "c", "t"].map((name) => [id[name], name]));
+    check((await read()).layers.map((one) => names[one.id]).join("") === "abct", "the start is another list");
+    await dragRow(moved);
+    await dropOn(to);
+    await quiet();
+    const now = (await read()).layers.map((one) => names[one.id]).join("");
+    check(now === order && (await spoken()).length === 0, `the list is ${now}: ${await page.evaluate("gate.said.join()")}`);
   });
 
   // A tap selects a layer. Only a long press opens its menu.

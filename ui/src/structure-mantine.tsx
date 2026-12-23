@@ -168,7 +168,8 @@ function LayerRow({ layer, depth, parent, offset, inheritedGuard, snapshot, comm
       const flat = api.flatten(api.layersOf(snapshot.document));
       const container = parent ? flat.find((row) => row.layer.id === parent)?.layer : null;
       const siblings = container?.type === "group" ? container.children ?? [] : api.layersOf(snapshot.document);
-      const index = Math.max(0, siblings.findIndex((one) => one.id === layer.id) + 1);
+      // The index counts the list without the moved layer.
+      const index = siblings.filter((one) => one.id !== moved).findIndex((one) => one.id === layer.id) + 1;
       commands.reorder(moved, layer.id, layer.type === "group" ? { at: "in", parent: layer.id } : parent ? { at: "in", parent, index } : { at: "root", index });
     }}>
     <Group gap={6} wrap="nowrap">

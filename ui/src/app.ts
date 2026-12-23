@@ -1466,6 +1466,10 @@ function showDocument(project: string, doc: Document): void {
   drawPageControls();
 }
 
+/** The presses on Undo and Redo that are not completed. */
+interface WaitingStep { project: string; direction: Direction; done: boolean }
+const waitingSteps = new Set<WaitingStep>();
+
 /**
  * Undo and Redo work on the full project, so the page list says whether they
  * have a step. The history of the root page answers only for a server
@@ -1474,13 +1478,21 @@ function showDocument(project: string, doc: Document): void {
 function drawUndoState(): void {
   if (!state.project) return;
   const list = pageLists.get(state.project);
+  // A step that waits for its answer makes the opposite step possible.
+  const waits = (direction: Direction) => [...waitingSteps].some((step) => step.project === state.project && step.direction === direction);
   if (list) {
-    dom.undo.disabled = !list.canUndo;
-    dom.redo.disabled = !list.canRedo;
+    enableStep(dom.undo, list.canUndo || waits("redo"));
+    enableStep(dom.redo, list.canRedo || waits("undo"));
   } else if (historySnapshot) {
-    dom.undo.disabled = historySnapshot.position === 0;
-    dom.redo.disabled = historySnapshot.position >= historySnapshot.head;
+    enableStep(dom.undo, historySnapshot.position !== 0);
+    enableStep(dom.redo, historySnapshot.position < historySnapshot.head);
   }
+}
+
+/** The style of the button follows the attribute from its first drawing. */
+function enableStep(button: HTMLButtonElement, on: boolean): void {
+  button.disabled = !on;
+  button.toggleAttribute("data-disabled", !on);
 }
 
 /** Keeps the pages of a project that got a new id. The page ids stay the same. */
@@ -1990,7 +2002,10 @@ function applyDocument(doc: Document, pagesRead = false): void {
   // them was typed for the page as it was, so it is sent for that page. The
   // canvas panel keeps its fields and the keyboard.
   const typed = document.activeElement;
-  if (state.selection.length && typed instanceof HTMLElement &&
+  // A button has no typed value. During a press on it, it keeps the keyboard:
+  // without it, the release of Space makes no click.
+  const pressed = panelPress.held() !== null && typed instanceof Element && typed.matches("button, summary, input[type=checkbox], input[type=radio]");
+  if (!pressed && state.selection.length && typed instanceof HTMLElement &&
       [dom.inspector, dom.advancedInspector, dom.positionFields].some((panel) => panel.contains(typed))) typed.blur();
   if (ownStep && api.versionOf(doc) === ownStep.version && (ownStep.revision ?? api.revisionOf(doc)) === api.revisionOf(doc)) takeOver(ownStep.from, answerOf(doc));
   // Every document the page shows gets a number of its own; see
@@ -7467,14 +7482,24 @@ window.addEventListener("click", (event) => {
  * the project, nothing is done at first: Studio shows the step and asks.
  */
 function startStep(direction: Direction): void {
-  if (stepQuestion.isOpen()) return;
+  if (stepQuestion.isOpen() || !state.project) return;
   const before = queue.lastWrite;
   const questions = stepQuestion.count();
+  // An undo that waits is what a redo after it takes, and the opposite.
+  const last = [...waitingSteps].filter((step) => step.project === state.project).at(-1);
+  const opposite = last && last.direction !== direction ? last : null;
+  const own: WaitingStep = { project: state.project, direction, done: false };
+  waitingSteps.add(own);
+  drawUndoState();
   void guardProject(direction, async (project) => {
     // An edit that is not saved is not there to undo: the step before it stays.
     // And a press from before a question is not an answer to it.
-    if (before?.failed || stepQuestion.count() !== questions) return;
+    if (before?.failed || stepQuestion.count() !== questions || opposite && !opposite.done) return;
     await takeKnownStep(project, direction);
+    own.done = stepQuestion.count() === questions;
+  }).finally(() => {
+    waitingSteps.delete(own);
+    drawUndoState();
   });
 }
 
@@ -8389,8 +8414,8 @@ function showNoProject(): void {
   dom.canvasEmpty.hidden = false;
   home.show();
   syncProjectButtons();
-  dom.undo.disabled = true;
-  dom.redo.disabled = true;
+  enableStep(dom.undo, false);
+  enableStep(dom.redo, false);
   dom.version.textContent = "–";
   drawLayers();
   drawOverlay();
