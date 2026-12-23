@@ -30,6 +30,12 @@ export function panelHome(element: Element, panels: readonly HTMLElement[]): HTM
   return null;
 }
 
+/** The dropdown that an opener has open now. */
+export function dropdownOf(opener: HTMLElement): HTMLElement | null {
+  const id = opener.getAttribute("aria-controls");
+  return id ? document.getElementById(id) : null;
+}
+
 /** Controls with the same kind and name are told apart by their order. */
 function alike(control: Element, panel: Element): Element[] {
   const mark = (one: Element): string => [one.tagName, one.getAttribute("aria-label"), one.getAttribute("type"),
@@ -39,14 +45,15 @@ function alike(control: Element, panel: Element): Element[] {
 }
 
 /** Remembers where a control is. Answers a search for the control that has this place later. */
-export function placeOf(control: HTMLElement, panels: readonly HTMLElement[]): () => HTMLElement | null {
+export function placeOf(control: HTMLElement, panels: readonly HTMLElement[]): (now?: HTMLElement) => HTMLElement | null {
   const panel = panels.find((one) => one.contains(control));
   if (!panel) return () => null;
   const { id } = control;
   const index = alike(control, panel).indexOf(control);
-  return () => {
+  // A dropdown is a new element after the drawing: `now`.
+  return (now = panel) => {
     const same = id ? document.getElementById(id) : null;
-    return same && panel.contains(same) ? same : (alike(control, panel)[index] as HTMLElement | undefined) ?? null;
+    return same && now.contains(same) ? same : (alike(control, now)[index] as HTMLElement | undefined) ?? null;
   };
 }
 
@@ -65,7 +72,8 @@ export class KeyboardOwner {
       this.control = target.matches(KEY_CONTROLS) && (inPanel(target) || !target.closest("[role=dialog]")) ? target : null;
     }, true);
     // With these, the person leaves a control. The next one sets itself above.
-    window.addEventListener("pointerdown", (event) => {
+    // An assistive tool can click without a press.
+    for (const type of ["pointerdown", "click"]) window.addEventListener(type, (event) => {
       if (!(event.target instanceof Node && this.control?.contains(event.target))) this.control = null;
     }, true);
     window.addEventListener("keydown", (event) => {

@@ -66,7 +66,7 @@ import { stepActor, stepLabel } from "./activity-view.js";
 import { mountNamePrompt } from "./name-prompt-mantine.js";
 import { mountStepQuestion } from "./step-question-mantine.js";
 import { StepLedger, type Direction } from "./steps.js";
-import { KEY_CONTROLS, KeyboardOwner, panelHome, placeOf } from "./panel-focus.js";
+import { dropdownOf, KEY_CONTROLS, KeyboardOwner, panelHome, placeOf } from "./panel-focus.js";
 import { pressHold } from "./press-hold.js";
 import { CHART_TYPE_LABELS, mountGeneratedDialog } from "./generated-mantine.js";
 import { mountSettings, type SettingsGroup } from "./settings-mantine.js";
@@ -94,7 +94,7 @@ import { darkPaper } from "./measure.js";
 import { guidePlace, overlaySwitches, PageOverlays, RULER_SIZE, subscribeOverlays, toggleOverlay } from "./page-overlays.js";
 import { mountCommandPalette, type StudioCommand } from "./command-palette.js";
 import { mountStructurePanel, type DockView, type ReorderPosition, type StructureSnapshot } from "./structure-mantine.js";
-import { dropPaintDrafts, keepPickerClosed, mountPaintInput, equalPaints, setPaintDocument } from "./paint-input.js";
+import { dropPaintDrafts, keepPickerClosed, keepPopoverOpen, mountPaintInput, equalPaints, setPaintDocument } from "./paint-input.js";
 import { mountRunsEditor, type RunsSubmit } from "./text-runs-mantine.js";
 import { newRun, runsKey, runsOperation, startRuns, type RunsCapture, type RunsDraft } from "./text-runs.js";
 import { mountCanvasImageInput } from "./canvas-image-input.js";
@@ -2012,9 +2012,11 @@ function applyDocument(doc: Document, pagesRead = false): void {
   let kept = keptField(doc);
   if (!(kept && ownNext) && !pressed && state.selection.length && typed instanceof HTMLElement &&
       panelHome(typed, panels())) {
+    // A text that was not sent goes out now and is refused. The field shows the
+    // value of the page then, selected. Without one, the caret stays.
+    const refused = typingIn === typed && sendsItself(typed);
     typed.blur();
-    // The text that was refused is selected. A draft is still there.
-    if (kept) kept = { ...kept, waits: false, all: kept.all || sendsItself(typed) };
+    if (kept) kept = { ...kept, waits: false, all: kept.all || refused };
   }
   if (ownNext) takeOver(ownStep!.from, answerOf(doc));
   // Every document the page shows gets a number of its own; see
@@ -3265,7 +3267,7 @@ function layersById(doc: Document): Map<string, Layer> {
  * the field stays as it is until the person sends the text or leaves it.
  * Without that, the control in the same place gets the keyboard.
  */
-interface KeptField { field: HTMLElement; waits: boolean; all: boolean; start: number | null; end: number | null; find(): HTMLElement | null }
+interface KeptField { field: HTMLElement; home: HTMLElement; waits: boolean; all: boolean; start: number | null; end: number | null; find(): HTMLElement | null }
 /** The page and the selection that the panels show. */
 let inspectorShows = "";
 /** The panels wait for the end of the typing in this field. */
@@ -3290,13 +3292,32 @@ function keptField(doc = state.document): KeptField | null {
   // A number field does not say where its caret is. A selected text does.
   const all = Boolean(text?.value) && document.getSelection()?.toString() === text!.value;
   const caret = text && text.type !== "checkbox" && text.type !== "radio" ? text : null;
-  return { field, waits, all, start: caret?.selectionStart ?? null, end: caret?.selectionEnd ?? null, find: placeOf(home, panels()) };
+  const find = placeOf(home, panels());
+  const dropdown = home === field ? null : dropdownOf(home);
+  const inside = dropdown && placeOf(field, [dropdown]);
+  return { field, home, waits, all, start: caret?.selectionStart ?? null, end: caret?.selectionEnd ?? null,
+    find: () => {
+      const now = find();
+      const again = inside && now ? dropdownOf(now) : null;
+      return inside ? again && inside(again) : now;
+    } };
 }
 
 const CARET_TYPES = ["text", "search", "url", "tel", "password", "textarea"];
 
-function giveBack({ all, start, end, find }: KeptField): void {
+function giveBack(kept: KeptField, tries = 20): void {
+  const { all, start, end, home, find } = kept;
   const field = find();
+  if (home !== kept.field && tries > 0) {
+    // A dropdown opens some frames later, and takes the keyboard itself then.
+    // The person can go somewhere else in the meantime.
+    const active = document.activeElement;
+    const dropdown = field?.closest("[data-paint-popover]");
+    if (!dropdown?.contains(active)) {
+      if (!active || active === document.body || active.matches("[data-paint-trigger]")) requestAnimationFrame(() => giveBack(kept, tries - 1));
+      return;
+    }
+  }
   if (!field || field.matches(":disabled")) return;
   field.focus({ preventScroll: true });
   if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement)) return;
@@ -3328,8 +3349,10 @@ function drawInspector(kept = keptField()): void {
   // The browser scrolls a panel to a text that is selected. The panel stays where the person has it.
   const places: [Element, number][] = [];
   for (let at = field?.parentElement; at; at = at.parentElement) if (at.scrollHeight > at.clientHeight) places.push([at, at.scrollTop]);
+  if (kept && kept.home !== field) keepPopoverOpen(kept.home.dataset["paintTrigger"] ?? null);
   drawInspectorNow();
   keepPickerClosed(null);
+  keepPopoverOpen(null);
   if (!kept || inspectorShows !== inspectorKey()) return;
   giveBack(kept);
   const stay = (): void => { for (const [panel, top] of places) if (panel.scrollTop !== top) panel.scrollTop = top; };
@@ -9011,6 +9034,8 @@ window.addEventListener("keydown", (event) => {
  * use, and the page must follow the other clients again. */
 function stillTyping(): boolean {
   if (typingIn !== document.activeElement) typingIn = null;
+  // A small form in a panel has several fields, and a drawing of the panel closes it.
+  if (document.activeElement?.closest("[data-draft]")) return true;
   // The number fields of the canvas form keep their text and the focus.
   if (typingIn instanceof HTMLInputElement && typingIn.type === "number" && canvasForm?.form.contains(typingIn)) return false;
   // The list of guides follows in place too.

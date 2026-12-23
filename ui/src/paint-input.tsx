@@ -30,6 +30,9 @@ function Swatches({ choose }: { choose(value: string): void }) {
 /** The field that gets the keyboard back after a save. Its picker does not open again by itself. */
 let closedPicker: string | null = null;
 export function keepPickerClosed(id: string | null): void { closedPicker = id; }
+/** The control whose dropdown stays open when the panel is drawn again. */
+let openPopover: string | null = null;
+export function keepPopoverOpen(id: string | null): void { openPopover = id; }
 
 /**
  * The text of a gradient that the person did not apply yet, by control. The
@@ -106,7 +109,7 @@ export function PaintInput({ id, label, value, className, compact = false, disab
   const [json, setJson] = useState(draft?.json ?? paintText(value));
   const [unapplied, setUnapplied] = useState(badText !== undefined || draft !== null);
   const [error, setError] = useState(draft && !draft.sent && draft.from !== paintText(value) ? t("paint.jsonOlder") : "");
-  const [opened, setOpened] = useState(false);
+  const [opened, setOpened] = useState(compact && openPopover === id);
   const [swatches, setSwatches] = useState(false);
   const [picker, setPicker] = useState(closedPicker !== `${id}-solid`);
   // The person changed the colour, and it did not go out yet. The control keeps
