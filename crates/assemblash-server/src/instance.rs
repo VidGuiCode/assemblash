@@ -265,18 +265,31 @@ fn editor_json(
 /// The server answers `GET /api/agent-access` with the workspace it serves.
 /// The two paths are compared as canonical paths.
 pub fn serves_workspace(base: &str, token: Option<&str>, root: &Path) -> Result<(), String> {
+    match other_workspace(base, token, root)? {
+        None => Ok(()),
+        Some(reason) => Err(reason),
+    }
+}
+
+/// Why the editor at `base` is the editor of a different workspace, or
+/// `None` when it serves `root`. `Err`: it did not say which one it serves.
+pub fn other_workspace(
+    base: &str,
+    token: Option<&str>,
+    root: &Path,
+) -> Result<Option<String>, String> {
     let access = editor_json(base, "/api/agent-access", token, CHECK_TIMEOUT)?;
     let served = access
         .get("workspace")
         .and_then(serde_json::Value::as_str)
         .ok_or("its answer names no workspace")?;
     if same_directory(Path::new(served), root) {
-        Ok(())
+        Ok(None)
     } else {
-        Err(format!(
+        Ok(Some(format!(
             "it serves the workspace {served}, not {}",
             root.display()
-        ))
+        )))
     }
 }
 

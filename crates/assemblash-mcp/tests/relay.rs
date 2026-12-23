@@ -60,8 +60,18 @@ impl Editor {
         environment: &[(&str, &str)],
         token: Option<&str>,
     ) -> Self {
+        Self::start_on("0", root, friendly, environment, token)
+    }
+
+    fn start_on(
+        port: &str,
+        root: &Path,
+        friendly: bool,
+        environment: &[(&str, &str)],
+        token: Option<&str>,
+    ) -> Self {
         let mut command = Command::new(binary());
-        command.args(["serve", "--port", "0"]);
+        command.args(["serve", "--port", port]);
         if friendly {
             command.arg("--friendly");
         }
@@ -609,6 +619,40 @@ fn a_slow_local_export_is_cancelled_when_the_editor_arrives() {
     assert_eq!(state["version"], 3);
     relay.finish();
     drop(editor);
+}
+
+/// The editor is killed, so its record stays, and the editor of another
+/// workspace gets its port. The agent of the first workspace changes nothing
+/// there, and then works in its own workspace.
+#[test]
+fn an_editor_of_another_workspace_on_the_same_port_is_not_used() {
+    let scratch = tempfile::tempdir().unwrap();
+    let workspace_a = workspace(&scratch.path().join("a"));
+    let workspace_b = workspace(&scratch.path().join("b"));
+    let editor_a = Editor::start(&workspace_a, false);
+    let port = editor_a.base.rsplit(':').next().unwrap().to_owned();
+    let mut relay = Relay::start(&workspace_a);
+    relay.call("list_projects", json!({})).unwrap();
+    drop(editor_a);
+    assert!(workspace_a.join("running.json").is_file());
+    let editor_b = Editor::start_on(&port, &workspace_b, false, &[], None);
+
+    let create = json!({ "project": "of-a", "width": 100.0, "height": 100.0 });
+    let refused = relay.call("create_project", create.clone());
+    assert!(
+        !workspace_b.join("projects/of-a").exists(),
+        "the agent for A made a project in B: {refused:?}"
+    );
+    let refused = refused.expect_err("the editor of B answered").to_string();
+    assert!(refused.contains("Nothing was changed"), "{refused}");
+
+    relay
+        .call("create_project", create)
+        .unwrap_or_else(|error| panic!("the relay did not come back to A: {error}"));
+    assert!(workspace_a.join("projects/of-a").is_dir());
+    assert!(!workspace_b.join("projects/of-a").exists());
+    relay.finish();
+    drop(editor_b);
 }
 
 /// The editor ends an idle session (five minutes by default; two seconds

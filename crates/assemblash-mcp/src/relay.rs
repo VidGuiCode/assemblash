@@ -117,6 +117,10 @@ struct Remote {
 
 struct RemoteInner {
     base: String,
+    /// The workspace that the editor must serve.
+    root: PathBuf,
+    /// The editor of another workspace answers at this address now.
+    other_workspace: std::sync::atomic::AtomicBool,
     /// The editor process, so a restart on the same port is a new target.
     pid: u32,
     /// The Assemblash version that the editor recorded.
@@ -417,11 +421,17 @@ impl Relay {
         let due = self
             .last_check
             .is_none_or(|last| last.elapsed() >= CHECK_EVERY);
-        if !now && !due && record == self.last_record && !matches!(self.target, Target::None) {
+        let settled = match &self.target {
+            Target::None => false,
+            Target::Remote(remote) => !remote.is_replaced(),
+            Target::Local(_) => true,
+        };
+        if !now && !due && record == self.last_record && settled {
             return;
         }
         self.last_record = record;
         self.last_check = Some(Instant::now());
+        let replaced = matches!(&self.target, Target::Remote(remote) if remote.is_replaced());
 
         let found = self.find_editor();
         if found.is_none() && assemblash_server::instance::launch_in_progress(&self.root) {
@@ -440,7 +450,7 @@ impl Relay {
                 .is_some_and(|running| {
                     running.url == remote.inner.base && running.pid == remote.inner.pid
                 });
-            if same_record {
+            if same_record && !replaced {
                 self.failed_checks += 1;
                 if self.failed_checks < FAILED_CHECKS_TO_LEAVE {
                     return;
@@ -479,7 +489,7 @@ impl Relay {
                     .as_ref()
                     .map(|running| running.version.clone())
                     .unwrap_or_default();
-                let remote = Remote::new(base, pid, version, self.token.clone());
+                let remote = Remote::new(base, pid, version, self.token.clone(), self.root.clone());
                 if let Some(initialize) = &self.initialize {
                     remote.set_initialize(initialize);
                 }
@@ -498,7 +508,10 @@ impl Relay {
         let candidate = (editor.url, editor.pid);
 
         if let Target::Remote(remote) = &self.target {
-            if remote.inner.base == candidate.0 && remote.inner.pid == candidate.1 {
+            if remote.inner.base == candidate.0
+                && remote.inner.pid == candidate.1
+                && !remote.is_replaced()
+            {
                 // Already confirmed when the relay moved to it.
                 return Some(candidate);
             }
@@ -676,11 +689,13 @@ enum PostError {
 }
 
 impl Remote {
-    fn new(base: String, pid: u32, version: String, token: Option<String>) -> Self {
+    fn new(base: String, pid: u32, version: String, token: Option<String>, root: PathBuf) -> Self {
         Self {
             inner: Arc::new(RemoteInner {
                 endpoint: format!("{base}{MCP_PATH}"),
                 base,
+                root,
+                other_workspace: std::sync::atomic::AtomicBool::new(false),
                 pid,
                 version,
                 token,
@@ -764,25 +779,65 @@ impl Remote {
         }
     }
 
-    /// Starts a new session when `expired` is still the current one.
-    fn renew(&self, expired: Option<&Session>, output: &Output) -> bool {
-        let Ok(_renewing) = self.inner.renewing.lock() else {
-            return false;
-        };
+    /// Whether the editor of another workspace took the address.
+    fn is_replaced(&self) -> bool {
+        self.inner
+            .other_workspace
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Starts a new session when `expired` is still the current one. The
+    /// error says why there is none.
+    fn renew(&self, expired: Option<&Session>, output: &Output) -> Result<(), String> {
+        let failed =
+            || "the editor ended the session and a new one could not be started".to_owned();
+        let _renewing = self.inner.renewing.lock().map_err(|_| failed())?;
         if self.session().as_ref() != expired {
             // Another request renewed it while this one waited.
-            return true;
+            return Ok(());
         }
-        let Some(initialize) = self.inner.initialize.lock().ok().and_then(|i| i.clone()) else {
-            return false;
-        };
+        let initialize = self
+            .inner
+            .initialize
+            .lock()
+            .ok()
+            .and_then(|initialize| initialize.clone())
+            .ok_or_else(failed)?;
+        // An unknown session can also mean that the editor is gone and the
+        // editor of another workspace has its port now.
+        match assemblash_server::instance::other_workspace(
+            &self.inner.base,
+            self.inner.token.as_deref(),
+            &self.inner.root,
+        ) {
+            Ok(None) => {}
+            Ok(Some(reason)) => {
+                self.inner
+                    .other_workspace
+                    .store(true, std::sync::atomic::Ordering::Release);
+                eprintln!(
+                    "assemblash mcp: not using the server at {}: {reason}",
+                    self.inner.base
+                );
+                return Err(format!(
+                    "the editor stopped, and another editor uses its address: {reason}. Nothing \
+                     was changed. Send the request again"
+                ));
+            }
+            Err(reason) => {
+                return Err(format!(
+                    "the editor ended the session and did not say which workspace it serves: \
+                     {reason}. Nothing was changed. Send the request again"
+                ));
+            }
+        }
         eprintln!("assemblash mcp: the editor ended the idle session; starting a new one");
         if !self.start_session(&initialize, output, true) {
-            return false;
+            return Err(failed());
         }
         let notification = initialized_notification();
         let _ = self.send(&notification, self.session().as_ref());
-        true
+        Ok(())
     }
 
     /// Posts one message and passes every answer on. A request always gets
@@ -790,16 +845,10 @@ impl Remote {
     fn post(&self, message: &Value, output: &Output) {
         let session = self.session();
         let result = match self.send(message, session.as_ref()) {
-            Err(PostError::SessionExpired) => {
-                if self.renew(session.as_ref(), output) {
-                    self.send(message, self.session().as_ref())
-                } else {
-                    Err(PostError::Failed(
-                        "the editor ended the session and a new one could not be started"
-                            .to_owned(),
-                    ))
-                }
-            }
+            Err(PostError::SessionExpired) => match self.renew(session.as_ref(), output) {
+                Ok(()) => self.send(message, self.session().as_ref()),
+                Err(reason) => Err(PostError::Failed(reason)),
+            },
             other => other,
         };
         match result {
