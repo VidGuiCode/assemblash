@@ -290,7 +290,7 @@ impl AssemblashMcp {
     /// Two `#[tool_router]` blocks — one per module — merged here, so the read
     /// tools and the mutating ones stay in separate files without the server
     /// advertising two disjoint sets.
-    fn all_tools(&self) -> rmcp::handler::server::router::tool::ToolRouter<Self> {
+    pub(crate) fn all_tools() -> rmcp::handler::server::router::tool::ToolRouter<Self> {
         Self::tool_router() + Self::write_tool_router() + Self::template_tool_router()
     }
 }
@@ -579,7 +579,7 @@ impl AssemblashMcp {
     }
 }
 
-#[tool_handler(router = self.all_tools())]
+#[tool_handler(router = Self::all_tools())]
 impl ServerHandler for AssemblashMcp {
     async fn initialize(
         &self,
@@ -600,7 +600,7 @@ impl ServerHandler for AssemblashMcp {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let router = self.all_tools();
+        let router = Self::all_tools();
         // Only a registered tool name reaches Studio. Never forward a
         // client-supplied unknown name, arguments, errors or tool results.
         // Dropping the guard ends activity even on refusal or cancellation.
@@ -609,6 +609,12 @@ impl ServerHandler for AssemblashMcp {
                 .get(&request.name)
                 .map(|tool| agent.start_tool(&tool.name))
         });
+        // Before the tool, because it ignores an argument that it does not know.
+        if let (Some(tool), Some(arguments)) = (router.get(&request.name), &request.arguments) {
+            if let Some(reason) = crate::guards::refusal(tool, arguments) {
+                return Err(ErrorData::invalid_params(reason, None));
+            }
+        }
         // Every refusal of a tool passes here, so no tool has to think of the
         // paths of this machine.
         router
@@ -624,14 +630,19 @@ impl ServerHandler for AssemblashMcp {
         } else {
             "This server holds a single project, so the project argument may be omitted."
         };
+        let without_guards = crate::guards::WITHOUT_GUARDS.join(", ");
         let instructions = format!(
             "Assemblash is a deterministic visual document engine. A document is a canvas \
              and a nested tree of text, image, SVG, and group layers.\n\n\
              {scope}\n\n\
-             Every tool that changes something takes `expectedVersion` (pass the version \
+             Every tool that changes a document takes `expectedVersion` (pass the version \
              `get_document_state` reported, and the change is refused if the document has \
              moved on) and `dryRun` (report what would happen and change nothing). Each one \
-             returns a transaction id, and `undo` restores the document exactly.\n\n\
+             returns a transaction id, and `undo` restores the document exactly. \
+             `change_pages` takes `dryRun`, and `expectedPages` instead of \
+             `expectedVersion`.\n\n\
+             These tools have no `dryRun`, no `expectedVersion` and no undo: {without_guards}. \
+             They do the action at once, and they refuse a call that asks for a dry run.\n\n\
              Layers marked `protected` or `readOnly` are refused for every change, and no \
              tool can clear those flags. `locked` layers refuse ordinary changes; \
              `set_layer_locked` is the way to unlock one. `list_layers` reports all three \

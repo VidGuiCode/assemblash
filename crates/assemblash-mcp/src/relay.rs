@@ -1058,9 +1058,28 @@ impl Remote {
 /// The tools of an editor ignore an argument that they do not know. So an
 /// `update_canvas` with `guides` would change no guide and report success, and
 /// a change with `expectedRevision` or `expectedTransaction` would not be
-/// checked. An argument with the value `null` counts too.
+/// checked. An argument with the value `null` counts too. An editor before
+/// 1.17.9 also ignores a guard that the tool cannot obey, such as a dry run of
+/// `delete_project`; see [`crate::guards`].
 fn needs_newer_editor(message: &Value, editor: &str) -> Option<String> {
+    if message["method"] != "tools/call" {
+        return None;
+    }
+    let mut parts = editor
+        .split(['.', '-', '+'])
+        .map_while(|part| part.parse::<u64>().ok());
+    let version = [(); 3].map(|()| parts.next().unwrap_or(0));
     let params = message.get("params")?;
+    if version < [1, 17, 9] {
+        let router = crate::AssemblashMcp::all_tools();
+        let refusal = router
+            .get(params["name"].as_str()?)
+            .zip(params["arguments"].as_object())
+            .and_then(|(tool, arguments)| crate::guards::refusal(tool, arguments));
+        if refusal.is_some() {
+            return refusal;
+        }
+    }
     let has = |argument: &str| params["arguments"].get(argument).is_some();
     let (new, since) = match params["name"].as_str()? {
         "update_canvas" if has("guides") => ("guides need", [1, 17, 5]),
@@ -1087,13 +1106,6 @@ fn needs_newer_editor(message: &Value, editor: &str) -> Option<String> {
         }
         _ => return None,
     };
-    if message["method"] != "tools/call" {
-        return None;
-    }
-    let mut parts = editor
-        .split(['.', '-', '+'])
-        .map_while(|part| part.parse::<u64>().ok());
-    let version = [(); 3].map(|()| parts.next().unwrap_or(0));
     (version < since).then(|| {
         let [major, minor, patch] = since;
         format!(
@@ -1279,6 +1291,61 @@ mod tests {
             needs_newer_editor(&json!({ "method": "ping" }), "1.0.0"),
             None
         );
+    }
+
+    #[test]
+    fn a_guard_that_an_older_editor_ignores_is_not_sent_to_it() {
+        let call = |tool: &str, arguments: Value| {
+            json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": tool, "arguments": arguments }
+            })
+        };
+        let remove = json!({ "action": "remove", "pageId": "p" });
+        let mut nested = remove.clone();
+        nested["dryRun"] = json!(true);
+        for (tool, arguments, hint) in [
+            ("delete_project", json!({ "dryRun": true }), "no dry run"),
+            ("delete_project", json!({ "expectedVersion": 1 }), "version"),
+            ("export_document", json!({ "dry_run": true }), "no dry run"),
+            ("undo", json!({ "dryrun": true }), "`dryRun`"),
+            (
+                "undo",
+                json!({ "expected_version": 1 }),
+                "`expectedVersion`",
+            ),
+            (
+                "change_pages",
+                json!({ "change": nested }),
+                "beside `change`",
+            ),
+            (
+                "change_pages",
+                json!({ "change": remove, "dry_run": true }),
+                "`dryRun`",
+            ),
+        ] {
+            let message = call(tool, arguments);
+            for old in ["1.17.8", "1.17.0", "1.9.12", "unknown"] {
+                let reason = needs_newer_editor(&message, old).unwrap();
+                assert!(reason.contains("Nothing was changed"), "{reason}");
+                assert!(reason.contains(hint), "{reason}");
+                // A newer editor refuses the call too.
+                assert!(!reason.contains("newer"), "{reason}");
+            }
+            // From 1.17.9, the editor refuses the call itself.
+            assert_eq!(needs_newer_editor(&message, "1.17.9"), None);
+            assert_eq!(needs_newer_editor(&message, "1.18.0"), None);
+        }
+        for (tool, arguments) in [
+            ("delete_project", json!({ "project": "a", "dryRun": false })),
+            ("undo", json!({ "dryRun": true, "expectedVersion": 1 })),
+            ("change_pages", json!({ "change": remove, "dryRun": true })),
+            ("list_pages", json!({ "dryRun": true })),
+            ("no_such_tool", json!({ "dryRun": true })),
+        ] {
+            assert_eq!(needs_newer_editor(&call(tool, arguments), "1.17.8"), None);
+        }
     }
 
     /// An editor that answers the workspace check with one root after the

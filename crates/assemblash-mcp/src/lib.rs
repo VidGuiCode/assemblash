@@ -22,6 +22,7 @@
 //! bug. Nothing in this crate prints to stdout; diagnostics go to stderr.
 
 pub mod backend;
+mod guards;
 pub mod hosted;
 pub mod layer_schema;
 pub mod relay;

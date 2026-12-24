@@ -653,7 +653,18 @@ The relay obeys these rules:
 
 Add `--project /path/to/project` to serve one project instead of the workspace. This mode does not look for a running editor.
 
-The server has read tools for documents, layers, validation, history, and rendered previews. It has change tools with a dry run, a version check, a protection check, and an undo transaction ID.
+The server has read tools for documents, layers, validation, history, and rendered previews. The tools that change a document have a dry run, a version check, a protection check, and an undo transaction ID. `change_pages` has a dry run and `expectedPages`, but no `expectedVersion`.
+
+These tools have no `dryRun`, no `expectedVersion`, and no undo: `create_project`, `delete_project`, `duplicate_project`, `export_document`, `import_asset`, `install_font_pack`, `remove_font_family`, `rename_project`, and `render_variants`. They do the action at once.
+
+From 1.17.9, the MCP server refuses these calls and says that nothing was changed:
+
+- A call with `dryRun` to a tool in this list. The values `false` and `null` do not ask for a dry run, and the call runs. The read tools ignore `dryRun`.
+- `change_pages` with `dryRun` in `change`. Put it beside `change`.
+- `delete_project` and `rename_project` with `expectedVersion`. These tools do not check a version.
+- Another spelling of `dryRun`, `expectedVersion`, `expectedRevision`, or `expectedTransaction`, for example `dry_run`, when the tool knows the correct name. The refusal gives the correct name. Another spelling has other letter case or other `_` characters.
+
+An earlier version ignored these arguments and did the action. When the running editor is older, the relay of 1.17.9 refuses these calls.
 
 | Tool family | Examples |
 | --- | --- |
@@ -700,7 +711,7 @@ A change to a text layer reports the same warnings immediately, in the `warnings
 The top bar shows the connected agents and the active tool.
 Select the agent indicator to open **Activity**.
 The editor uses the MCP client name when a hosted write has no explicit actor label.
-`get_document_state` answers with the `revision` of the page from 1.17.5. `update_canvas` and `apply_operations` take it as `expectedRevision`. From 1.17.7, `add_chart_layer`, `add_table_layer`, `add_qr_layer` and `regenerate_layer` take it too. The other tools ignore this argument. When the running editor is too old for a check, the MCP server refuses the call and names the version, and nothing changes.
+`get_document_state` answers with the `revision` of the page from 1.17.5. `update_canvas` and `apply_operations` take it as `expectedRevision`. From 1.17.7, `add_chart_layer`, `add_table_layer`, `add_qr_layer` and `regenerate_layer` take it too. The other tools ignore `expectedRevision`. `create_project`, `export_document`, `render_variants`, and the font tools ignore `expectedVersion`. When the running editor is too old for a check, the MCP server refuses the call and names the version, and nothing changes.
 
 MCP undo and redo check `expectedVersion` when you supply it. From 1.17.7, they also take `expectedTransaction`: the `transaction` of the step in `undoStep` or `redoStep` of `list_pages`. When another step is next, the tool refuses, and nothing changes. Both checks also apply to a dry run.
 The MCP server provides 65 tools.
