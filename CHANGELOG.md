@@ -31,7 +31,7 @@ Each of these faults was also in earlier releases.
 - After an export, **Backspace**, **Delete** and other keys no longer change the layer behind the **Export** dialog. The same is true for **Settings** and for the project picker after a click on its empty border.
 - The **Export** dialog closes when another project comes on the screen. Before, it could stay open and export the project before.
 - The open **Export** dialog shows a new page size of another client. When another client adds, moves or removes a page, the dialog says so. You then select **Show the new pages**.
-- **Escape** in a number or text field of the panel takes back what you typed. Before, the value was saved when you left the field.
+- **Escape** in a number or text field of the panel that saves its value by itself takes back what you typed. Before, the value was saved when you left the field. A form with a button, for example the page size, keeps your text as before.
 - When you open the name of a layer and leave it without an input, the name stays. Before, Studio could write an older name again, or the kind of the layer as its name.
 - When another client removes a page of your choice, Studio no longer chooses another page for the export. You choose it. This is also true when one page is left, or when Studio could not read the pages the first time.
 - When another client adds a page during an export of all pages, or changes the projects of a page set, Studio asks you before it exports the new pages.
@@ -39,7 +39,8 @@ Each of these faults was also in earlier releases.
 
 ### Known limits
 
-- The review does not read all of an image file, so it does not find an image with a correct start and damaged data. It does not check the name and the target of the file, and it does not find that another program holds the project.
+- The review does not read all of an image file, so it does not find an image with a correct start and damaged data. It does not check the target of the file, and it does not find that another program holds the project. In Studio, it does not check the file name. The HTTP route checks a name that a program sends.
+- After **Escape**, a field can show an old value until you leave it. This occurs when Studio could not save an edit of this field, or when another client changed the value while you typed. This value is not saved.
 - A page that the export refuses shows only its first refusal. The other refusals come after you correct it. A page with a missing font also shows no warnings before you correct it.
 - **No warnings** is not a proof that the print is correct. For example, print proofing does not check a layer in a rotated group.
 - An entry of another project in a page set has no button. Open that project to correct it.
