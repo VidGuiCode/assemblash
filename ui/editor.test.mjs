@@ -3636,6 +3636,9 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
 
   await t.test("the canvas hint names panning, and Space prevents a marquee inside the canvas", async () => {
     fixture.reset();
+    // Settings of the journey before can still go away. Until then, Space is
+    // not for the canvas.
+    await page.waitFor(`![...document.querySelectorAll('[role="dialog"][aria-modal="true"]')].some((one) => one.getClientRects().length)`, "each dialog gone");
     // A journey before this one panned the canvas. The hint shows only until
     // the first pan of a browser session, so this journey starts a new one.
     await page.evaluate(`(() => { sessionStorage.removeItem("assemblash-pan-hint-v1"); return true; })()`);

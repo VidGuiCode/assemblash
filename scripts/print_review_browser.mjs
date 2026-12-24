@@ -41,7 +41,8 @@ let front, browser, page, count = 0;
 async function http(path, body, method = "POST") {
   const response = await fetch(`${server.base}${path}`, body === undefined ? undefined
     : { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-  const answer = await response.json();
+  // An older editor answers a route that it does not know without a text.
+  const answer = await response.json().catch(() => null);
   return { ok: response.ok, status: response.status, answer };
 }
 async function call(path, body, method) {
@@ -707,6 +708,59 @@ add("review: another client installs the font", async (id) => {
   await wait(`document.querySelectorAll("[data-review-row]").length === 0 && ${CURRENT}`, "the font corrects the entry");
   assert.equal(await reviews(), before + 1);
   assert.equal(await countLine(), "No warnings on 3 pages.");
+});
+
+add("review: an undo and a new edit with the same version", async (id) => {
+  const deck = await printed(id);
+  await open(id);
+  await vector();
+  await check();
+  const version = async () => JSON.parse(await deck.version())[1][1];
+  await deck.edit(rect("one", { x: 200, y: 300 }), deck.ids[1]);
+  const first = await version();
+  await reviewed();
+  assert.equal((await entries(deck)).length, 3);
+  await run(`gate.hold = "POST .*/export-review$";`);
+  await deck.undo();
+  await deck.edit(rect("two", { x: 10, y: 300 }), deck.ids[1]);
+  const second = await version();
+  await wait("gate.held.length === 1", "a new review");
+  await release();
+  await wait(`document.querySelectorAll("[data-review-row]").length === 4 && ${CURRENT}`, `the content of the second edit, version ${first} and ${second}`);
+});
+
+add("review: without the events of the server", async (id) => {
+  const deck = await printed(id);
+  const { identifier } = await page.send("Page.addScriptToEvaluateOnNewDocument", { source: `window.EventSource = class { constructor() { throw new Error("off"); } };` });
+  try {
+    await open(id);
+    await vector();
+    await check();
+    await pause(4500);
+    await deck.edit({ op: "delete", id: deck.layers.Card }, deck.ids[0]);
+    await wait(`document.querySelectorAll("[data-review-row]").length === 2`, "the change of the page on the screen", 15000);
+    await deck.edit(rect("Edge", { x: 10 }), deck.ids[1]);
+    await wait(`document.querySelectorAll("[data-review-row]").length === 3`, "the change of another page", 15000);
+  } finally {
+    await page.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+  }
+});
+
+add("review: the project is gone", async (id) => {
+  const deck = await printed(id);
+  await open(id);
+  await vector();
+  await check();
+  const gone = await http(`/api/projects/${id}`, {}, "DELETE");
+  assert.ok(gone.ok, JSON.stringify(gone.answer));
+  await pause(1500);
+  if (await page.evaluate(`document.querySelector("#export-dialog").dataset.state`) === "open") {
+    await press("#export-review-run");
+    await wait(`document.querySelector("#export-review-error") || document.querySelector('#export-dialog[data-state="closed"]')`, "the refusal");
+    assert.doesNotMatch(await text("#export-review-error") ?? "", /cannot check/);
+    assert.equal(await page.evaluate(`Boolean(${CURRENT})`), false);
+  }
+  assert.ok(deck);
 });
 
 add("review: a lost connection keeps the old list", async (id) => {
