@@ -35,6 +35,7 @@ Each of these faults was also in earlier releases.
 ### Known limits
 
 - The review does not read all of an image file, so it does not find an image with a correct start and damaged data. It does not check the file name and the target.
+- A page that the export refuses, for example because of a missing font, shows only its first refusal. Its other entries come after you correct it.
 - **No warnings** is not a proof that the print is correct. For example, print proofing does not check a layer in a rotated group.
 - An entry of another project in a page set has no button. Open that project to correct it.
 - A change of another project in a page set gives a new check only when Studio gets the message about it. The list shows the time of its check.
