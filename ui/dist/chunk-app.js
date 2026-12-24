@@ -13460,11 +13460,9 @@ function vN(e) {
   }, []);
   const n = v.useRef(null), o = Zl(e.capture), r = e.drafts.get(o), s = e.disabled || !!r?.pending || !!r?.reconcile, a = () => {
     for (const g of _c) g();
-  }, i = (g, y = !1, x = 20) => requestAnimationFrame(() => {
-    const w = n.current ?? [...document.querySelectorAll("[data-runs-editor]")].find((k) => k.dataset.runsIdentity === o), C = document.activeElement;
-    if (y && C && C !== document.body && !w?.contains(C)) return;
-    const j = w?.querySelector(g);
-    j ? j.focus() : y && x > 0 && i(g, y, x - 1);
+  }, i = (g, y = !1) => requestAnimationFrame(() => {
+    const x = n.current ?? [...document.querySelectorAll("[data-runs-editor]")].find((C) => C.dataset.runsIdentity === o), w = document.activeElement;
+    y && w && w !== document.body && !x?.contains(w) || x?.querySelector(g)?.focus();
   }), c = (g) => {
     e.drafts.set(o, g), a();
   }, d = () => {
