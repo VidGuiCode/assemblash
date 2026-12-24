@@ -35,7 +35,7 @@ use crate::pdf::{PrintGeometry, CROP_MARK_WIDTH_PT, MARK_ZONE_PT};
 use crate::raster::EncodeError;
 
 use self::paint::rect_to_clip_path;
-use self::walk::{draw_usvg_tree, FallbackBudget, KrillaFontCache};
+use self::walk::{draw_usvg_tree, FallbackRaster, KrillaFontCache};
 
 /// Fixed fallback rasterization scale for filtered groups, in canvas user
 /// units (D53).
@@ -381,92 +381,20 @@ pub fn write_vector_pdf(
         validate_page_geometry(index, page)?;
     }
 
-    let mut kdoc = KrillaDocument::new_with(SerializeSettings {
-        compress_content_streams: true,
-        xmp_metadata: false,
-        enable_tagging: false,
-        ..Default::default()
-    });
-    kdoc.set_metadata(Metadata::new().producer("Assemblash".to_owned()));
-
+    let mut kdoc = new_document();
     let mut font_cache = KrillaFontCache::new();
-    let mut budget = FallbackBudget::new(options.max_fallback_pixels);
+    let mut raster = FallbackRaster::draw(options.max_fallback_pixels);
     let mut fallbacks = Vec::new();
 
     for (page_index, page) in pages.iter().enumerate() {
-        let layout = PageLayout::new(page.trim_w_pt, page.trim_h_pt, page.print);
-        let mut settings =
-            PageSettings::from_wh(layout.media_w, layout.media_h).ok_or_else(|| {
-                EncodeError::PageGeometry(format!(
-                    "page {} media size {}x{} is not valid",
-                    page_index + 1,
-                    layout.media_w,
-                    layout.media_h
-                ))
-            })?;
-
-        if let Some(print) = page.print {
-            let [top, right, bottom, left] = print.bleed;
-            let bleed_rect = Rect::from_xywh(
-                MARK_ZONE_PT,
-                MARK_ZONE_PT,
-                left + layout.trim_w + right,
-                top + layout.trim_h + bottom,
-            );
-            let trim_rect =
-                Rect::from_xywh(layout.trim_x, layout.trim_y, layout.trim_w, layout.trim_h);
-            settings = settings.with_bleed_box(bleed_rect).with_trim_box(trim_rect);
-        }
-
-        let mut kpage = kdoc.start_page_with(settings);
-        let mut surface = kpage.surface();
-
-        let src_w = page.tree.size().width();
-        let src_h = page.tree.size().height();
-        let (scale, offset_x, offset_y, needs_padding) =
-            fit_artwork(src_w, src_h, layout.trim_w, layout.trim_h);
-
-        if needs_padding {
-            if let Some(pad_path) =
-                rect_to_clip_path(layout.trim_x, layout.trim_y, layout.trim_w, layout.trim_h)
-            {
-                surface.set_fill(Some(Fill {
-                    paint: rgb::Color::new(255, 255, 255).into(),
-                    opacity: NormalizedF32::ONE,
-                    rule: FillRule::NonZero,
-                }));
-                surface.set_stroke(None);
-                surface.draw_path(&pad_path);
-            }
-        }
-
-        surface.push_transform(&Transform::from_row(
-            scale,
-            0.0,
-            0.0,
-            scale,
-            layout.trim_x + offset_x,
-            layout.trim_y + offset_y,
-        ));
-        let page_fallbacks = draw_usvg_tree(
-            page.tree,
+        fallbacks.extend(walk_page(
+            &mut kdoc,
             page_index,
+            page,
             options.fallback_scale,
-            page.styled_overlays,
-            &mut surface,
             &mut font_cache,
-            &mut budget,
-        );
-        surface.pop();
-        let page_fallbacks = page_fallbacks?;
-        fallbacks.extend(page_fallbacks);
-
-        if let Some(print) = page.print {
-            draw_crop_marks(&mut surface, &layout, print);
-        }
-
-        surface.finish();
-        kpage.finish();
+            &mut raster,
+        )?);
     }
 
     let bytes = kdoc.finish().map_err(|err| EncodeError::Encoder {
@@ -475,6 +403,158 @@ pub fn write_vector_pdf(
     })?;
 
     Ok(VectorPdfOutput { bytes, fallbacks })
+}
+
+/// What [`check_vector_page`] found on one page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VectorPageCheck {
+    /// The fallbacks that [`write_vector_pdf`] would report for this page, in
+    /// the same order.
+    pub fallbacks: Vec<VectorPdfFallback>,
+    /// The pixels of the bitmap of each fallback.
+    pub fallback_pixels: Vec<u64>,
+}
+
+/// Finds the raster fallbacks of one page and writes no PDF.
+///
+/// The page goes through the same walk as in [`write_vector_pdf`]. Only two
+/// things are left out: the bitmap of a fallback, and the pixels of a PNG,
+/// GIF or WebP image. So damaged image data is not found here.
+///
+/// One page has no pixel limit of its own, because the limit is for the whole
+/// PDF: give the pixels of all pages to [`check_fallback_pixels`]. An error
+/// is the error of [`write_vector_pdf`] for this page.
+pub fn check_vector_page(
+    page: &VectorPdfPage<'_>,
+    page_index: usize,
+    options: VectorPdfOptions,
+) -> Result<VectorPageCheck, EncodeError> {
+    check_positive("the fallback raster scale", options.fallback_scale)?;
+    validate_page_geometry(page_index, page)?;
+    let mut raster = FallbackRaster::check();
+    // The document goes away without `finish`, so no font is subsetted.
+    let fallbacks = walk_page(
+        &mut new_document(),
+        page_index,
+        page,
+        options.fallback_scale,
+        &mut KrillaFontCache::new(),
+        &mut raster,
+    )?;
+    Ok(VectorPageCheck {
+        fallbacks,
+        fallback_pixels: raster.into_pixels(),
+    })
+}
+
+/// Refuses fallbacks that use more pixels together than
+/// [`VectorPdfOptions::max_fallback_pixels`], as [`write_vector_pdf`] does.
+///
+/// `pixels` has the fallbacks of all pages, in page order.
+pub fn check_fallback_pixels(
+    pixels: impl IntoIterator<Item = u64>,
+    options: VectorPdfOptions,
+) -> Result<(), EncodeError> {
+    let mut raster = FallbackRaster::draw(options.max_fallback_pixels);
+    pixels
+        .into_iter()
+        .try_for_each(|pixels| raster.start(pixels).map(|_| ()))
+}
+
+fn new_document() -> KrillaDocument {
+    let mut kdoc = KrillaDocument::new_with(SerializeSettings {
+        compress_content_streams: true,
+        xmp_metadata: false,
+        enable_tagging: false,
+        ..Default::default()
+    });
+    kdoc.set_metadata(Metadata::new().producer("Assemblash".to_owned()));
+    kdoc
+}
+
+/// Puts one page into `kdoc`, and answers its fallbacks.
+///
+/// The writer and the check both use it, so they cannot find different
+/// fallbacks. `raster` says what happens with a bitmap.
+fn walk_page(
+    kdoc: &mut KrillaDocument,
+    page_index: usize,
+    page: &VectorPdfPage<'_>,
+    fallback_scale: f32,
+    font_cache: &mut KrillaFontCache,
+    raster: &mut FallbackRaster,
+) -> Result<Vec<VectorPdfFallback>, EncodeError> {
+    let layout = PageLayout::new(page.trim_w_pt, page.trim_h_pt, page.print);
+    let mut settings = PageSettings::from_wh(layout.media_w, layout.media_h).ok_or_else(|| {
+        EncodeError::PageGeometry(format!(
+            "page {} media size {}x{} is not valid",
+            page_index + 1,
+            layout.media_w,
+            layout.media_h
+        ))
+    })?;
+
+    if let Some(print) = page.print {
+        let [top, right, bottom, left] = print.bleed;
+        let bleed_rect = Rect::from_xywh(
+            MARK_ZONE_PT,
+            MARK_ZONE_PT,
+            left + layout.trim_w + right,
+            top + layout.trim_h + bottom,
+        );
+        let trim_rect = Rect::from_xywh(layout.trim_x, layout.trim_y, layout.trim_w, layout.trim_h);
+        settings = settings.with_bleed_box(bleed_rect).with_trim_box(trim_rect);
+    }
+
+    let mut kpage = kdoc.start_page_with(settings);
+    let mut surface = kpage.surface();
+
+    let src_w = page.tree.size().width();
+    let src_h = page.tree.size().height();
+    let (scale, offset_x, offset_y, needs_padding) =
+        fit_artwork(src_w, src_h, layout.trim_w, layout.trim_h);
+
+    if needs_padding {
+        if let Some(pad_path) =
+            rect_to_clip_path(layout.trim_x, layout.trim_y, layout.trim_w, layout.trim_h)
+        {
+            surface.set_fill(Some(Fill {
+                paint: rgb::Color::new(255, 255, 255).into(),
+                opacity: NormalizedF32::ONE,
+                rule: FillRule::NonZero,
+            }));
+            surface.set_stroke(None);
+            surface.draw_path(&pad_path);
+        }
+    }
+
+    surface.push_transform(&Transform::from_row(
+        scale,
+        0.0,
+        0.0,
+        scale,
+        layout.trim_x + offset_x,
+        layout.trim_y + offset_y,
+    ));
+    let page_fallbacks = draw_usvg_tree(
+        page.tree,
+        page_index,
+        fallback_scale,
+        page.styled_overlays,
+        &mut surface,
+        font_cache,
+        raster,
+    );
+    surface.pop();
+    let page_fallbacks = page_fallbacks?;
+
+    if let Some(print) = page.print {
+        draw_crop_marks(&mut surface, &layout, print);
+    }
+
+    surface.finish();
+    kpage.finish();
+    Ok(page_fallbacks)
 }
 
 /// Inflates all zlib-compressed PDF streams in `pdf` and returns the ones that
