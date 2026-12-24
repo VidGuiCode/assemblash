@@ -160,7 +160,8 @@ function handleRadioGroupKeyDown(event: KeyboardEvent<HTMLElement>) {
 
 /** The page list of the project, as the dialog knows it. */
 type PageListState =
-  | { status: "loading" }
+  /** `again`: the dialog shows a list and reads it once more. */
+  | { status: "loading"; again?: boolean }
   | { status: "failed"; text: string }
   /** `list` is `null` for a server without page lists. */
   | { status: "ready"; list: ExportPages | null };
@@ -234,7 +235,13 @@ function PdfPagePreview({ layout, page, note }: {
   </Paper>;
 }
 
-function ExportView({ host, controller }: { host: ExportHost; controller: { current: (() => void) | null } }) {
+interface ExportController {
+  open?(): void;
+  /** Closes the dialog of a project, or of any project. */
+  close?(project?: string): void;
+}
+
+function ExportView({ host, controller }: { host: ExportHost; controller: ExportController }) {
   const [format, setFormat] = useState<ExportFormat>("png");
   const [resolution, setResolution] = useState(DEFAULT_RESOLUTION);
   const [quality, setQuality] = useState(DEFAULT_JPEG_QUALITY);
@@ -255,16 +262,19 @@ function ExportView({ host, controller }: { host: ExportHost; controller: { curr
   const [opened, setOpened] = useState(false);
   /** The project of the choice. The page list belongs to it. */
   const [project, setProject] = useState<string | null>(null);
+  /** The page set of the tab when the dialog opened. */
+  const [pageSet, setPageSet] = useState<ExportPageSet | null>(null);
   const [download, setDownload] = useState<{ url: string; filename: string } | null>(null);
   const localeTick = useLocaleRevision();
   const heldUrl = useRef<string | null>(null);
   /** Counts the choices. A result of an earlier choice does not show. */
   const run = useRef(0);
+  /** The project of the open dialog. It is correct before the next drawing. */
+  const openFor = useRef<string | null>(null);
   /** Counts the readings of the page list. */
   const reading = useRef(0);
 
   const currentDocument = host.document();
-  const pageSet = host.pageSet();
   const pdf = format === "pdf";
   const vector = format === "svg" || (pdf && pdfMode === "vector");
   const selectedResolution = RESOLUTIONS.find((one) => one.id === resolution) ?? RESOLUTIONS[0]!;
@@ -317,10 +327,10 @@ function ExportView({ host, controller }: { host: ExportHost; controller: { curr
    * Reads the page list. The choice keeps the pages that are still there.
    * `shown` is the page on the screen when the dialog opened.
    */
-  async function readPages(from: string, shown: string | null, keep: ReadonlySet<string>) {
+  async function readPages(from: string, shown: string | null, keep: ReadonlySet<string>, again = false) {
     reading.current += 1;
     const token = reading.current;
-    setPageList({ status: "loading" });
+    setPageList({ status: "loading", again });
     try {
       const next = exportPagesFrom(await api.listPages(from));
       if (token !== reading.current) return;
@@ -426,14 +436,16 @@ function ExportView({ host, controller }: { host: ExportHost; controller: { curr
       setPdfMode(DEFAULT_PDF_MODE);
       setPageSize(DEFAULT_PAGE_SIZE);
       setProject(project);
+      setPageSet(host.pageSet());
+      openFor.current = project;
       setOpened(true);
       void readPages(project, document.id, new Set());
     };
-    controller.current = requestOpen;
+    controller.open = requestOpen;
     window.addEventListener("assemblash:export-open", requestOpen);
     return () => {
       window.removeEventListener("assemblash:export-open", requestOpen);
-      controller.current = null;
+      delete controller.open;
       if (heldUrl.current) URL.revokeObjectURL(heldUrl.current);
     };
   }, [controller, host]);
@@ -542,7 +554,7 @@ function ExportView({ host, controller }: { host: ExportHost; controller: { curr
           // The pages are not the pages that the dialog shows. Show the pages
           // as they are now, and let the person look before the next export.
           if (failure instanceof api.ApiError && (failure.code === "pageListChanged" || failure.code === "noSuchPage")) {
-            await readPages(project, current, selected);
+            await readPages(project, current, selected, true);
           }
         }
         throw failure;
@@ -574,9 +586,11 @@ function ExportView({ host, controller }: { host: ExportHost; controller: { curr
 
   const close = () => {
     reading.current += 1;
+    openFor.current = null;
     setOpened(false);
     choiceChanged();
   };
+  controller.close = (of) => { if (openFor.current !== null && (of === undefined || of === openFor.current)) close(); };
 
   return <Modal id="export-dialog" data-state={opened ? "open" : "closed"} opened={opened} onClose={close} title={null} withCloseButton={false} centered size="xl" withinPortal={false} keepMounted>
     <div className="export-mantine-root">
@@ -699,7 +713,9 @@ function ExportView({ host, controller }: { host: ExportHost; controller: { curr
         <Group justify="flex-end" gap="xs">
           <Button id="export-download" component="a" href={download?.url ?? "#"} download={download?.filename} hidden={!download} variant="default"><i className="ph ph-download-simple" aria-hidden="true" /> {t("common.download")}</Button>
           <Button id="export-cancel" type="button" variant="default" onClick={close}>{t("common.cancel")}</Button>
-          <Button id="export-confirm" type="submit" loading={busy} disabled={blocked} value="default"><i className={`ph ${busy ? "ph-circle-notch" : "ph-export"}`} aria-hidden="true" /> {busy ? t("export.rendering") : t("export.confirm", { format: labelOf(format) })}</Button>
+          {/* A button that goes off loses the keyboard. This one stays on while it works: `submit` ignores a second press. */}
+          <Button id="export-confirm" type="submit" aria-busy={busy} aria-disabled={busy || blocked}
+            disabled={blocked && !(pageList.status === "loading" && pageList.again)} value="default"><i className={`ph ${busy ? "ph-circle-notch" : "ph-export"}`} aria-hidden="true" /> {busy ? t("export.rendering") : t("export.confirm", { format: labelOf(format) })}</Button>
         </Group>
         </div>
       </Stack>
@@ -708,12 +724,15 @@ function ExportView({ host, controller }: { host: ExportHost; controller: { curr
 }
 
 /** Mount the Mantine export modal. */
-export function mountExport(host: ExportHost): { open: () => void } {
+export function mountExport(host: ExportHost): { open: () => void; close: (project?: string) => void } {
   const container = byId<HTMLElement>("export-dialog-mount");
-  const controller: { current: (() => void) | null } = { current: null };
+  const controller: ExportController = {};
   mountMantinePortal("export", container, <ExportView host={host} controller={controller} />);
-  return { open: () => {
-    if (controller.current) controller.current();
-    else queueMicrotask(() => controller.current?.());
-  } };
+  return {
+    open: () => {
+      if (controller.open) controller.open();
+      else queueMicrotask(() => controller.open?.());
+    },
+    close: (project) => controller.close?.(project),
+  };
 }

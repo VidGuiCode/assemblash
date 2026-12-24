@@ -1235,6 +1235,8 @@ ol#history { display: grid; min-width: 0; margin: 0; padding: var(--space-3); ga
   margin-bottom: calc(-1 * var(--mb-padding, 1rem)); padding-block: var(--space-3);
   border-top: 1px solid var(--hairline); background: var(--mantine-color-body);
 }
+/* The button stays on while it works, so it keeps the keyboard. It must not look ready. */
+#export-confirm[aria-disabled="true"]:not(:disabled) { cursor: progress; opacity: 0.7; }
 #export-summary { min-width: 0; overflow-wrap: anywhere; }
 .export-page-list {
   display: grid; max-height: 13rem; grid-template-columns: repeat(auto-fill, minmax(5.5rem, 1fr)); gap: var(--space-2);

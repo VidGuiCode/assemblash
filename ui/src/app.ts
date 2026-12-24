@@ -1464,6 +1464,7 @@ function recheckPages(): void {
  * that is on its way does not bring the list back.
  */
 function releasePages(project: string): void {
+  exporter.close(project);
   pageStack.forget(project);
   pageLists.delete(project);
   stepLedgers.delete(project);
@@ -6979,6 +6980,7 @@ function saveOpenTabs(): void {
  * because from here they would land in another tab's state.
  */
 function stashVisibleTab(): void {
+  exporter.close();
   cancelStageSelection();
   closeTextEditor?.();
   const entry = tabs.active;
@@ -8291,6 +8293,18 @@ const SPACE_CONTROLS = 'button, a[href], summary, [role="button"], [role="link"]
 const KEYBOARD_OWNERS = 'dialog, [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
 
 /**
+ * Whether the page has the keyboard while an open dialog covers it. A key then
+ * is not for the layers behind the dialog. This looks only at the present: a
+ * control that has the focus keeps all its keys. A closed dialog can stay in
+ * the document, so only a dialog that shows counts.
+ */
+function dialogOverPage(): boolean {
+  if (document.activeElement && document.activeElement !== document.body) return false;
+  return [...document.querySelectorAll('[role="dialog"][aria-modal="true"], #project-menu')]
+    .some((dialog) => dialog.getClientRects().length > 0);
+}
+
+/**
  * Whether Space is the pan key now.
  *
  * It is while a person works on the canvas and does not type. A document is
@@ -8439,6 +8453,8 @@ window.addEventListener("keydown", (event) => {
     if (!dragKeyEvent(event)) event.preventDefault();
     return;
   }
+  // Escape goes on: it closes the dialog.
+  if (event.key !== "Escape" && dialogOverPage()) return;
   const matches = (id: ShortcutId) => shortcutScopes(id, event).length > 0;
   const inDialog = event.target instanceof Element && event.target.closest(KEYBOARD_OWNERS);
   if (!inDialog && !settings.isOpen() && !state.editingText && !state.drag && !pendingResize &&
