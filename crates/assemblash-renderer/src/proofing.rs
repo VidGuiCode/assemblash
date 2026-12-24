@@ -13,6 +13,7 @@
 use assemblash_core::document::{ImageFit, Insets, LayerKind};
 use assemblash_core::layout::{layer_bounds, Rect};
 use assemblash_core::{Document, Layer};
+use serde_json::json;
 
 use crate::svg::number;
 use crate::warnings::ExportWarning;
@@ -85,12 +86,17 @@ fn no_safe_area(document: &Document, margins: &Insets) -> Option<ExportWarning> 
     // A comparison with NaN is false, so a value that is not a number is not
     // reported here.
     let mut axes = Vec::new();
+    let mut details = serde_json::Map::new();
     if across >= canvas.width {
         axes.push(format!(
             "left plus right is {}, and the width is {}",
             number(across),
             number(canvas.width)
         ));
+        details.insert(
+            "across".to_owned(),
+            json!({ "margins": number(across), "canvas": number(canvas.width) }),
+        );
     }
     if down >= canvas.height {
         axes.push(format!(
@@ -98,6 +104,10 @@ fn no_safe_area(document: &Document, margins: &Insets) -> Option<ExportWarning> 
             number(down),
             number(canvas.height)
         ));
+        details.insert(
+            "down".to_owned(),
+            json!({ "margins": number(down), "canvas": number(canvas.height) }),
+        );
     }
     if axes.is_empty() {
         return None;
@@ -111,6 +121,7 @@ fn no_safe_area(document: &Document, margins: &Insets) -> Option<ExportWarning> 
         layer_id: None,
         project: None,
         page_id: None,
+        details: serde_json::Value::Object(details),
     })
 }
 
@@ -187,6 +198,7 @@ fn outside_margins(
         layer_id: Some(layer.id.clone()),
         project: None,
         page_id: None,
+        details: json!({ "sides": sides }),
     })
 }
 
@@ -219,6 +231,7 @@ fn inside_bleed(
         layer_id: Some(layer.id.clone()),
         project: None,
         page_id: None,
+        details: json!({ "sides": sides }),
     })
 }
 
@@ -279,5 +292,12 @@ fn below_resolution(document: &Document, layer: &Layer, scale: f32) -> Option<Ex
         layer_id: Some(layer.id.clone()),
         project: None,
         page_id: None,
+        details: json!({
+            "sourceWidth": number(source_width),
+            "sourceHeight": number(source_height),
+            "outputWidth": number(drawn_width.round()),
+            "outputHeight": number(drawn_height.round()),
+            "ratio": number((ratio * 100.0).round() / 100.0),
+        }),
     })
 }

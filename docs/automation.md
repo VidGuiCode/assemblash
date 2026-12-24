@@ -266,6 +266,7 @@ The main routes:
 | `GET /api/projects/{id}/preview.png`, `.../preview.svg`, `.../thumbnail.png` | Render a preview or thumbnail. See [Preview parameters](#preview-parameters). |
 | `GET /api/projects/{id}/text-layout`, `.../overlaps` | Measure one text layer and list overlapping layer pairs. |
 | `POST /api/projects/{id}/export` | Write an export. |
+| `POST /api/projects/{id}/export-review` | Find the warnings and refusals of an export. It writes no file. |
 | `GET /api/projects/{id}/exports/{file}` | Read a written export. |
 | `GET /api/projects/{id}/presets`, `.../slots` | List presets and slots. |
 | `POST /api/projects/{id}/variants` | Render variant batches. |

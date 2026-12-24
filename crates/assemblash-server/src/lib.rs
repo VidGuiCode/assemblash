@@ -29,6 +29,7 @@ pub mod pages;
 pub mod preview;
 pub mod render;
 mod repeat;
+pub mod review;
 pub mod site;
 pub mod state;
 pub mod tabs;

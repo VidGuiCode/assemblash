@@ -298,14 +298,25 @@ pub fn document_to_tree(
     svg_to_tree(&svg, fonts)
 }
 
+/// The pixel size of [`tree_to_pixmap`], or its refusal of the scale or of
+/// the size. Nothing is drawn, and no memory is taken for the image.
+pub fn check_canvas_render(tree: &RenderTree, scale: f32) -> Result<(u32, u32), RenderError> {
+    check_scale(scale)?;
+    let (width, height) = tree.pixel_size(scale);
+    // The one size limit of `tiny_skia::Pixmap::new`: a row of four bytes for
+    // each pixel fits in an `i32`.
+    if width > i32::MAX as u32 / 4 {
+        return Err(RenderError::CanvasTooLarge { width, height });
+    }
+    Ok((width, height))
+}
+
 /// Rasterizes the whole canvas of a parsed SVG.
 ///
 /// `scale` multiplies the SVG's own size — 2.0 renders a 1000×500 document at
 /// 2000×1000.
 pub fn tree_to_pixmap(tree: &RenderTree, scale: f32) -> Result<tiny_skia::Pixmap, RenderError> {
-    check_scale(scale)?;
-
-    let (width, height) = tree.pixel_size(scale);
+    let (width, height) = check_canvas_render(tree, scale)?;
 
     let mut pixmap = tiny_skia::Pixmap::new(width.max(1), height.max(1))
         .ok_or(RenderError::CanvasTooLarge { width, height })?;

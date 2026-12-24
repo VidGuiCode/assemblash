@@ -25,4 +25,6 @@ pub use format::{
     PageSizeNotSupported, PdfMode, PdfModeNotSupported, QualityError, DEFAULT_JPEG_QUALITY,
     POINTS_PER_MM,
 };
-pub use raster::{encode_jpeg, encode_webp_lossless, flatten_onto_white, EncodeError};
+pub use raster::{
+    check_encoder_size, encode_jpeg, encode_webp_lossless, flatten_onto_white, EncodeError,
+};

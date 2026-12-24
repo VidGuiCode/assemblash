@@ -784,7 +784,7 @@ fn pdf_page(
 
 /// One prepared vector PDF page ready for assembly in a single
 /// [`assemblash_export::vector_pdf::write_vector_pdf`] call.
-struct PreparedVectorPage {
+pub(crate) struct PreparedVectorPage {
     tree: assemblash_renderer::RenderTree,
     overlays: std::collections::BTreeMap<String, assemblash_export::vector_pdf::StyledTextOverlay>,
     trim_w_pt: f32,
@@ -904,7 +904,7 @@ fn convert_styled_overlays(
         .collect()
 }
 
-fn prepare_vector_page(
+pub(crate) fn prepare_vector_page(
     document: &Document,
     fonts: &LoadedFonts,
     hrefs: &assemblash_renderer::AssetHrefs,
@@ -932,44 +932,64 @@ fn prepare_vector_page(
     })
 }
 
+impl PreparedVectorPage {
+    /// The page as the writer and the check of the vector PDF take it.
+    pub(crate) fn page(&self) -> assemblash_export::vector_pdf::VectorPdfPage<'_> {
+        assemblash_export::vector_pdf::VectorPdfPage::from_tree(
+            self.tree.usvg_tree(),
+            &self.overlays,
+        )
+        .with_trim_size(self.trim_w_pt, self.trim_h_pt)
+        .with_print(self.print)
+    }
+}
+
+/// The limits of each vector PDF.
+pub(crate) fn vector_pdf_options() -> assemblash_export::vector_pdf::VectorPdfOptions {
+    assemblash_export::vector_pdf::VectorPdfOptions {
+        max_fallback_pixels: MAX_PDF_PIXELS,
+        ..Default::default()
+    }
+}
+
+/// The warning for one raster fallback of a vector PDF.
+pub(crate) fn fallback_warning(
+    fallback: &assemblash_export::vector_pdf::VectorPdfFallback,
+    source: Option<&PageSource>,
+) -> ExportWarning {
+    let selected = source.and_then(|source| source.page.as_ref());
+    let mut warning = assemblash_renderer::warnings::pdf_vector_fallback(
+        // The number a person sees in the project. Page 3 stays page 3
+        // when it is the first page of the file.
+        selected.map_or(fallback.page_number(), |page| page.number),
+        fallback
+            .layer_id
+            .as_ref()
+            .map(assemblash_core::LayerId::new),
+        &fallback.reason.label(),
+        source.map(|source| source.project.clone()),
+    );
+    warning.page_id = selected.map(|page| page.id.clone());
+    warning
+}
+
 /// `sources` names each page in the warnings: its project, and its number and
 /// id in the project when the request selected pages.
 fn assemble_vector_pdf(
     prepared: &[PreparedVectorPage],
     sources: Option<&[PageSource]>,
 ) -> Result<(Rendered, Vec<Vec<ExportWarning>>), ApiError> {
-    use assemblash_export::vector_pdf::{write_vector_pdf, VectorPdfOptions, VectorPdfPage};
-    let vector_pages: Vec<VectorPdfPage<'_>> = prepared
-        .iter()
-        .map(|page| {
-            VectorPdfPage::from_tree(page.tree.usvg_tree(), &page.overlays)
-                .with_trim_size(page.trim_w_pt, page.trim_h_pt)
-                .with_print(page.print)
-        })
-        .collect();
-    let options = VectorPdfOptions {
-        max_fallback_pixels: MAX_PDF_PIXELS,
-        ..VectorPdfOptions::default()
-    };
-    let output = write_vector_pdf(&vector_pages, options)?;
+    use assemblash_export::vector_pdf::write_vector_pdf;
+    let vector_pages: Vec<_> = prepared.iter().map(PreparedVectorPage::page).collect();
+    let output = write_vector_pdf(&vector_pages, vector_pdf_options())?;
     let (width, height) = prepared
         .first()
         .map_or((0, 0), |page| (page.width, page.height));
     let mut per_page_fallbacks: Vec<Vec<ExportWarning>> = vec![Vec::new(); prepared.len()];
     for fb in output.fallbacks {
         let source = sources.and_then(|pages| pages.get(fb.page_index));
-        let selected = source.and_then(|source| source.page.as_ref());
-        let mut warning = assemblash_renderer::warnings::pdf_vector_fallback(
-            // The number a person sees in the project. Page 3 stays page 3
-            // when it is the first page of the file.
-            selected.map_or(fb.page_number(), |page| page.number),
-            fb.layer_id.as_ref().map(assemblash_core::LayerId::new),
-            &fb.reason.label(),
-            source.map(|source| source.project.clone()),
-        );
-        warning.page_id = selected.map(|page| page.id.clone());
         if let Some(slot) = per_page_fallbacks.get_mut(fb.page_index) {
-            slot.push(warning);
+            slot.push(fallback_warning(&fb, source));
         }
     }
     Ok((
@@ -1174,14 +1194,22 @@ static RENDER_SLOTS: RenderSlots = RenderSlots {
     freed: std::sync::Condvar::new(),
 };
 
-/// A counting semaphore over [`MAX_RENDER_THREADS`].
-struct RenderSlots {
+/// Render threads of the export reviews, shared by the whole process. They are
+/// not the threads of the exports, so an export never waits for a review.
+pub(crate) static REVIEW_SLOTS: RenderSlots = RenderSlots {
+    free: std::sync::Mutex::new(2),
+    freed: std::sync::Condvar::new(),
+};
+
+/// A counting semaphore over render threads.
+pub(crate) struct RenderSlots {
     free: std::sync::Mutex<usize>,
     freed: std::sync::Condvar,
 }
 
-/// Render slots taken by one export, given back when dropped.
+/// Render slots taken by one export or review, given back when dropped.
 struct SlotGuard {
+    slots: &'static RenderSlots,
     taken: usize,
 }
 
@@ -1190,7 +1218,7 @@ impl RenderSlots {
     ///
     /// Never more than one wait: an export that has one slot can always
     /// finish, so two exports cannot block each other.
-    fn take(&self, wanted: usize) -> SlotGuard {
+    fn take(&'static self, wanted: usize) -> SlotGuard {
         // A poisoned count is still a count: the guard that panicked gave its
         // slots back in its own drop.
         let mut free = self
@@ -1205,18 +1233,19 @@ impl RenderSlots {
         }
         let taken = wanted.clamp(1, *free);
         *free -= taken;
-        SlotGuard { taken }
+        SlotGuard { slots: self, taken }
     }
 }
 
 impl Drop for SlotGuard {
     fn drop(&mut self) {
-        let mut free = RENDER_SLOTS
+        let mut free = self
+            .slots
             .free
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         *free += self.taken;
-        RENDER_SLOTS.freed.notify_all();
+        self.slots.freed.notify_all();
     }
 }
 
@@ -1234,6 +1263,21 @@ where
     E: From<ApiError> + Send,
     F: Fn(&T) -> Result<R, E> + Sync,
 {
+    parallel_with(&RENDER_SLOTS, items, work)
+}
+
+/// [`parallel_in_order`] with the threads of `slots`.
+pub(crate) fn parallel_with<T, R, E, F>(
+    slots: &'static RenderSlots,
+    items: &[T],
+    work: F,
+) -> Result<Vec<R>, E>
+where
+    T: Sync,
+    R: Send,
+    E: From<ApiError> + Send,
+    F: Fn(&T) -> Result<R, E> + Sync,
+{
     if items.is_empty() {
         return Ok(Vec::new());
     }
@@ -1241,7 +1285,7 @@ where
         .map_or(1, std::num::NonZeroUsize::get)
         .min(MAX_RENDER_THREADS)
         .min(items.len());
-    let slots = RENDER_SLOTS.take(wanted);
+    let slots = slots.take(wanted);
     let workers = slots.taken;
     if workers <= 1 {
         return items.iter().map(&work).collect();
@@ -1382,7 +1426,7 @@ where
                     settings.print,
                     settings.page_size,
                 )?;
-                let warnings = page_warnings(page, &assets, warning_scale);
+                let warnings = page_warnings(page, &assets.fonts, warning_scale);
                 Ok((vector, warnings))
             })?;
             let mut vector_pages = Vec::with_capacity(prepared.len());
@@ -1409,7 +1453,7 @@ where
                 settings.print,
                 settings.page_size,
             )?;
-            let warnings = page_warnings(page, &assets, warning_scale);
+            let warnings = page_warnings(page, &assets.fonts, warning_scale);
             Ok((pdf, width, height, warnings))
         })?;
         let (width, height) = prepared
@@ -1444,7 +1488,7 @@ where
     )?;
     Ok(RenderedPages {
         rendered,
-        warnings: page_warnings(page, &assets, warning_scale),
+        warnings: page_warnings(page, &assets.fonts, warning_scale),
     })
 }
 
@@ -1624,21 +1668,7 @@ where
         });
     }
 
-    if settings.format() != ExportFormat::Svg {
-        let total = output_pixels(pages.iter().map(|page| &page.document), scale);
-        if total > MAX_PDF_PIXELS {
-            return Err(ApiError::new(
-                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
-                EXPORT_PIXEL_LIMIT_EXCEEDED,
-                format!(
-                    "these pages render {total} pixels at scale {scale}, and one export renders \
-                     at most {MAX_PDF_PIXELS}; select fewer pages or use a smaller scale"
-                ),
-            )
-            .with_details(serde_json::json!({ "pixels": total, "limit": MAX_PDF_PIXELS }))
-            .into());
-        }
-    }
+    check_separate_limits(pages.iter().map(|page| &page.document), scale, settings)?;
     folder.check(&names)?;
     // Each page goes to disk when it is ready, so a large selection does not
     // hold every image in memory.
@@ -1663,7 +1693,7 @@ where
             width: rendered.width,
             height: rendered.height,
         };
-        let warnings = page_warnings(page, &assets, settings.warning_scale(scale));
+        let warnings = page_warnings(page, &assets.fonts, settings.warning_scale(scale));
         Ok((written, warnings))
     })?;
     let replaced = files.publish_when(before_write)?;
@@ -1721,10 +1751,14 @@ pub fn exported_selection(pages: &[PageSource], written: WrittenPages) -> Export
 }
 
 /// The export warnings of one page, each with its project.
-fn page_warnings(page: &PageSource, assets: &PageAssets, scale: f32) -> Vec<ExportWarning> {
+pub(crate) fn page_warnings(
+    page: &PageSource,
+    fonts: &LoadedFonts,
+    scale: f32,
+) -> Vec<ExportWarning> {
     assemblash_renderer::export_warnings_at(
         &page.document,
-        assets.fonts.font_set(),
+        fonts.font_set(),
         &page.directory,
         scale,
     )
@@ -1755,6 +1789,31 @@ pub fn check_pdf_limits<'a>(
             format!(
                 "these pages render {total} pixels at scale {scale}, and one PDF holds at \
                  most {MAX_PDF_PIXELS}; select fewer pages or use a smaller scale"
+            ),
+        )
+        .with_details(serde_json::json!({ "pixels": total, "limit": MAX_PDF_PIXELS })));
+    }
+    Ok(())
+}
+
+/// Refuses an export of one file for each page whose pages, all together,
+/// render more than [`MAX_PDF_PIXELS`] pixels. An SVG renders no pixels.
+pub(crate) fn check_separate_limits<'a>(
+    documents: impl Iterator<Item = &'a Document>,
+    scale: f32,
+    settings: ExportSettings,
+) -> Result<(), ApiError> {
+    if settings.format() == ExportFormat::Svg {
+        return Ok(());
+    }
+    let total = output_pixels(documents, scale);
+    if total > MAX_PDF_PIXELS {
+        return Err(ApiError::new(
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+            EXPORT_PIXEL_LIMIT_EXCEEDED,
+            format!(
+                "these pages render {total} pixels at scale {scale}, and one export renders \
+                 at most {MAX_PDF_PIXELS}; select fewer pages or use a smaller scale"
             ),
         )
         .with_details(serde_json::json!({ "pixels": total, "limit": MAX_PDF_PIXELS })));
@@ -1980,6 +2039,17 @@ mod tests {
             .unwrap_err();
             assert_eq!(error.message(), "item 7");
         }
+    }
+
+    #[test]
+    fn a_review_that_holds_its_threads_does_not_stop_an_export() {
+        let review = REVIEW_SLOTS.take(usize::MAX);
+        assert_eq!(review.taken, 2);
+        let done = parallel_in_order(&[1, 2, 3], |item| Ok::<_, ApiError>(*item)).unwrap();
+        assert_eq!(done, [1, 2, 3]);
+        assert_eq!(*REVIEW_SLOTS.free.lock().unwrap(), 0);
+        drop(review);
+        assert_eq!(*REVIEW_SLOTS.free.lock().unwrap(), 2);
     }
 
     #[test]
@@ -2703,5 +2773,6 @@ pub fn note_lock_reclaimed(exported: &mut Exported, pid: u32, host: &str) {
         layer_id: None,
         project: None,
         page_id: None,
+        details: serde_json::Value::Null,
     });
 }

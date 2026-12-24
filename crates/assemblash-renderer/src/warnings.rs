@@ -25,6 +25,7 @@ use std::path::Path;
 use assemblash_core::document::LayerKind;
 use assemblash_core::ids::{DocumentId, LayerId};
 use assemblash_core::{storage, svg_import, Document};
+use serde_json::json;
 
 use crate::fonts::FontSet;
 use crate::svg::{families_in, number};
@@ -40,6 +41,7 @@ pub fn cannot_measure_text(layer: LayerId, reason: impl std::fmt::Display) -> Ex
         layer_id: Some(layer),
         project: None,
         page_id: None,
+        details: serde_json::Value::Null,
     }
 }
 
@@ -116,6 +118,7 @@ pub fn pdf_vector_fallback(
         layer_id,
         project,
         page_id: None,
+        details: serde_json::Value::Null,
     }
 }
 
@@ -154,6 +157,11 @@ pub struct ExportWarning {
     /// project. Absent otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page_id: Option<DocumentId>,
+    /// The values in the message, for a program that writes the sentence in
+    /// another language. An export does not send them: they are only in the
+    /// answer of an export review.
+    #[serde(skip)]
+    pub details: serde_json::Value,
 }
 
 /// Everything an export of this document would want to say.
@@ -214,6 +222,7 @@ pub fn export_warnings(
                     layer_id: Some(layer.id.clone()),
                     project: None,
                     page_id: None,
+                    details: json!({ "width": number(layer.transform.width) }),
                 });
             }
             if rounded(height) > rounded(layer.transform.height) {
@@ -229,6 +238,7 @@ pub fn export_warnings(
                     layer_id: Some(layer.id.clone()),
                     project: None,
                     page_id: None,
+                    details: json!({ "needed": number(height), "height": number(layer.transform.height) }),
                 });
             }
         }
@@ -280,6 +290,7 @@ fn missing_glyph_warning(
         layer_id: Some(layer.id.clone()),
         project: None,
         page_id: None,
+        details: json!({ "family": text.font_family, "character": character, "codePoint": format!("U+{:04X}", u32::from(character)) }),
     })
 }
 
@@ -347,6 +358,7 @@ fn covered_text_warnings(layers: &[assemblash_core::Layer]) -> Vec<ExportWarning
                 layer_id: Some(layer.id.clone()),
                 project: None,
                 page_id: None,
+                details: json!({ "coveredBy": above.id, "percent": number((share * 100.0).round()) }),
             });
             break;
         }
@@ -438,6 +450,7 @@ fn svg_asset_warning(
         layer_id: Some(layer.id.clone()),
         project: None,
         page_id: None,
+        details: serde_json::Value::Null,
     })
 }
 
@@ -585,10 +598,12 @@ mod tests {
             layer_id: Some(LayerId::new("layer_one")),
             project: None,
             page_id: None,
+            details: json!({ "needed": "80" }),
         };
         let value = serde_json::to_value(&warning).unwrap();
         assert_eq!(value["code"], "textOverflowsBox");
         assert_eq!(value["layerId"], "layer_one");
+        assert!(value.get("details").is_none(), "an export does not send it");
 
         let general = ExportWarning {
             layer_id: None,

@@ -1,0 +1,612 @@
+//! The review of an export (1.17.9), over a real socket.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use assemblash_core::workspace::PROJECTS_DIR;
+use serde_json::{json, Value};
+
+use super::{
+    create_project_sized, error_code, http, install_test_font, paged_project, text_create,
+    write_page_set, Harness,
+};
+
+fn directory(harness: &Harness, id: &str) -> PathBuf {
+    harness.root().join(PROJECTS_DIR).join(id)
+}
+
+fn send(harness: &Harness, project: &str, route: &str, body: &Value) -> http::Response {
+    http::post_json(
+        &harness.url(&format!("/api/projects/{project}/{route}")),
+        body,
+    )
+}
+
+#[track_caller]
+fn review(harness: &Harness, project: &str, body: &Value) -> Value {
+    let response = send(harness, project, "export-review", body);
+    assert_eq!(response.status, 200, "{body}: {}", response.json());
+    response.json()
+}
+
+#[track_caller]
+fn change(harness: &Harness, project: &str, page: Option<&str>, operation: Value) -> Value {
+    let mut operation = operation;
+    // A create takes no effects, so they are a second operation.
+    let effects = operation.as_object_mut().unwrap().remove("effects");
+    let send = |operation: Value| {
+        let body = json!({ "operation": operation, "pageId": page });
+        let done = send(harness, project, "operations", &body);
+        assert_eq!(done.status, 200, "{}", done.json());
+        done.json()
+    };
+    let done = send(operation);
+    if let Some(effects) = effects {
+        send(json!({ "op": "update", "id": created(&done), "effects": effects }));
+    }
+    done
+}
+
+fn shape(x: f64, y: f64, width: f64, height: f64, more: Value) -> Value {
+    let mut operation = json!({
+        "op": "create", "position": { "at": "root" },
+        "transform": { "x": x, "y": y, "width": width, "height": height },
+        "type": "shape", "shape": { "kind": "rect" }, "fill": "#3366ff"
+    });
+    let fields = operation.as_object_mut().unwrap();
+    fields.extend(more.as_object().unwrap().clone());
+    operation
+}
+
+fn sides(all: f64) -> Value {
+    json!({ "top": all, "right": all, "bottom": all, "left": all })
+}
+
+/// The layer that a create made.
+fn created(answer: &Value) -> String {
+    answer["created"][0].as_str().unwrap().to_owned()
+}
+
+/// Adds a named layer and gives its id.
+fn named(harness: &Harness, project: &str, page: &str, operation: Value, name: &str) -> String {
+    let id = created(&change(harness, project, Some(page), operation));
+    change(
+        harness,
+        project,
+        Some(page),
+        json!({ "op": "rename", "id": id, "name": name }),
+    );
+    id
+}
+
+/// Three pages of 400 x 200. Page 1 is correct, page 2 has a text outside the
+/// margins and a shadow, page 3 a shape that stops at the trim edge.
+fn print_project(harness: &Harness, id: &str) -> (Vec<String>, [String; 3]) {
+    install_test_font(harness);
+    let pages = paged_project(harness, id);
+    for page in &pages {
+        change(
+            harness,
+            id,
+            Some(page),
+            json!({ "op": "updateCanvas", "margins": sides(20.0), "bleed": sides(9.0) }),
+        );
+    }
+    let inside = shape(100.0, 60.0, 50.0, 50.0, json!({}));
+    change(harness, id, Some(&pages[0]), inside);
+    let text = named(harness, id, &pages[1], text_create("Outside"), "Title");
+    let shadow = json!({ "effects": [
+        { "type": "dropShadow", "dx": 2, "dy": 2, "blur": 3, "color": "#00000080" },
+        { "type": "grain", "amount": 0.4, "seed": 1 }
+    ]});
+    let shadow = named(
+        harness,
+        id,
+        &pages[1],
+        shape(100.0, 80.0, 50.0, 50.0, shadow),
+        "Card",
+    );
+    let edge = named(
+        harness,
+        id,
+        &pages[2],
+        shape(350.0, 60.0, 50.0, 50.0, json!({})),
+        "Edge",
+    );
+    (pages, [text, shadow, edge])
+}
+
+/// The warnings of all pages, joined, with only the fields of an export.
+fn joined(review: &Value) -> Vec<Value> {
+    review["pages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|page| page["warnings"].as_array().unwrap().clone())
+        .map(|mut warning| {
+            let fields = warning.as_object_mut().unwrap();
+            fields.remove("layerName");
+            fields.remove("details");
+            warning
+        })
+        .collect()
+}
+
+fn codes(page: &Value) -> Vec<&str> {
+    page["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|warning| warning["code"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn a_review_has_each_warning_of_the_export_in_its_order() {
+    let harness = Harness::start();
+    let (pages, _) = print_project(&harness, "deck");
+    create_project_sized(&harness, "flyer", 300.0, 300.0);
+    let wide = shape(250.0, 60.0, 50.0, 50.0, json!({}));
+    change(&harness, "flyer", None, wide);
+    let bleed = json!({ "op": "updateCanvas", "bleed": sides(9.0) });
+    change(&harness, "flyer", None, bleed);
+    write_page_set(
+        &harness,
+        "mixed",
+        r#"{"pages":[{"project":"flyer"},{"project":"deck"}]}"#,
+    );
+    let mut compared = 0;
+    for format in [
+        json!({ "format": "png" }),
+        json!({ "format": "svg" }),
+        json!({ "format": "jpeg" }),
+        json!({ "format": "webp" }),
+        json!({ "format": "pdf", "print": true }),
+        json!({ "format": "pdf", "pdfMode": "vector", "pageSize": "a4" }),
+    ] {
+        let pdf = format["format"] == "pdf";
+        let mut selections = vec![
+            json!({ "pageNumbers": "2" }),
+            json!({ "pageIds": [pages[2]] }),
+            json!({ "pages": "mixed:2" }),
+        ];
+        if pdf {
+            selections.push(json!({ "pageNumbers": "1,3" }));
+            selections.push(json!({ "pageNumbers": "1-3", "expectedPages": pages }));
+            selections.push(json!({ "pages": "mixed" }));
+        } else {
+            selections.push(json!({ "separateFiles": true }));
+        }
+        for selection in selections {
+            for scale in [1.0, 2.0] {
+                let mut body = format.clone();
+                let fields = body.as_object_mut().unwrap();
+                fields.insert("scale".into(), json!(scale));
+                fields.extend(selection.as_object().unwrap().clone());
+                let found = review(&harness, "deck", &body);
+                let written = send(&harness, "deck", "export", &body);
+                assert_eq!(written.status, 200, "{body}: {}", written.json());
+                assert_eq!(
+                    json!(joined(&found)),
+                    written.json()["warnings"],
+                    "{body}: {found}"
+                );
+                assert!(!found.to_string().contains("refusal"), "{body}: {found}");
+                compared += joined(&found).len();
+            }
+        }
+    }
+    assert!(compared >= 50, "the fixtures have warnings: {compared}");
+
+    // Requests without a page field: the same warnings, and now with a page.
+    for body in [
+        json!({ "format": "pdf", "pdfMode": "vector" }),
+        json!({ "format": "png", "pageId": pages[2] }),
+        json!({}),
+    ] {
+        let found = review(&harness, "deck", &body);
+        let written = send(&harness, "deck", "export", &body).json();
+        let plain = |warnings: &[Value]| -> Vec<(Value, Value)> {
+            warnings
+                .iter()
+                .map(|warning| (warning["code"].clone(), warning["layerId"].clone()))
+                .collect()
+        };
+        assert_eq!(
+            plain(&joined(&found)),
+            plain(written["warnings"].as_array().unwrap()),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn a_review_names_the_page_the_layer_and_the_values() {
+    let harness = Harness::start();
+    let (pages, [text, shadow, edge]) = print_project(&harness, "deck");
+    let vector = json!({ "format": "pdf", "pdfMode": "vector" });
+    let found = review(&harness, "deck", &vector);
+    let list = http::get(&harness.url("/api/projects/deck/pages")).json();
+    for (index, page) in found["pages"].as_array().unwrap().iter().enumerate() {
+        assert_eq!(page["pageId"], json!(pages[index]));
+        assert_eq!(page["number"], json!(index + 1));
+        assert_eq!(page["project"], "deck");
+        assert_eq!(page["revision"], list["pages"][index]["revision"], "{list}");
+        assert!(page["revision"].is_string());
+    }
+    assert_eq!(codes(&found["pages"][0]), Vec::<&str>::new());
+    assert_eq!(
+        codes(&found["pages"][1]),
+        ["contentOutsideMargins", "pdfVectorFallback"]
+    );
+    let [outside, fallback] = [0, 1].map(|at| &found["pages"][1]["warnings"][at]);
+    assert_eq!(outside["layerId"], json!(text));
+    assert_eq!(outside["layerName"], "Title");
+    assert_eq!(outside["details"]["sides"], json!(["top", "left"]));
+    assert_eq!(fallback["layerId"], json!(shadow));
+    assert_eq!(fallback["layerName"], "Card");
+    // The effects of the panel, not the filter primitives of the grain.
+    assert_eq!(
+        fallback["details"]["effects"],
+        json!(["dropShadow", "grain"])
+    );
+    assert_eq!(codes(&found["pages"][2]), ["contentInsideBleed"]);
+    assert_eq!(found["pages"][2]["warnings"][0]["layerId"], json!(edge));
+
+    // One page keeps its number, also in the text of a fallback.
+    let one = review(
+        &harness,
+        "deck",
+        &json!({ "format": "pdf", "pdfMode": "vector", "pageId": pages[1] }),
+    );
+    assert_eq!(one["pages"].as_array().unwrap().len(), 1);
+    assert_eq!(one["pages"][0]["number"], 2);
+    let message = one["pages"][0]["warnings"][1]["message"].as_str().unwrap();
+    assert!(message.starts_with("page 2, layer "), "{message}");
+    // The raster mode has no fallbacks.
+    let raster = review(&harness, "deck", &json!({ "format": "pdf" }));
+    assert_eq!(codes(&raster["pages"][1]), ["contentOutsideMargins"]);
+}
+
+#[test]
+fn a_review_of_a_page_set_has_the_numbers_and_the_revisions_of_the_set() {
+    let harness = Harness::start();
+    for id in ["one", "two", "three"] {
+        create_project_sized(&harness, id, 100.0, 100.0);
+    }
+    write_page_set(
+        &harness,
+        "all",
+        r#"{"pages":[{"project":"one"},{"project":"two"},{"project":"three"}]}"#,
+    );
+    let revision = |id: &str| {
+        http::get(&harness.url(&format!("/api/projects/{id}/pages"))).json()["pages"][0]["revision"]
+            .clone()
+    };
+    let wanted = [revision("two"), revision("three")];
+    assert!(wanted[0].is_string());
+    let body = json!({ "format": "pdf", "pages": "all:2-3" });
+    let open = review(&harness, "one", &body);
+    for id in ["two", "three"] {
+        let closed = http::post_json(
+            &harness.url(&format!("/api/projects/{id}/close")),
+            &json!({}),
+        );
+        assert!(closed.status < 300);
+    }
+    let closed = review(&harness, "one", &body);
+    assert_eq!(open, closed, "an open and a closed project are the same");
+    for (index, id) in ["two", "three"].into_iter().enumerate() {
+        let page = &open["pages"][index];
+        assert_eq!(page["project"], id);
+        assert_eq!(page["number"], json!(index + 2));
+        assert_eq!(page["revision"], wanted[index]);
+    }
+    let shape = shape(0.0, 0.0, 10.0, 10.0, json!({}));
+    change(&harness, "three", None, shape);
+    let changed = review(&harness, "one", &body);
+    assert_eq!(changed["pages"][0]["revision"], wanted[0]);
+    assert_ne!(changed["pages"][1]["revision"], wanted[1]);
+}
+
+/// Changes the document of a page while no program has the project open.
+fn rewrite(harness: &Harness, project: &str, page: &str, change: impl Fn(&mut Value)) {
+    let closed = send(harness, project, "close", &json!({}));
+    assert!(closed.status < 300, "{}", closed.status);
+    let folder = directory(harness, project);
+    let of_page = folder.join("pages").join(page);
+    let folder = if of_page.is_dir() { of_page } else { folder };
+    let file = folder.join("document.json");
+    let mut document: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    change(&mut document);
+    std::fs::write(&file, serde_json::to_vec_pretty(&document).unwrap()).unwrap();
+}
+
+#[test]
+fn one_refused_page_does_not_hide_the_other_pages() {
+    let harness = Harness::start();
+    let (pages, [text, _, edge]) = print_project(&harness, "deck");
+    let refused = |what: &str, code: &str, layer: Option<&str>, warnings: &[&str]| {
+        for format in [
+            json!({ "format": "png", "separateFiles": true }),
+            json!({ "format": "svg", "separateFiles": true }),
+            json!({ "format": "pdf", "pageNumbers": "1-3" }),
+            json!({ "format": "pdf", "pdfMode": "vector", "pageNumbers": "1-3" }),
+        ] {
+            let found = review(&harness, "deck", &format);
+            let refusal = &found["pages"][1]["refusal"];
+            assert_eq!(refusal["code"], code, "{what} {format}: {found}");
+            assert_eq!(refusal["layerId"], json!(layer), "{what} {format}");
+            assert_eq!(codes(&found["pages"][1]), warnings, "{what} {format}");
+            assert_eq!(codes(&found["pages"][2]), ["contentInsideBleed"]);
+            assert_eq!(found["pages"][2]["warnings"][0]["layerId"], json!(edge));
+            assert!(found.get("refusal").is_none(), "{found}");
+            // The export says the same, and nothing about this machine.
+            let export = send(&harness, "deck", "export", &format);
+            assert!(export.status >= 400, "{what} {format}");
+            let error = &export.json()["error"];
+            for field in ["code", "message", "details"] {
+                assert_eq!(refusal[field], error[field], "{what} {format}");
+            }
+            let root = harness.root().to_str().unwrap();
+            assert!(!found.to_string().contains(root), "{found}");
+        }
+    };
+    let page = &pages[1];
+    rewrite(&harness, "deck", page, |document| {
+        document["layers"][0]["fontFamily"] = json!("No Such Font");
+    });
+    refused("font", "missingFont", Some(&text), &[]);
+    rewrite(&harness, "deck", page, |document| {
+        document["layers"][0]["fontFamily"] = json!("Noto Sans");
+        document["layers"][0]["effects"] = json!([{ "type": "futureEffect" }]);
+    });
+    refused(
+        "effect",
+        "renderFailed",
+        Some(&text),
+        &["contentOutsideMargins"],
+    );
+    rewrite(&harness, "deck", page, |document| {
+        document["layers"][0]["effects"] = json!([]);
+    });
+
+    // A picture that goes away while the project is open.
+    let picture = {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, 1, 1);
+        encoder.set_color(png::ColorType::Rgb);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&[1, 2, 3]).unwrap();
+        drop(writer);
+        bytes
+    };
+    let url = harness.url("/api/projects/deck/assets?filename=photo.png");
+    let done = http::post_bytes(&url, "image/png", &picture);
+    assert!(done.status < 300, "{}", done.json());
+    for entry in std::fs::read_dir(directory(&harness, "deck").join("assets")).unwrap() {
+        std::fs::remove_file(entry.unwrap().path()).unwrap();
+    }
+    let body = json!({ "format": "png", "pageId": pages[0] });
+    let found = review(&harness, "deck", &body);
+    let export = send(&harness, "deck", "export", &body).json();
+    let refusal = &found["pages"][0]["refusal"];
+    assert_eq!(refusal["code"], export["error"]["code"], "{found}");
+    assert_eq!(refusal["message"], export["error"]["message"]);
+    assert_eq!(refusal["details"], export["error"]["details"]);
+    assert!(!found.to_string().contains(harness.root().to_str().unwrap()));
+}
+
+#[test]
+fn a_size_that_the_export_refuses_is_a_refusal_of_the_review() {
+    let harness = Harness::start();
+    create_project_sized(&harness, "thin", 16.0, 1.0);
+    for (format, scale, code) in [
+        ("png", 0.0, Some("badRequest")),
+        ("jpeg", 0.0, Some("badRequest")),
+        ("webp", 0.0, Some("badRequest")),
+        ("pdf", 0.0, Some("badRequest")),
+        ("svg", 0.0, None),
+        ("vector", 0.0, None),
+        ("png", -1.0, Some("badRequest")),
+        ("webp", 1024.0, None),
+        ("webp", 1024.0625, Some("exportEncodingFailed")),
+        ("jpeg", 4095.9375, None),
+        ("jpeg", 4096.0, Some("exportEncodingFailed")),
+        ("png", 40_000_000.0, Some("renderFailed")),
+        ("pdf", 40_000_000.0, Some("renderFailed")),
+    ] {
+        let body = match format {
+            "vector" => json!({ "format": "pdf", "pdfMode": "vector", "scale": scale }),
+            _ => json!({ "format": format, "scale": scale }),
+        };
+        // JPEG 65535 x 4096 pixels is a gigabyte; its limit is seen from above.
+        if code.is_none() && scale > 2000.0 {
+            assert!(review(&harness, "thin", &body)["pages"][0]["refusal"].is_null());
+            continue;
+        }
+        if format == "jpeg" && scale > 2000.0 {
+            let found = review(&harness, "thin", &body);
+            assert_eq!(found["pages"][0]["refusal"]["code"], json!(code));
+            continue;
+        }
+        let found = review(&harness, "thin", &body)["pages"][0]["refusal"]["code"].clone();
+        let export = send(&harness, "thin", "export", &body);
+        let error = export.json()["error"]["code"].clone();
+        assert_eq!((&found, &error), (&json!(code), &json!(code)), "{body}");
+    }
+}
+
+#[test]
+fn the_limits_of_all_pages_together_keep_the_warnings_of_each_page() {
+    let harness = Harness::start();
+    let pages = paged_project(&harness, "deck");
+    let compare = |body: &Value| {
+        let found = review(&harness, "deck", body);
+        let export = send(&harness, "deck", "export", body);
+        let error = &export.json()["error"];
+        assert!(export.status >= 400, "{body}");
+        for field in ["code", "message", "details"] {
+            assert_eq!(found["refusal"][field], error[field], "{body}");
+        }
+        assert_eq!(found["pages"].as_array().unwrap().len(), 3);
+    };
+    // 3 x 400 x 200 at scale 50 are 600 megapixels.
+    compare(&json!({ "format": "pdf", "scale": 50 }));
+    compare(&json!({ "format": "png", "scale": 50, "separateFiles": true }));
+
+    // Seventeen shadows of 25 megapixels, over three pages. The export draws
+    // sixteen of them before it refuses, so only the review runs here.
+    for index in 0..17 {
+        let shadow = json!({ "effects": [
+            { "type": "dropShadow", "dx": 2, "dy": 2, "blur": 50, "color": "#00000080" }
+        ]});
+        change(
+            &harness,
+            "deck",
+            Some(&pages[index % 3]),
+            shape(0.0, 0.0, 30000.0, 30000.0, shadow),
+        );
+    }
+    let body = json!({ "format": "pdf", "pdfMode": "vector" });
+    let found = review(&harness, "deck", &body);
+    assert_eq!(found["refusal"]["code"], "pdfPixelLimitExceeded", "{found}");
+    let counts: Vec<usize> = found["pages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|page| codes(page).len())
+        .collect();
+    assert_eq!(counts, [6, 6, 5], "each page keeps its entries");
+}
+
+#[test]
+fn a_request_that_the_export_refuses_is_refused_with_the_same_answer() {
+    let harness = Harness::start();
+    let pages = paged_project(&harness, "deck");
+    write_page_set(&harness, "set", r#"{"pages":[{"project":"deck"}]}"#);
+    write_page_set(&harness, "broken", r#"{"pages":[{"project":"gone"}]}"#);
+    for body in [
+        json!({ "format": "gif" }),
+        json!({ "colorSpace": "cmyk" }),
+        json!({ "format": "png", "print": true }),
+        json!({ "format": "webp", "quality": 80 }),
+        json!({ "name": "../out" }),
+        json!({ "nmae": "x" }),
+        json!({ "pageNumbers": "4" }),
+        json!({ "pageNumbers": "1-3" }),
+        json!({ "pageNumbers": "" }),
+        json!({ "pageId": "nope" }),
+        json!({ "pageId": "doc_01ARZ3NDEKTSV4RRFFQ69G5FAV" }),
+        json!({ "pageIds": ["doc_01ARZ3NDEKTSV4RRFFQ69G5FAV"] }),
+        json!({ "pageIds": [] }),
+        json!({ "pageId": pages[0], "pageNumbers": "1" }),
+        json!({ "expectedPages": [pages[1], pages[0], pages[2]] }),
+        json!({ "separateFiles": true, "format": "pdf" }),
+        json!({ "pages": "nope" }),
+        json!({ "pages": "broken", "format": "pdf" }),
+        json!({ "pages": "set:2" }),
+        json!({ "pages": "set", "pageId": pages[0] }),
+        json!({ "pages": "set", "pageNumbers": "1" }),
+        json!({ "pages": "../set" }),
+    ] {
+        let [found, export] =
+            ["export-review", "export"].map(|route| send(&harness, "deck", route, &body));
+        assert!(found.status >= 400, "{body}: {}", found.json());
+        assert_eq!(found.status, export.status, "{body}");
+        assert_eq!(found.json(), export.json(), "{body}");
+    }
+    let [found, export] =
+        ["export-review", "export"].map(|route| send(&harness, "gone", route, &json!({})));
+    assert_eq!((found.status, found.json()), (export.status, export.json()));
+    assert_eq!(error_code(&found), "noSuchProject");
+}
+
+/// Every file with its bytes and its time.
+fn files(root: &Path) -> BTreeMap<PathBuf, (Vec<u8>, std::time::SystemTime)> {
+    let mut found = BTreeMap::new();
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                found.insert(path.clone(), (Vec::new(), std::time::UNIX_EPOCH));
+                folders.push(path);
+            } else {
+                let time = std::fs::metadata(&path).unwrap().modified().unwrap();
+                found.insert(path.clone(), (std::fs::read(&path).unwrap(), time));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn a_review_writes_nothing_and_says_nothing() {
+    let harness = Harness::start();
+    let (pages, _) = print_project(&harness, "deck");
+    let folder = directory(&harness, "deck");
+    let bodies = [
+        json!({ "format": "png", "pageId": pages[1], "name": "out" }),
+        json!({ "format": "svg", "separateFiles": true }),
+        json!({ "format": "jpeg", "separateFiles": true }),
+        json!({ "format": "webp", "pageNumbers": "3" }),
+        json!({ "format": "pdf" }),
+        json!({ "format": "pdf", "pdfMode": "vector", "expectedPages": pages }),
+    ];
+    let activity = || http::get(&harness.url("/api/activity")).json();
+    let quiet = |what: &str, status: Option<u16>| {
+        let (before, said) = (files(harness.root()), activity());
+        for body in &bodies {
+            let answer = send(&harness, "deck", "export-review", body);
+            if let Some(status) = status {
+                assert_eq!(answer.status, status, "{what} {body}: {}", answer.json());
+            }
+        }
+        let after = files(harness.root());
+        let changed: Vec<_> = before
+            .keys()
+            .chain(after.keys())
+            .filter(|path| before.get(*path) != after.get(*path))
+            .collect();
+        assert!(changed.is_empty(), "{what} changed {changed:?}");
+        assert_eq!(activity(), said, "{what}");
+    };
+    // The first open makes the lock file.
+    http::get(&harness.url("/api/projects/deck/document"));
+    let history = || http::get(&harness.url("/api/projects/deck/history")).json();
+    let steps = history();
+    quiet("a project without a fault", Some(200));
+    assert_eq!(history(), steps, "the same steps to undo");
+
+    // The last record of a journal is cut, as after a power cut.
+    let journal = folder
+        .join("pages")
+        .join(&pages[1])
+        .join("history")
+        .join("journal.jsonl");
+    let whole = std::fs::read(&journal).unwrap();
+    std::fs::write(&journal, &whole[..whole.len() - 7]).unwrap();
+    quiet("a cut journal", None);
+    std::fs::write(&journal, whole).unwrap();
+    quiet("the journal again", Some(200));
+
+    // A page list that is not readable, and one that names a page twice.
+    let index = folder.join("pages.json");
+    let whole = std::fs::read(&index).unwrap();
+    std::fs::write(&index, "{ not json").unwrap();
+    quiet("a damaged page list", None);
+    std::fs::write(&index, whole).unwrap();
+    quiet("the page list again", Some(200));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |bits| {
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(bits)).unwrap();
+        };
+        mode(0o555);
+        quiet("a folder that is write-protected", Some(200));
+        mode(0o755);
+    }
+}

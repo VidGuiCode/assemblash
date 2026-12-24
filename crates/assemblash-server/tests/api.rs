@@ -5215,6 +5215,9 @@ fn a_page_revision_names_the_content_in_the_list_and_on_the_preview() {
 #[path = "api/page_selection.rs"]
 mod page_selection;
 
+#[path = "api/export_review.rs"]
+mod export_review;
+
 #[path = "api/export_safety.rs"]
 mod export_safety;
 

@@ -710,20 +710,27 @@ impl AppState {
         &self,
         id: &ProjectId,
     ) -> Result<(Document, std::path::PathBuf), ApiError> {
+        self.read_current(id, |session| session.document().clone())
+    }
+
+    /// What `read` takes from the session of [`AppState::current_document`],
+    /// and the directory of the project.
+    fn read_current<T>(
+        &self,
+        id: &ProjectId,
+        read: impl Fn(&Session) -> T,
+    ) -> Result<(T, std::path::PathBuf), ApiError> {
         let open = {
             let registry = self.lock_registry()?;
             registry.open.get(id.as_str()).map(Arc::clone)
         };
         if let Some(project) = open {
             let session = lock_project(&project)?;
-            return Ok((
-                session.document().clone(),
-                session.project_dir().to_path_buf(),
-            ));
+            return Ok((read(&session), session.project_dir().to_path_buf()));
         }
         let directory = self.inner.workspace.existing_project_dir(id)?;
         let session = Session::open_read_only(&directory)?;
-        Ok((session.document().clone(), directory))
+        Ok((read(&session), directory))
     }
 
     /// Every page of a page-set export: its project and current document.
@@ -772,6 +779,42 @@ impl AppState {
         let selected = request.select(&resolved)?;
         crate::render::check_page_count(settings, selected.len())?;
         self.page_sources(&selected)
+    }
+
+    /// The pages of [`AppState::export_pages`] for a review: each one with its
+    /// number in the set and its revision.
+    pub fn review_pages(
+        &self,
+        request: &crate::render::PageRequest,
+        settings: crate::render::ExportSettings,
+    ) -> Result<Vec<crate::review::ReviewSource>, ApiError> {
+        let resolved = self.inner.workspace.resolve_page_set(&request.set)?;
+        let selected = request.select(&resolved)?;
+        crate::render::check_page_count(settings, selected.len())?;
+        selected
+            .iter()
+            .map(|page| {
+                let ((document, revision), directory) = self
+                    .read_current(&page.project, |session| {
+                        (session.document().clone(), session.revision())
+                    })?;
+                Ok(crate::review::ReviewSource {
+                    // A set has each project one time.
+                    number: resolved
+                        .pages
+                        .iter()
+                        .position(|other| other.project == page.project)
+                        .map_or(0, |index| index + 1),
+                    revision,
+                    source: crate::render::PageSource {
+                        page: None,
+                        project: page.project.to_string(),
+                        document,
+                        directory,
+                    },
+                })
+            })
+            .collect()
     }
 
     /// Removes the exact project lock an interactive client already saw.

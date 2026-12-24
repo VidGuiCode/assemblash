@@ -79,6 +79,32 @@ pub fn flatten_onto_white(rgba: &[u8]) -> Vec<u8> {
     rgb
 }
 
+/// Refuses a size that the encoder of `format` refuses, without an image.
+///
+/// JPEG has at most 65,535 pixels on a side and WebP at most 16,384. The other
+/// formats have no limit of their own.
+pub fn check_encoder_size(
+    format: crate::ExportFormat,
+    width: u32,
+    height: u32,
+) -> Result<(), EncodeError> {
+    use crate::ExportFormat;
+    let (name, limit) = match format {
+        ExportFormat::Jpeg => ("jpeg", 65_535),
+        ExportFormat::Webp => ("webp", 16_384),
+        _ => return Ok(()),
+    };
+    if width.max(height) > limit {
+        return Err(EncodeError::Encoder {
+            format: name,
+            message: format!(
+                "the image is {width}x{height} pixels, and a side has at most {limit}"
+            ),
+        });
+    }
+    Ok(())
+}
+
 /// Encodes straight-alpha RGBA as JPEG at `quality` (1 to 100).
 ///
 /// JPEG has no alpha. The pixels are flattened onto white first, with
