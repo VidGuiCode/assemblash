@@ -47,6 +47,7 @@ Each of these faults was also in earlier releases.
 - An entry of another project in a page set has no button. Open that project to correct it.
 - A change of another project in a page set gives a new check only when Studio gets the message about it. The list shows the time of its check.
 - An MCP tool still ignores other arguments that it does not know. For example, `export_document` ignores `expectedVersion`, and `update_layer` ignores `expectedRevision`.
+- MCP: a dry run counts only as one `dryRun` in `arguments`. A `dryRun` beside `arguments` is ignored. When a message has the same name two times, the last one counts.
 - The other cases of 1.17.8 in which a key can change the page when you do not expect it are still there.
 
 ## [1.17.8] — 2026-12-24
