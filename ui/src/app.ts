@@ -9343,6 +9343,7 @@ const stopEvents = listenToEvents({
     drawActivity();
     // Between the two ways to follow, an edit can have no event.
     recheckPages();
+    exporter.changed(null);
   },
   poll() {
     if (document.visibilityState !== "visible") return;

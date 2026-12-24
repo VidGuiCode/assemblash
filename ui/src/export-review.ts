@@ -67,6 +67,12 @@ function numberText(value: unknown): string {
   return Number.isFinite(number) ? formatNumber(number) : "?";
 }
 
+/** A height that is sufficient, without the fraction of the engine. */
+function heightText(value: unknown): string {
+  const number = Number(value);
+  return numberText(Number.isFinite(number) ? Math.ceil(Number(number.toFixed(3))) : value);
+}
+
 function named(name: unknown): string {
   return typeof name === "string" && name !== "" ? t("review.layer", { name }) : t("review.layerWithoutName");
 }
@@ -112,7 +118,7 @@ function warningText(code: string, layerName: unknown, message: string, values: 
       return say(t("review.wordBrokenMidWord", { layer, width: numberText(details["width"]) }));
     case "textOverflowsBox":
       return say(t("review.textOverflowsBox", {
-        layer, needed: numberText(details["needed"]), height: numberText(details["height"]),
+        layer, needed: heightText(details["needed"]), height: numberText(details["height"]),
       }));
     case "textCoveredByLayer":
       return say(t("review.textCoveredByLayer", {
@@ -145,7 +151,7 @@ export function reviewRows(review: ExportReview): ReviewRow[] {
   };
   const refuse = (refusal: ReviewRefusal, page: PageReview | null, text: string, engine: string | null) => add({
     code: refusal.code, refused: true, page, layerId: refusal.layerId ?? null, engine,
-    text: refusal.layerId ? `${named(refusal.layerName)}: ${text}` : text,
+    text: refusal.layerId ? t("review.refusedLayer", { layer: named(refusal.layerName), text }) : text,
   });
   if (review.refusal) {
     const known = refusalMessage(review.refusal);

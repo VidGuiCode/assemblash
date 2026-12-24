@@ -410,14 +410,21 @@ function ExportView({ host, controller }: { host: ExportHost; controller: Export
    * and a finished export stay. A list with other pages needs the person.
    */
   const recheckFonts = useRef(async () => { /* the function of this drawing */ });
+  const listUnread = useRef(() => { /* the function of this drawing */ });
   const readQuietly = useRef(async () => { /* the function of this drawing */ });
   readQuietly.current = async () => {
     const from = openFor.current;
     const token = reading.current;
     if (from === null) return;
-    const next = exportPagesFrom(await api.listPages(from));
+    // No list is also the answer for a project that is gone.
+    const next = await api.listPages(from).then(exportPagesFrom, () => null);
     const shown = shownList.current;
-    if (token !== reading.current || !next || !shown) return;
+    if (token !== reading.current || !shown) return;
+    if (!next) {
+      // The project is gone, or there is no connection. The review says which.
+      listUnread.current();
+      return;
+    }
     const same = samePages(shown.pages, next.pages);
     if (same) setPageList({ status: "ready", list: next });
     setOtherPages(!same);
@@ -628,13 +635,16 @@ function ExportView({ host, controller }: { host: ExportHost; controller: Export
         } else {
           blob = direct ? await api.fetchBlob(target.url) : await api.fetchExport(target.url, result);
         }
+        // This SVG comes without the warnings of an export.
+        const found = !direct || review.on ? result.warnings ?? [] : await api.reviewExport(project, cleanName, scale, options)
+          .then((answer) => answer?.pages.flatMap((one) => one.warnings) ?? [], () => []);
         if (stale()) return;
         heldUrl.current = URL.createObjectURL(blob);
         setDownload({ url: heldUrl.current, filename });
         setWarnings(pdfFallbackWarningsFrom(result.warnings).map((warning) =>
           // Only a page set has pages of more than one project.
           setExport || warning.project !== project ? warning : { ...warning, project: null }));
-        setOtherWarnings((result.warnings ?? []).filter((warning) =>
+        setOtherWarnings(found.filter((warning) =>
           warning.code !== "pdfVectorFallback" && warning.code !== "lockReclaimed").length);
         const bytes = humanBytes(direct || files ? blob.size : result.bytes);
         if (files) {
@@ -700,6 +710,7 @@ function ExportView({ host, controller }: { host: ExportHost; controller: Export
   });
 
   recheckFonts.current = review.recheckFonts;
+  listUnread.current = review.unread;
 
   const close = () => {
     reading.current += 1;

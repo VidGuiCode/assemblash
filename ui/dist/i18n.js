@@ -1113,6 +1113,7 @@ const s = {
   "export.reviewCanvas": "Canvas settings",
   "export.reviewReturn": "Open Export to return to the check.",
   "export.reviewUnavailable": "This editor cannot check. Reload the page.",
+  "export.reviewNoConnection": "There is no connection to the editor.",
   "export.pagesChanged": "The pages changed.",
   "export.pagesShowNew": "Show the new pages",
   "export.pageRemoved": "This page was removed. Choose other pages.",
@@ -1121,6 +1122,7 @@ const s = {
   "export.otherWarnings.other": "The export has {count} more warnings. Use “Check for problems” to see them.",
   "review.layer": "“{name}”",
   "review.layerWithoutName": "A layer without a name",
+  "review.refusedLayer": "{layer}: {text}",
   "review.top": "top",
   "review.right": "right",
   "review.bottom": "bottom",
@@ -2258,6 +2260,7 @@ const s = {
   "export.reviewCanvas": "Réglages du canevas",
   "export.reviewReturn": "Ouvrez Exporter pour revenir à la vérification.",
   "export.reviewUnavailable": "Cet éditeur ne peut pas vérifier. Rechargez la page.",
+  "export.reviewNoConnection": "Il n’y a pas de connexion à l’éditeur.",
   "export.pagesChanged": "Les pages ont changé.",
   "export.pagesShowNew": "Afficher les nouvelles pages",
   "export.pageRemoved": "Cette page a été supprimée. Choisissez d’autres pages.",
@@ -2266,6 +2269,7 @@ const s = {
   "export.otherWarnings.other": "L’export a {count} autres avertissements. Utilisez « Vérifier » pour les voir.",
   "review.layer": "« {name} »",
   "review.layerWithoutName": "Un calque sans nom",
+  "review.refusedLayer": "{layer} : {text}",
   "review.top": "haut",
   "review.right": "droite",
   "review.bottom": "bas",
@@ -3403,6 +3407,7 @@ const s = {
   "export.reviewCanvas": "Leinwandeinstellungen",
   "export.reviewReturn": "Öffnen Sie Exportieren, um zur Prüfung zurückzukehren.",
   "export.reviewUnavailable": "Dieser Editor kann nicht prüfen. Laden Sie die Seite neu.",
+  "export.reviewNoConnection": "Es besteht keine Verbindung zum Editor.",
   "export.pagesChanged": "Die Seiten haben sich geändert.",
   "export.pagesShowNew": "Neue Seiten anzeigen",
   "export.pageRemoved": "Diese Seite wurde entfernt. Wählen Sie andere Seiten.",
@@ -3411,6 +3416,7 @@ const s = {
   "export.otherWarnings.other": "Der Export hat {count} weitere Warnungen. Mit „Auf Probleme prüfen“ sehen Sie sie.",
   "review.layer": "„{name}“",
   "review.layerWithoutName": "Eine Ebene ohne Namen",
+  "review.refusedLayer": "{layer}: {text}",
   "review.top": "oben",
   "review.right": "rechts",
   "review.bottom": "unten",
@@ -3449,7 +3455,7 @@ function w() {
   }
 }
 let a = typeof window > "u" ? "en" : w();
-function z() {
+function j() {
   return a;
 }
 function A(e) {
@@ -3500,7 +3506,7 @@ function C(e, t, n = {}) {
   const r = c().plurals.select(t), i = `${e}.${r}`, o = `${e}.other`, l = Object.hasOwn(s, i) ? i : o;
   return g(l, { ...n, count: P(t) });
 }
-const j = /* @__PURE__ */ new Set(["title", "placeholder", "aria-label", "aria-description", "alt"]);
+const z = /* @__PURE__ */ new Set(["title", "placeholder", "aria-label", "aria-description", "alt"]);
 function h(e = document) {
   const t = [];
   e instanceof Element && t.push(e), t.push(...e.querySelectorAll("[data-i18n], [data-i18n-attr], [data-i18n-count]"));
@@ -3515,7 +3521,7 @@ function h(e = document) {
         const p = d.indexOf(":");
         if (p < 0) continue;
         const m = d.slice(0, p).trim(), f = d.slice(p + 1).trim();
-        j.has(m) && Object.hasOwn(s, f) && n.setAttribute(m, g(f));
+        z.has(m) && Object.hasOwn(s, f) && n.setAttribute(m, g(f));
       }
   }
 }
@@ -3535,7 +3541,7 @@ export {
   C as formatCount,
   P as formatNumber,
   D as formatTime,
-  z as getLocale,
+  j as getLocale,
   L as numberText,
   T as readNumber,
   A as setLocale,

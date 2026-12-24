@@ -35,6 +35,7 @@ const PLAIN: Readonly<Record<string, MessageKey>> = {
   separateFilesNeedImage: "refusals.separateFilesNeedImage",
   pageListChanged: "refusals.pageListChanged",
   noSuchPage: "refusals.noSuchPage",
+  noSuchProject: "errors.noSuchProject",
   exportReplaced: "refusals.exportReplaced",
   exportOutsideProject: "refusals.exportOutsideProject",
   exportOverProjectFile: "refusals.exportOverProjectFile",

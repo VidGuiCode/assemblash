@@ -47,6 +47,8 @@ export interface ExportReviewState {
    * says nothing.
    */
   recheckFonts(): Promise<void>;
+  /** The page list could not be read, so nobody knows whether the answer is still true. */
+  unread(): void;
 }
 
 /**
@@ -82,6 +84,8 @@ export function useExportReview(input: {
   const fonts = useRef<string | null>(null);
   /** The page list was another one, and the dialog reads it. */
   const listRefused = useRef(false);
+  /** The newest request got no answer. */
+  const cut = useRef(false);
 
   const checks = useRef<Repeater | null>(null);
   checks.current ??= new Repeater(async () => {
@@ -101,6 +105,7 @@ export function useExportReview(input: {
         const answer = await api.reviewExport(request.project, request.name, request.scale, request.options);
         if (stale()) return;
         listRefused.current = false;
+        cut.current = false;
         if (answer === null) {
           setHeld(null);
           setFailure(t("export.reviewUnavailable"));
@@ -112,6 +117,7 @@ export function useExportReview(input: {
         if (now.project && !sameContent(answer, now.project, now.list)) now.readList();
       } catch (error) {
         if (stale()) return;
+        cut.current = !(error instanceof api.ApiError);
         if (error instanceof api.ApiError && (error.code === "pageListChanged" || error.code === "noSuchPage")) {
           listRefused.current = true;
           latest.current.readList();
@@ -119,7 +125,7 @@ export function useExportReview(input: {
         }
         // Without a connection the old list still helps. A refusal has no list.
         if (error instanceof api.ApiError) setHeld(null);
-        setFailure(latest.current.explain(error));
+        setFailure(error instanceof api.ConnectionError ? t("export.reviewNoConnection") : latest.current.explain(error));
       }
     } finally {
       if (!stale()) setChecking(false);
@@ -172,6 +178,7 @@ export function useExportReview(input: {
       opening.current += 1;
       asked.current = null;
       listRefused.current = false;
+      cut.current = false;
       fonts.current = null;
       review.cancel();
       if (start) setAsks(asks + 1);
@@ -189,10 +196,15 @@ export function useExportReview(input: {
       if (member || (hidden && of === latest.current.project)) doubt();
     },
     async recheckFonts() {
+      // The connection is back.
+      if (on && cut.current) return doubt(0);
       const before = fonts.current, token = opening.current;
       if (!on || before === null) return;
       const now = await api.fontsKey().catch(() => null);
       if (token === opening.current && fonts.current === before && now !== before) doubt(0);
+    },
+    unread() {
+      if (on) doubt();
     },
   };
 }

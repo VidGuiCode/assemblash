@@ -100,6 +100,17 @@ test("each known warning has a full sentence in each language", () => {
   } finally { setLocale("en"); }
 });
 
+test("a height is a whole number that is sufficient, and French has its space before the colon", () => {
+  const height = (needed) => reviewRows(review([page(1, [{ code: "textOverflowsBox", layerId: "a", layerName: "T", message: "", details: { needed, height: "80" } }])]))[0].text;
+  assert.match(height("147.888"), / 148 px/);
+  assert.match(height("147.0000001"), / 147 px/);
+  setLocale("fr");
+  try {
+    const [row] = reviewRows(review([page(1, [], { refusal: { code: "missingFont", layerId: "a", layerName: "T", message: "", details: { family: "Lora" } } })]));
+    assert.match(row.text, /^« T » : La police Lora/);
+  } finally { setLocale("en"); }
+});
+
 test("an unknown warning shows the text of the engine, and missing values do not break", () => {
   const [unknown, empty] = reviewRows(review([page(1, [
     { code: "fromTheFuture", message: "The engine says so." },

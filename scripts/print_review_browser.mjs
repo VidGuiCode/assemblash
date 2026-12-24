@@ -753,14 +753,27 @@ add("review: the project is gone", async (id) => {
   await check();
   const gone = await http(`/api/projects/${id}`, {}, "DELETE");
   assert.ok(gone.ok, JSON.stringify(gone.answer));
-  await pause(1500);
-  if (await page.evaluate(`document.querySelector("#export-dialog").dataset.state`) === "open") {
-    await press("#export-review-run");
-    await wait(`document.querySelector("#export-review-error") || document.querySelector('#export-dialog[data-state="closed"]')`, "the refusal");
-    assert.doesNotMatch(await text("#export-review-error") ?? "", /cannot check/);
-    assert.equal(await page.evaluate(`Boolean(${CURRENT})`), false);
-  }
-  assert.ok(deck);
+  await wait(`document.querySelector("#export-review-error")?.textContent === "Project not found."`, "the list says so without a press", 8000);
+  assert.equal(await page.evaluate(`Boolean(${CURRENT})`), false);
+  assert.deepEqual(await entries(deck), []);
+});
+
+add("review: the server is away and comes back", async (id) => {
+  const deck = await printed(id);
+  await open(id);
+  await vector();
+  await check();
+  // A hint while the server gives no answer.
+  await run(`gate.off = window.fetch; window.fetch = () => Promise.reject(new TypeError("Failed to fetch"));`);
+  await deck.edit(rect("Edge", { x: 10 }), deck.ids[1]);
+  await wait(`document.querySelector("#export-review-error")?.textContent.startsWith("There is no connection")`, "the message");
+  assert.equal(await text("#export-review-state"), "Not up to date");
+  assert.deepEqual(await entries(deck), PRINTED);
+  await run(`window.fetch = gate.off;`);
+  await deck.edit({ op: "delete", id: deck.layers.Card }, deck.ids[0]);
+  await reviewed();
+  assert.equal(await page.evaluate(`Boolean(document.querySelector("#export-review-error"))`), false);
+  assert.equal((await entries(deck)).length, 3);
 });
 
 add("review: a lost connection keeps the old list", async (id) => {
@@ -911,6 +924,19 @@ add("after an export, the other warnings have a number", async (id) => {
   assert.match(await text("#export-warnings"), /Card|1 effect was rasterized/);
   await check();
   assert.equal(await text("#export-other-warnings"), null);
+});
+
+add("after an SVG export of one page, the warnings have a number", async (id) => {
+  await make(id, [[margins(50), words("Outside", { x: 10 })]]);
+  await open(id);
+  for (const format of ["png", "svg"]) {
+    await openExport();
+    await choose("format", format);
+    await press("#export-confirm");
+    await exportEnds();
+    assert.match(await text("#export-other-warnings") ?? "", /^The export has 1 more warning\./, format);
+    await shut();
+  }
 });
 
 try {

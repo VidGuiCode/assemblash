@@ -426,6 +426,7 @@ A review uses the same checks as the export of the same request. It writes no fi
 
 - It does not read all of an image file. It does not find an image with a correct start and damaged data.
 - It draws nothing. It does not find a computer without sufficient memory or disk space for the export.
+- A page that the export refuses has only the entry of its first refusal, and no warnings. For example, a page with a missing font shows only this font. The other entries come after you correct it.
 - An export can also refuse its file name or its target. A review does not check them.
 - **No warnings** is not a proof that the print is correct. For example, print proofing does not check a layer in a rotated group.
 
