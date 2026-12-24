@@ -1933,13 +1933,13 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     fixture.writes.length = 0;
     await page.click("#advanced-inspector .edit-text-button");
     await page.waitFor(`document.querySelector('.inline-text-editor')?.value === "Edit me"`, "inline editor");
-    await page.evaluate(`document.querySelector('.inline-text-editor').value = "Cancelled"`);
+    await page.evaluate(`{ const editor = document.querySelector('.inline-text-editor'); editor.value = "Cancelled"; editor.dispatchEvent(new Event("input", { bubbles: true })); }`);
     await page.evaluate(`document.querySelector('.inline-text-editor').dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
     await page.waitFor(`!document.querySelector('.inline-text-editor')`, "inline cancel");
     assert.equal(fixture.writes.length, 0);
 
     await page.click("#advanced-inspector .edit-text-button");
-    await page.evaluate(`document.querySelector('.inline-text-editor').value = "Committed text"`);
+    await page.evaluate(`{ const editor = document.querySelector('.inline-text-editor'); editor.value = "Committed text"; editor.dispatchEvent(new Event("input", { bubbles: true })); }`);
     await page.evaluate(`document.querySelector('.inline-text-editor').dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }))`);
     await waitForWrites(fixture);
     await waitForSaved(page);
@@ -4971,6 +4971,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     await page.evaluate(`(() => {
       const input = document.querySelector(".layer-rename");
       input.value = "Renamed layer";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
       input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
       return true;
     })()`);
@@ -4998,6 +4999,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     await page.evaluate(`(() => {
       const input = document.querySelector(".layer-rename");
       input.value = "Cancelled name";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
       input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       return true;
     })()`);

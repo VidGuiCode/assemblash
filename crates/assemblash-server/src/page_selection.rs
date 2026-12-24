@@ -166,7 +166,8 @@ impl PageSelection {
         if fields.page_set {
             return Err(ApiError::bad_request(
                 "pages names a page set; pageNumbers, pageIds and separateFiles are for the pages \
-                 of one project, so they cannot be used with it",
+                 of one project, so they cannot be used with it; expectedPages with pages works \
+                 over HTTP only",
             ));
         }
         let named = [
