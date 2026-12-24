@@ -144,6 +144,8 @@ The browser saves your panel layout when local storage is available.
   A vector PDF has text that you can select and search, and vector paths.
   An effect that PDF cannot draw, such as a blur or a shadow, becomes an image for that layer only.
   Studio lists each such layer after the export.
+  From 1.17.9, **Check for problems** lists the warnings of the export before you write the file.
+  Select the button of an entry to go to its layer. Then open **Export** to return to the check.
   **Page size** selects **Canvas points**, **A4**, **A3** or **Letter**.
   Studio shows the size in millimeters and any white padding before you export.
 

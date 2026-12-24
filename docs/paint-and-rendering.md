@@ -398,16 +398,36 @@ An export reports problems that did not stop it:
 | `marginsLeaveNoSafeArea` | Print proofing. The margins of one axis add up to the canvas size or more. The export gives this warning one time and no `contentOutsideMargins` warning. |
 | `contentInsideBleed` | Print proofing. Content touches or crosses a trim edge and stops before the bleed edge. |
 | `assetBelowTargetResolution` | Print proofing. An image has fewer source pixels than the output pixels that it covers. |
+| `pdfVectorFallback` | A vector PDF holds a layer as an image, because PDF cannot draw its effect. See [Vector PDF](#vector-pdf). |
 
 Each warning has a `code`, a `message`, and a `layerId` when a layer applies. A warning changes no pixel and no exit status.
 
-A page-set export reports the warnings of each page, in page order. Each of these warnings has an extra `project` field that names the project of the page. The CLI prints the project as a fourth column. Other exports do not have the `project` field.
+An export of more than one page reports the warnings of each page, in page order. These warnings have more fields:
 
-An SVG export measures its warnings at scale 1. The other formats measure them at the export scale.
+- `project` is the project of the page. An export of a page set, an export of selected pages, and a PDF of a project with more than one page have it.
+- `pageId` is the page. Only an export of selected pages has it.
+
+For a page set, the CLI prints the project as a fourth column.
+
+An SVG export and a vector PDF measure their warnings at scale 1. The other formats measure them at the export scale.
 
 - The CLI prints one line for each warning on standard error.
 - With `--warnings-json`, the CLI prints the array as JSON on standard output.
 - The HTTP export response and the MCP `export_document` result contain a `warnings` array.
+
+### Review an export before you write it
+
+From 1.17.9, you can get the warnings and the refusals of an export without a file.
+
+- In Studio, select **Check for problems** in the **Export** dialog. The list has one entry for each warning and each refusal, in the order of the pages. The button of an entry shows the layer, the page or the canvas settings. Open **Export** again to return to the check with the same choice.
+- For a program, use [`POST /api/projects/{id}/export-review`](automation.md#review-an-export).
+
+A review uses the same checks as the export of the same request. It writes no file, no history step and no event. It has these limits:
+
+- It does not read all of an image file. It does not find an image with a correct start and damaged data.
+- It draws nothing. It does not find a computer without sufficient memory or disk space for the export.
+- An export can also refuse its file name or its target. A review does not check them.
+- **No warnings** is not a proof that the print is correct. For example, print proofing does not check a layer in a rotated group.
 
 ### Print proofing
 

@@ -335,6 +335,40 @@ curl -X POST -H 'Content-Type: application/json' \
 curl -o deck.pdf http://127.0.0.1:8787/api/projects/cover/exports/deck.pdf
 ```
 
+### Review an export
+
+`POST /api/projects/{id}/export-review` (1.17.9) takes the same body as the export. It answers what the export would report, and it writes nothing.
+
+```json
+{
+  "pages": [
+    {
+      "project": "deck",
+      "pageId": "doc_01M8HD41MVVXZGC24NRV1NVJS1",
+      "number": 1,
+      "revision": "2-f7ab3ec3c3d71dae",
+      "warnings": [
+        {
+          "code": "contentOutsideMargins",
+          "message": "...",
+          "layerId": "layer_01M8HD41N6X9RZW6R2D0Y5S1TD",
+          "layerName": "Title",
+          "details": { "sides": ["left"] }
+        }
+      ]
+    }
+  ]
+}
+```
+
+- `pages` has one entry for each page of the export, in its order. `number` is the number of the page in the project or in the page set. `revision` names the content that was checked.
+- `warnings` has the warnings of the export for this page. `layerName` is the name of the layer, or the start of the text of a text layer. `details` has the values of the message. The numbers in `details` are texts.
+- `refusal` on a page says why the export refuses this page. It has `code`, `message` and `details`, and `layerId` and `layerName` when one layer applies. The other pages still have their entries.
+- `refusal` beside `pages` says why the export refuses all pages together, for example because of the pixel limit of a PDF.
+- A request that the export refuses before it reads a page, for example with an unknown page, gets the same error from the review.
+
+For what a review does not find, see [Review an export before you write it](paint-and-rendering.md#review-an-export-before-you-write-it). The CLI and MCP have no review.
+
 ### Pages
 
 `GET /api/projects/{id}/pages` lists the pages in order:
