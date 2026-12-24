@@ -28,6 +28,7 @@ The checks ran in a headless browser, on Linux. They did not run on a real scree
 
 Each of these faults was also in earlier releases.
 
+- An AI agent that asked for a dry run of a delete, a rename, an export, a new project or template variants got the real action. For example, `delete_project` with `dryRun` deleted the project, and there is no undo for this. Now these tools refuse the call and change nothing. The same is true for `dryRun` in the `change` of `change_pages`, for another spelling such as `dry_run` or `expected_version`, and for `expectedVersion` on a delete or a rename. The refusal says how to go on. This applies to MCP. See the [automation guide](docs/automation.md#mcp).
 - After an export, **Backspace**, **Delete** and other keys no longer change the layer behind the **Export** dialog. The same is true for **Settings** and for the project picker after a click on its empty border.
 - The **Export** dialog closes when another project comes on the screen. Before, it could stay open and export the project before.
 - The open **Export** dialog shows a new page size of another client. When another client adds, moves or removes a page, the dialog says so. You then select **Show the new pages**.
@@ -45,6 +46,7 @@ Each of these faults was also in earlier releases.
 - **No warnings** is not a proof that the print is correct. For example, print proofing does not check a layer in a rotated group.
 - An entry of another project in a page set has no button. Open that project to correct it.
 - A change of another project in a page set gives a new check only when Studio gets the message about it. The list shows the time of its check.
+- An MCP tool still ignores other arguments that it does not know. For example, `export_document` ignores `expectedVersion`, and `update_layer` ignores `expectedRevision`.
 - The other cases of 1.17.8 in which a key can change the page when you do not expect it are still there.
 
 ## [1.17.8] — 2026-12-24
