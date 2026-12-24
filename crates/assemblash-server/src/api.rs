@@ -3425,7 +3425,11 @@ async fn review_export(
         crate::review::review_pages(
             &sources,
             |document| state.fonts_for(document),
-            |document, directory| state.asset_hrefs(document, directory),
+            |document, directory| {
+                assemblash_renderer::header_uris(document, directory)
+                    .map(std::sync::Arc::new)
+                    .map_err(ApiError::from)
+            },
             request.scale,
             settings,
             crate::review::Files { separate, limits },

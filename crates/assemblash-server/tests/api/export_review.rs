@@ -253,6 +253,24 @@ fn a_review_names_the_page_the_layer_and_the_values() {
     assert_eq!(codes(&found["pages"][2]), ["contentInsideBleed"]);
     assert_eq!(found["pages"][2]["warnings"][0]["layerId"], json!(edge));
 
+    // A text layer without a name has the start of its text, as in the editor.
+    let long = "Bold  words that are here\nand that do not come to an end soon";
+    change(
+        &harness,
+        "deck",
+        Some(&pages[0]),
+        json!({
+            "op": "create", "position": { "at": "root" }, "type": "text", "text": long,
+            "transform": { "x": 1.0, "y": 60.0, "width": 300.0, "height": 80.0 },
+            "fontFamily": "Noto Sans", "fontSize": 10.0
+        }),
+    );
+    let unnamed = review(&harness, "deck", &vector);
+    assert_eq!(
+        unnamed["pages"][0]["warnings"][0]["layerName"],
+        "Bold words that are here and that do no…",
+    );
+
     // One page keeps its number, also in the text of a fallback.
     let one = review(
         &harness,
@@ -609,4 +627,96 @@ fn a_review_writes_nothing_and_says_nothing() {
         quiet("a folder that is write-protected", Some(200));
         mode(0o755);
     }
+}
+
+/// The review reads only the header of an image. Its answer is still the one
+/// of the export, which reads all of the file.
+#[test]
+fn a_review_of_images_agrees_with_the_export() {
+    let harness = Harness::start();
+    create_project_sized(&harness, "deck", 400.0, 300.0);
+    change(
+        &harness,
+        "deck",
+        None,
+        shape(20.0, 20.0, 200.0, 90.0, json!({})),
+    );
+    let mut folder = PathBuf::new();
+    for (format, extension) in [
+        ("png", "png"),
+        ("jpeg", "jpg"),
+        ("webp", "webp"),
+        ("svg", "svg"),
+    ] {
+        let body = json!({ "format": format, "name": "photo" });
+        assert_eq!(send(&harness, "deck", "export", &body).status, 200);
+        let path = format!("/api/projects/deck/exports/photo.{extension}");
+        let photo = http::get(&harness.url(&path)).body;
+        let target = format!("in-{format}");
+        create_project_sized(&harness, &target, 500.0, 500.0);
+        let path = format!("/api/projects/{target}/assets?filename=photo.{extension}");
+        let uploaded =
+            http::post_bytes(&harness.url(&path), "application/octet-stream", &photo).json();
+        let asset = uploaded["asset"]["id"].clone();
+        assert!(asset.is_string(), "{uploaded}");
+        // A soft picture with a shadow, and one that `cover` cuts.
+        for (x, more) in [
+            (
+                0.0,
+                json!({ "effects": [{ "type": "dropShadow", "dx": 2, "dy": 2, "blur": 3, "color": "#00000080" }] }),
+            ),
+            (10.0, json!({ "fit": "cover" })),
+        ] {
+            let mut picture = json!({
+                "op": "create", "position": { "at": "root" }, "type": "image", "asset": asset,
+                "transform": { "x": x, "y": 0.0, "width": 450.0, "height": 450.0 }
+            });
+            let fields = picture.as_object_mut().unwrap();
+            fields.extend(more.as_object().unwrap().clone());
+            change(&harness, &target, None, picture);
+        }
+        for body in [
+            json!({ "format": "pdf", "pdfMode": "vector", "pageNumbers": "1" }),
+            json!({ "format": "pdf", "pageNumbers": "1" }),
+            json!({ "format": "png", "scale": 2.0, "pageNumbers": "1" }),
+            json!({ "format": "svg", "pageNumbers": "1" }),
+        ] {
+            let found = review(&harness, &target, &body);
+            let written = send(&harness, &target, "export", &body).json();
+            assert_eq!(
+                json!(joined(&found)),
+                written["warnings"],
+                "{format} {body}"
+            );
+            if body["pdfMode"] == "vector" {
+                assert!(found.to_string().contains("pdfVectorFallback"), "{found}");
+            }
+        }
+        if format == "jpeg" {
+            folder = directory(&harness, &target).join("assets");
+        }
+    }
+
+    // A header that the export refuses: two colors for each pixel.
+    let file = std::fs::read_dir(&folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|extension| extension == "jpg"))
+        .unwrap();
+    let mut bytes = std::fs::read(&file).unwrap();
+    let size = bytes
+        .windows(2)
+        .position(|pair| pair == [0xff, 0xc0])
+        .unwrap();
+    bytes[size + 9] = 2;
+    std::fs::write(&file, bytes).unwrap();
+    let body = json!({ "format": "pdf", "pdfMode": "vector", "pageNumbers": "1" });
+    let written = send(&harness, "in-jpeg", "export", &body);
+    assert_ne!(written.status, 200);
+    let found = review(&harness, "in-jpeg", &body);
+    assert_eq!(
+        found["pages"][0]["refusal"]["code"].as_str(),
+        Some(error_code(&written).as_str()),
+        "{found}"
+    );
 }

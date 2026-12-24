@@ -6,6 +6,7 @@
 //! the walk of its writer without the bitmaps. So a review does not find
 //! damaged image data, or a computer without enough memory.
 
+use assemblash_core::document::LayerKind;
 use assemblash_core::{Document, Layer, LayerId};
 use assemblash_export::vector_pdf::{check_fallback_pixels, check_vector_page};
 use assemblash_export::ExportFormat;
@@ -74,7 +75,7 @@ pub struct ReviewWarning {
     /// The warning, as the export gives it.
     #[serde(flatten)]
     pub warning: ExportWarning,
-    /// The name of its layer.
+    /// What the editor calls its layer: the name, or the start of its text.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layer_name: Option<String>,
     /// The values in the message, for a sentence in another language.
@@ -93,7 +94,7 @@ pub struct Refusal {
     /// The layer to correct, if there is one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layer_id: Option<LayerId>,
-    /// Its name.
+    /// What the editor calls it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layer_name: Option<String>,
     /// The details that the export answers.
@@ -102,8 +103,8 @@ pub struct Refusal {
 
 /// Reviews the pages of one export.
 ///
-/// `fonts` and `hrefs` load what one page needs, as for the export. `shown`
-/// gives the message and the details of a refusal without the paths of this
+/// `fonts` and `hrefs` load what one page needs. The images need only their
+/// headers ([`assemblash_renderer::header_uris`]). `shown` gives the message and the details of a refusal without the paths of this
 /// machine. An error is a refusal that has no page, such as too many pages.
 pub fn review_pages(
     pages: &[ReviewSource],
@@ -154,7 +155,7 @@ pub fn review_pages(
             code: error.code(),
             message,
             layer_id: layer.map(|layer| layer.id.clone()),
-            layer_name: layer.and_then(|layer| layer.name.clone()),
+            layer_name: layer.and_then(shown_name),
             details,
         }
     };
@@ -276,6 +277,23 @@ fn refused_layer<'a>(document: &'a Document, error: &ApiError) -> Option<&'a Lay
     document.find_layer(&LayerId::new(layer))
 }
 
+/// The name of a layer, or the start of the text of a text layer.
+fn shown_name(layer: &Layer) -> Option<String> {
+    const LONGEST: usize = 40;
+    let name = match (&layer.name, &layer.kind) {
+        (Some(name), _) => name.clone(),
+        (None, LayerKind::Text(text)) => text.text.split_whitespace().collect::<Vec<_>>().join(" "),
+        _ => return None,
+    };
+    if name.is_empty() {
+        return None;
+    }
+    if name.chars().count() <= LONGEST {
+        return Some(name);
+    }
+    Some(name.chars().take(LONGEST - 1).chain(['…']).collect())
+}
+
 /// Adds the names of the layers, and the effects of a raster fallback.
 fn with_values(document: &Document, warning: ExportWarning) -> ReviewWarning {
     let layer = warning
@@ -304,12 +322,12 @@ fn with_values(document: &Document, warning: ExportWarning) -> ReviewWarning {
         .get("coveredBy")
         .and_then(Value::as_str)
         .and_then(|layer| document.find_layer(&LayerId::new(layer)))
-        .and_then(|layer| layer.name.clone());
+        .and_then(shown_name);
     if let (Some(name), Some(fields)) = (above, details.as_object_mut()) {
         fields.insert("coveredByName".to_owned(), json!(name));
     }
     ReviewWarning {
-        layer_name: layer.and_then(|layer| layer.name.clone()),
+        layer_name: layer.and_then(shown_name),
         details,
         warning,
     }
