@@ -1029,6 +1029,17 @@ add("review: a button that cannot check says why", async (id) => {
   assert.equal(await countLine(), "2 entries");
 });
 
+add("review: the file name is not a part of the check", async (id) => {
+  await printed(id);
+  await open(id);
+  await vector();
+  await type("#export-name", "con");
+  await check();
+  assert.equal((await sent("POST .*/export-review$")).at(-1).body.name, undefined);
+  assert.equal(await page.evaluate(`document.querySelector("#export-review-error")`), null);
+  assert.equal(await page.evaluate(`document.querySelectorAll("[data-review-row]").length`), 3);
+});
+
 add("review: the layer is gone, and following is off", async (id) => {
   const deck = await printed(id);
   await open(id);

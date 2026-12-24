@@ -327,7 +327,7 @@ An export request has this shape. Every field is optional:
 
 The response has `path`, `bytes`, `hash` (1.17.3), `width`, `height`, and `warnings`. `hash` is `sha256:` and the SHA-256 of the file. A page-set export also has `pages`, the number of pages. `width` and `height` are the pixel size of the first page.
 
-A request with `pageNumbers`, `pageIds`, `expectedPages`, or `separateFiles` also gets `pages` and `pageIds`, the IDs of the exported pages in order. With `separateFiles`, `files` has one entry for each file: `page`, `pageId`, `path`, `bytes`, `hash`, `width`, and `height`. Then `path`, `hash`, `width`, and `height` are of the first file, and `bytes` is the sum. Each warning has the `pageId` of its page.
+A request with `pageNumbers`, `pageIds`, `expectedPages`, or `separateFiles` also gets `pages` and `pageIds`, the IDs of the exported pages in order. An export of a page set has `pages` only. With `separateFiles`, `files` has one entry for each file: `page`, `pageId`, `path`, `bytes`, `hash`, `width`, and `height`. Then `path`, `hash`, `width`, and `height` are of the first file, and `bytes` is the sum. Each warning has the `pageId` of its page.
 
 ```sh
 curl -X POST -H 'Content-Type: application/json' \

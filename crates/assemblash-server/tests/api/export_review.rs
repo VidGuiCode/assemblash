@@ -834,3 +834,98 @@ fn a_review_of_images_agrees_with_the_export() {
         "{found}"
     );
 }
+
+/// Closes a project in the server.
+fn closed(harness: &Harness, id: &str) {
+    let closed = http::post_json(
+        &harness.url(&format!("/api/projects/{id}/close")),
+        &json!({}),
+    );
+    assert!(closed.status < 300);
+}
+
+#[test]
+fn a_review_of_a_page_set_opens_no_project() {
+    let harness = Harness::start();
+    for id in ["a", "b", "outside"] {
+        create_project_sized(&harness, id, 100.0, 100.0);
+    }
+    let set = r#"{"pages":[{"project":"a"},{"project":"b"}]}"#;
+    write_page_set(&harness, "all", set);
+    let folders = ["a", "b", "outside"].map(|id| directory(&harness, id));
+    // The save after the journal did not finish in the first page.
+    let document = folders[0].join("document.json");
+    let old = std::fs::read(&document).unwrap();
+    change(&harness, "a", None, shape(1.0, 0.0, 30.0, 10.0, json!({})));
+    for id in ["a", "b", "outside"] {
+        closed(&harness, id);
+    }
+    std::fs::write(&document, old).unwrap();
+    let before = folders.each_ref().map(|folder| files(folder));
+    let body = json!({ "format": "pdf", "pages": "all" });
+    let first = review(&harness, "outside", &body);
+    let member = review(&harness, "a", &body);
+    let after = folders.each_ref().map(|folder| files(folder));
+    assert!(before == after, "a review changed a file or made a lock");
+    assert_eq!(first, member);
+    let missing = send(&harness, "nobody", "export-review", &body);
+    let exported = send(&harness, "nobody", "export", &body);
+    assert_eq!(missing.status, exported.status);
+    assert_eq!(error_code(&missing), error_code(&exported));
+}
+
+#[test]
+fn a_page_set_that_changes_all_the_time_gives_only_the_expected_projects() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let harness = Harness::start();
+    for (id, width) in [("a", 100.0), ("b", 200.0), ("c", 300.0)] {
+        create_project_sized(&harness, id, width, 100.0);
+    }
+    let sets = [
+        r#"{"pages":[{"project":"a"},{"project":"b"}]}"#,
+        r#"{"pages":[{"project":"a"},{"project":"c"}]}"#,
+    ];
+    write_page_set(&harness, "deck", sets[0]);
+    let file = harness.root().join("page-sets").join("deck.json");
+    let stop = AtomicBool::new(false);
+    let answers = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let next = file.with_extension("next");
+            for at in 0.. {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                // A reader sees one of the two sets, never a part of one.
+                std::fs::write(&next, sets[at % 2]).unwrap();
+                let _ = std::fs::rename(&next, &file);
+            }
+        });
+        let body = json!({ "format": "png", "pages": "deck:2", "expectedPages": ["a", "b"] });
+        let answers: Vec<_> = (0..400)
+            .map(|at| {
+                let route = if at % 2 == 0 {
+                    "export-review"
+                } else {
+                    "export"
+                };
+                (route, send(&harness, "a", route, &body))
+            })
+            .collect();
+        stop.store(true, Ordering::Relaxed);
+        answers
+    });
+    let mut done = BTreeMap::new();
+    for (route, answer) in answers {
+        if answer.status != 200 {
+            continue;
+        }
+        let answer = answer.json();
+        if route == "export" {
+            assert_eq!(answer["width"], 200, "{answer}");
+        } else {
+            assert_eq!(answer["pages"][0]["project"], "b", "{answer}");
+        }
+        *done.entry(route).or_insert(0) += 1;
+    }
+    assert!(done.len() == 2, "both routes answered: {done:?}");
+}

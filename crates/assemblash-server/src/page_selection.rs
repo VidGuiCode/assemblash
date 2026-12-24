@@ -165,8 +165,8 @@ impl PageSelection {
     pub fn from_fields(fields: PageFields<'_>, settings: ExportSettings) -> Result<Self, ApiError> {
         if fields.page_set {
             return Err(ApiError::bad_request(
-                "pages names a page set; pageNumbers, pageIds, expectedPages and separateFiles \
-                 are for the pages of one project, so they cannot be used with it",
+                "pages names a page set; pageNumbers, pageIds and separateFiles are for the pages \
+                 of one project, so they cannot be used with it",
             ));
         }
         let named = [

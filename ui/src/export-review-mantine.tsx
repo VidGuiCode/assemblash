@@ -11,7 +11,6 @@ import { formatCount, formatNumber, formatTime, t } from "./i18n.js";
 /** What the export of the choice would send. */
 export interface ReviewRequest {
   project: string;
-  name: string;
   scale: number;
   options: api.ExportOptions;
   /** See `reviewKey`. */
@@ -102,7 +101,7 @@ export function useExportReview(input: {
       try {
         fonts.current = await api.fontsKey();
         if (stale()) return;
-        const answer = await api.reviewExport(request.project, request.name, request.scale, request.options);
+        const answer = await api.reviewExport(request.project, request.scale, request.options);
         if (stale()) return;
         listRefused.current = false;
         cut.current = false;

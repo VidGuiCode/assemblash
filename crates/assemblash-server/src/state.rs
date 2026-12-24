@@ -775,37 +775,44 @@ impl AppState {
         request: &crate::render::PageRequest,
         settings: crate::render::ExportSettings,
     ) -> Result<Vec<crate::render::PageSource>, ApiError> {
-        let resolved = self.inner.workspace.resolve_page_set(&request.set)?;
+        self.expected_export_pages(request, settings, None)
+    }
+
+    /// [`AppState::export_pages`] of a set with the `expected` projects.
+    pub(crate) fn expected_export_pages(
+        &self,
+        request: &crate::render::PageRequest,
+        settings: crate::render::ExportSettings,
+        expected: Option<&[String]>,
+    ) -> Result<Vec<crate::render::PageSource>, ApiError> {
+        let resolved = self.expected_page_set(request, expected)?;
         let selected = request.select(&resolved)?;
         crate::render::check_page_count(settings, selected.len())?;
         self.page_sources(&selected)
     }
 
-    /// Refuses a page set whose projects, in order, are not `expected`.
+    /// Reads a page set one time, and refuses it when its projects, in order,
+    /// are not `expected`.
     ///
-    /// The whole set counts, also when the request selects some of its pages.
-    pub fn check_page_set(
+    /// The whole set counts, also when a request selects some of its pages.
+    /// Select from the answer: a second reading can give another set.
+    pub(crate) fn expected_page_set(
         &self,
         request: &crate::render::PageRequest,
-        expected: &[String],
-    ) -> Result<(), ApiError> {
+        expected: Option<&[String]>,
+    ) -> Result<assemblash_core::page_sets::ResolvedPageSet, ApiError> {
         let resolved = self.inner.workspace.resolve_page_set(&request.set)?;
-        let ids = |list: Vec<&str>| {
-            list.into_iter()
-                .map(assemblash_core::DocumentId::new)
-                .collect::<Vec<_>>()
+        let Some(expected) = expected else {
+            return Ok(resolved);
         };
-        let actual: Vec<&str> = resolved
-            .pages
-            .iter()
-            .map(|page| page.project.as_str())
-            .collect();
-        if actual == expected {
-            return Ok(());
+        let actual = || resolved.pages.iter().map(|page| page.project.as_str());
+        if actual().eq(expected.iter().map(String::as_str)) {
+            return Ok(resolved);
         }
+        let id = assemblash_core::DocumentId::new;
         Err(assemblash_core::pages::PagesError::PageListChanged {
-            expected: ids(expected.iter().map(String::as_str).collect()),
-            actual: ids(actual),
+            expected: expected.iter().map(|one| id(one.as_str())).collect(),
+            actual: actual().map(id).collect(),
         }
         .into())
     }
@@ -816,8 +823,9 @@ impl AppState {
         &self,
         request: &crate::render::PageRequest,
         settings: crate::render::ExportSettings,
+        expected: Option<&[String]>,
     ) -> Result<Vec<crate::review::ReviewSource>, ApiError> {
-        let resolved = self.inner.workspace.resolve_page_set(&request.set)?;
+        let resolved = self.expected_page_set(request, expected)?;
         let selected = request.select(&resolved)?;
         crate::render::check_page_count(settings, selected.len())?;
         selected

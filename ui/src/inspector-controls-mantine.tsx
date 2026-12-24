@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ChangeEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
 import { Button, Checkbox, NativeSelect, Textarea, TextInput, Tooltip } from "@mantine/core";
 import { mountMantinePortal, useLocaleRevision } from "./mantine-root.js";
 import { startScrub, type ScrubRange } from "./scrub.js";
@@ -43,11 +43,19 @@ function InspectorField(props: InspectorFieldProps) {
   const field = useRef<HTMLInputElement | null>(null);
   const cancelScrub = useRef<(() => void) | null>(null);
   useEffect(() => () => cancelScrub.current?.(), []);
+  const shown = useRef(props.value);
   const commit = (value: string) => {
     typed.current = false;
+    shown.current = value;
     props.onCommit(value);
   };
   const end = (value: string) => { if (typed.current) commit(value); };
+  /** Escape takes back what the person typed. The button of a form has its own draft. */
+  const back = (event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+    if (event.key !== "Escape" || !typed.current || event.nativeEvent.isComposing || event.currentTarget.closest("form, .slot-row")) return;
+    typed.current = false;
+    event.currentTarget.value = shown.current;
+  };
   const input = (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     typed.current = true;
     if (event.nativeEvent.type === "change") end(event.currentTarget.value);
@@ -67,6 +75,7 @@ function InspectorField(props: InspectorFieldProps) {
       onChange={input}
       onBlur={(event) => end(event.currentTarget.value)}
       onKeyDown={(event) => {
+        back(event);
         if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
         event.preventDefault();
         end(event.currentTarget.value);
@@ -86,6 +95,7 @@ function InspectorField(props: InspectorFieldProps) {
     onChange={input}
     onBlur={(event) => end(event.currentTarget.value)}
     onKeyDown={(event) => {
+      back(event);
       if (event.key !== "Enter") return;
       event.preventDefault();
       end(event.currentTarget.value);

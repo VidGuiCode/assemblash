@@ -5906,7 +5906,7 @@ async function Ep(e, t, n, o = {}) {
   return K(`/api/projects/${encodeURIComponent(e)}/export`, Bi(e, t, n, o));
 }
 function Bi(e, t, n, o) {
-  const r = { name: t, scale: n };
+  const r = { ...t === null ? {} : { name: t }, scale: n };
   for (const i of [
     "format",
     "quality",
@@ -5922,15 +5922,15 @@ function Bi(e, t, n, o) {
   const s = gt.get(e);
   return s && o.format !== "pdf" && o.pages === void 0 && o.pageIds === void 0 && (r.pageId = s), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(r) };
 }
-async function Rp(e, t, n, o) {
+async function Rp(e, t, n) {
   try {
     return await K(
       `/api/projects/${encodeURIComponent(e)}/export-review`,
-      Bi(e, t, n, o)
+      Bi(e, null, t, n)
     );
-  } catch (r) {
-    if (r instanceof ae && (r.code === "http405" || r.code === "http404")) return null;
-    throw r;
+  } catch (o) {
+    if (o instanceof ae && (o.code === "http405" || o.code === "http404")) return null;
+    throw o;
   }
 }
 async function Sp() {

@@ -230,7 +230,7 @@ try {
       ...doc.layers.flatMap((one) => [...(one.locked ? [{ op: "setLocked", id: one.id, locked: false }] : []), { op: "delete", id: one.id }]),
       shape("a", 100), shape("b", 300), shape("c", 500),
       { op: "create", type: "text", name: "t", position: { at: "root" }, transform: { x: 100, y: 500, width: 300, height: 80 }, text: "Start", fontFamily: "Noto Sans", fontSize: 32, color: "#101820" },
-      { op: "updateCanvas", width: 800, height: 800, guides: [], clearBackgroundImage: true },
+      { op: "updateCanvas", width: 800, height: 800, margins: null, guides: [], clearBackgroundImage: true },
     ] });
     id = Object.fromEntries(["a", "b", "c", "t"].map((name, index) => [name, created[index]]));
     await wait(`document.querySelector('.layer-hitbox[data-id="${id.t}"]') && !document.querySelector("#undo").disabled`, "the layers");
@@ -1870,6 +1870,75 @@ try {
     const corner = layer(await read(), "b").cornerRadius ?? layer(await read(), "b").shape.cornerRadius;
     check(shown === "5" && corner === 5, `the field showed ${shown}, the stored value is ${corner}`);
     check((await spoken()).length === 0, "a refusal without a reason");
+  });
+  await testCase("a name that the person only opens and leaves, while the new name is not saved", async (check) => {
+    await select("b");
+    await page.click("#layers-tab");
+    await run("gate.hold = true;");
+    await nameField();
+    await put("New");
+    await enterKey();
+    await wait("gate.held.length", "the new name waits");
+    // The field shows the old name, and the page gets the new one below it.
+    await nameField();
+    await run(`gate.hold = false; for (const go of gate.held.splice(0)) go("pass");`);
+    await pause(400);
+    await tab();
+    await quietFrames();
+    await quiet();
+    check(layer(await read(), "b").name === "New", `the name is ${layer(await read(), "b").name}`);
+    // A layer without a name shows its kind.
+    const { created } = await edit({ op: "create", type: "shape", position: { at: "root" }, transform: { x: 10, y: 10, width: 40, height: 40 }, shape: { kind: "rect" }, fill: "#b5482f" });
+    await wait(`document.querySelector('.layer[data-id="${created[0]}"] .name')`, "the layer without a name");
+    await quiet();
+    const { position } = await call("/history");
+    await run(`document.querySelector('.layer[data-id="${created[0]}"] .name').dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));`);
+    await wait(`document.querySelector(".layer-rename")`, "the name field");
+    await quietFrames();
+    await tab();
+    await quietFrames();
+    await quiet();
+    const now = (await read()).layers.find((one) => one.id === created[0]).name;
+    check((await call("/history")).position === position && now === undefined, `the layer without a name is now "${now}"`);
+  });
+  await testCase("Escape takes back the text of a field", async (check) => {
+    const radius = (doc) => layer(doc, "b").cornerRadius ?? layer(doc, "b").shape.cornerRadius ?? 0;
+    for (const [field, stored, typed] of [["#transform-x", (doc) => layer(doc, "b").transform.x, "52"], ["#shape-corner-radius", radius, "7"], ["#shape-path-d", (doc) => layer(doc, "b").shape.d ?? "", "M0 0 L9 9 L0 9 Z"]]) {
+      await panel(field);
+      const shows = () => page.evaluate(`document.querySelector("${field}").value`);
+      const [before, old, { position }] = [stored(await read()), await shows(), await call("/history")];
+      await into(field);
+      await put(typed);
+      await special("Escape", 27);
+      check(await shows() === old, `${field} shows ${await shows()} after Escape, before ${old}`);
+      check(await page.evaluate(`document.activeElement === document.querySelector("${field}")`), `${field}: Escape took the keyboard away`);
+      await tab();
+      await quietFrames();
+      await quiet();
+      check(stored(await read()) === before && (await call("/history")).position === position, `${field}: Escape, then Tab saved ${stored(await read())}`);
+    }
+    // New typing after Escape is an input, also the text of before.
+    await panel("#transform-x");
+    for (const [first, then] of [["52", "61"], ["61", "52"], ["70", "70"]]) {
+      await into("#transform-x");
+      await put(first);
+      await special("Escape", 27);
+      await into("#transform-x");
+      await put(then);
+      await enterKey();
+      await quietFrames();
+      await quiet();
+      check(layer(await read(), "b").transform.x === Number(then), `${first}, Escape, ${then}: X is ${layer(await read(), "b").transform.x}`);
+    }
+    // After a value that waits, Escape goes back to this value.
+    await run("gate.hold = true;");
+    await into("#transform-x"); await put("80"); await enterKey();
+    await wait("gate.held.length", "the value waits");
+    await into("#transform-x"); await put("90"); await special("Escape", 27); await tab();
+    await run(`gate.hold = false; for (const go of gate.held.splice(0)) go("pass");`);
+    await pause(300);
+    await quiet();
+    check(layer(await read(), "b").transform.x === 80, `80 waits, 90 and Escape: X is ${layer(await read(), "b").transform.x}`);
   });
   await testCase("a field that the person only opens and leaves makes no step", async (check) => {
     const each = [["#shape-corner-radius", () => panel("#shape-corner-radius")], ["[data-paint-solid=shape-fill]", () => panel("[data-paint-solid=shape-fill]")]];

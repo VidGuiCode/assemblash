@@ -94,7 +94,7 @@ function LayerMark({ name, label }: { name: string; label: MessageKey }) {
   return <span className="layer-mark" role="img" title={t(label)} aria-label={t(label)}>{icon(name)}</span>;
 }
 
-function RenameField({ layer, finish }: { layer: api.Layer; finish(name: string | null, typed: boolean): void }) {
+function RenameField({ layer, finish }: { layer: api.Layer; finish(name: string | null): void }) {
   const input = useRef<HTMLInputElement>(null);
   const finished = useRef(false);
   const typed = useRef(false);
@@ -102,7 +102,8 @@ function RenameField({ layer, finish }: { layer: api.Layer; finish(name: string 
   const complete = (commit: boolean) => {
     if (finished.current) return;
     finished.current = true;
-    finish(commit ? input.current?.value.trim() ?? "" : null, typed.current);
+    // Without an input, the field can show an older name, or the kind of a layer without a name.
+    finish(commit && typed.current ? input.current?.value.trim() ?? "" : null);
   };
   return <TextInput ref={input} size="xs" autoFocus defaultValue={layerName(layer)}
     classNames={{ input: "layer-rename" }} aria-label={t("layers.renameHint")}
@@ -180,7 +181,7 @@ function LayerRow({ layer, depth, parent, offset, inheritedGuard, snapshot, comm
         {icon(expanded ? "ph-caret-down" : "ph-caret-right")}</ActionIcon> : <span className="layer-caret" aria-hidden="true" />}
       <LayerThumb layer={layer} offset={offset} source={snapshot.thumbnails ?? null} />
       <Box style={{ flex: 1, minWidth: 0 }}>
-        {renaming ? <RenameField layer={layer} finish={(name, typed) => { finishRename(); if (name !== null && (typed || name !== (layer.name ?? ""))) commands.rename(layer.id, name); }} />
+        {renaming ? <RenameField layer={layer} finish={(name) => { finishRename(); if (name !== null) commands.rename(layer.id, name); }} />
           : <Text component="span" className="name" size="sm" truncate title={api.whyNotEditable(layer) ?? t("layers.renameHint")}
             onDoubleClick={(event) => { event.stopPropagation(); if (editable) startRename(); }}>{layerName(layer)}</Text>}
       </Box>

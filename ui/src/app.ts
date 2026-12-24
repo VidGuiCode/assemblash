@@ -6477,8 +6477,9 @@ function beginInlineTextEdit(id: string): void {
   textarea.focus();
   textarea.select();
   let finished = false;
-  // Also an input that leaves the text the same: a waiting edit can hold another text.
-  let typed = false;
+  // Also an input that leaves the text the same: a waiting edit can hold another
+  // text. Without an input, nothing goes out, except text that came back.
+  let typed = draft !== undefined;
   textarea.addEventListener("input", () => { typed = true; });
   const finish = (action: "save" | "leave" | "discard"): void => {
     if (finished) return;
@@ -6496,7 +6497,7 @@ function beginInlineTextEdit(id: string): void {
       return;
     }
     textDrafts.delete(key);
-    if (action === "discard" || (next === layer.text && !typed)) return drawOverlay();
+    if (action === "discard" || !typed) return drawOverlay();
     void send("edit text", { op: "update", id: layer.id, text: next } as Operation, (error) => {
       const shown = state.document && targetIsShown(target) ? state.document : null;
       const now = shown && api.flatten(api.layersOf(shown)).find((one) => one.layer.id === layer.id)?.layer;

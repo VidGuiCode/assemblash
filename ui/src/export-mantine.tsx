@@ -665,7 +665,7 @@ function ExportView({ host, controller }: { host: ExportHost; controller: Export
           blob = direct ? await api.fetchBlob(target.url) : await api.fetchExport(target.url, result);
         }
         // This SVG comes without the warnings of an export.
-        const found = !direct ? result.warnings ?? [] : await api.reviewExport(project, cleanName, scale, options)
+        const found = !direct ? result.warnings ?? [] : await api.reviewExport(project, scale, options)
           .then((answer) => answer?.pages.flatMap((one) => one.warnings) ?? [], () => []);
         if (stale()) return;
         heldUrl.current = URL.createObjectURL(blob);

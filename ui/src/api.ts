@@ -923,8 +923,8 @@ export async function exportDocument(
 }
 
 /** The request of an export. The review of an export sends the same one. */
-function exportRequest(project: string, name: string, scale: number, options: ExportOptions): RequestInit {
-  const body: Record<string, unknown> = { name, scale };
+function exportRequest(project: string, name: string | null, scale: number, options: ExportOptions): RequestInit {
+  const body: Record<string, unknown> = { ...(name === null ? {} : { name }), scale };
   for (const key of [
     "format", "quality", "pages", "print", "pdfMode", "pageSize", "pageIds", "expectedPages", "separateFiles",
   ] as const) {
@@ -978,13 +978,12 @@ export interface ExportReview {
  */
 export async function reviewExport(
   project: string,
-  name: string,
   scale: number,
   options: ExportOptions,
 ): Promise<ExportReview | null> {
   try {
     return await request<ExportReview>(`/api/projects/${encodeURIComponent(project)}/export-review`,
-      exportRequest(project, name, scale, options));
+      exportRequest(project, null, scale, options));
   } catch (error) {
     if (error instanceof ApiError && (error.code === "http405" || error.code === "http404")) return null;
     throw error;

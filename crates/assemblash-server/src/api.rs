@@ -3405,10 +3405,7 @@ async fn review_export(
         None => Some(PageSelection::from_fields(fields, settings)?),
     };
     render::export_stem(request.name.as_deref())?;
-    let pages = pages.map(|pages| ExpectedSet {
-        pages,
-        expected: request.expected_pages,
-    });
+    let expected = request.expected_pages;
     let project_id = ProjectId::new(id)?;
     // The blocking pool, as for the export. The project is locked only while
     // its pages are read.
@@ -3423,9 +3420,9 @@ async fn review_export(
                 (selection.separate(), sources?)
             }
             (None, Some(pages)) => {
-                pages.check(&state)?;
-                let sources = state.review_pages(&pages.pages, settings)?;
-                project_directory(&state, project_id.to_string())?;
+                let sources = state.review_pages(pages, settings, expected.as_deref())?;
+                // The project that would get the file must be there.
+                state.read_current(&project_id, |_| ())?;
                 (false, sources)
             }
             (None, None) => return Err(render::no_pages()),
@@ -3470,11 +3467,9 @@ async fn export_document(
         if request.page_id.is_some() {
             return Err(ApiError::bad_request(PAGE_SET_WITH_PAGE_ID));
         }
-        let set = ExpectedSet {
-            pages,
-            expected: request.expected_pages,
-        };
-        return export_page_set(&state, id, set, settings, request.scale, request.name).await;
+        let expected = request.expected_pages;
+        let (scale, name) = (request.scale, request.name);
+        return export_page_set(&state, id, pages, expected, settings, scale, name).await;
     }
     let project = id.clone();
     let (mut documents, directory) = {
@@ -3621,22 +3616,6 @@ async fn export_project_pages(
     Ok(Json(exported))
 }
 
-/// A page set, with the projects that the caller read in it.
-struct ExpectedSet {
-    pages: render::PageRequest,
-    expected: Option<Vec<String>>,
-}
-
-impl ExpectedSet {
-    /// Refuses a set whose projects are not the ones that the caller read.
-    fn check(&self, state: &AppState) -> Result<(), ApiError> {
-        match &self.expected {
-            Some(expected) => state.check_page_set(&self.pages, expected),
-            None => Ok(()),
-        }
-    }
-}
-
 /// Writes an export of a page set into the `exports/` directory of the
 /// project in the URL.
 ///
@@ -3646,7 +3625,8 @@ impl ExpectedSet {
 async fn export_page_set(
     state: &AppState,
     id: String,
-    set: ExpectedSet,
+    pages: render::PageRequest,
+    expected: Option<Vec<String>>,
     settings: render::ExportSettings,
     scale: f32,
     name: Option<String>,
@@ -3660,8 +3640,8 @@ async fn export_page_set(
     // serves the other connections.
     let mut exported =
         tokio::task::spawn_blocking(move || -> Result<render::Exported, ApiError> {
-            set.check(&loader)?;
-            let sources = loader.export_pages(&set.pages, settings)?;
+            let expected = expected.as_deref();
+            let sources = loader.expected_export_pages(&pages, settings, expected)?;
             let target = project_directory(&loader, id)?;
             render::export_pages_into_project(
                 &target,
@@ -3670,7 +3650,10 @@ async fn export_page_set(
                 scale,
                 name.as_deref(),
                 settings,
-                || set.check(&loader),
+                || match expected {
+                    Some(_) => loader.expected_page_set(&pages, expected).map(drop),
+                    None => Ok(()),
+                },
             )
         })
         .await

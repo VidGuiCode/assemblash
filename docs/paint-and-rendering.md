@@ -427,7 +427,7 @@ A review uses the same checks as the export of the same request. It writes no fi
 - It does not read all of an image file. It does not find an image with a correct start and damaged data.
 - It draws nothing. It does not find a computer without sufficient memory or disk space for the export.
 - A page that the export refuses has the entry of its first refusal only. The other refusals come after you correct it. A page with a missing font also has no warnings before you correct it.
-- An export can also refuse to write its file, for example because the target is a folder. A review checks the file name, but not the target.
+- An export can also refuse to write its file, for example because the target is a folder. A review does not check the target. In Studio, it also does not check the file name. The HTTP route checks a `name` that you send.
 - A review does not lock the project. When another program holds the project, the export can be refused with `projectLocked` after a review without an entry.
 - `lockReclaimed` is not in a review. It is a warning about the export itself.
 - **No warnings** is not a proof that the print is correct. For example, print proofing does not check a layer in a rotated group.
