@@ -662,7 +662,7 @@ From 1.17.9, the MCP server refuses these calls and says that nothing was change
 - A call with `dryRun` to a tool in this list. The values `false` and `null` do not ask for a dry run, and the call runs. The read tools ignore `dryRun`.
 - `change_pages` with `dryRun` in `change`. Put it beside `change`.
 - `delete_project` and `rename_project` with `expectedVersion`. These tools do not check a version.
-- Another spelling of `dryRun`, `expectedVersion`, `expectedRevision`, or `expectedTransaction`, for example `dry_run`, when the tool knows the correct name. The refusal gives the correct name. Another spelling has other letter case or other `_` characters.
+- Another spelling of `dryRun`, `expectedVersion`, `expectedRevision`, or `expectedTransaction`, for example `dry_run`, when the tool knows the correct name. The refusal gives the correct name. Another spelling has other letter case, or other characters that are not letters or digits, for example `dry-run`.
 
 An earlier version ignored these arguments and did the action. When the running editor is older, the relay of 1.17.9 refuses these calls.
 

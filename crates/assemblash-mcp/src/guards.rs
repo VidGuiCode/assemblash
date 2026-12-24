@@ -50,12 +50,16 @@ pub(crate) const WITHOUT_GUARDS: [&str; 9] = [
     "render_variants",
 ];
 
-/// Whether two names differ only in letter case and `_`.
+/// Whether two names are equal without letter case and without each character
+/// that is not a letter or a digit: `dry-run` is `dryRun`.
 fn same_name(sent: &str, known: &str) -> bool {
-    sent.bytes()
-        .filter(|byte| *byte != b'_')
-        .map(|byte| byte.to_ascii_lowercase())
-        .eq(known.bytes().map(|byte| byte.to_ascii_lowercase()))
+    let plain = |name: &str| -> String {
+        name.chars()
+            .filter(|character| character.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    plain(sent) == plain(known)
 }
 
 /// The name in `arguments` that asks for a dry run and is not `except`.
@@ -193,11 +197,20 @@ mod tests {
     }
 
     #[test]
-    fn only_letter_case_and_underscores_are_another_spelling() {
-        for sent in ["dryRun", "dry_run", "dryrun", "DRY_RUN", "_Dry_Run_"] {
+    fn letter_case_and_signs_are_another_spelling() {
+        for sent in [
+            "dryRun",
+            "dry_run",
+            "dryrun",
+            "DRY_RUN",
+            "dry-run",
+            "dry run",
+            "dry.run",
+            "--dry-run",
+        ] {
             assert!(same_name(sent, DRY_RUN), "{sent}");
         }
-        for sent in ["dryRuns", "dry", "run", "", "dry run"] {
+        for sent in ["dryRuns", "dry", "run", "", "dryRun2"] {
             assert!(!same_name(sent, DRY_RUN), "{sent}");
         }
     }

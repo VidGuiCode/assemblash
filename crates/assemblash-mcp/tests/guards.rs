@@ -248,6 +248,8 @@ fn refused(project: &str, pages: &[Value], layer: &Value) -> Vec<(&'static str, 
         ("dryrun", json!(true)),
         ("DryRun", json!("yes")),
         ("DRY_RUN", json!(1)),
+        ("dry-run", json!(true)),
+        ("dry run", json!(true)),
     ] {
         for (tool, arguments) in [
             ("delete_project", delete.clone()),
@@ -329,7 +331,12 @@ fn refused(project: &str, pages: &[Value], layer: &Value) -> Vec<(&'static str, 
     }
 
     // A version that is right today is refused too: nothing checks it.
-    for name in ["expectedVersion", "expected_version", "expectedversion"] {
+    for name in [
+        "expectedVersion",
+        "expected_version",
+        "expectedversion",
+        "expected-version",
+    ] {
         for (tool, arguments) in [("delete_project", &delete), ("rename_project", &rename)] {
             add(
                 tool,
@@ -346,6 +353,13 @@ fn refused(project: &str, pages: &[Value], layer: &Value) -> Vec<(&'static str, 
             "update_canvas",
             &width,
             "expected_version",
+            json!(99),
+            "`expectedVersion`",
+        ),
+        (
+            "update_canvas",
+            &width,
+            "expected-version",
             json!(99),
             "`expectedVersion`",
         ),
@@ -476,7 +490,7 @@ fn still_works(root: &Path, agent: &mut Agent) {
     // `false` and `null` ask for nothing, in each spelling and place.
     agent.ok(
         "render_variants",
-        json!({ "project": "used", "variants": [{ "name": "one", "values": { "tone": "#00ff00" } }], "dry_run": null }),
+        json!({ "project": "used", "variants": [{ "name": "one", "values": { "tone": "#00ff00" } }], "dry-run": null }),
     );
     agent.ok(
         "update_canvas",
