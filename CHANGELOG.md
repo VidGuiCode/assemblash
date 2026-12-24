@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 The document schema version is tracked separately from the release version; a
 schema change is always noted explicitly.
 
-## [1.17.8] — 2026-12-24
+## [1.17.8] — 2026-12-25
 
 **Layout guides and template reuse**
 
