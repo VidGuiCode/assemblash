@@ -653,18 +653,22 @@ The relay obeys these rules:
 
 Add `--project /path/to/project` to serve one project instead of the workspace. This mode does not look for a running editor.
 
-The server has read tools for documents, layers, validation, history, and rendered previews. The tools that change a document have a dry run, a version check, a protection check, and an undo transaction ID. `change_pages` has a dry run and `expectedPages`, but no `expectedVersion`.
+The server has read tools for documents, layers, validation, history, and rendered previews. The tools that change a document have a dry run, a version check, a protection check, and an undo transaction ID. `change_pages` has a dry run and `expectedPages`, but no `expectedVersion`. `add_chart_layer`, `add_qr_layer`, `add_table_layer`, and `regenerate_layer` have no dry run. They have `dryRun` in the schema and refuse it.
 
 These tools have no `dryRun`, no `expectedVersion`, and no undo: `create_project`, `delete_project`, `duplicate_project`, `export_document`, `import_asset`, `install_font_pack`, `remove_font_family`, `rename_project`, and `render_variants`. They do the action at once.
 
 From 1.17.9, the MCP server refuses these calls and says that nothing was changed:
 
-- A call with `dryRun` to a tool in this list. The values `false` and `null` do not ask for a dry run, and the call runs. The read tools ignore `dryRun`.
+- A call with `dryRun` to a tool in this list, or to one of the four tools for generated layers. The values `false` and `null` do not ask for a dry run. The read tools ignore `dryRun`.
 - `change_pages` with `dryRun` in `change`. Put it beside `change`.
 - `delete_project` and `rename_project` with `expectedVersion`. These tools do not check a version.
 - Another spelling of `dryRun`, `expectedVersion`, `expectedRevision`, or `expectedTransaction`, for example `dry_run`, when the tool knows the correct name. The refusal gives the correct name. Another spelling has other letter case, or other characters that are not letters or digits, for example `dry-run`.
 
-An earlier version ignored these arguments and did the action. When the running editor is older, the relay of 1.17.9 refuses these calls.
+Omit `dryRun` when you do not want a dry run. `duplicate_project`, `import_asset`, and `change_pages` refuse each argument that they do not know, also with the value `false` or `null`. A tool that has `dryRun` in its schema refuses `null` for it.
+
+Send a dry run as one `dryRun` in `arguments`. A `dryRun` beside `arguments` does not count. When a message has the same name two times, the last one counts.
+
+An earlier version ignored most of these arguments and did the action. When the running editor is older, the relay of 1.17.9 refuses these calls.
 
 | Tool family | Examples |
 | --- | --- |

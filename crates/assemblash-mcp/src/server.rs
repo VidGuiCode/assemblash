@@ -631,6 +631,7 @@ impl ServerHandler for AssemblashMcp {
             "This server holds a single project, so the project argument may be omitted."
         };
         let without_guards = crate::guards::WITHOUT_GUARDS.join(", ");
+        let no_dry_run = crate::guards::NO_DRY_RUN.join(", ");
         let instructions = format!(
             "Assemblash is a deterministic visual document engine. A document is a canvas \
              and a nested tree of text, image, SVG, and group layers.\n\n\
@@ -640,7 +641,7 @@ impl ServerHandler for AssemblashMcp {
              moved on) and `dryRun` (report what would happen and change nothing). Each one \
              returns a transaction id, and `undo` restores the document exactly. \
              `change_pages` takes `dryRun`, and `expectedPages` instead of \
-             `expectedVersion`.\n\n\
+             `expectedVersion`. {no_dry_run} have no dry run and refuse `dryRun`.\n\n\
              These tools have no `dryRun`, no `expectedVersion` and no undo: {without_guards}. \
              They do the action at once, and they refuse a call that asks for a dry run.\n\n\
              Layers marked `protected` or `readOnly` are refused for every change, and no \

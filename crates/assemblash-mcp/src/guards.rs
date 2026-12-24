@@ -50,6 +50,15 @@ pub(crate) const WITHOUT_GUARDS: [&str; 9] = [
     "render_variants",
 ];
 
+/// The tools that have `dryRun` in the schema, with the other arguments of a
+/// change, and cannot do it: they import a file before the change.
+pub(crate) const NO_DRY_RUN: [&str; 4] = [
+    "add_chart_layer",
+    "add_qr_layer",
+    "add_table_layer",
+    "regenerate_layer",
+];
+
 /// Whether two names are equal without letter case and without each character
 /// that is not a letter or a digit: `dry-run` is `dryRun`.
 fn same_name(sent: &str, known: &str) -> bool {
@@ -100,7 +109,7 @@ pub(crate) fn refusal(tool: &Tool, arguments: &Map<String, Value>) -> Option<Str
         )
     };
 
-    if takes(DRY_RUN) {
+    if takes(DRY_RUN) && !NO_DRY_RUN.contains(&name) {
         if let Some(sent) = asks_for_dry_run(arguments, DRY_RUN) {
             return Some(spelling(sent, DRY_RUN));
         }
@@ -183,13 +192,18 @@ mod tests {
                 has(DRY_RUN) && name != "change_pages",
                 "{name}"
             );
-            // Without a dry run, asking for one is refused.
+            // Without a dry run, asking for one is refused. `tests/guards.rs`
+            // runs the dry run of each other tool.
             let asked = json!({ "dryRun": true });
             assert_eq!(
                 refusal(tool, asked.as_object().unwrap()).is_some(),
-                WITHOUT_GUARDS.contains(&name),
+                WITHOUT_GUARDS.contains(&name) || NO_DRY_RUN.contains(&name),
                 "{name}"
             );
+        }
+        for name in NO_DRY_RUN {
+            let tool = router.get(name).unwrap();
+            assert!(tool.input_schema["properties"].get(DRY_RUN).is_some());
         }
         for name in READ_ONLY.iter().chain(&WITHOUT_GUARDS) {
             assert!(tools.iter().any(|tool| tool.name == *name), "{name}");

@@ -17,6 +17,12 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 const PROTOCOL: &str = "2025-06-18";
+/// One pixel.
+const PNG: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNYZcwAAAJoAN5WvdhrAAAAAElFTkSuQmCC";
+/// An empty drawing of 4 x 4.
+const SVG: &str =
+    "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI0IiBoZWlnaHQ9IjQiLz4=";
 
 /// A process that ends with the test.
 struct Process(Child);
@@ -288,6 +294,28 @@ fn refused(project: &str, pages: &[Value], layer: &Value) -> Vec<(&'static str, 
                 "has no dry run",
             );
         }
+        // `dryRun` is in the schema of these tools, and they cannot do it.
+        for (tool, arguments) in [
+            ("add_qr_layer", json!({ "project": project, "data": "a" })),
+            (
+                "add_table_layer",
+                json!({ "project": project, "spec": { "rows": [["a"]] } }),
+            ),
+            (
+                "add_chart_layer",
+                json!({ "project": project, "csv": "a,b\nc,1", "chartType": "bar" }),
+            ),
+            (
+                "regenerate_layer",
+                json!({ "project": project, "layerId": layer }),
+            ),
+        ] {
+            add(
+                tool,
+                with(&arguments, name, value.clone()),
+                "has no dry run",
+            );
+        }
         // Beside `change`, only the correct name; in it, no name.
         for change in [
             json!({ "action": "insert" }),
@@ -543,4 +571,150 @@ fn the_relay_obeys_or_refuses_a_guard() {
     let lock = std::fs::read_to_string(root.join("projects/used/.assemblash-lock")).unwrap();
     let lock: Value = serde_json::from_str(&lock).unwrap();
     assert_eq!(lock["pid"], json!(editor.0.id()));
+}
+
+/// Each tool with `dryRun` in its schema does the dry run, or says that it
+/// has none. A new tool fails here until it has a call in the table.
+#[test]
+fn every_tool_with_a_dry_run_does_it() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = workspace(scratch.path());
+    let mut agent = Agent::stdio(&root);
+    let (pages, layer) = project(&mut agent, "sample");
+    let second = agent.ok("duplicate_layer", json!({ "layerId": layer }))["created"][0].clone();
+    let third = agent.ok("duplicate_layer", json!({ "layerId": layer }))["created"][0].clone();
+    let svg = agent.ok(
+        "import_asset",
+        json!({ "filename": "a.svg", "dataBase64": SVG }),
+    );
+    let png = agent.ok(
+        "import_asset",
+        json!({ "filename": "a.png", "dataBase64": PNG }),
+    );
+    let group = agent.ok("group_layers", json!({ "layerIds": [second] }))["created"][0].clone();
+    let preset = json!({ "name": "look", "properties": { "opacity": 0.5 } });
+    agent.ok("define_preset", preset.clone());
+    // One step for `redo`; the steps before it are for `undo`.
+    agent.ok(
+        "move_layer",
+        json!({ "layerId": third, "dx": 1.0, "dy": 0.0 }),
+    );
+    agent.ok("undo", json!({}));
+
+    let slot = json!({ "name": "other", "layerId": third, "kind": "color" });
+    let state = agent.ok("get_document_state", json!({}));
+    let tree = state["document"]["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|found| found["id"] == third)
+        .unwrap();
+    let place = |more: Value| {
+        let mut all = json!({ "x": 1.0, "y": 1.0, "width": 5.0, "height": 5.0 });
+        for (name, value) in more.as_object().unwrap() {
+            all[name] = value.clone();
+        }
+        all
+    };
+    let on = |more: Value| with(&more, "layerId", third.clone());
+    let mut calls: std::collections::BTreeMap<&str, Value> = [
+        (
+            "add_chart_layer",
+            json!({ "csv": "a,b\nc,1", "chartType": "bar" }),
+        ),
+        ("add_image_layer", place(json!({ "asset": png["asset"] }))),
+        ("add_qr_layer", json!({ "data": "a" })),
+        ("add_shape_layer", place(json!({ "shape": "rect" }))),
+        ("add_svg_layer", place(json!({ "asset": svg["asset"] }))),
+        ("add_table_layer", json!({ "spec": { "rows": [["a"]] } })),
+        (
+            "add_text_layer",
+            place(json!({ "text": "a", "fontFamily": "Inter", "fontSize": 4.0 })),
+        ),
+        (
+            "align_layers",
+            json!({ "layerIds": [layer, third], "edge": "right" }),
+        ),
+        (
+            "apply_operations",
+            json!({ "label": "Nudge",
+                    "operations": [{ "op": "move", "id": third, "dx": 1, "dy": 0 }] }),
+        ),
+        ("apply_preset", on(json!({ "preset": "look" }))),
+        (
+            "center_on_canvas",
+            json!({ "layerIds": [third], "axis": "horizontal" }),
+        ),
+        (
+            "change_pages",
+            json!({ "change": { "action": "remove", "pageId": pages[1] } }),
+        ),
+        ("define_preset", with(&preset, "name", json!("new"))),
+        ("define_slot", slot.clone()),
+        ("delete_layer", on(json!({}))),
+        ("delete_preset", json!({ "name": "look" })),
+        (
+            "distribute_layers",
+            json!({ "layerIds": [layer, group, third], "axis": "horizontal" }),
+        ),
+        ("duplicate_layer", on(json!({}))),
+        ("fill_template", json!({ "values": { "tone": "#00ff00" } })),
+        ("group_layers", json!({ "layerIds": [layer, third] })),
+        ("insert_layer_tree", json!({ "layers": [tree] })),
+        ("move_layer", on(json!({ "dx": 1.0, "dy": 0.0 }))),
+        ("redo", json!({})),
+        ("regenerate_layer", on(json!({}))),
+        ("remove_slot", json!({ "name": "tone" })),
+        ("rename_layer", on(json!({ "name": "New" }))),
+        ("reorder_layer", on(json!({ "index": 0 }))),
+        ("resize_layer", on(json!({ "width": 3.0, "height": 3.0 }))),
+        ("rotate_layer", on(json!({ "degrees": 5.0 }))),
+        ("set_layer_box", on(json!({ "x": 2.0 }))),
+        ("set_layer_locked", on(json!({ "value": true }))),
+        (
+            "set_layer_meta",
+            on(json!({ "key": "assemblash.test", "value": 1 })),
+        ),
+        ("set_layer_visible", on(json!({ "value": false }))),
+        ("snap_layer", on(json!({ "edge": "right" }))),
+        ("undo", json!({})),
+        ("ungroup_layer", json!({ "layerId": group })),
+        ("update_canvas", json!({ "width": 77.0 })),
+        ("update_layer", on(json!({ "opacity": 0.5 }))),
+        ("update_slot", json!({ "name": "tone", "slot": slot })),
+    ]
+    .into();
+
+    let listed = agent.send(&json!({
+        "jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}
+    }));
+    let before = files(&root.join("projects"));
+    let mut broken = Vec::new();
+    for tool in listed["result"]["tools"].as_array().unwrap() {
+        if tool["inputSchema"]["properties"].get("dryRun").is_none() {
+            continue;
+        }
+        let name = tool["name"].as_str().unwrap();
+        let Some(arguments) = calls.remove(name) else {
+            broken.push(format!("{name}: no call in the table"));
+            continue;
+        };
+        let answer = agent.call(name, with(&arguments, "dryRun", json!(true)));
+        let none = [
+            "add_chart_layer",
+            "add_qr_layer",
+            "add_table_layer",
+            "regenerate_layer",
+        ]
+        .contains(&name);
+        let right = match &answer {
+            Ok(outcome) => !none && outcome["dryRun"] == json!(true),
+            Err(text) => none && text.contains("has no dry run"),
+        };
+        if !right || files(&root.join("projects")) != before {
+            broken.push(format!("{name}: {answer:?}"));
+        }
+    }
+    assert!(broken.is_empty(), "{}", broken.join("\n"));
+    assert!(calls.is_empty(), "no such tool: {calls:?}");
 }

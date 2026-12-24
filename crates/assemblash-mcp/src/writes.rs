@@ -1286,7 +1286,8 @@ impl Backend {
 fn refuse_dry_run(envelope: &WriteEnvelope) -> Result<(), ApiError> {
     if envelope.dry_run {
         return Err(ApiError::bad_request(
-            "a generated layer cannot be added or regenerated as a dry run",
+            "a generated layer cannot be added or regenerated as a dry run. Nothing was \
+             changed. Send the call without `dryRun` only when the tool must really do it",
         ));
     }
     Ok(())
