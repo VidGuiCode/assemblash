@@ -21,6 +21,7 @@ The checks ran in a headless browser, on Linux. They did not run on a real scree
 - Studio: **Check for problems** in the **Export** dialog. It lists what the export would report or refuse, for all pages of your choice, and it writes no file. The list follows the choice and the changes of other clients until you close the dialog.
 - The button of an entry shows its layer, its page or the canvas settings. Then open **Export** to return to the check with the same choice. This works one time.
 - HTTP: `POST /api/projects/{id}/export-review` answers the same list for a program. See the [automation guide](docs/automation.md#review-an-export).
+- HTTP: `expectedPages` also works for the export of a page set. It has the projects of the set, in order. If the set changed, the export is refused with `pageListChanged`. Studio sends it.
 - After an export, Studio gives the number of the warnings that it did not show before, for example about margins, bleed or text. Before, Studio showed only the effects that a vector PDF holds as images.
 
 ### Fixed
@@ -30,12 +31,14 @@ Each of these faults was also in earlier releases.
 - After an export, **Backspace**, **Delete** and other keys no longer change the layer behind the **Export** dialog. The same is true for **Settings** and for the project picker after a click on its empty border.
 - The **Export** dialog closes when another project comes on the screen. Before, it could stay open and export the project before.
 - The open **Export** dialog shows a new page size of another client. When another client adds, moves or removes a page, the dialog says so. You then select **Show the new pages**.
-- When another client removes the page of **Current page**, Studio no longer chooses another page for the export. You choose it.
+- When another client removes a page of your choice, Studio no longer chooses another page for the export. You choose it. This is also true when one page is left, or when Studio could not read the pages the first time.
+- When another client adds a page during an export of all pages, or changes the projects of a page set, Studio asks you before it exports the new pages.
+- A value that you put back in a field while Studio saves your edit before it is saved too. Before, Studio could lose it without a message, for example when you pasted the old number. This applies to the numbers, texts and colours of the panel, the size and the margins of the page, the name of a layer, and the text on the canvas.
 
 ### Known limits
 
-- The review does not read all of an image file, so it does not find an image with a correct start and damaged data. It does not check the file name and the target.
-- A page that the export refuses, for example because of a missing font, shows only its first refusal. Its other entries come after you correct it.
+- The review does not read all of an image file, so it does not find an image with a correct start and damaged data. It checks the file name, but not the target of the file, and it does not find that another program holds the project.
+- A page that the export refuses shows only its first refusal. The other refusals come after you correct it. A page with a missing font also shows no warnings before you correct it.
 - **No warnings** is not a proof that the print is correct. For example, print proofing does not check a layer in a rotated group.
 - An entry of another project in a page set has no button. Open that project to correct it.
 - A change of another project in a page set gives a new check only when Studio gets the message about it. The list shows the time of its check.
