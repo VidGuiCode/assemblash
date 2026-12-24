@@ -21,6 +21,8 @@ export interface ExportPage {
   width: number;
   height: number;
   version: number;
+  /** Names the content of the page. `null` from an older server. */
+  revision: string | null;
   bleed: boolean;
 }
 
@@ -62,9 +64,15 @@ export function exportPagesFrom(list: PageList | null): ExportPages | null {
       width: page.width,
       height: page.height,
       version: page.version,
+      revision: page.revision ?? null,
       bleed: page.bleed === true,
     })),
   };
+}
+
+/** Whether two lists have the same pages in the same order. */
+export function samePages(a: readonly ExportPage[], b: readonly ExportPage[]): boolean {
+  return a.length === b.length && a.every((page, index) => page.id === b[index]!.id);
 }
 
 /** Reads page numbers and ranges, such as `1,3-5`, for a list of `count` pages. */

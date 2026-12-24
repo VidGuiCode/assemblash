@@ -919,6 +919,11 @@ export async function exportDocument(
   scale: number,
   options: ExportOptions = {},
 ): Promise<ExportResult> {
+  return request(`/api/projects/${encodeURIComponent(project)}/export`, exportRequest(project, name, scale, options));
+}
+
+/** The request of an export. The review of an export sends the same one. */
+function exportRequest(project: string, name: string, scale: number, options: ExportOptions): RequestInit {
   const body: Record<string, unknown> = { name, scale };
   for (const key of [
     "format", "quality", "pages", "print", "pdfMode", "pageSize", "pageIds", "expectedPages", "separateFiles",
@@ -929,11 +934,61 @@ export async function exportDocument(
   // active page. A page set and `pageIds` name their own pages.
   const page = activePages.get(project);
   if (page && options.format !== "pdf" && options.pages === undefined && options.pageIds === undefined) body.pageId = page;
-  return request(`/api/projects/${encodeURIComponent(project)}/export`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-  });
+  return { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
+}
+
+/** A refusal of an export, as a review finds it. */
+export interface ReviewRefusal {
+  code: string;
+  message: string;
+  layerId?: string;
+  layerName?: string;
+  details: unknown;
+}
+
+/** A warning of an export, with the values of its text. */
+export interface ReviewWarning extends ExportWarning {
+  /** The name of the layer, or the start of its text. */
+  layerName?: string;
+  details?: unknown;
+}
+
+/** What an export says about one page (1.17.9). */
+export interface PageReview {
+  project: string;
+  pageId: string;
+  /** The number of the page in the project or in the page set, from 1. */
+  number: number;
+  /** The content that was checked. */
+  revision: string;
+  warnings: ReviewWarning[];
+  refusal?: ReviewRefusal;
+}
+
+export interface ExportReview {
+  pages: PageReview[];
+  /** Why the export refuses all pages together. */
+  refusal?: ReviewRefusal;
+}
+
+/**
+ * Finds the warnings and refusals of an export. It writes no file. `null` is
+ * the answer of an older editor, which does not have the route: 405, or a 404
+ * that is not a refusal of the engine.
+ */
+export async function reviewExport(
+  project: string,
+  name: string,
+  scale: number,
+  options: ExportOptions,
+): Promise<ExportReview | null> {
+  try {
+    return await request<ExportReview>(`/api/projects/${encodeURIComponent(project)}/export-review`,
+      exportRequest(project, name, scale, options));
+  } catch (error) {
+    if (error instanceof ApiError && (error.code === "http405" || error.code === "http404")) return null;
+    throw error;
+  }
 }
 
 /** One page of a resolved page set. */
@@ -1463,6 +1518,11 @@ export interface FontRecord {
   faceIndex: number;
   source?: string;
   license?: string;
+}
+
+/** A text that is another one when a font came, went or changed. */
+export async function fontsKey(): Promise<string> {
+  return JSON.stringify(await request<unknown>("/api/fonts"));
 }
 
 /** Everything `GET /api/fonts` reports: the families, and the faces behind them. */

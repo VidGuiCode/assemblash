@@ -11,11 +11,11 @@
 //   --part 1/4      run each fourth case, to run the parts side by side
 //   --only <text>   run only the cases with a name that matches
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startBrowser } from "../ui/browser-harness.mjs";
-import { cli, serve, serveInterface } from "./page_view_server.mjs";
+import { cli, pause, serve, serveInterface } from "./page_view_server.mjs";
 
 const options = Object.fromEntries(process.argv.slice(2).reduce((all, value, index, args) => {
   if (value.startsWith("--")) all.push([value.slice(2), args[index + 1]]);
@@ -321,6 +321,542 @@ add("page of the choice is removed", async (id) => {
   await calm();
   assert.equal(await page.evaluate(`document.querySelector("#export-confirm").disabled`), true,
     `no other page is chosen: ${await text("#export-pages")}`);
+});
+
+// --- the review ----------------------------------------------------------------
+
+const SHADOW = [{ type: "dropShadow", dx: 2, dy: 2, blur: 3, color: "#00000080" }];
+const words = (name, box = {}, more = {}) => ({ op: "create", type: "text", name, position: { at: "root" },
+  transform: { x: 100, y: 100, width: 300, height: 60, ...box }, text: name, fontFamily: "Noto Sans", fontSize: 24, ...more });
+const margins = (size) => ({ op: "updateCanvas", margins: { top: size, right: size, bottom: size, left: size } });
+const effects = (one, name, page) => one.edit({ op: "update", id: one.layers[name], effects: SHADOW }, page);
+const reviews = async () => (await sent("POST .*/export-review$")).length;
+const CURRENT = `document.querySelector('#export-review[data-current="true"][data-checking="false"]')`;
+const reviewed = () => wait(CURRENT, "a current review", 20000);
+async function check() {
+  await press("#export-review-run");
+  await reviewed();
+  // The person sees the answer without a search for it.
+  await frames();
+  assert.ok(await page.evaluate(`(() => { const line = document.querySelector("#export-review-count").getBoundingClientRect(), footer = document.querySelector(".export-footer").getBoundingClientRect(); return line.top >= 0 && line.bottom <= footer.top; })()`), "the answer is in view");
+}
+/** The entries of the list, in short: code, page and layer. */
+const entries = async (one) => {
+  const names = Object.fromEntries(Object.entries(one.layers).map(([name, id]) => [id, name]));
+  return (await page.evaluate(`[...document.querySelectorAll("[data-review-row]")].map((row) => [row.dataset.code, row.dataset.page, row.dataset.layer])`))
+    .map(([code, number, layer]) => [code, number, names[layer] ?? layer].filter(Boolean).join(" "));
+};
+const entry = (one, code, name) => `[data-review-row][data-code="${code}"]${name ? `[data-layer="${one.layers[name]}"]` : ""} button`;
+const countLine = () => text("#export-review-count");
+const status = () => text("#status");
+/** Checks a project as a vector PDF. */
+async function vector() {
+  await openExport();
+  await choose("format", "pdf");
+  await choose("pdf-mode", "vector");
+}
+async function shut() {
+  await key("Escape");
+  await wait(DIALOG_GONE, "the dialog closes");
+}
+/** Three pages: a text outside the margins, a shadow, and margins without room. */
+async function printed(id) {
+  const one = await make(id, [
+    [margins(50), words("Outside", { x: 10 }), rect("Card", { y: 300 })],
+    [margins(50), words("Fine")],
+    [margins(50), words("Last")],
+  ]);
+  await effects(one, "Card", one.ids[0]);
+  // An operation refuses these margins. A release before 1.14.0 could make
+  // them, with a smaller canvas.
+  await call(`/api/projects/${id}/close`, {});
+  const file = join(workspace, "projects", id, "pages", one.ids[2], "document.json");
+  const document = JSON.parse(readFileSync(file, "utf8"));
+  document.canvas.margins = { top: 400, right: 400, bottom: 400, left: 400 };
+  writeFileSync(file, `${JSON.stringify(document, null, 2)}\n`);
+  return one;
+}
+const PRINTED = ["contentOutsideMargins 1 Outside", "pdfVectorFallback 1 Card", "marginsLeaveNoSafeArea 3"];
+
+add("review: entries in the order of the export", async (id) => {
+  const deck = await printed(id);
+  await deck.change({ action: "insert", at: 3, width: 800, height: 800 });
+  await deck.edit(rect("x"), (await deck.pages())[3]);
+  await open(id);
+  await vector();
+  const before = await deck.version();
+  await check();
+  assert.deepEqual(await entries(deck), PRINTED);
+  assert.equal(await countLine(), "3 entries");
+  assert.match(await text("#export-review"), /“Outside” goes over the margins: left\./);
+  assert.match(await text("#export-review"), /“Card” becomes an image in the vector PDF because of: Drop shadow\./);
+  assert.equal(await deck.version(), before, "a review changes nothing");
+  await press("#export-confirm");
+  await exportEnds();
+  const answer = await page.evaluate(`document.querySelector("#export-warnings")?.textContent ?? null`);
+  assert.equal(answer, null, "with the review, the fallbacks do not show two times");
+  await shut();
+  await openExport();
+  assert.equal(await text("#export-review"), null, "a normal opening has no review");
+});
+
+add("review: another choice gives another list", async (id) => {
+  const deck = await printed(id);
+  await open(id);
+  await vector();
+  await check();
+  await choose("pdf-mode", "raster");
+  await reviewed();
+  assert.deepEqual(await entries(deck), PRINTED.filter((one) => !one.includes("Fallback")));
+  await choose("pdf-mode", "vector");
+  await reviewed();
+  assert.deepEqual(await entries(deck), PRINTED);
+  await choose("pages", "selected");
+  await type("#export-range", "2");
+  await reviewed();
+  assert.equal(await countLine(), "No warnings on 1 page.");
+  await type("#export-range", "2-3");
+  await reviewed();
+  assert.deepEqual(await entries(deck), ["marginsLeaveNoSafeArea 3"]);
+  const before = await reviews();
+  await type("#export-name", "another name");
+  await choose("page-size", "a4");
+  await calm();
+  assert.equal(await reviews(), before, "the name and the page size start no review");
+  await type("#export-range", "");
+  assert.equal(await page.evaluate(`document.querySelector("#export-review-run").getAttribute("aria-disabled")`), "true");
+  assert.equal(await text(CURRENT.slice(24, -2)), null, "without pages, no list is current");
+});
+
+add("review: correct a layer and return", async (id) => {
+  const deck = await printed(id);
+  await open(id);
+  await vector();
+  await choose("pages", "selected");
+  await type("#export-range", "1,3");
+  await type("#export-name", "my file");
+  await check();
+  await press(entry(deck, "contentOutsideMargins", "Outside"));
+  await wait(DIALOG_GONE, "the dialog closes");
+  await wait(`document.querySelector('.layer.selected[data-id="${deck.layers.Outside}"]')`, "the layer is selected");
+  await wait(`document.activeElement?.id === "canvas"`, "the canvas has the keyboard");
+  assert.equal(await status(), "Open Export to return to the check.");
+  await key("Delete");
+  await calm();
+  await openExport();
+  await reviewed();
+  assert.deepEqual(await entries(deck), PRINTED.slice(1));
+  assert.deepEqual(await page.evaluate(`[document.querySelector("#export-range").value, document.querySelector("#export-name").value,
+    document.querySelector('#export-dialog [data-format][aria-checked=true]').dataset.format, document.querySelector('#export-dialog [data-pdf-mode][aria-checked=true]').dataset.pdfMode]`),
+  ["1,3", "my file", "pdf", "vector"]);
+  await shut();
+  await openExport();
+  assert.equal(await page.evaluate(`document.querySelector('#export-dialog [data-format][aria-checked=true]').dataset.format`), "png", "the way back is there one time");
+});
+
+add("review: correct the margins and return", async (id) => {
+  const deck = await printed(id);
+  await open(id);
+  await vector();
+  await check();
+  await press(entry(deck, "marginsLeaveNoSafeArea"));
+  await wait(DIALOG_GONE, "the dialog closes");
+  await wait(`document.activeElement?.id === "canvas-margins-top"`, "the field of the top margin");
+  await pause(500);
+  assert.equal(await focused(), "canvas-margins-top");
+  assert.equal((await text("#page-indicator")).trim(), "3 / 3");
+  await run(`if (!document.querySelector("#canvas-margins-linked").checked) document.querySelector("#canvas-margins-linked").click();`);
+  await type("#canvas-margins-top", "150");
+  await press("#canvas-apply");
+  await calm();
+  await openExport();
+  await reviewed();
+  assert.deepEqual(await entries(deck), [...PRINTED.slice(0, 2), "contentOutsideMargins 3 Last"], "now the page has a safe area, and its text is outside");
+});
+
+add("review: the way to a locked layer changes nothing", async (id) => {
+  const deck = await printed(id);
+  await deck.edit({ op: "updateCanvas", margins: { top: 50, right: 50, bottom: 50, left: 50 } }, deck.ids[2]);
+  await deck.edit({ op: "update", id: deck.layers.Last, transform: { x: 5, y: 100, width: 300, height: 60 } }, deck.ids[2]);
+  await open(id);
+  await vector();
+  await check();
+  // The page of the entry was read before the layer moved and got its lock.
+  await deck.edit({ op: "update", id: deck.layers.Last, locked: true }, deck.ids[2]);
+  await reviewed();
+  await press(entry(deck, "contentOutsideMargins", "Last"));
+  await wait(`document.querySelector('.layer.selected[data-id="${deck.layers.Last}"]')`, "the layer is selected");
+  await calm();
+  await pause(500);
+  assert.equal(await focused(), "canvas");
+  assert.equal((await text("#page-indicator")).trim(), "3 / 3");
+  await layerKeys(deck, "the locked layer", ["Backspace", "Delete", "ArrowRight", "ArrowDown"]);
+});
+
+add("review: a held Enter opens no text editor", async (id) => {
+  const deck = await printed(id);
+  await open(id);
+  await vector();
+  await check();
+  const before = await deck.version();
+  await run(`${visible(entry(deck, "contentOutsideMargins", "Outside"))}.focus();`);
+  await key("Enter", { repeat: 6, up: false });
+  await frames();
+  assert.ok(await page.evaluate(visible("#export-dialog [role=dialog]") + " !== undefined"), "a key that is down does not jump");
+  await key("Enter");
+  await wait(`document.querySelector('.layer.selected[data-id="${deck.layers.Outside}"]')`, "the layer is selected");
+  await calm();
+  await pause(300);
+  assert.equal(await focused(), "canvas");
+  assert.equal(await page.evaluate(`Boolean(document.querySelector("textarea, [contenteditable=true]")?.getClientRects().length)`), false);
+  assert.equal(await deck.version(), before);
+});
+
+add("review: the entry with the keyboard goes away", async (id) => {
+  const deck = await printed(id);
+  await open(id);
+  await vector();
+  await check();
+  await run(`${visible(entry(deck, "contentOutsideMargins", "Outside"))}.focus();`);
+  await deck.edit({ op: "delete", id: deck.layers.Outside }, deck.ids[0]);
+  await wait(`document.querySelectorAll("[data-review-row]").length === 2`, "one entry less");
+  assert.equal(await focused(), "export-review-title");
+  // The other entries keep the keyboard over a new review.
+  await run(`${visible(entry(deck, "pdfVectorFallback", "Card"))}.focus();`);
+  await deck.edit(rect("more", { x: 10 }), deck.ids[0]);
+  await wait(`document.querySelectorAll("[data-review-row]").length === 3`, "one entry more");
+  assert.equal(await page.evaluate(`document.activeElement.closest("[data-review-row]")?.dataset.code`), "pdfVectorFallback");
+  await layerKeys(deck, "in the list", ["Backspace", "Delete"]);
+});
+
+add("review: a late answer does not show for another choice", async (id) => {
+  const deck = await printed(id);
+  await open(id);
+  await vector();
+  await run(`gate.late = "POST .*/export-review$";`);
+  await press("#export-review-run");
+  await wait("gate.held.length === 1", "a slow review");
+  assert.equal(await text("#export-review-state"), "Checking…");
+  await press("#export-review-run");
+  await choose("pdf-mode", "raster");
+  await press("#export-confirm");
+  await exportEnds();
+  assert.equal(await page.evaluate(`Boolean(document.querySelector("#export-error"))`), false, "an export does not wait for a review");
+  assert.equal(await reviews(), 1, "one request at a time");
+  await release();
+  await reviewed();
+  assert.equal(await reviews(), 2);
+  assert.deepEqual(await entries(deck), PRINTED.filter((one) => !one.includes("Fallback")));
+  // An answer after the dialog closed, and in the next opening.
+  await run(`gate.late = "POST .*/export-review$";`);
+  await press("#export-review-run");
+  await wait("gate.held.length === 1", "a slow review");
+  await shut();
+  await openExport();
+  await release();
+  await pause(300);
+  assert.equal(await text("#export-review"), null, "the answer of the closed dialog");
+});
+
+add("review: one request in an open dialog without a change", async (id) => {
+  await printed(id);
+  await open(id);
+  await vector();
+  await check();
+  await pause(10000);
+  assert.equal(await reviews(), 1);
+  assert.ok(await page.evaluate(`Boolean(${CURRENT})`));
+});
+
+add("review: another client changes a page", async (id) => {
+  const deck = await printed(id);
+  await open(id);
+  await vector();
+  await choose("pages", "selected");
+  await type("#export-range", "1-2");
+  await check();
+  const before = await reviews();
+  await deck.edit(rect("elsewhere"), deck.ids[2]);
+  await pause(1500);
+  assert.equal(await reviews(), before, "a page that is not chosen needs no review");
+  await run(`gate.hold = "POST .*/export-review$";`);
+  await deck.edit(rect("Edge", { x: 10 }), deck.ids[1]);
+  await wait("gate.held.length === 1", "a new review");
+  assert.equal((await entries(deck)).length, 2, "the old list stays");
+  assert.ok(!await page.evaluate(`Boolean(${CURRENT})`));
+  await type("#export-range", "1-");
+  await release();
+  await pause(300);
+  assert.equal(await page.evaluate(`document.querySelector("#export-range").value`), "1-");
+  await type("#export-range", "1-2");
+  await reviewed();
+  assert.equal((await entries(deck)).length, 3);
+});
+
+add("review: another client changes the page list", async (id) => {
+  const deck = await printed(id);
+  await open(id);
+  await vector();
+  await check();
+  const before = await reviews();
+  await deck.change({ action: "remove", pageId: deck.ids[1] });
+  await wait(`document.querySelector("#export-pages-changed")`, "the message about the pages");
+  await pause(800);
+  assert.equal(await reviews(), before, "no review before the person sees the pages");
+  assert.equal(await text("#export-review-state"), "Not up to date");
+  await press("#export-confirm");
+  await wait(`document.querySelector("#export-error")?.dataset.errorCode === "pageListChanged"`, "the export is refused");
+  await reviewed();
+  assert.deepEqual(await entries(deck), [...PRINTED.slice(0, 2), "marginsLeaveNoSafeArea 2"]);
+  assert.equal(await page.evaluate(`Boolean(document.querySelector("#export-pages-changed"))`), false);
+});
+
+add("review: steady edits of another client", async (id) => {
+  const deck = await printed(id);
+  await open(id);
+  await vector();
+  await check();
+  const before = await reviews();
+  const end = Date.now() + 30000;
+  let edits = 0, exported = false;
+  while (Date.now() < end) {
+    await deck.edit({ op: "update", id: deck.layers.Fine, transform: { x: 100 + (edits % 50), y: 100, width: 300, height: 60 } }, deck.ids[1]);
+    edits += 1;
+    if (!exported && Date.now() > end - 15000) {
+      exported = true;
+      await press("#export-confirm");
+      await exportEnds();
+      assert.equal(await page.evaluate(`Boolean(document.querySelector("#export-error"))`), false);
+    }
+    await pause(300);
+  }
+  await deck.edit({ op: "delete", id: deck.layers.Fine }, deck.ids[1]);
+  await reviewed();
+  await wait(CURRENT, "current after the last edit");
+  const count = await reviews() - before;
+  assert.ok(count >= 2 && count <= 13, `${count} reviews for ${edits} edits`);
+});
+
+add("review: the layer or the page is gone before the jump", async (id) => {
+  const deck = await printed(id);
+  await open(id);
+  await vector();
+  await check();
+  // The events of the other client come late.
+  await run(`gate.hold = "GET .*/pages";`);
+  await deck.edit({ op: "delete", id: deck.layers.Outside }, deck.ids[0]);
+  await press(entry(deck, "contentOutsideMargins", "Outside"));
+  await release();
+  await wait(`document.querySelector("#status").textContent === "This layer is no longer available."`, "the message");
+  assert.equal(await page.evaluate(`document.querySelectorAll(".layer.selected").length`), 0);
+  await wait(DIALOG_GONE, "the dialog closes");
+  await openExport();
+  await reviewed();
+  await run(`gate.hold = "GET .*/pages";`);
+  await deck.change({ action: "remove", pageId: deck.ids[2] });
+  await press(entry(deck, "marginsLeaveNoSafeArea"));
+  await release();
+  await wait(`document.querySelector("#status").dataset.kind === "error"`, "the message for the page");
+  assert.equal(await page.evaluate(`document.querySelectorAll(".layer.selected").length`), 0);
+});
+
+add("review: the current page stays the page of the choice", async (id) => {
+  const deck = await printed(id);
+  await open(id);
+  await openExport();
+  await choose("format", "jpeg");
+  await check();
+  assert.deepEqual(await entries(deck), ["contentOutsideMargins 1 Outside"]);
+  await press(entry(deck, "contentOutsideMargins", "Outside"));
+  await wait(DIALOG_GONE, "the dialog closes");
+  await calm();
+  await press("#page-next");
+  await calm();
+  await openExport();
+  await reviewed();
+  assert.deepEqual(await entries(deck), ["contentOutsideMargins 1 Outside"], "page 1 is still the choice");
+  await press(entry(deck, "contentOutsideMargins", "Outside"));
+  await wait(DIALOG_GONE, "the dialog closes");
+  await calm();
+  await deck.change({ action: "remove", pageId: deck.ids[0] });
+  await wait(`document.querySelector("#page-indicator").textContent.trim().endsWith("/ 2")`, "two pages");
+  await calm();
+  const before = await reviews();
+  await run(`document.querySelector("#export").click();`);
+  await wait(`${visible("#export-pages")}?.textContent.includes("removed")`, "the page of the choice is removed");
+  await pause(500);
+  assert.equal(await page.evaluate(`document.querySelector("#export-confirm").disabled`), true);
+  assert.equal(await reviews(), before, "no page, no request");
+  assert.match(await text("#export-summary"), /This page was removed/);
+  await choose("pages", "all");
+  await reviewed();
+  assert.deepEqual(await entries(deck), ["marginsLeaveNoSafeArea 2"]);
+});
+
+add("review: another client installs the font", async (id) => {
+  const deck = await make(id, [[words("Fine")], [words("Strange", {}, { fontFamily: "Inter" })], [rect("a")]]);
+  await open(id);
+  await vector();
+  await check();
+  assert.equal((await entries(deck)).join(), "missingFont 2 Strange");
+  assert.match(await text("#export-review-list"), /Page 2.*Stops the export.*“Strange”: The font Inter 400 is not installed\./);
+  const before = await reviews();
+  const file = readFileSync(join(repo, "examples", "fonts", "Inter-Regular.ttf"));
+  const added = await fetch(`${server.base}/api/fonts?filename=Inter-Regular.ttf`, { method: "POST", headers: { "content-type": "application/octet-stream" }, body: file });
+  assert.ok(added.ok, await added.text());
+  await wait(`document.querySelectorAll("[data-review-row]").length === 0 && ${CURRENT}`, "the font corrects the entry");
+  assert.equal(await reviews(), before + 1);
+  assert.equal(await countLine(), "No warnings on 3 pages.");
+});
+
+add("review: a lost connection keeps the old list", async (id) => {
+  const deck = await printed(id);
+  await open(id);
+  await vector();
+  await check();
+  const saved = await text("#save-state");
+  await run(`gate.hold = "POST .*/export-review$";`);
+  await press("#export-review-run");
+  await wait("gate.held.length === 1", "the review waits");
+  await release("drop");
+  await wait(`document.querySelector("#export-review-error")`, "the error");
+  assert.equal(await text("#export-review-state"), "Not up to date");
+  assert.deepEqual(await entries(deck), PRINTED);
+  assert.equal(await text("#save-state"), saved);
+  await check();
+  assert.equal(await page.evaluate(`Boolean(document.querySelector("#export-review-error"))`), false);
+});
+
+add("review: an edit that waits comes first", async (id) => {
+  const deck = await printed(id);
+  await open(id);
+  await select(deck, "Outside");
+  await run(`document.querySelector("#canvas").focus(); gate.hold = "POST .*/operation";`);
+  await key("Delete");
+  await wait("gate.held.length === 1", "the edit waits");
+  await run(`document.querySelector("#export").click();`);
+  await wait(`!document.querySelector("#export-confirm").disabled`, "the dialog");
+  await choose("format", "pdf");
+  await press("#export-review-run");
+  await pause(300);
+  assert.equal(await reviews(), 0, "the review waits for the edit");
+  await release();
+  await reviewed();
+  assert.deepEqual(await entries(deck), ["marginsLeaveNoSafeArea 3"]);
+});
+
+add("review: a page set", async (id) => {
+  const other = await make(`${id}-b`, [[margins(50), words("Other", { x: 10 })]]);
+  const deck = await make(id, [[margins(50), words("Outside", { x: 10 })]]);
+  mkdirSync(join(workspace, "page-sets"), { recursive: true });
+  writeFileSync(join(workspace, "page-sets", `${id}-set.json`), JSON.stringify({ pages: [{ project: id }, { project: `${id}-b` }] }));
+  await open(id);
+  await press("#project-add");
+  await press(`#project-options [data-page-set="${id}-set"]`);
+  await wait(`document.querySelector('[role=tab][data-tab-id="${id}"][aria-selected=true]') && document.querySelectorAll("[data-tab-id]").length === 2`, "the tabs of the set");
+  await calm();
+  await openExport();
+  await choose("format", "pdf");
+  await choose("pages", "set");
+  await check();
+  assert.equal((await entries(deck)).length, 2);
+  assert.match(await text("#export-review"), new RegExp(`Page 2 · ${id}-b.*Open project ${id}-b to correct this`));
+  assert.match(await text("#export-review-state"), /^Checked at /);
+  assert.equal(await page.evaluate(`document.querySelectorAll('[data-review-row][data-project="${id}-b"] button').length`), 0);
+  await other.edit({ op: "delete", id: other.layers.Other });
+  await wait(`document.querySelectorAll("[data-review-row]").length === 1`, "the change of the other project");
+  await deck.edit({ op: "delete", id: deck.layers.Outside });
+  await wait(`document.querySelectorAll("[data-review-row]").length === 0`, "the change of this project");
+  await reviewed();
+  assert.equal(await countLine(), "No warnings on 2 pages.");
+});
+
+add("review: 300 entries, narrow windows", async (id) => {
+  const deck = await make(id, [[margins(50)], [margins(50)]]);
+  for (const [at, count] of [[0, 180], [1, 120]]) {
+    await call(`/api/projects/${id}/operation-batches`, { actor, label: "many", pageId: deck.ids[at],
+      expectedVersion: (await deck.read(deck.ids[at])).version,
+      commands: Array.from({ length: count }, (_, index) => rect(`n${at}-${index}`, { x: 10, y: 100 + index })) });
+  }
+  await open(id);
+  await vector();
+  await check();
+  const drawn = () => page.evaluate(`document.querySelectorAll("[data-review-row]").length`);
+  assert.equal(await drawn(), 200);
+  assert.equal(await countLine(), "300 entries");
+  await run(`document.querySelector("#export-review-more").focus();`);
+  await key("Enter");
+  await wait(`document.querySelectorAll("[data-review-row]").length === 300`, "all entries");
+  assert.equal(await page.evaluate(`[...document.querySelectorAll("[data-review-row]")].indexOf(document.activeElement.closest("[data-review-row]"))`), 200);
+  for (const width of [1400, 720, 390]) {
+    await page.send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: false });
+    await frames();
+    const wide = await page.evaluate(`(() => { const box = document.querySelector("#export-review"); return [box.scrollWidth - box.clientWidth, document.querySelector("#export-review-list").scrollWidth - document.querySelector("#export-review-list").clientWidth]; })()`);
+    assert.ok(wide.every((one) => one <= 0), `${width} px: the list is wider than its place by ${wide}`);
+    const footer = await page.evaluate(`(() => { const box = document.querySelector("#export-review-run").getBoundingClientRect(); return box.left >= 0 && box.right <= innerWidth && box.bottom <= innerHeight; })()`);
+    assert.ok(footer, `${width} px: the button is in the window`);
+    const shot = await page.send("Page.captureScreenshot", { format: "png" });
+    writeFileSync(join(dirname(output), `review-${width}.png`), Buffer.from(shot.data, "base64"));
+  }
+  await page.send("Emulation.clearDeviceMetricsOverride");
+  await run(`[...document.querySelectorAll("[data-review-row] button")].at(-1).focus();`);
+  await key("Enter");
+  await wait(`document.querySelectorAll(".layer.selected").length === 1`, "the last layer");
+  assert.equal((await text("#page-indicator")).trim(), "2 / 2");
+});
+
+add("review: three languages, dark theme", async (id) => {
+  const deck = await printed(id);
+  await deck.edit(words("Missing", { x: 100, y: 500 }, { fontFamily: "Montserrat" }), deck.ids[1]);
+  const seen = {};
+  try {
+    for (const [locale, theme] of [["en", "light"], ["fr", "dark"], ["de", "dark"]]) {
+      await run(`localStorage.setItem("assemblash.language", "${locale}"); localStorage.setItem("mantine-color-scheme-value", "${theme}");`);
+      await open(id);
+      await vector();
+      await check();
+      assert.deepEqual((await page.evaluate(`[...document.querySelectorAll("[data-review-row]")].map((row) => row.dataset.code)`)),
+        ["contentOutsideMargins", "pdfVectorFallback", "missingFont", "marginsLeaveNoSafeArea"]);
+      seen[locale] = await page.evaluate(`[...document.querySelectorAll("#export-review h3, #export-review h4, #export-review-count, [data-review-row] p, [data-review-row] button, #export-review-run")].map((one) => one.textContent.trim())`);
+      const shot = await page.send("Page.captureScreenshot", { format: "png" });
+      writeFileSync(join(dirname(output), `review-${locale}.png`), Buffer.from(shot.data, "base64"));
+    }
+  } finally {
+    await run(`localStorage.setItem("assemblash.language", "en"); localStorage.setItem("mantine-color-scheme-value", "light");`);
+  }
+  for (const locale of ["fr", "de"]) {
+    assert.equal(seen[locale].length, seen.en.length);
+    // "Page 1" is the same in French.
+    const same = seen[locale].filter((one, at) => one === seen.en[at] && !/^Page \d$/.test(one));
+    assert.deepEqual(same, [], `${locale}: English text`);
+  }
+});
+
+add("review: an older editor", async (id) => {
+  await printed(id);
+  await open(id);
+  const known = (await http(`/api/projects/${id}/export-review`, { format: "png" })).status === 200;
+  if (known) {
+    // The answer of an editor without the route.
+    await run(`const real = window.fetch; window.fetch = (path, init) => String(path).endsWith("/export-review")
+      ? Promise.resolve(new Response("", { status: 405 })) : real(path, init);`);
+  }
+  await openExport();
+  await press("#export-review-run");
+  await wait(`document.querySelector("#export-review-error")?.textContent === "This editor cannot check. Reload the page."`, "the message");
+  assert.equal(await page.evaluate(`document.querySelector("#export-confirm").disabled`), false);
+});
+
+add("after an export, the other warnings have a number", async (id) => {
+  await printed(id);
+  await open(id);
+  await vector();
+  await press("#export-confirm");
+  await exportEnds();
+  assert.match(await text("#export-other-warnings"), /^The export has 2 more warnings\./);
+  assert.match(await text("#export-warnings"), /Card|1 effect was rasterized/);
+  await check();
+  assert.equal(await text("#export-other-warnings"), null);
 });
 
 try {

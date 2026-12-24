@@ -22,7 +22,7 @@ import { activityBox, configureActivity, markAgentEdit, setActivity, setActivity
 import { mergeActivity, prependActivity, projectActivity, workspaceActivity } from "./activity-feed.js";
 import { listenToEvents } from "./live-events.js";
 import { mountAgents } from "./agents.js";
-import { mountExport } from "./export-mantine.js";
+import { mountExport, type ReviewTarget } from "./export-mantine.js";
 import {
   placedAssetSize,
   modifierResizedBounds,
@@ -1003,6 +1003,10 @@ const exporter = mountExport({
   say,
   // An export writes a file and does not change the project.
   guard: (what, run) => guard(what, run, "read"),
+  async settled() {
+    await queue.outcome("review", async () => undefined, { background: true, reads: true });
+  },
+  show: showReviewed,
 });
 
 const projectCreator = mountProjectCreate({
@@ -1398,6 +1402,7 @@ async function syncPages(project: string, wanted: string | null = null): Promise
   }
   const shown = project === state.project ? state.document?.id ?? null : null;
   const before = stackKey(pageLists.get(project), shown);
+  const listed = stackKey(pageLists.get(project), null);
   if (ended(true)) {
     pageLists.set(project, answer);
     // The first list is read before the document, so the page shows these steps.
@@ -1416,6 +1421,8 @@ async function syncPages(project: string, wanted: string | null = null): Promise
     // Another page can have changed size or content. The canvas shows the
     // active page, so the stack around it can be laid out again now.
     if (shown && !dom.canvas.hidden && !cameraGesture && stackKey(list, shown) !== before) applyZoom();
+    // Without events, this read is the only sign of a change.
+    if (stackKey(list, null) !== listed) exporter.changed(project);
   }
   return page;
 }
@@ -8927,6 +8934,36 @@ function focusLayer(id: string): void {
   dom.canvas.focus({ preventScroll: true });
 }
 
+/**
+ * Shows the layer, the page or the canvas settings of an entry of a review.
+ * The entry names the page as it was at the review. So the page is read again
+ * when the screen shows another state, also while following is off.
+ */
+function showReviewed(entry: ReviewTarget): void {
+  void guardProject("show page", async (project) => {
+    if (state.document?.id !== entry.pageId || api.revisionOf(state.document) !== entry.revision) await showPage(entry.pageId);
+    // Another project or page is on the screen when the page is gone.
+    if (project !== entry.project || state.project !== entry.project || state.document?.id !== entry.pageId
+      || (entry.layerId !== null && !activityBox(state.document, entry.layerId))) {
+      say(translate("activity.layerMissing"), "error");
+      return;
+    }
+    if (entry.layerId !== null) focusLayer(entry.layerId);
+    else if (entry.canvas) {
+      dom.editCanvas.click();
+      // The panel shows the new form a moment later. Before that, the field
+      // takes no focus.
+      const field = () => document.querySelector<HTMLInputElement>("#canvas-margins-top");
+      for (let tries = 0; tries < 60 && !field()?.getClientRects().length; tries += 1) {
+        await new Promise((done) => requestAnimationFrame(done));
+      }
+      field()?.focus();
+      field()?.scrollIntoView({ block: "center" });
+    } else dom.canvas.focus({ preventScroll: true });
+    say(translate("export.reviewReturn"));
+  }, false);
+}
+
 configureActivity({
   open() {
     if (!state.project) {
@@ -9004,12 +9041,16 @@ function receiveEvent(event: ServerEvent): void {
       // A stale cursor or a new server requires a fresh read, even when
       // undo followed by an edit has left the version number unchanged.
       requestFollow(hasSnapshot);
-      if (hasSnapshot) recheckPages();
+      if (hasSnapshot) {
+        recheckPages();
+        exporter.changed(null);
+      }
       hasSnapshot = true;
       break;
     case "project": {
       const edit = event.activity;
       recentActivity = prependActivity(recentActivity, edit);
+      exporter.changed(edit.project);
       const updatingCanvas = state.project === edit.project && followIsQuiet();
       requestFollow(false, { project: edit.project, documentId: edit.documentId, edit });
       // The event names the root page. When another page is the canvas, the
@@ -9025,10 +9066,13 @@ function receiveEvent(event: ServerEvent): void {
     }
     case "assets":
       requestFollow(false, event);
+      // A picture can be on a page whose revision stays the same.
+      exporter.changed(event.project, true);
       break;
     case "workspace":
       // Another client may have added, moved or removed a page.
       recheckPages();
+      exporter.changed(null);
       void readActivity();
       // This also covers a project whose IDs exceed the event size limit.
       requestFollow(true);
