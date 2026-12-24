@@ -25,25 +25,27 @@ import {
 import type { ExportFormat, PdfFallbackWarning, PdfPageLayout } from "./export.js";
 import {
   batchName,
+  choiceAfterRead,
+  choiceAtOpening,
   chosenPages,
   effectiveScope,
   exportPagesFrom,
   formatRange,
-  keepSelection,
   mixedSizes,
   numbersOf,
   pageFieldsFor,
   parseRange,
   plannedFiles,
+  sameProjects,
   scaleFor,
   sizeAt,
   type ExportPage,
-  samePages,
   type ExportPages,
+  type PageRead,
   type PageScope,
   type RangeProblem,
 } from "./export-pages.js";
-import { PageChoice, PageListFailure, type PageOption } from "./export-page-choice.js";
+import { PageChoice, PageListFailure, rangeMessage, type PageOption } from "./export-page-choice.js";
 import { Repeater, reviewKey, type ReviewRow } from "./export-review.js";
 import { ReviewPanel, useExportReview, type ReviewRequest } from "./export-review-mantine.js";
 import { formatCount, formatNumber, t } from "./i18n.js";
@@ -95,7 +97,6 @@ interface ExportHost {
 export interface ReviewTarget {
   project: string;
   pageId: string;
-  revision: string;
   layerId: string | null;
   /** The entry is about the canvas settings of the page. */
   canvas: boolean;
@@ -109,6 +110,8 @@ interface ReturnChoice {
   quality: number;
   print: boolean;
   scope: PageScope;
+  /** The choice that `scope` was at that time. */
+  where: Exclude<PageScope, "auto">;
   current: string | null;
   selected: ReadonlySet<string>;
   pdfMode: api.PdfMode;
@@ -194,7 +197,8 @@ function handleRadioGroupKeyDown(event: KeyboardEvent<HTMLElement>) {
 type PageListState =
   /** `again`: the dialog shows a list and reads it once more. */
   | { status: "loading"; again?: boolean }
-  | { status: "failed"; text: string }
+  /** `next`: how the person tries it again. */
+  | { status: "failed"; text: string; next: PageRead }
   /** `list` is `null` for a server without page lists. */
   | { status: "ready"; list: ExportPages | null };
 
@@ -300,8 +304,12 @@ function ExportView({ host, controller }: { host: ExportHost; controller: Export
   const [opened, setOpened] = useState(false);
   /** The project of the choice. The page list belongs to it. */
   const [project, setProject] = useState<string | null>(null);
-  /** The page set of the tab when the dialog opened. */
-  const [pageSet, setPageSet] = useState<ExportPageSet | null>(null);
+  /**
+   * The page set of the tab when the dialog opened. `projects` is its page
+   * list, `null` until it is read and empty when it cannot be read: the engine
+   * then says why.
+   */
+  const [pageSet, setPageSet] = useState<ExportPageSet & { projects: readonly string[] | null } | null>(null);
   const [download, setDownload] = useState<{ url: string; filename: string } | null>(null);
   const localeTick = useLocaleRevision();
   const heldUrl = useRef<string | null>(null);
@@ -317,6 +325,7 @@ function ExportView({ host, controller }: { host: ExportHost; controller: Export
   const [leaving, setLeaving] = useState(false);
   const returnChoice = useRef<ReturnChoice | null>(null);
   const shownList = useRef<ExportPages | null>(null);
+  const shownSet = useRef(pageSet);
   const quietReads = useRef<Repeater | null>(null);
   quietReads.current ??= new Repeater(() => readQuietly.current());
 
@@ -328,7 +337,10 @@ function ExportView({ host, controller }: { host: ExportHost; controller: Export
   const several = list !== null && list.pages.length > 1;
   const where = effectiveScope(scope, pdf, pageSet !== null);
   const setExport = where === "set" && pageSet !== null;
-  shownList.current = list;
+  if (list) shownList.current = list;
+  shownSet.current = pageSet;
+  // The choice stays on the screen when the project has one page now.
+  const pickable = several || (list !== null && (scope === "selected" || scope === "all"));
   // The page of "Current page" was removed. The person chooses what comes now.
   const removed = list !== null && current === null;
   const pageRemoved = removed && where === "this";
@@ -338,9 +350,7 @@ function ExportView({ host, controller }: { host: ExportHost; controller: Export
     ? null
     : pageRemoved
       ? []
-      : several
-      ? chosenPages(list.pages, where === "set" ? "all" : where, current, selected)
-      : [...list.pages];
+      : chosenPages(list.pages, where === "set" ? "all" : where, current, selected);
   // The page whose size the dialog shows: the first one of the choice.
   const sample = chosen?.[0] ?? (currentDocument
     ? { width: currentDocument.canvas.width, height: currentDocument.canvas.height }
@@ -351,8 +361,15 @@ function ExportView({ host, controller }: { host: ExportHost; controller: Export
     : currentDocument !== null && hasBleed(currentDocument);
   const batch = !pdf && chosen !== null && chosen.length > 1;
   const pdfLayout = pdf && sampleCanvas ? pdfPageLayoutFor(sampleCanvas, pageSize) : null;
-  const problem = several && where === "selected" ? rangeProblem ?? (selected.size === 0 ? { kind: "empty", value: "" } as const : null) : null;
-  const blocked = pageList.status !== "ready" || problem !== null || (chosen !== null && chosen.length === 0);
+  // After a jump, "Current page" can be another page than the page on the screen.
+  const numberOf = (id: string | null | undefined) => list?.pages.find((page) => page.id === id)?.number;
+  const chosenNumber = numberOf(current), canvasNumber = numberOf(currentDocument?.id);
+  const otherPage = where === "this" && chosenNumber && canvasNumber && chosenNumber !== canvasNumber
+    ? t("export.pagesNotOnScreen", { page: formatNumber(chosenNumber), shown: formatNumber(canvasNumber) })
+    : null;
+  const problem = pickable && where === "selected" ? rangeProblem ?? (selected.size === 0 ? { kind: "empty", value: "" } as const : null) : null;
+  const blocked = pageList.status !== "ready" || problem !== null || (chosen !== null && chosen.length === 0)
+    || (setExport && pageSet.projects === null);
 
   function outputScale(longEdge: number | null): number {
     const pages = chosen?.length ? chosen : sample ? [sample] : [];
@@ -376,32 +393,36 @@ function ExportView({ host, controller }: { host: ExportHost; controller: Export
     releaseDownload();
   }
 
-  /**
-   * Reads the page list. The choice keeps the pages that are still there.
-   * `shown` is the page on the screen when the dialog opened. Another page
-   * takes its place only at a usual opening (`pick`): later, the person must
-   * see that the page of the choice is gone.
-   */
-  async function readPages(from: string, shown: string | null, keep: ReadonlySet<string>, { again = false, pick = true } = {}) {
+  /** The projects of the page set, in order. */
+  async function readSet(set: string | undefined): Promise<readonly string[] | null> {
+    return set === undefined ? null : api.getPageSet(set).then((found) => found.pages.map((page) => page.project), () => []);
+  }
+
+  /** Reads the page list and shows it. `choiceAfterRead` has the rule for the choice. */
+  async function readPages(from: string, choice: { current: string | null; selected: ReadonlySet<string> }, reason: PageRead) {
     reading.current += 1;
     const token = reading.current;
-    setPageList({ status: "loading", again });
+    const shown = shownList.current, set = shownSet.current;
+    setPageList({ status: "loading", again: reason !== "opening" });
     setOtherPages(false);
     try {
-      const next = exportPagesFrom(await api.listPages(from));
+      const [answer, projects] = await Promise.all([api.listPages(from), readSet(set?.set)]);
       if (token !== reading.current) return;
-      const pages = next?.pages ?? [];
-      const onScreen = host.document()?.id;
-      const here = pages.find((page) => page.id === shown)
-        ?? (pick ? pages.find((page) => page.id === onScreen) ?? pages[0] : null) ?? null;
-      const kept = keepSelection(pages, keep);
-      setCurrent(here?.id ?? null);
-      setSelected(kept);
-      setRange(formatRange(numbersOf(pages, kept)));
+      const next = exportPagesFrom(answer);
+      const kept = choiceAfterRead(reason, where, shown?.pages ?? null, choice, next?.pages ?? [], host.document()?.id);
+      if (kept === "ask" || (reason === "refusal" && setExport && set?.projects && projects && !sameProjects(set.projects, projects))) {
+        setPageList({ status: "ready", list: shown });
+        setOtherPages(true);
+        return;
+      }
+      setCurrent(kept.current);
+      setSelected(kept.selected);
+      setRange(formatRange(numbersOf(next?.pages ?? [], kept.selected)));
       setRangeProblem(null);
+      if (set && projects) setPageSet({ ...set, projects, count: projects.length || set.count });
       setPageList({ status: "ready", list: next });
     } catch (failure) {
-      if (token === reading.current) setPageList({ status: "failed", text: refusalText(failure) });
+      if (token === reading.current) setPageList({ status: "failed", text: refusalText(failure), next: reason === "opening" ? "person" : reason });
     }
   }
 
@@ -417,7 +438,8 @@ function ExportView({ host, controller }: { host: ExportHost; controller: Export
     const token = reading.current;
     if (from === null) return;
     // No list is also the answer for a project that is gone.
-    const next = await api.listPages(from).then(exportPagesFrom, () => null);
+    const set = shownSet.current;
+    const [next, projects] = await Promise.all([api.listPages(from).then(exportPagesFrom, () => null), readSet(set?.set)]);
     const shown = shownList.current;
     if (token !== reading.current || !shown) return;
     if (!next) {
@@ -425,7 +447,8 @@ function ExportView({ host, controller }: { host: ExportHost; controller: Export
       listUnread.current();
       return;
     }
-    const same = samePages(shown.pages, next.pages);
+    const same = choiceAfterRead("quiet", where, shown.pages, { current, selected }, next.pages) !== "ask"
+      && !(setExport && set?.projects && projects && !sameProjects(set.projects, projects));
     if (same) setPageList({ status: "ready", list: next });
     setOtherPages(!same);
     if (same) await recheckFonts.current();
@@ -434,7 +457,7 @@ function ExportView({ host, controller }: { host: ExportHost; controller: Export
   function showNewPages() {
     if (!project) return;
     choiceChanged();
-    void readPages(project, current, selected, { again: true, pick: false });
+    void readPages(project, { current, selected }, "person");
     // The button goes away.
     window.document.getElementById("export-confirm")?.focus();
   }
@@ -530,14 +553,19 @@ function ExportView({ host, controller }: { host: ExportHost; controller: Export
       setPdfMode(back?.pdfMode ?? DEFAULT_PDF_MODE);
       setPageSize(back?.pageSize ?? DEFAULT_PAGE_SIZE);
       setProject(project);
-      setPageSet(host.pageSet());
+      const set = host.pageSet();
+      shownList.current = null;
+      shownSet.current = set && { ...set, projects: null };
+      setPageSet(shownSet.current);
+      const { choice, reason } = choiceAtOpening(document.id, back);
+      setCurrent(choice.current);
+      setSelected(choice.selected);
       openFor.current = project;
       quietReads.current!.cancel();
       review.reset(back !== null);
       setLeaving(false);
       setOpened(true);
-      if (back) void readPages(project, back.current, back.selected, { pick: false });
-      else void readPages(project, document.id, new Set());
+      void readPages(project, choice, reason);
     };
     controller.open = requestOpen;
     window.addEventListener("assemblash:export-open", requestOpen);
@@ -570,6 +598,7 @@ function ExportView({ host, controller }: { host: ExportHost; controller: Export
         pdfMode,
         pageSize,
       }, document),
+      ...(setExport && pageSet?.projects ? { expectedPages: [...pageSet.projects] } : {}),
       ...(pdf && print && bleed ? { print: true } : {}),
       ...(list && chosen ? pageFieldsFor(list, chosen, pdf) : {}),
     };
@@ -636,7 +665,7 @@ function ExportView({ host, controller }: { host: ExportHost; controller: Export
           blob = direct ? await api.fetchBlob(target.url) : await api.fetchExport(target.url, result);
         }
         // This SVG comes without the warnings of an export.
-        const found = !direct || review.on ? result.warnings ?? [] : await api.reviewExport(project, cleanName, scale, options)
+        const found = !direct ? result.warnings ?? [] : await api.reviewExport(project, cleanName, scale, options)
           .then((answer) => answer?.pages.flatMap((one) => one.warnings) ?? [], () => []);
         if (stale()) return;
         heldUrl.current = URL.createObjectURL(blob);
@@ -665,7 +694,7 @@ function ExportView({ host, controller }: { host: ExportHost; controller: Export
           // The pages are not the pages that the dialog shows. Show the pages
           // as they are now, and let the person look before the next export.
           if (failure instanceof api.ApiError && (failure.code === "pageListChanged" || failure.code === "noSuchPage")) {
-            await readPages(project, current, selected, { again: true, pick: false });
+            await readPages(project, { current, selected }, "refusal");
           }
         }
         throw failure;
@@ -684,7 +713,7 @@ function ExportView({ host, controller }: { host: ExportHost; controller: Export
       })())
     : done ?? plannedSummary();
 
-  const pageOptions: PageOption[] = several && list
+  const pageOptions: PageOption[] = pickable && list
     ? [
       { id: "this", icon: "ph-file", label: removed ? t("export.pagesCurrentRemoved") : t("export.pagesCurrent", { page: formatNumber(list.pages.find((page) => page.id === current)?.number ?? 1) }) },
       { id: "selected", icon: "ph-check-square", label: t("export.pagesSelected") },
@@ -704,6 +733,14 @@ function ExportView({ host, controller }: { host: ExportHost; controller: Export
   const reviewRequest: ReviewRequest | null = wanted && project
     ? { project, ...wanted, key: reviewKey(project, wanted.scale, wanted.options) }
     : null;
+  /** Why there is nothing to check. The message about it can be out of view. */
+  const missing = otherPages
+    ? t("export.pagesChanged")
+    : pageRemoved
+      ? t("export.pageRemoved")
+      : problem && list
+        ? rangeMessage(problem, list.pages.length)
+        : chosen?.length === 0 ? t("export.noPages") : null;
   const review = useExportReview({
     request: reviewRequest, project, list, settled: host.settled, explain: refusalText,
     readList: () => quietReads.current!.now(),
@@ -734,12 +771,12 @@ function ExportView({ host, controller }: { host: ExportHost; controller: Export
   /** Closes the dialog and shows the layer or the page of an entry. */
   function show(row: ReviewRow) {
     if (!project || !row.page || row.page.project !== project || openFor.current === null) return;
-    const back: ReturnChoice = { project, format, resolution, quality, print, scope, current, selected, pdfMode, pageSize, name };
+    const back: ReturnChoice = { project, format, resolution, quality, print, scope, where, current, selected, pdfMode, pageSize, name };
     setLeaving(true);
     close();
     returnChoice.current = back;
     host.show({
-      project, pageId: row.page.pageId, revision: row.page.revision, layerId: row.layerId,
+      project, pageId: row.page.pageId, layerId: row.layerId,
       canvas: row.code === "marginsLeaveNoSafeArea",
     });
   }
@@ -778,12 +815,12 @@ function ExportView({ host, controller }: { host: ExportHost; controller: Export
           </SimpleGrid>
         </Stack>
         {opened && pageList.status === "failed" && project
-          ? <PageListFailure text={pageList.text} retry={() => { choiceChanged(); void readPages(project, current ?? currentDocument?.id ?? null, selected); }} />
+          ? <PageListFailure text={pageList.text} retry={() => { choiceChanged(); void readPages(project, { current, selected }, pageList.next); }} />
           : null}
         {opened && project && pageOptions.length > 1
           ? <PageChoice project={project} pages={list?.pages ?? []} options={pageOptions}
-              scope={several || removed || where === "set" ? where : "this"} selected={selected} range={range}
-              problem={problem} choiceStyle={choiceStyle} onKeyDown={handleRadioGroupKeyDown}
+              scope={pickable || removed || where === "set" ? where : "this"} selected={selected} range={range}
+              problem={problem} note={otherPage} choiceStyle={choiceStyle} onKeyDown={handleRadioGroupKeyDown}
               onScope={chooseScope} onToggle={togglePage} onRange={typeRange} />
           : null}
         {opened && otherPages
@@ -841,7 +878,7 @@ function ExportView({ host, controller }: { host: ExportHost; controller: Export
           ? <Checkbox id="export-print" label={t("export.print")} description={t("export.printHint")} checked={print} onChange={(event) => { choiceChanged(); setPrint(event.currentTarget.checked); }} />
           : null}
         <TextInput id="export-name" label={t("export.fileName")} value={name} onChange={(event) => { choiceChanged(); setName(event.currentTarget.value); }} pattern="[A-Za-z0-9_-]+" maxLength={60} required />
-        {warnings.length > 0 && !review.on
+        {warnings.length > 0 && !review.current
           ? <Paper id="export-warnings" role="status" aria-label={t("export.warningsLabel")} withBorder p="sm" style={{
               backgroundColor: "var(--color-surface-subtle)",
               color: "var(--color-ink)",
@@ -865,11 +902,11 @@ function ExportView({ host, controller }: { host: ExportHost; controller: Export
               </Stack>
             </Paper>
           : null}
-        {otherWarnings > 0 && !review.on
+        {otherWarnings > 0 && !review.current
           ? <Text id="export-other-warnings" size="sm">{formatCount("export.otherWarnings", otherWarnings)}</Text>
           : null}
         {review.on && project
-          ? <ReviewPanel review={review} project={project} set={setExport} onShow={show} />
+          ? <ReviewPanel review={review} project={project} set={setExport} missing={missing} onShow={show} />
           : null}
         {error
           ? <Text id="export-error" role="alert" c="red" fw={500} data-error-code={error.code}>{error.text}</Text>
@@ -879,7 +916,14 @@ function ExportView({ host, controller }: { host: ExportHost; controller: Export
         <Group justify="flex-end" gap="xs">
           <Button id="export-download" component="a" href={download?.url ?? "#"} download={download?.filename} hidden={!download} variant="default"><i className="ph ph-download-simple" aria-hidden="true" /> {t("common.download")}</Button>
           <Button id="export-review-run" type="button" variant="default" aria-disabled={reviewRequest === null || review.checking}
-            aria-busy={review.checking} onClick={review.press}><i className="ph ph-list-checks" aria-hidden="true" /> {t(review.on ? "export.reviewAgain" : "export.review")}</Button>
+            data-disabled={(reviewRequest === null && pageList.status !== "loading") || undefined}
+            aria-busy={review.checking} onClick={() => {
+              if (!otherPages) return review.press();
+              // The person decides about the new pages first.
+              const button = window.document.getElementById("export-pages-show");
+              button?.scrollIntoView({ block: "center" });
+              button?.focus({ preventScroll: true });
+            }}><i className="ph ph-list-checks" aria-hidden="true" /> {t(review.on ? "export.reviewAgain" : "export.review")}</Button>
           <Button id="export-cancel" type="button" variant="default" onClick={close}>{t("common.cancel")}</Button>
           {/* A button that goes off loses the keyboard. This one stays on while it works: `submit` ignores a second press. */}
           <Button id="export-confirm" type="submit" aria-busy={busy} aria-disabled={busy || blocked}

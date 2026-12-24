@@ -212,12 +212,14 @@ export function useExportReview(input: {
 /** Rows that the list draws at first, and that "Show more" adds. */
 const ROWS = 200;
 
-export function ReviewPanel({ review, project, set, onShow }: {
+export function ReviewPanel({ review, project, set, missing, onShow }: {
   review: ExportReviewState;
   /** The project of the dialog. */
   project: string;
   /** Whether the export is a page set. */
   set: boolean;
+  /** Why the choice cannot be checked. */
+  missing: string | null;
   onShow: (row: ReviewRow) => void;
 }) {
   const [limit, setLimit] = useState(ROWS);
@@ -265,6 +267,8 @@ export function ReviewPanel({ review, project, set, onShow }: {
       : formatCount("export.reviewCount", rows.length);
   const state = review.checking
     ? t("export.reviewChecking")
+    : missing
+      ? review.held ? t("export.reviewOldBecause", { reason: missing }) : missing
     : review.held && !review.current
       ? t("export.reviewOld")
       // An editor does not hear about each change in a page set.

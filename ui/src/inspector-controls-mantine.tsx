@@ -3,6 +3,7 @@ import { Button, Checkbox, NativeSelect, Textarea, TextInput, Tooltip } from "@m
 import { mountMantinePortal, useLocaleRevision } from "./mantine-root.js";
 import { startScrub, type ScrubRange } from "./scrub.js";
 import { t } from "./i18n.js";
+import { editWaits } from "./waiting-edits.js";
 
 export type InspectorLabel = string | (() => string);
 const labelText = (label: InspectorLabel): string => typeof label === "function" ? label() : label;
@@ -35,7 +36,10 @@ function InspectorField(props: InspectorFieldProps) {
   const title = props.title === undefined ? undefined : labelText(props.title);
   // The person typed, and the text did not go out yet. The field keeps no value
   // to compare with: the edit compares with the page when it is written.
+  // React gives no `onChange` for an input that leaves the text the same. See
+  // `waiting-edits.ts`.
   const typed = useRef(false);
+  const noteInput = () => { if (editWaits()) typed.current = true; };
   const field = useRef<HTMLInputElement | null>(null);
   const cancelScrub = useRef<(() => void) | null>(null);
   useEffect(() => () => cancelScrub.current?.(), []);
@@ -59,6 +63,7 @@ function InspectorField(props: InspectorFieldProps) {
       defaultValue={props.value} disabled={props.disabled} rows={props.rows} maxLength={props.maxLength}
       placeholder={props.placeholder}
       classNames={props.className ? { input: props.className } : undefined}
+      onInput={noteInput}
       onChange={input}
       onBlur={(event) => end(event.currentTarget.value)}
       onKeyDown={(event) => {
@@ -77,6 +82,7 @@ function InspectorField(props: InspectorFieldProps) {
     type={props.type ?? "text"} defaultValue={props.value} disabled={props.disabled}
     min={props.min} max={props.max} step={props.step} list={props.list}
     classNames={props.className ? { input: props.className } : undefined}
+    onInput={noteInput}
     onChange={input}
     onBlur={(event) => end(event.currentTarget.value)}
     onKeyDown={(event) => {

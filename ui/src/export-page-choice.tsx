@@ -44,6 +44,8 @@ export function PageChoice(props: {
   selected: ReadonlySet<string>;
   range: string;
   problem: RangeProblem | null;
+  /** What the person must know about the choice. */
+  note: string | null;
   choiceStyle: (selected: boolean) => object;
   onKeyDown: (event: KeyboardEvent<HTMLElement>) => void;
   onScope: (scope: Exclude<PageScope, "auto">) => void;
@@ -60,6 +62,7 @@ export function PageChoice(props: {
         <Group gap="xs" wrap="nowrap"><i className={`ph ${one.icon}`} aria-hidden="true" /><b>{one.label}</b></Group>
       </Paper>)}
     </Group>
+    {props.note ? <Text id="export-pages-note" role="status" size="sm">{props.note}</Text> : null}
     {scope === "selected"
       ? <Stack gap="xs">
           <Group align="flex-end" justify="space-between" gap="sm">

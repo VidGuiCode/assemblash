@@ -818,6 +818,7 @@ const s = {
   "export.pageSetSummary": "{count} pages of {set} in one PDF",
   "export.imageSummary": "{format} image",
   "export.pagesCurrent": "Current page ({page})",
+  "export.pagesNotOnScreen": "Page {page} is still chosen. Page {shown} is on the screen.",
   "export.pagesSelected": "Selected pages",
   "export.pagesAll.one": "All pages ({count})",
   "export.pagesAll.other": "All pages ({count})",
@@ -1098,6 +1099,7 @@ const s = {
   "export.reviewTitle": "Problems",
   "export.reviewChecking": "Checking…",
   "export.reviewOld": "Not up to date",
+  "export.reviewOldBecause": "{reason} Not up to date.",
   "export.reviewAt": "Checked at {time}",
   "export.reviewNone.one": "No warnings on {count} page.",
   "export.reviewNone.other": "No warnings on {count} pages.",
@@ -1965,6 +1967,7 @@ const s = {
   "export.pageSetSummary": "{count} pages de {set} dans un seul PDF",
   "export.imageSummary": "Image {format}",
   "export.pagesCurrent": "Page actuelle ({page})",
+  "export.pagesNotOnScreen": "La page {page} reste choisie. La page {shown} est à l’écran.",
   "export.pagesSelected": "Pages choisies",
   "export.pagesAll.one": "Toutes les pages ({count})",
   "export.pagesAll.other": "Toutes les pages ({count})",
@@ -2245,6 +2248,7 @@ const s = {
   "export.reviewTitle": "Problèmes",
   "export.reviewChecking": "Vérification…",
   "export.reviewOld": "Pas à jour",
+  "export.reviewOldBecause": "{reason} Pas à jour.",
   "export.reviewAt": "Vérifié à {time}",
   "export.reviewNone.one": "Aucun avertissement sur {count} page.",
   "export.reviewNone.other": "Aucun avertissement sur {count} pages.",
@@ -3112,6 +3116,7 @@ const s = {
   "export.pageSetSummary": "{count} Seiten von {set} in einem PDF",
   "export.imageSummary": "{format}-Bild",
   "export.pagesCurrent": "Aktuelle Seite ({page})",
+  "export.pagesNotOnScreen": "Seite {page} ist weiterhin ausgewählt. Seite {shown} ist auf dem Bildschirm.",
   "export.pagesSelected": "Ausgewählte Seiten",
   "export.pagesAll.one": "Alle Seiten ({count})",
   "export.pagesAll.other": "Alle Seiten ({count})",
@@ -3392,6 +3397,7 @@ const s = {
   "export.reviewTitle": "Probleme",
   "export.reviewChecking": "Wird geprüft…",
   "export.reviewOld": "Nicht aktuell",
+  "export.reviewOldBecause": "{reason} Nicht aktuell.",
   "export.reviewAt": "Geprüft um {time}",
   "export.reviewNone.one": "Keine Warnungen auf {count} Seite.",
   "export.reviewNone.other": "Keine Warnungen auf {count} Seiten.",
@@ -3455,7 +3461,7 @@ function w() {
   }
 }
 let a = typeof window > "u" ? "en" : w();
-function j() {
+function z() {
   return a;
 }
 function A(e) {
@@ -3506,7 +3512,7 @@ function C(e, t, n = {}) {
   const r = c().plurals.select(t), i = `${e}.${r}`, o = `${e}.other`, l = Object.hasOwn(s, i) ? i : o;
   return g(l, { ...n, count: P(t) });
 }
-const z = /* @__PURE__ */ new Set(["title", "placeholder", "aria-label", "aria-description", "alt"]);
+const j = /* @__PURE__ */ new Set(["title", "placeholder", "aria-label", "aria-description", "alt"]);
 function h(e = document) {
   const t = [];
   e instanceof Element && t.push(e), t.push(...e.querySelectorAll("[data-i18n], [data-i18n-attr], [data-i18n-count]"));
@@ -3521,7 +3527,7 @@ function h(e = document) {
         const p = d.indexOf(":");
         if (p < 0) continue;
         const m = d.slice(0, p).trim(), f = d.slice(p + 1).trim();
-        z.has(m) && Object.hasOwn(s, f) && n.setAttribute(m, g(f));
+        j.has(m) && Object.hasOwn(s, f) && n.setAttribute(m, g(f));
       }
   }
 }
@@ -3541,7 +3547,7 @@ export {
   C as formatCount,
   P as formatNumber,
   D as formatTime,
-  j as getLocale,
+  z as getLocale,
   L as numberText,
   T as readNumber,
   A as setLocale,

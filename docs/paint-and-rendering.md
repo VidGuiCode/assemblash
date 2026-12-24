@@ -261,7 +261,7 @@ From 1.17.3, an export can hold some of the pages of a project.
 | `expectedPages` | `--expect-pages` | All page IDs of the project, in order, as you read them. |
 | `separateFiles` | `--separate-files` | Write one image file for each page. |
 
-- Use only one of `pageId`, `pageNumbers`, and `pageIds`. Do not use the fields of this table with `pages`, which is for page sets.
+- Use only one of `pageId`, `pageNumbers`, and `pageIds`. Do not use the fields of this table with `pages`, which is for page sets. In HTTP, `expectedPages` with `pages` is permitted from 1.17.9. It has the projects of the set, see the [automation guide](automation.md#http-api).
 - The output is in page order. A page that you name two times is exported one time.
 - A page number is a position. It selects the page that has this position when the export starts. A page ID selects the same page after the order changes.
 - Send `expectedPages` when a person or a program chose the pages from a list. If the list changed, the export is refused with `pageListChanged`. The engine checks the list again before it writes a file.
@@ -426,8 +426,10 @@ A review uses the same checks as the export of the same request. It writes no fi
 
 - It does not read all of an image file. It does not find an image with a correct start and damaged data.
 - It draws nothing. It does not find a computer without sufficient memory or disk space for the export.
-- A page that the export refuses has only the entry of its first refusal, and no warnings. For example, a page with a missing font shows only this font. The other entries come after you correct it.
-- An export can also refuse its file name or its target. A review does not check them.
+- A page that the export refuses has the entry of its first refusal only. The other refusals come after you correct it. A page with a missing font also has no warnings before you correct it.
+- An export can also refuse to write its file, for example because the target is a folder. A review checks the file name, but not the target.
+- A review does not lock the project. When another program holds the project, the export can be refused with `projectLocked` after a review without an entry.
+- `lockReclaimed` is not in a review. It is a warning about the export itself.
 - **No warnings** is not a proof that the print is correct. For example, print proofing does not check a layer in a rotated group.
 
 ### Print proofing

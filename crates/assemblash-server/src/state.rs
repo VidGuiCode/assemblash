@@ -715,7 +715,7 @@ impl AppState {
 
     /// What `read` takes from the session of [`AppState::current_document`],
     /// and the directory of the project.
-    fn read_current<T>(
+    pub(crate) fn read_current<T>(
         &self,
         id: &ProjectId,
         read: impl Fn(&Session) -> T,
@@ -779,6 +779,35 @@ impl AppState {
         let selected = request.select(&resolved)?;
         crate::render::check_page_count(settings, selected.len())?;
         self.page_sources(&selected)
+    }
+
+    /// Refuses a page set whose projects, in order, are not `expected`.
+    ///
+    /// The whole set counts, also when the request selects some of its pages.
+    pub fn check_page_set(
+        &self,
+        request: &crate::render::PageRequest,
+        expected: &[String],
+    ) -> Result<(), ApiError> {
+        let resolved = self.inner.workspace.resolve_page_set(&request.set)?;
+        let ids = |list: Vec<&str>| {
+            list.into_iter()
+                .map(assemblash_core::DocumentId::new)
+                .collect::<Vec<_>>()
+        };
+        let actual: Vec<&str> = resolved
+            .pages
+            .iter()
+            .map(|page| page.project.as_str())
+            .collect();
+        if actual == expected {
+            return Ok(());
+        }
+        Err(assemblash_core::pages::PagesError::PageListChanged {
+            expected: ids(expected.iter().map(String::as_str).collect()),
+            actual: ids(actual),
+        }
+        .into())
     }
 
     /// The pages of [`AppState::export_pages`] for a review: each one with its

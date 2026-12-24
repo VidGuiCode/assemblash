@@ -120,6 +120,18 @@ export function fieldProblem(draft: CanvasDraft, canvas: Canvas, field: CanvasFi
   return changed.bad || !Number.isFinite(value) || value < 0 ? "inset" : null;
 }
 
+/**
+ * The canvas with own edits that were sent and are not saved yet. The form
+ * shows it and compares with it: a value that such an edit will replace is a
+ * change again when the person gives it.
+ */
+export function canvasWithSent(canvas: Canvas, sent: readonly CanvasDraft[]): Canvas {
+  return sent.reduce((now, draft) => {
+    const { op: _op, anchor: _anchor, ...values } = canvasOperation(draft, now);
+    return { ...now, ...values } as Canvas;
+  }, canvas);
+}
+
 /** The changed fields whose stored value is not the one that the person started from. */
 export function overtakenFields(draft: CanvasDraft, canvas: Canvas): (CanvasField | "background")[] {
   const fields: (CanvasField | "background")[] = CANVAS_FIELDS.filter((field) => {

@@ -4,6 +4,7 @@ import type { Color, Document } from "./api.js";
 import { documentSwatches, recentSwatches } from "./swatches.js";
 import { mountMantinePortal, useLocaleRevision } from "./mantine-root.js";
 import { t } from "./i18n.js";
+import { editWaits } from "./waiting-edits.js";
 
 // Recents belong to this editor session. Do not copy document colours into browser storage.
 let recent: string[] = [];
@@ -195,6 +196,8 @@ export function PaintInput({ id, label, value, className, compact = false, disab
         withPicker={picker}
         onPointerDown={() => setPicker(true)}
         disabled={disabled}
+        // An input that leaves the text the same gives no `onChange`.
+        onInput={() => { if (editWaits()) changed.current = true; }}
         onChange={(next) => { changed.current = true; setSolid(next); }}
         onChangeEnd={(next) => { if (!typing.current) commitSolid(next); }}
         onKeyDown={(event) => {

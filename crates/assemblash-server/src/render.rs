@@ -421,7 +421,8 @@ pub fn export_into_project_as(
 /// A PDF holds every page. Any other format holds one page, and the caller
 /// checks with [`check_page_count`] that there is exactly one. `load` gives
 /// the fonts and assets of one page; it runs on the thread that renders the
-/// page (see [`render_page_sources`]).
+/// page (see [`render_page_sources`]). `before_write` runs when everything is
+/// rendered, directly before the file changes.
 pub fn export_pages_into_project<L>(
     project: impl Into<ProjectFolder>,
     pages: &[PageSource],
@@ -429,6 +430,7 @@ pub fn export_pages_into_project<L>(
     scale: f32,
     name: Option<&str>,
     settings: ExportSettings,
+    before_write: impl FnOnce() -> Result<(), ApiError>,
 ) -> Result<Exported, ApiError>
 where
     L: Fn(&PageSource) -> Result<PageAssets, ApiError> + Sync,
@@ -437,9 +439,10 @@ where
     let stem = export_stem(name)?;
     check_export(&folder, &stem, settings.format())?;
     let rendered = render_page_sources(pages, load, scale, settings)?;
-    let path = write_export(&folder, &stem, settings.format(), &rendered.rendered.bytes)?;
+    let file = export_file_name(&stem, settings.format());
+    ExportFolder::of_folder(&folder).write_when(&file, &rendered.rendered.bytes, before_write)?;
     Ok(Exported {
-        path,
+        path: format!("{EXPORTS_DIR}/{file}"),
         hash: assemblash_core::storage::hash_bytes(&rendered.rendered.bytes),
         bytes: rendered.rendered.bytes.len(),
         width: rendered.rendered.width,

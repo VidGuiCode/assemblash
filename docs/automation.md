@@ -319,6 +319,7 @@ An export request has this shape. Every field is optional:
 - `pages` selects pages of a page set. The file goes to the `exports/` directory of the project in the URL.
 - `pageId` selects one page of the project, in every format (1.17.1). Without it, a PDF holds all pages of the project in order, and the other formats hold the root page. Do not use `pageId` with `pages`.
 - `pageNumbers`, for example `"1,3-5"`, or `pageIds`, a list of page IDs, selects some pages of the project (1.17.3). `expectedPages` refuses a page list that changed. `separateFiles` writes one image file for each page. See [Selected pages](paint-and-rendering.md#selected-pages).
+- `expectedPages` with `pages` (1.17.9) has all project IDs of the page set, in order, also when `pages` selects some of them. If the page set changed, the export is refused with `pageListChanged`. The server checks the set again before it writes the file. The CLI and MCP do not have this.
 - `print` adds trim and bleed boxes and crop marks. PDF only.
 - `pdfMode` is `raster` (the default) or `vector`. PDF only. A vector PDF reports each rasterized layer as a `pdfVectorFallback` warning. See [Vector PDF](paint-and-rendering.md#vector-pdf).
 - `pageSize` is `canvas` (the default), `a4`, `a3`, or `letter`. PDF only. See [PDF page size](paint-and-rendering.md#pdf-page-size).
@@ -366,6 +367,8 @@ curl -o deck.pdf http://127.0.0.1:8787/api/projects/cover/exports/deck.pdf
 - `refusal` on a page says why the export refuses this page. It has `code`, `message` and `details`, and `layerId` and `layerName` when one layer applies. The other pages still have their entries.
 - `refusal` beside `pages` says why the export refuses all pages together, for example because of the pixel limit of a PDF.
 - A request that the export refuses before it reads a page, for example with an unknown page, gets the same error from the review.
+- A review does not have the `lockReclaimed` warning. It is about the export itself, and a review does not lock the project.
+- With `pageId` alone, `number` is the number of the page in the project. The export counts only its own pages, so its message for the same page says page 1.
 
 For what a review does not find, see [Review an export before you write it](paint-and-rendering.md#review-an-export-before-you-write-it). The CLI and MCP have no review.
 

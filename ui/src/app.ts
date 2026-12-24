@@ -74,7 +74,7 @@ import { mountSettings, type SettingsGroup } from "./settings-mantine.js";
 import { updates } from "./studio-update.js";
 import { saveView, returnedView, forgetView, canSaveView, type SavedView } from "./update-view.js";
 import {
-  CANVAS_FIELDS, INSET_NAMES, canvasOperation, changeBackground, changeField, draftIsEmpty, draftResizes, emptyDraft,
+  CANVAS_FIELDS, INSET_NAMES, canvasOperation, canvasWithSent, changeBackground, changeField, draftIsEmpty, draftResizes, emptyDraft,
   fieldProblem, fieldText, mergeDrafts, noSafeArea, overtakenFields, pruneDraft, readDraft, sidesLinked, storedText,
   type CanvasDraft, type CanvasField, type InsetName,
 } from "./canvas-draft.js";
@@ -83,6 +83,7 @@ import { mountTemplates, type TemplateDraft } from "./templates-mantine.js";
 import { MAX_TABS, TabList, parseOpenTabs, type TabEntry } from "./tabs.js";
 import { planPageSetOpen } from "./page-sets.js";
 import { refusalMessage } from "./refusals.js";
+import { tellWaitingEdits } from "./waiting-edits.js";
 import { mountProjectTabs } from "./project-tabs-mantine.js";
 import { SHORTCUTS, shortcutHint, shortcutScopes, type ShortcutId } from "./shortcuts.js";
 import { pagePreference, savePagePreference, panelPreference, savePanelPreference } from "./preferences.js";
@@ -292,6 +293,7 @@ const tabs = new TabList<TabRecord>();
 // property of the same layer may replace one that has not run yet.
 
 const queue = new ActionQueue();
+tellWaitingEdits(() => queue.writing);
 // Drafts survive inspector remounts and remain tied to their original document.
 const runsDrafts = new Map<string, RunsDraft>();
 
@@ -2864,6 +2866,12 @@ let canvasForm: {
   /** Stores the unapplied changes with the page. */
   keep(): void;
 } | null = null;
+/** The canvas edits of the form that are not saved yet, in their order. */
+const sentCanvas = new Map<CanvasDraft, string>();
+/** The canvas of a page as it is after the own edits that wait. */
+function canvasNow(doc: Document): Document["canvas"] {
+  return canvasWithSent(doc.canvas, [...sentCanvas].filter(([, page]) => page === doc.id).map(([draft]) => draft));
+}
 /** Why the engine refused the canvas settings of a page. The next draw of its form shows it. */
 let canvasRefusal: { document: string; message: string } | null = null;
 
@@ -2884,7 +2892,7 @@ function drawCanvasInspector(target: HTMLElement): void {
   // dialog answers after the page changed.
   const pageTarget = shownTarget();
   if (!state.document || !pageTarget) return;
-  let canvas = state.document.canvas;
+  let canvas = canvasNow(state.document);
   let assets = state.document.assets ?? [];
   const drafts = tabs.active?.record.canvasDrafts;
   let draft = readDraft(drafts?.get(pageTarget.document), canvas);
@@ -3135,9 +3143,12 @@ function drawCanvasInspector(target: HTMLElement): void {
     const sent = draft;
     const measures = Object.keys(sent.texts).length > 0;
     draft = emptyDraft();
+    sentCanvas.set(sent, pageTarget.document);
+    canvas = canvasWithSent(canvas, [sent]);
     edited();
     keep();
     void send("update canvas", (doc) => canvasOperation(sent, doc.canvas) as Operation, (error) => {
+      sentCanvas.delete(sent);
       const shown = targetIsShown(pageTarget);
       const live = shown && canvasForm?.target.document === pageTarget.document;
       // What the person typed comes back, together with later changes.
@@ -3151,7 +3162,11 @@ function drawCanvasInspector(target: HTMLElement): void {
       }
       canvasForm = null;
       drawInspector();
-    }, pageTarget);
+    }, pageTarget).finally(() => {
+      // The page has the edit now, or it was refused. The form follows the page again.
+      if (!sentCanvas.delete(sent)) return;
+      if (state.document?.id === pageTarget.document && canvasForm?.form.isConnected && canvasForm.target.document === pageTarget.document) canvasForm.follow(state.document);
+    });
   });
 
   function keep(): void {
@@ -3161,7 +3176,7 @@ function drawCanvasInspector(target: HTMLElement): void {
   function follow(doc: Document): void {
     const before = { color, transparent };
     const old = canvas;
-    canvas = doc.canvas;
+    canvas = canvasNow(doc);
     pruneDraft(draft, canvas);
     for (const [field, input] of inputs) {
       const stored = storedText(canvas, field);
@@ -5248,6 +5263,7 @@ async function submitRuns(draft: RunsDraft): Promise<RunsSubmit> {
 
 /** Whether the page has each value of an edit already, so that it changes nothing. */
 function isThere(doc: Document, operation: Operation): boolean {
+  if (operation.op === "rename") return (layersById(doc).get(operation.id)?.name ?? "") === (operation.name ?? "");
   if (operation.op !== "update" && operation.op !== "rotate") return false;
   const layer = layersById(doc).get(operation.id) as Record<string, unknown> | undefined;
   if (!layer) return false;
@@ -6461,6 +6477,9 @@ function beginInlineTextEdit(id: string): void {
   textarea.focus();
   textarea.select();
   let finished = false;
+  // Also an input that leaves the text the same: a waiting edit can hold another text.
+  let typed = false;
+  textarea.addEventListener("input", () => { typed = true; });
   const finish = (action: "save" | "leave" | "discard"): void => {
     if (finished) return;
     finished = true;
@@ -6477,7 +6496,7 @@ function beginInlineTextEdit(id: string): void {
       return;
     }
     textDrafts.delete(key);
-    if (action === "discard" || next === layer.text) return drawOverlay();
+    if (action === "discard" || (next === layer.text && !typed)) return drawOverlay();
     void send("edit text", { op: "update", id: layer.id, text: next } as Operation, (error) => {
       const shown = state.document && targetIsShown(target) ? state.document : null;
       const now = shown && api.flatten(api.layersOf(shown)).find((one) => one.layer.id === layer.id)?.layer;
@@ -8936,12 +8955,13 @@ function focusLayer(id: string): void {
 
 /**
  * Shows the layer, the page or the canvas settings of an entry of a review.
- * The entry names the page as it was at the review. So the page is read again
- * when the screen shows another state, also while following is off.
+ * Another client can have changed the page after the review, and the screen
+ * can show the state of the review. So the page is always read again, also
+ * while following is off.
  */
 function showReviewed(entry: ReviewTarget): void {
   void guardProject("show page", async (project) => {
-    if (state.document?.id !== entry.pageId || api.revisionOf(state.document) !== entry.revision) await showPage(entry.pageId);
+    await showPage(entry.pageId);
     // Another project or page is on the screen when the page is gone.
     if (project !== entry.project || state.project !== entry.project || state.document?.id !== entry.pageId
       || (entry.layerId !== null && !activityBox(state.document, entry.layerId))) {

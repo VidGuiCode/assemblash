@@ -327,6 +327,51 @@ fn a_review_of_a_page_set_has_the_numbers_and_the_revisions_of_the_set() {
     assert_ne!(changed["pages"][1]["revision"], wanted[1]);
 }
 
+#[test]
+fn a_page_set_with_other_projects_than_the_expected_ones_is_refused() {
+    let harness = Harness::start();
+    for id in ["a", "b", "c"] {
+        create_project_sized(&harness, id, 100.0, 100.0);
+    }
+    write_page_set(
+        &harness,
+        "all",
+        r#"{"pages":[{"project":"a"},{"project":"b"}]}"#,
+    );
+    let body =
+        json!({ "format": "pdf", "pages": "all", "expectedPages": ["a", "b"], "name": "out" });
+    let part =
+        json!({ "format": "png", "pages": "all:2", "expectedPages": ["a", "b"], "name": "part" });
+    for body in [&body, &part] {
+        assert_eq!(send(&harness, "a", "export", body).status, 200);
+        review(&harness, "a", body);
+    }
+    let file = directory(&harness, "a").join("exports").join("out.pdf");
+    let before = std::fs::read(&file).unwrap();
+    for manifest in [
+        r#"{"pages":[{"project":"a"},{"project":"c"},{"project":"b"}]}"#,
+        r#"{"pages":[{"project":"b"},{"project":"a"}]}"#,
+        r#"{"pages":[{"project":"a"}]}"#,
+    ] {
+        write_page_set(&harness, "all", manifest);
+        for body in [&body, &part] {
+            for route in ["export", "export-review"] {
+                let refused = send(&harness, "a", route, body);
+                assert_eq!(refused.status, 409, "{route}: {}", refused.json());
+                assert_eq!(error_code(&refused), "pageListChanged");
+                assert_eq!(
+                    refused.json()["error"]["details"]["expected"],
+                    json!(["a", "b"])
+                );
+            }
+        }
+    }
+    assert_eq!(std::fs::read(&file).unwrap(), before, "the file stays");
+    // Without the field, the set is the one of now.
+    let plain = json!({ "format": "pdf", "pages": "all" });
+    assert_eq!(send(&harness, "a", "export", &plain).json()["pages"], 1);
+}
+
 /// Changes the document of a page while no program has the project open.
 fn rewrite(harness: &Harness, project: &str, page: &str, change: impl Fn(&mut Value)) {
     let closed = send(harness, project, "close", &json!({}));
@@ -526,6 +571,9 @@ fn a_request_that_the_export_refuses_is_refused_with_the_same_answer() {
         json!({ "pages": "set:2" }),
         json!({ "pages": "set", "pageId": pages[0] }),
         json!({ "pages": "set", "pageNumbers": "1" }),
+        json!({ "pages": "set", "expectedPages": [] }),
+        json!({ "pages": "set", "expectedPages": ["deck", "deck"] }),
+        json!({ "pages": "broken", "format": "pdf", "expectedPages": ["gone"] }),
         json!({ "pages": "../set" }),
     ] {
         let [found, export] =
@@ -626,6 +674,72 @@ fn a_review_writes_nothing_and_says_nothing() {
         mode(0o555);
         quiet("a folder that is write-protected", Some(200));
         mode(0o755);
+    }
+}
+
+/// The first request for a project after a start or a close: the opening of a
+/// writable session can repair files, and a review must not.
+#[test]
+fn a_review_of_a_closed_project_repairs_nothing_and_agrees_with_the_opened_project() {
+    let harness = Harness::start();
+    let (pages, _) = print_project(&harness, "deck");
+    let folder = directory(&harness, "deck");
+    let bodies = [
+        json!({ "format": "png" }),
+        json!({ "format": "pdf", "pdfMode": "vector", "expectedPages": pages }),
+        json!({ "format": "png", "pageId": pages[1] }),
+    ];
+    let close = || {
+        let closed = http::post_json(&harness.url("/api/projects/deck/close"), &json!({}));
+        assert!(closed.status < 300);
+    };
+    let root = folder.join("document.json");
+    let page = folder.join("pages").join(&pages[1]).join("document.json");
+    // The save after the journal did not finish: the file has the state before.
+    let interrupt = |file: &Path, page: Option<&str>, x: f64| {
+        let old = std::fs::read(file).unwrap();
+        change(&harness, "deck", page, shape(x, 0.0, 30.0, 10.0, json!({})));
+        close();
+        std::fs::write(file, old).unwrap();
+    };
+    // A person changed the file by hand: document and history differ.
+    let by_hand = |file: &Path| {
+        close();
+        let mut document: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        document["layers"][0]["opacity"] = json!(0.5);
+        std::fs::write(file, serde_json::to_vec_pretty(&document).unwrap()).unwrap();
+    };
+    let cases: [(&str, &dyn Fn()); 4] = [
+        ("a closed project", &close),
+        ("an interrupted save", &|| interrupt(&root, None, 1.0)),
+        ("an interrupted save of a page", &|| {
+            interrupt(&page, Some(&pages[1]), 2.0);
+        }),
+        ("an edit by hand", &|| by_hand(&root)),
+    ];
+    for (what, prepare) in cases {
+        prepare();
+        let before = files(&folder);
+        let first: Vec<_> = bodies
+            .iter()
+            .map(|body| review(&harness, "deck", body))
+            .collect();
+        let after = files(&folder);
+        let changed: Vec<_> = before
+            .keys()
+            .chain(after.keys())
+            .filter(|path| before.get(*path) != after.get(*path))
+            .collect();
+        assert!(changed.is_empty(), "{what}: the review changed {changed:?}");
+        // Now with the writable session of a usual client.
+        assert_eq!(
+            http::get(&harness.url("/api/projects/deck/document")).status,
+            200
+        );
+        http::get(&harness.url(&format!("/api/projects/deck/document?pageId={}", pages[1])));
+        for (body, first) in bodies.iter().zip(&first) {
+            assert_eq!(&review(&harness, "deck", body), first, "{what}: {body}");
+        }
     }
 }
 

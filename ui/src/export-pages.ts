@@ -139,6 +139,64 @@ export function keepSelection(pages: readonly ExportPage[], selected: ReadonlySe
   return new Set(pages.filter((page) => selected.has(page.id)).map((page) => page.id));
 }
 
+/** The page of "Current page", and the pages of "Selected pages". */
+export interface ChosenPages {
+  current: string | null;
+  selected: ReadonlySet<string>;
+}
+
+/**
+ * Why the dialog reads the page list. `person`: the person asked for the new
+ * pages, or tried a failed reading again. `quiet`: a hint about a change.
+ */
+export type PageRead = "opening" | "person" | "refusal" | "quiet";
+
+/**
+ * The choice after a reading of the page list, or `ask`: the dialog keeps its
+ * list, and the person decides about the new one.
+ *
+ * Only the opening of the dialog and an act of the person choose pages. Any
+ * other reading can take pages away from the choice, but it never adds one or
+ * puts another one in its place. An empty choice stays empty.
+ */
+export function choiceAfterRead(
+  reason: PageRead,
+  scope: Exclude<PageScope, "auto">,
+  /** The list that the dialog showed last. */
+  shown: readonly ExportPage[] | null,
+  choice: ChosenPages,
+  next: readonly ExportPage[],
+  /** The page on the canvas. */
+  onCanvas: string | null = null,
+): ChosenPages | "ask" {
+  const has = (id: string | null): boolean => next.some((page) => page.id === id);
+  if (shown && reason === "quiet" && !samePages(shown, next)) return "ask";
+  if (shown && reason === "refusal" && scope === "all" && next.some((page) => !shown.some((old) => old.id === page.id))) return "ask";
+  const selected = keepSelection(next, choice.selected);
+  if (has(choice.current)) return { current: choice.current, selected };
+  if (reason !== "opening") return { current: null, selected };
+  return { current: has(onCanvas) ? onCanvas : next[0]?.id ?? null, selected };
+}
+
+/**
+ * The pages that the dialog starts with, and why. After the way to an entry of
+ * a review, `back` has the choice of that time. Its page stays only when the
+ * choice was "Current page". Any other choice names its pages itself, so the
+ * current page is the page on the canvas, as at each opening.
+ */
+export function choiceAtOpening(
+  onCanvas: string,
+  back: ChosenPages & { where: Exclude<PageScope, "auto"> } | null,
+): { choice: ChosenPages; reason: PageRead } {
+  if (back?.where === "this") return { choice: { current: back.current, selected: back.selected }, reason: "person" };
+  return { choice: { current: onCanvas, selected: back?.selected ?? new Set() }, reason: "opening" };
+}
+
+/** Whether two lists of the projects of a page set are the same. */
+export function sameProjects(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((project, index) => project === b[index]);
+}
+
 /** The scale of a named resolution. The largest page gets the long edge. */
 export function scaleFor(pages: readonly { width: number; height: number }[], longEdge: number | null): number {
   if (longEdge === null || pages.length === 0) return 1;

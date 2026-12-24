@@ -604,7 +604,7 @@ add("review: another client changes the page list", async (id) => {
   await wait(`document.querySelector("#export-pages-changed")`, "the message about the pages");
   await pause(800);
   assert.equal(await reviews(), before, "no review before the person sees the pages");
-  assert.equal(await text("#export-review-state"), "Not up to date");
+  assert.equal(await text("#export-review-state"), "The pages changed. Not up to date.");
   await press("#export-confirm");
   await wait(`document.querySelector("#export-error")?.dataset.errorCode === "pageListChanged"`, "the export is refused");
   await reviewed();
@@ -836,6 +836,230 @@ add("review: a page set", async (id) => {
   await wait(`document.querySelectorAll("[data-review-row]").length === 0`, "the change of this project");
   await reviewed();
   assert.equal(await countLine(), "No warnings on 2 pages.");
+});
+
+/** The pages of the PDF that the dialog offers. */
+const exportedPages = async (id) => (await sent(`POST .*/${id}/export$`)).at(-1)?.body ?? null;
+
+add("choice: one page is left, and it was not chosen", async (id) => {
+  for (const [at, scope] of [[0, "selected"], [1, "this"]]) {
+    const name = `${id}-${at}`, deck = await make(name, [[rect("one")], [rect("two")]]);
+    await open(name);
+    if (scope === "this") await goToPage(2, 2);
+    await vector();
+    await choose("pages", scope);
+    if (scope === "selected") await type("#export-range", "2");
+    await check();
+    await deck.change({ action: "remove", pageId: deck.ids[1] });
+    await wait(`document.querySelector("#export-pages-show")`, "the message about the pages");
+    await press("#export-pages-show");
+    await wait(`!document.querySelector("#export-pages-changed") && !document.querySelector("#export-summary")?.textContent.includes("Loading")`, "the new pages");
+    await pause(500);
+    assert.equal(await page.evaluate(`document.querySelector("#export-confirm").disabled`), true, `${scope}: Export without a chosen page`);
+    assert.equal(await page.evaluate(`document.querySelector("#export-review-run").getAttribute("aria-disabled")`), "true", `${scope}: a review without a chosen page`);
+    assert.equal(await exportedPages(name), null);
+    // The person chooses the page that is left.
+    await choose("pages", "all");
+    await press("#export-confirm");
+    await exportEnds();
+    assert.deepEqual((await exportedPages(name)).expectedPages, [deck.ids[0]]);
+    await shut();
+  }
+});
+
+add("choice: a failed reading of the new pages chooses no page", async (id) => {
+  const deck = await make(id, [[rect("one")], [rect("two")], [rect("three")]]);
+  await open(id);
+  await goToPage(2, 3);
+  await vector();
+  await choose("pages", "this");
+  await deck.change({ action: "remove", pageId: deck.ids[1] });
+  await wait(`document.querySelector("#export-pages-show")`, "the message about the pages");
+  await run(`gate.hold = "GET .*/pages$";`);
+  await press("#export-pages-show");
+  await wait("gate.held.length > 0", "the reading waits");
+  await release("drop");
+  const retry = `[...document.querySelectorAll("#export-dialog button")].find((one) => one.textContent.trim() === "Try again")`;
+  await wait(retry, "the failed reading");
+  await run(`${retry}.click();`);
+  await wait(`!(${retry})`, "the pages");
+  await pause(500);
+  assert.equal(await page.evaluate(`document.querySelector("#export-confirm").disabled`), true, "another page is chosen");
+  assert.equal(await exportedPages(id), null);
+});
+
+add("choice: all pages, and a new page after a refusal", async (id) => {
+  const deck = await make(id, [[rect("one")], [rect("two")]]);
+  await open(id);
+  await vector();
+  await run(`gate.hold = "GET .*/pages";`);
+  await deck.change({ action: "insert", at: 2, width: 800, height: 800 });
+  await press("#export-confirm");
+  await wait(`document.querySelector("#export-error")?.dataset.errorCode === "pageListChanged"`, "the refusal");
+  await release();
+  await wait(`document.querySelector("#export-pages-changed")`, "the question about the new page");
+  assert.match(await text("#export-summary") ?? await text(".export-footer"), /2 pages/);
+  await press("#export-pages-show");
+  await wait(`!document.querySelector("#export-pages-changed") && document.querySelector(".export-footer").textContent.includes("3 pages")`, "the new pages");
+  await press("#export-confirm");
+  await exportEnds();
+  assert.equal((await exportedPages(id)).pageIds.length, 3);
+});
+
+add("choice: the page set gets another project", async (id) => {
+  const names = ["a", "b", "c"].map((name) => `${id}-${name}`);
+  for (const name of names) await make(name, [[rect("one")]]);
+  mkdirSync(join(workspace, "page-sets"), { recursive: true });
+  const manifest = (list) => writeFileSync(join(workspace, "page-sets", `${id}-set.json`), JSON.stringify({ pages: list.map((project) => ({ project })) }));
+  manifest([names[0], names[1]]);
+  await open(names[0]);
+  await press("#project-add");
+  await press(`#project-options [data-page-set="${id}-set"]`);
+  await wait(`document.querySelectorAll("[data-tab-id]").length === 2`, "the tabs of the set");
+  await calm();
+  await openExport();
+  await choose("format", "pdf");
+  await choose("pages", "set");
+  await check();
+  manifest([names[0], names[2], names[1]]);
+  await press("#export-confirm");
+  await wait(`document.querySelector("#export-error") || !document.querySelector("#export-download").hidden`, "the answer", 30000);
+  assert.equal(await page.evaluate(`document.querySelector("#export-error")?.dataset.errorCode ?? null`), "pageListChanged");
+  await wait(`document.querySelector("#export-pages-show")`, "the message about the pages");
+  assert.equal(await page.evaluate(`Boolean(${CURRENT})`), false, "the review of two pages is not current");
+  await press("#export-pages-show");
+  await reviewed();
+  assert.equal(await countLine(), "No warnings on 3 pages.");
+  await press("#export-confirm");
+  await exportEnds();
+  assert.deepEqual((await exportedPages(names[0])).expectedPages, [names[0], names[2], names[1]]);
+  assert.equal(await page.evaluate(`Boolean(document.querySelector("#export-error"))`), false);
+});
+
+/** Four pages. Page 4 has a text outside the margins, and page 1 too. */
+const four = (id) => make(id, [[margins(50), words("First", { x: 10 })], [], [], [margins(50), words("Fourth", { x: 10 })]]);
+const goThere = async (deck, name) => {
+  await press(entry(deck, "contentOutsideMargins", name));
+  await wait(DIALOG_GONE, "the dialog closes");
+  await calm();
+};
+
+add("return: after all pages, the current page is the page on the screen", async (id) => {
+  for (const format of ["png", "svg", "selected"]) {
+    const name = `${id}-${format}`, deck = await four(name);
+    await open(name);
+    await vector();
+    await check();
+    await goThere(deck, "Fourth");
+    await openExport();
+    await reviewed();
+    if (format === "selected") await choose("pages", "selected");
+    else await choose("format", format);
+    assert.equal(await page.evaluate(`document.querySelector("#export-pages-note")`), null);
+    await press("#export-confirm");
+    await exportEnds();
+    assert.deepEqual((await exportedPages(name)).pageIds, [deck.ids[3]], format);
+    await shut();
+  }
+});
+
+add("return: the choice Current page stays, and the dialog says so", async (id) => {
+  const deck = await four(id);
+  await open(id);
+  await vector();
+  await choose("pages", "this");
+  await check();
+  await goThere(deck, "First");
+  await goToPage(4, 4);
+  await openExport();
+  await reviewed();
+  assert.equal(await text("#export-pages-note"), "Page 1 is still chosen. Page 4 is on the screen.");
+  await choose("format", "png");
+  await press("#export-confirm");
+  await exportEnds();
+  assert.deepEqual((await exportedPages(id)).pageIds, [deck.ids[0]]);
+  await choose("pages", "all");
+  assert.equal(await page.evaluate(`document.querySelector("#export-pages-note")`), null);
+});
+
+add("review: a button that cannot check says why", async (id) => {
+  const deck = await four(id);
+  await open(id);
+  await vector();
+  const look = () => page.evaluate(`(() => { const of = (button) => { const style = getComputedStyle(button); return [style.color, style.backgroundColor, style.cursor, style.opacity]; };
+    const button = document.querySelector("#export-review-run"), copy = button.cloneNode(true);
+    for (const name of ["id", "aria-disabled", "data-disabled"]) copy.removeAttribute(name);
+    copy.disabled = true; button.after(copy); const both = [of(button), of(copy)]; copy.remove(); return both; })()`);
+  await choose("pages", "selected");
+  await type("#export-range", "1-4");
+  await check();
+  const active = await look();
+  assert.notDeepEqual(active[0], active[1], "the active button looks active");
+  for (const [value, reason] of [["", "Choose at least one page."], ["3-1", "The range 3-1 goes down. Write the lower number first."]]) {
+    await type("#export-range", value);
+    await frames();
+    await pause(300);
+    const [found, wanted] = await look();
+    assert.deepEqual(found, wanted, `${value}: the look of the inactive button`);
+    assert.equal(await text("#export-review-state"), `${reason} Not up to date.`);
+    await run(`document.querySelector("#export-review-run").focus();`);
+    assert.equal(await focused(), "export-review-run", "the keyboard reaches the button");
+  }
+  await choose("pages", "all");
+  await reviewed();
+  await deck.change({ action: "remove", pageId: deck.ids[1] });
+  await wait(`document.querySelector("#export-pages-show")`, "the message about the pages");
+  await pause(300);
+  assert.equal(await text("#export-review-state"), "The pages changed. Not up to date.");
+  const [found, wanted] = await look();
+  assert.deepEqual(found, wanted, "the look with changed pages");
+  await page.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 800, deviceScaleFactor: 1, mobile: false });
+  await frames();
+  await run(`document.querySelector("#export-review").scrollIntoView({ block: "center" });`);
+  assert.ok(await page.evaluate(`(() => { const box = document.querySelector("#export-review"); return box.scrollWidth <= box.clientWidth; })()`), "390 px: the reason is in its place");
+  writeFileSync(join(dirname(output), "reason-390.png"), Buffer.from((await page.send("Page.captureScreenshot", { format: "png" })).data, "base64"));
+  await page.send("Emulation.clearDeviceMetricsOverride");
+  await run(`document.querySelector("#export-review-run").focus();`);
+  await key("Enter");
+  await frames();
+  assert.equal(await focused(), "export-pages-show");
+  assert.ok(await page.evaluate(`(() => { const box = document.querySelector("#export-pages-changed").getBoundingClientRect(), footer = document.querySelector(".export-footer").getBoundingClientRect(); return box.top >= 0 && box.bottom <= footer.top; })()`), "the message is in view");
+  await key("Enter");
+  await reviewed();
+  assert.equal(await countLine(), "2 entries");
+});
+
+add("review: the layer is gone, and following is off", async (id) => {
+  const deck = await printed(id);
+  await open(id);
+  const following = async (on) => run(`const box = document.querySelector("#setting-follow"); if (box.checked !== ${on}) box.click();`);
+  await following(false);
+  try {
+    await vector();
+    await check();
+    await deck.edit({ op: "delete", id: deck.layers.Outside }, deck.ids[0]);
+    // The entry is still there for a moment.
+    await run(`document.querySelector(${JSON.stringify(entry(deck, "contentOutsideMargins", "Outside"))}).click();`);
+    await wait(DIALOG_GONE, "the dialog closes");
+    await calm();
+    await wait(`document.querySelector("#status").textContent === "This layer is no longer available."`, "the message");
+    assert.equal(await page.evaluate(`document.querySelectorAll(".layer.selected").length`), 0);
+  } finally { await following(true); }
+});
+
+add("after a failed review, an export still tells its warnings", async (id) => {
+  await printed(id);
+  await open(id);
+  await vector();
+  await run(`gate.hold = "POST .*/export-review$";`);
+  await press("#export-review-run");
+  await wait("gate.held.length === 1", "the review waits");
+  await release("drop");
+  await wait(`document.querySelector("#export-review-error")`, "the review failed");
+  await press("#export-confirm");
+  await exportEnds();
+  assert.match(await text("#export-other-warnings") ?? "", /^The export has 2 more warnings\./);
+  assert.match(await text("#export-warnings") ?? "", /Card|1 effect was rasterized/);
 });
 
 add("review: 300 entries, narrow windows", async (id) => {
