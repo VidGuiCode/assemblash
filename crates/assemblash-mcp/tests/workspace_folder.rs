@@ -337,7 +337,9 @@ fn a_picture_never_shows_an_asset_of_another_workspace() {
             Agent::Alone { .. } => String::new(),
         };
         // The project opens with all its files.
-        agent.call("get_document_state", json!({ "project": "deck" })).unwrap();
+        agent
+            .call("get_document_state", json!({ "project": "deck" }))
+            .unwrap();
         let bytes = std::fs::read(&first).unwrap();
         std::fs::remove_file(&first).unwrap();
         assert!(Command::new("mkfifo")
