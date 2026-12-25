@@ -36,8 +36,9 @@ const SELECTORS: [&str; 10] = [
     "parent",
 ];
 
-/// The names beside `arguments` that belong to the protocol, without `_meta`.
-const PROTOCOL: [&str; 3] = ["task", "inputResponses", "requestState"];
+/// The names beside `arguments` that belong to the protocol and have answers
+/// of the client in them. `_meta` and `task` have none.
+const ANSWERS: [&str; 2] = ["inputResponses", "requestState"];
 
 /// A message that must not reach a tool.
 #[derive(Debug, Clone, PartialEq)]
@@ -118,7 +119,7 @@ pub(crate) fn read(text: &[u8]) -> Text {
 }
 
 /// A name of the client for a message to it. It can be very long.
-fn short(name: &str) -> String {
+pub(crate) fn short(name: &str) -> String {
     if name.chars().count() <= 80 {
         return name.to_owned();
     }
@@ -232,8 +233,9 @@ pub(crate) enum Holds<'a> {
 enum Place<'a> {
     BesideArguments,
     BesideParams,
-    /// The own names of the client are here, so a project in it is not ours.
-    Meta,
+    /// In `_meta` or in the `task` of the protocol. The own names of the
+    /// client are here, so a project in it is not ours.
+    Own(&'a str),
     /// Directly in an object that the tool does not know. The object is in
     /// one of the places above, or in `arguments`.
     Unknown(&'a str),
@@ -244,7 +246,7 @@ impl std::fmt::Display for Place<'_> {
         match self {
             Self::BesideArguments => f.write_str("beside `arguments`"),
             Self::BesideParams => f.write_str("beside `params`"),
-            Self::Meta => f.write_str("in `_meta`"),
+            Self::Own(object) => write!(f, "in `{object}`"),
             Self::Unknown(object) => write!(f, "in `{}`", short(object)),
         }
     }
@@ -307,9 +309,9 @@ pub(crate) fn misplaced(message: &Value, holds: Holds) -> Option<Refusal> {
 /// | does not read it | refused: "does not check" | permitted: it has no meaning there |
 /// | only reads files | permitted | as the first two rows |
 ///
-/// In `_meta`, only a guard counts. `null` asks for nothing, and neither does
-/// `dryRun: false`. A server of one project uses it for each call, so its
-/// name is always the same value.
+/// In `_meta` and `task`, only a guard counts. `null` asks for nothing, and
+/// neither does `dryRun: false`. A server of one project uses it for each
+/// call, so its name is always the same value.
 fn judge(
     tool: &Tool,
     found: &Found,
@@ -332,13 +334,13 @@ fn judge(
     let permitted = if guard.is_some() {
         guards::only_reads(&tool.name)
     } else {
-        !reads || matches!(found.place, Place::Meta)
+        !reads || matches!(found.place, Place::Own(_))
     };
     if permitted || (reads && arguments.get(known) == Some(found.value)) {
         return None;
     }
     if !reads {
-        let reason = guards::not_checked(&tool.name, known, &short(found.name));
+        let reason = guards::not_checked(&tool.name, known, found.name);
         return Some(ErrorData::invalid_params(reason, None));
     }
     if let (Holds::One(held), "project", Some(asked)) = (holds, known, found.value.as_str()) {
@@ -359,8 +361,8 @@ fn takes(tool: &Tool, name: &str) -> bool {
     known.is_some_and(|known| known.get(name).is_some())
 }
 
-/// Each name of a call in a place where no tool reads it, without the names
-/// of the protocol.
+/// Each name of a call in a place where no tool reads it, without the ones
+/// that belong to the protocol there.
 fn find<'a>(
     message: &'a Value,
     params: &'a Map<String, Value>,
@@ -382,9 +384,11 @@ fn find<'a>(
         })
         .map(|entry| (entry, Place::BesideParams));
     for ((name, value), place) in beside.chain(outside) {
-        if name == "_meta" {
-            objects.push((value, Place::Meta));
-        } else if !PROTOCOL.contains(&name.as_str()) {
+        // Beside `params`, the protocol has none of its names but `_meta`.
+        let protocol = matches!(place, Place::BesideArguments);
+        if name == "_meta" || (protocol && name == "task") {
+            objects.push((value, Place::Own(name)));
+        } else if !(protocol && ANSWERS.contains(&name.as_str())) {
             all.push(Found { name, value, place });
             objects.push((value, Place::Unknown(name)));
         }
@@ -526,6 +530,12 @@ mod tests {
                             "object in arguments",
                             "object beside arguments",
                             "object beside params",
+                            "task",
+                            "inputResponses",
+                            "requestState",
+                            "task beside params",
+                            "inputResponses beside params",
+                            "requestState beside params",
                         ] {
                             let mut message = call(name, inside.clone());
                             let object = json!({ sent.clone(): value });
@@ -540,20 +550,34 @@ mod tests {
                                 "object beside arguments" => {
                                     message["params"]["ownThing"] = object;
                                 }
-                                _ => message["ownThing"] = object,
+                                "object beside params" => message["ownThing"] = object,
+                                _ => match place.split_once(' ') {
+                                    Some((part, _)) => message[part] = object,
+                                    None => message["params"][place] = object,
+                                },
                             }
                             let same = state == "the same";
-                            let want = if is_guard {
+                            // The protocol has these two, for the client.
+                            let free = ["inputResponses", "requestState"].contains(&place);
+                            let want = if free {
+                                None
+                            } else if is_guard {
                                 if guards::only_reads(name) || (reads && same) {
                                     None
                                 } else if reads {
                                     Some("in `arguments` and send")
                                 } else if known == "dryRun" {
                                     Some("has no dry run")
+                                } else if name == "change_pages" && known == "expectedRevision" {
+                                    Some("only in `change`, with the action removeUnchanged")
                                 } else {
                                     Some("does not check")
                                 }
-                            } else if !reads || same || place.starts_with("_meta") {
+                            } else if !reads
+                                || same
+                                || place.starts_with("_meta")
+                                || place == "task"
+                            {
                                 None
                             } else {
                                 Some("in `arguments` and send")

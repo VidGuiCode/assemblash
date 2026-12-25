@@ -8,6 +8,8 @@
 use rmcp::model::Tool;
 use serde_json::{Map, Value};
 
+use crate::messages::short;
+
 const DRY_RUN: &str = "dryRun";
 const VERSION: &str = "expectedVersion";
 const REVISION: &str = "expectedRevision";
@@ -111,7 +113,13 @@ pub(crate) fn checks(tool: &Tool, guard: &str) -> bool {
 
 /// The refusal of a guard that the tool does not check.
 pub(crate) fn not_checked(tool: &str, guard: &str, sent: &str) -> String {
+    let sent = short(sent);
     match guard {
+        REVISION if tool == "change_pages" => format!(
+            "{tool} checks `{REVISION}` only in `change`, with the action removeUnchanged, so \
+             `{sent}` cannot protect anything here. Nothing was changed. Put it there, or send \
+             the call without `{sent}` when the tool must really do it"
+        ),
         DRY_RUN => format!(
             "{tool} has no dry run, so `{sent}` cannot protect anything. Nothing was changed. \
              Send the call without `{sent}` only when the tool must really do it"
@@ -158,6 +166,7 @@ pub(crate) fn refusal(tool: &Tool, arguments: &Map<String, Value>) -> Option<Str
         return None;
     }
     let spelling = |sent: &str, known: &str| {
+        let sent = short(sent);
         format!(
             "{name} does not know the argument `{sent}`; its name is `{known}`. Nothing was \
              changed. Send the call again with `{known}`"
@@ -174,13 +183,13 @@ pub(crate) fn refusal(tool: &Tool, arguments: &Map<String, Value>) -> Option<Str
 
     if let Some(change) = arguments.get("change").and_then(Value::as_object) {
         if name == "change_pages" {
-            if let Some(sent) = asks_for_dry_run(change, "") {
+            if let Some(sent) = asks_for_dry_run(change, "").map(short) {
                 return Some(format!(
                     "`{sent}` is not a part of a page change. Nothing was changed. For a dry \
                      run, put `{DRY_RUN}` beside `change`, not in it"
                 ));
             }
-            if let Some(sent) = misspelled(change, REVISION) {
+            if let Some(sent) = misspelled(change, REVISION).map(short) {
                 return Some(format!(
                     "a page change does not know `{sent}`; its name is `{REVISION}`, for the \
                      action removeUnchanged. Nothing was changed. Send the call again with \
@@ -189,7 +198,7 @@ pub(crate) fn refusal(tool: &Tool, arguments: &Map<String, Value>) -> Option<Str
             }
             let other = change.iter().find_map(|(sent, value)| {
                 let known = guard(sent, value).filter(|known| *known != REVISION)?;
-                Some((sent, known))
+                Some((short(sent), known))
             });
             if let Some((sent, known)) = other {
                 let next = if checks(tool, known) {
@@ -211,7 +220,7 @@ pub(crate) fn refusal(tool: &Tool, arguments: &Map<String, Value>) -> Option<Str
             .filter_map(Value::as_object)
             .flatten()
             .find(|(sent, value)| guard(sent, value).is_some());
-        if let Some((sent, _)) = sent {
+        if let Some(sent) = sent.map(|(sent, _)| short(sent)) {
             return Some(format!(
                 "`{sent}` is not a part of a variant, and {name} does not check it. Nothing was \
                  changed. Send the call without `{sent}` only when the tool must really do it"
@@ -318,6 +327,52 @@ mod tests {
                 None,
                 "{name}"
             );
+        }
+    }
+
+    /// `change_pages` checks the revision, but only in one place.
+    #[test]
+    fn a_revision_beside_a_page_change_is_told_where_it_belongs() {
+        let router = AssemblashMcp::all_tools();
+        let tool = router.get("change_pages").unwrap();
+        for sent in [REVISION, "expected_revision"] {
+            let arguments = json!({ "change": { "action": "remove" }, sent: "1-a" });
+            let text = refusal(tool, arguments.as_object().unwrap()).unwrap();
+            for part in [
+                "only in `change`, with the action removeUnchanged",
+                "Nothing was changed",
+                "Put it there",
+                sent,
+            ] {
+                assert!(text.contains(part), "{part}: {text}");
+            }
+        }
+    }
+
+    /// A client can send a name of each length. The answer has a part of it.
+    #[test]
+    fn a_refusal_has_only_a_part_of_a_long_name() {
+        let router = AssemblashMcp::all_tools();
+        // Signs do not count, so this is still the name of a guard.
+        let long = |known: &str| format!("{known}{}", "-".repeat(5000));
+        for tool in router.list_all() {
+            for known in GUARDS {
+                let name = long(known);
+                let value = if known == DRY_RUN {
+                    json!(true)
+                } else {
+                    json!("x")
+                };
+                for arguments in [
+                    json!({ name.clone(): value }),
+                    json!({ "change": { name.clone(): value } }),
+                    json!({ "variants": [{ name.clone(): value }] }),
+                ] {
+                    if let Some(text) = refusal(&tool, arguments.as_object().unwrap()) {
+                        assert!(text.chars().count() < 600, "{}: {text}", tool.name);
+                    }
+                }
+            }
         }
     }
 

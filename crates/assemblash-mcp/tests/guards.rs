@@ -474,7 +474,12 @@ fn refused(project: &str, pages: &[Value], layer: &Value) -> Vec<(&'static str, 
         add(
             tool,
             with(arguments, name, value),
-            &format!("{tool} does not check"),
+            // It checks this one in another place.
+            &if (tool, name) == ("change_pages", "expectedRevision") {
+                "only in `change`, with the action removeUnchanged".to_owned()
+            } else {
+                format!("{tool} does not check")
+            },
         );
     }
     add(
