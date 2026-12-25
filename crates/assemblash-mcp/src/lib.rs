@@ -29,6 +29,7 @@ mod messages;
 mod project_stdio;
 pub mod relay;
 pub mod server;
+mod stateless;
 pub mod templates;
 pub mod write_tools;
 pub mod writes;

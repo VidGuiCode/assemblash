@@ -186,6 +186,17 @@ struct Relay {
     stdin: Option<ChildStdin>,
     lines: mpsc::Receiver<String>,
     next_id: u64,
+    /// The `_meta` of each request, for a client that sends no `initialize`.
+    meta: Option<Value>,
+}
+
+/// What a client of the protocol 2026-07-28 says in each request.
+fn names() -> Value {
+    json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": { "name": "relay-test", "version": "0" },
+        "io.modelcontextprotocol/clientCapabilities": {}
+    })
 }
 
 impl Relay {
@@ -200,6 +211,13 @@ impl Relay {
     fn start_with_stderr(root: &Path, environment: &[(&str, &str)], stderr: Stdio) -> Self {
         let mut relay = Self::spawn(Command::new(binary()), root, environment, stderr);
         relay.initialize();
+        relay
+    }
+
+    /// A client of the protocol 2026-07-28, which sends no `initialize`.
+    fn start_stateless(root: &Path) -> Self {
+        let mut relay = Self::spawn(Command::new(binary()), root, &[], Stdio::null());
+        relay.meta = Some(names());
         relay
     }
 
@@ -238,6 +256,7 @@ impl Relay {
             stdin,
             lines,
             next_id: 1,
+            meta: None,
         }
     }
 
@@ -265,7 +284,10 @@ impl Relay {
 
     /// Sends a request and waits for its answer. Every line on the way must
     /// be protocol.
-    fn request(&mut self, method: &str, params: Value) -> Value {
+    fn request(&mut self, method: &str, mut params: Value) -> Value {
+        if let Some(meta) = &self.meta {
+            params["_meta"] = meta.clone();
+        }
         let id = self.next_id;
         self.request_text(
             &json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string(),
@@ -397,12 +419,22 @@ fn the_relay_works_on_a_project_the_editor_has_open() {
 
 #[test]
 fn an_agent_that_started_first_makes_way_for_the_editor_and_back() {
+    an_agent_that_started_first_makes_way_for_the_editor_and_back_for(Relay::start);
+}
+
+/// The same for a client that sends no `initialize`.
+#[test]
+fn an_agent_that_started_first_makes_way_for_the_editor_and_back_without_initialize() {
+    an_agent_that_started_first_makes_way_for_the_editor_and_back_for(Relay::start_stateless);
+}
+
+fn an_agent_that_started_first_makes_way_for_the_editor_and_back_for(start: fn(&Path) -> Relay) {
     let scratch = tempfile::tempdir().unwrap();
     let root = workspace(scratch.path());
 
     // The agent starts first, with no editor: it serves the workspace itself
     // and holds the project it works on.
-    let mut relay = Relay::start(&root);
+    let mut relay = start(&root);
     relay
         .call(
             "create_project",
@@ -679,12 +711,22 @@ fn a_slow_local_export_is_cancelled_when_the_editor_arrives() {
 /// there, and then works in its own workspace.
 #[test]
 fn an_editor_of_another_workspace_on_the_same_port_is_not_used() {
+    an_editor_of_another_workspace_on_the_same_port_is_not_used_for(Relay::start);
+}
+
+/// The same for a client that sends no `initialize`.
+#[test]
+fn an_editor_of_another_workspace_on_the_same_port_is_not_used_without_initialize() {
+    an_editor_of_another_workspace_on_the_same_port_is_not_used_for(Relay::start_stateless);
+}
+
+fn an_editor_of_another_workspace_on_the_same_port_is_not_used_for(start: fn(&Path) -> Relay) {
     let scratch = tempfile::tempdir().unwrap();
     let workspace_a = workspace(&scratch.path().join("a"));
     let workspace_b = workspace(&scratch.path().join("b"));
     let editor_a = Editor::start(&workspace_a, false);
     let port = editor_a.base.rsplit(':').next().unwrap().to_owned();
-    let mut relay = Relay::start(&workspace_a);
+    let mut relay = start(&workspace_a);
     relay.call("list_projects", json!({})).unwrap();
     drop(editor_a);
     assert!(workspace_a.join("running.json").is_file());
@@ -1524,6 +1566,16 @@ fn an_editor_that_was_refused_one_time_is_asked_again() {
 /// here). The relay starts a new one and the call succeeds.
 #[test]
 fn a_session_the_editor_ended_for_idleness_is_renewed() {
+    a_session_the_editor_ended_for_idleness_is_renewed_for(Relay::start);
+}
+
+/// The same for a client that sends no `initialize`.
+#[test]
+fn a_session_the_editor_ended_for_idleness_is_renewed_without_initialize() {
+    a_session_the_editor_ended_for_idleness_is_renewed_for(Relay::start_stateless);
+}
+
+fn a_session_the_editor_ended_for_idleness_is_renewed_for(start: fn(&Path) -> Relay) {
     let scratch = tempfile::tempdir().unwrap();
     let root = workspace(scratch.path());
     let editor = Editor::start_with(
@@ -1539,7 +1591,7 @@ fn a_session_the_editor_ended_for_idleness_is_renewed() {
     );
     assert_eq!(status, 201);
 
-    let mut relay = Relay::start(&root);
+    let mut relay = start(&root);
     relay.call("list_projects", json!({})).unwrap();
     let agents = || editor.api("GET", "/api/activity", None).1["agents"].clone();
     assert_eq!(agents(), json!([{ "name": "relay-test" }]));
@@ -1566,6 +1618,16 @@ fn a_session_the_editor_ended_for_idleness_is_renewed() {
 /// sends the token) and uses it, so the agent does not lock the person out.
 #[test]
 fn an_editor_that_requires_the_token_is_found() {
+    an_editor_that_requires_the_token_is_found_for(Relay::start);
+}
+
+/// The same for a client that sends no `initialize`.
+#[test]
+fn an_editor_that_requires_the_token_is_found_without_initialize() {
+    an_editor_that_requires_the_token_is_found_for(Relay::start_stateless);
+}
+
+fn an_editor_that_requires_the_token_is_found_for(start: fn(&Path) -> Relay) {
     let scratch = tempfile::tempdir().unwrap();
     let root = workspace(scratch.path());
     let token = "relay-test-token-with-enough-length";
@@ -1585,7 +1647,7 @@ fn an_editor_that_requires_the_token_is_found() {
     let (status, _) = editor.api("GET", "/api/projects/guarded/document", None);
     assert_eq!(status, 200);
 
-    let mut relay = Relay::start(&root);
+    let mut relay = start(&root);
     let added = relay
         .call(
             "add_shape_layer",
@@ -1752,11 +1814,21 @@ impl LossyWay {
 /// again" would do the work two times. Before 1.17.11, the relay said that.
 #[test]
 fn a_lost_answer_to_a_change_does_not_tell_the_agent_to_do_it_again() {
+    a_lost_answer_to_a_change_does_not_tell_the_agent_to_do_it_again_for(Relay::start);
+}
+
+/// The same for a client that sends no `initialize`.
+#[test]
+fn a_lost_answer_to_a_change_does_not_tell_the_agent_to_do_it_again_without_initialize() {
+    a_lost_answer_to_a_change_does_not_tell_the_agent_to_do_it_again_for(Relay::start_stateless);
+}
+
+fn a_lost_answer_to_a_change_does_not_tell_the_agent_to_do_it_again_for(start: fn(&Path) -> Relay) {
     let scratch = tempfile::tempdir().unwrap();
     let root = workspace(scratch.path());
     let editor = Editor::start(&root, false);
     let way = LossyWay::before(&editor, &root);
-    let mut relay = Relay::start(&root);
+    let mut relay = start(&root);
     relay
         .call(
             "create_project",
@@ -1949,4 +2021,237 @@ fn the_relay_checks_for_an_older_editor_and_does_not_judge_a_newer_one() {
         }
         drop(relay);
     }
+}
+
+/// Before 1.17.11, the relay took `initialize` as the only sign of a client.
+/// A client of the protocol 2026-07-28 sends none, so an agent that started
+/// before the editor kept its projects locked until its next call, and each
+/// call after that failed.
+#[test]
+fn a_quiet_client_without_initialize_gives_its_projects_to_the_editor() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = workspace(scratch.path());
+    let mut relay = Relay::start_stateless(&root);
+    assert!(relay.request("server/discover", json!({}))["result"].is_object());
+    let new = json!({ "project": "p", "width": 40.0, "height": 30.0 });
+    relay.call("create_project", new).unwrap();
+    relay
+        .call("get_document_state", json!({ "project": "p" }))
+        .unwrap();
+    assert_eq!(lock_pid(&root, "p"), Some(u64::from(relay.child.id())));
+    // The agent says nothing more.
+    let editor = Editor::start(&root, true);
+    wait_until("the relay to release the project", || {
+        editor.api("GET", "/api/projects/p/document", None).0 == 200
+    });
+    assert_eq!(lock_pid(&root, "p"), Some(u64::from(editor.child.id())));
+
+    // Each new editor gets the client, also at another address.
+    editor.stop();
+    for _ in 0..2 {
+        let editor = Editor::start(&root, true);
+        let answer = relay.request("tools/list", json!({}));
+        assert_eq!(answer["result"]["resultType"], "complete", "{answer}");
+        relay
+            .call("get_document_state", json!({ "project": "p" }))
+            .unwrap();
+        assert_eq!(
+            editor.api("GET", "/api/activity", None).1["agents"],
+            json!([{ "name": "relay-test" }])
+        );
+        editor.stop();
+    }
+    relay.finish();
+}
+
+/// The answers of an editor through the relay are the answers of the local
+/// server, for each kind of request that a client of this protocol sends.
+#[test]
+fn a_client_without_initialize_gets_the_same_answers_with_an_editor() {
+    let scratch = tempfile::tempdir().unwrap();
+    let mut seen = Vec::new();
+    for with_editor in [false, true] {
+        let root = workspace(&scratch.path().join(with_editor.to_string()));
+        let editor = with_editor.then(|| Editor::start(&root, true));
+        let mut relay = Relay::start_stateless(&root);
+        let call = |name: &str| json!({ "name": name, "arguments": {} });
+        let mut answers = vec![
+            relay.request("tools/call", call("list_projects")),
+            relay.request("tools/list", json!({})),
+            relay.request("tools/call", call("no_such_tool")),
+            relay.request("tools/call", call("delete_project")),
+            relay.request("no/such", json!({})),
+        ];
+        for capabilities in [None, Some(json!(3))] {
+            let mut meta = names();
+            let key = "io.modelcontextprotocol/clientCapabilities";
+            match capabilities {
+                Some(value) => meta[key] = value,
+                None => {
+                    meta.as_object_mut().unwrap().remove(key);
+                }
+            }
+            relay.meta = Some(meta);
+            let answer = relay.request("tools/call", call("list_projects"));
+            assert_eq!(answer["error"]["code"], -32602, "{answer}");
+            answers.push(answer);
+        }
+        // The client may omit its name.
+        let mut meta = names();
+        meta.as_object_mut()
+            .unwrap()
+            .remove("io.modelcontextprotocol/clientInfo");
+        relay.meta = Some(meta);
+        answers.push(relay.request("tools/call", call("list_projects")));
+        // The text, because the order of the names counts too.
+        seen.push(answers.iter().map(Value::to_string).collect::<Vec<_>>());
+        relay.finish();
+        drop(editor);
+    }
+    let [local, editor] = <[Vec<String>; 2]>::try_from(seen).unwrap();
+    assert!(
+        local[0].contains(r#""resultType":"complete""#),
+        "{}",
+        local[0]
+    );
+    for (local, editor) in local.iter().zip(&editor) {
+        assert_eq!(editor, local);
+    }
+}
+
+/// A client that names itself in no usable way still gets its session, and a
+/// person sees a fixed name.
+#[test]
+fn a_client_without_a_name_gets_a_fixed_one() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = workspace(scratch.path());
+    let editor = Editor::start(&root, true);
+    for client in [None, Some(json!({ "name": "one" })), Some(json!("one"))] {
+        let mut relay = Relay::start_stateless(&root);
+        let mut meta = names();
+        let key = "io.modelcontextprotocol/clientInfo";
+        match client {
+            Some(client) => meta[key] = client,
+            None => {
+                meta.as_object_mut().unwrap().remove(key);
+            }
+        }
+        relay.meta = Some(meta);
+        relay.call("list_projects", json!({})).unwrap();
+        assert_eq!(
+            editor.api("GET", "/api/activity", None).1["agents"],
+            json!([{ "name": "MCP client" }])
+        );
+        relay.finish();
+        wait_until("the relay to disconnect", || {
+            editor.api("GET", "/api/activity", None).1["agents"] == json!([])
+        });
+    }
+    drop(editor);
+}
+
+/// Claude Code and Codex ask `server/discover` first. With an editor, they
+/// get an error and use `initialize`. The question starts no session, so the
+/// person sees the agent one time. Another protocol starts none either.
+#[test]
+fn a_question_for_the_protocols_starts_no_session() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = workspace(scratch.path());
+    let editor = Editor::start(&root, true);
+    let agents = || editor.api("GET", "/api/activity", None).1["agents"].clone();
+    let mut relay = Relay::start_stateless(&root);
+    let answer = relay.request("server/discover", json!({}));
+    assert!(answer["error"].is_object(), "{answer}");
+    let mut meta = names();
+    meta["io.modelcontextprotocol/protocolVersion"] = json!("2027-01-01");
+    relay.meta = Some(meta);
+    let answer = relay.request("tools/list", json!({}));
+    assert!(answer["error"].is_object(), "{answer}");
+    assert_eq!(agents(), json!([]));
+
+    relay.meta = None;
+    relay.initialize();
+    relay.call("list_projects", json!({})).unwrap();
+    assert_eq!(agents(), json!([{ "name": "relay-test" }]));
+    // A client with a session can use the names too.
+    relay.meta = Some(names());
+    let answer = relay.request("tools/list", json!({}));
+    assert_eq!(answer["result"]["resultType"], "complete", "{answer}");
+    relay.meta = None;
+    let answer = relay.request("tools/list", json!({}));
+    assert_eq!(answer["result"].get("resultType"), None);
+    assert_eq!(agents(), json!([{ "name": "relay-test" }]));
+    relay.finish();
+    drop(editor);
+}
+
+/// The local server stops when its first message is a notification. Before
+/// 1.17.11, each later call then failed: "the local MCP server stopped".
+#[test]
+fn a_cancellation_as_the_first_message_does_not_stop_the_local_server() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = workspace(scratch.path());
+    let cancel = json!({ "jsonrpc": "2.0", "method": "notifications/cancelled",
+                         "params": { "requestId": 77 } });
+    let mut relay = Relay::start_stateless(&root);
+    // The first message of all, and the first one after the question.
+    relay.write(&cancel);
+    assert!(relay.request("server/discover", json!({}))["result"].is_object());
+    relay.write(&cancel);
+    relay.call("list_projects", json!({})).unwrap();
+    // The first message for the local server after an editor.
+    let editor = Editor::start(&root, true);
+    relay.call("list_projects", json!({})).unwrap();
+    editor.stop();
+    relay.write(&cancel);
+    relay.call("list_projects", json!({})).unwrap();
+    relay.finish();
+
+    // An editor that comes and goes before the first real request.
+    let mut relay = Relay::start_stateless(&root);
+    assert!(relay.request("server/discover", json!({}))["result"].is_object());
+    let editor = Editor::start(&root, true);
+    assert!(relay.request("server/discover", json!({}))["error"].is_object());
+    editor.stop();
+    relay.write(&cancel);
+    relay.call("list_projects", json!({})).unwrap();
+    relay.finish();
+}
+
+/// What an editor gets: a message with the names of the protocol without
+/// these three, and each other message as the client sent it.
+#[test]
+fn an_editor_gets_only_the_names_of_the_protocol_removed() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = workspace(scratch.path());
+    let asked = pretend_editor(&root, "9.0.0");
+    let mut relay = Relay::start_stateless(&root);
+    let mut meta = names();
+    meta["progressToken"] = json!("t");
+    meta["example.org/own"] = json!({ "a": [1, null] });
+    relay.meta = Some(meta);
+    let answer = relay.request(
+        "tools/call",
+        json!({ "name": "move_layer", "arguments": { "dx": 1.0 }, "task": null }),
+    );
+    assert_eq!(answer["result"]["resultType"], "complete", "{answer}");
+    let left = json!({ "progressToken": "t", "example.org/own": { "a": [1, null] } });
+    assert_eq!(
+        std::mem::take(&mut *asked.lock().unwrap()),
+        [
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "move_layer", "arguments": { "dx": 1.0 }, "task": null, "_meta": left } })
+        ]
+    );
+    // Other versions go on unchanged, in the session that is there now.
+    for version in [json!("2025-11-25"), json!("2027-01-01"), json!(3)] {
+        let mut meta = names();
+        meta["io.modelcontextprotocol/protocolVersion"] = version;
+        relay.meta = Some(meta.clone());
+        let answer = relay.request("tools/call", json!({ "name": "move_layer" }));
+        assert_eq!(answer["result"].get("resultType"), None, "{answer}");
+        let arrived = std::mem::take(&mut *asked.lock().unwrap());
+        assert_eq!(arrived[0]["params"]["_meta"], meta);
+    }
+    drop(relay);
 }

@@ -40,6 +40,12 @@
 //! The editor ends a session that stays idle (five minutes by default). The
 //! relay then starts a new session and sends the request again.
 //!
+//! # A client without `initialize`
+//!
+//! Since the protocol 2026-07-28, a client can start no session. The relay
+//! then sends an `initialize` of its own when the first request shows such a
+//! client. All of the above is the same for both; see [`crate::stateless`].
+//!
 //! # Every request is answered
 //!
 //! A request that cannot be delivered, whose answer stream ends early, or
@@ -71,6 +77,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
 
 use crate::messages::{self, Holds, Refusal, Text};
+use crate::stateless;
 use crate::{AssemblashMcp, Backend, McpError, MCP_PATH};
 
 /// How often the relay asks whether an editor runs.
@@ -137,7 +144,8 @@ struct RemoteInner {
     endpoint: String,
     token: Option<String>,
     session: Mutex<Option<Session>>,
-    /// The client's `initialize`, for a session that must be started again.
+    /// The `initialize` of the client, or the own one for a client that sends
+    /// none, for a session that must be started again.
     initialize: Mutex<Option<Value>>,
     /// Held while a new session is started, so two requests that both find
     /// the session expired start one new session, not two.
@@ -376,7 +384,8 @@ struct Relay {
     backend: Backend,
     output: Output,
     target: Target,
-    /// The client's own `initialize` request, once it was sent to a target.
+    /// The `initialize` of the client, once it was sent to a target, or the
+    /// own one for a client that sends none. With it, a client is connected.
     initialize: Option<Value>,
     /// Whether the client has said `notifications/initialized`.
     initialized: bool,
@@ -422,13 +431,23 @@ impl Relay {
                 remote.set_initialize(&message);
             }
         } else {
+            if method == "notifications/cancelled" {
+                self.output.cancelled(&message["params"]["requestId"]);
+            }
+            if self.initialize.is_none() && !method.is_empty() && request_id(&message).is_none() {
+                // No request of this client is at a target that could use it,
+                // and the local server stops when it is the first message.
+                return;
+            }
             self.choose_target(false);
+            if self.initialize.is_none() {
+                if let Some(initialize) = stateless::own_initialize(&message) {
+                    self.start_for_client(initialize);
+                }
+            }
         }
         if method == "notifications/initialized" {
             self.initialized = true;
-        }
-        if method == "notifications/cancelled" {
-            self.output.cancelled(&message["params"]["requestId"]);
         }
         match &mut self.target {
             Target::Remote(remote) => {
@@ -657,6 +676,17 @@ impl Relay {
                 None
             }
         }
+    }
+
+    /// Starts the session of a client that sends no `initialize`, at the
+    /// target that is chosen now and at each later one.
+    fn start_for_client(&mut self, initialize: Value) {
+        if let Target::Remote(remote) = &self.target {
+            remote.set_initialize(&initialize);
+        }
+        self.initialize = Some(initialize);
+        self.initialized = true;
+        self.replay();
     }
 
     /// Sends the client's `initialize` to a new target, keeping its answer
@@ -984,6 +1014,13 @@ impl Remote {
     /// Posts one message and passes every answer on. A request always gets
     /// an answer.
     fn post(&self, message: &Value, output: &Output) {
+        let translated = match stateless::to_session(message) {
+            Some(Err(refusal)) => return refuse(output, &refusal),
+            Some(Ok(message)) => Some(message),
+            None => None,
+        };
+        let is_translated = translated.is_some();
+        let message = translated.as_ref().unwrap_or(message);
         let session = self.session();
         // Without a session, the message would go to whatever answers there.
         let sent = match &session {
@@ -1002,8 +1039,11 @@ impl Remote {
         };
         match result {
             Ok(mut response) => {
-                let answers = read_response(&mut response, message.get("id"));
-                for answer in &answers {
+                let mut answers = read_response(&mut response, message.get("id"));
+                for answer in &mut answers {
+                    if is_translated && response_id(answer) == message.get("id") {
+                        stateless::from_session(&message["method"], answer);
+                    }
                     output.send(answer);
                 }
                 if answered(&answers, message.get("id")) {
