@@ -23,15 +23,17 @@ Each of these faults was also in 1.17.9.
 - MCP: `fill_template` fills all slots or none. Before, a call with `expectedVersion` stopped after the first slot, and one undo took back only the last slot. Now a fill is one step: the version increases by one, and one undo takes back all slots.
 - MCP: `fill_template` and `set_layer_box` change only the page that they read. If another folder has the place of the project, the call is refused with `projectReplaced`. If the first page was removed, `fill_template` needs a `pageId`. Before, these tools could change another project, or a layer with the same id on another page. `set_layer_box` could also give a wrong position when another client moved the layer in the same moment.
 - An export or a review of a page set takes the same page as an export of that project alone. When the first page of a project was removed, this is now the first page of its page list. Before, the page set exported the removed page. If Assemblash cannot read the page list or this page, it refuses the page set. This applies to HTTP, MCP and the command line.
-- When the folder of the workspace is renamed or replaced while the editor runs, Studio and agents no longer get an answer from the other folder. This includes the list of projects and the small pictures of the projects and pages. Before, some requests answered with empty lists and made a new workspace at the old path. Then you could not put the folder back. Now these requests are refused with `folderReplaced`, and nothing is made.
+- When the folder of the workspace is renamed or replaced while the editor runs, Studio and agents no longer get an answer from the other folder. This includes the list of projects, and the pictures of the projects and pages with their images. Before, some requests answered with empty lists and made a new workspace at the old path. Then you could not put the folder back. Now these requests are refused with `folderReplaced`, and nothing is made.
 - A new project is refused in a folder that still has the page list of another project. Before, the project was made, and its pages could not be opened.
 - In a copy of a project with a new name, each page with the name of the original gets the new name. Before, only the first page got it.
-- A layer exactly on the margin line, on the trim edge or on the bleed edge gives no false warning. Before, some usual margins in millimetres gave one.
-- While **Settings** is open, no key acts on the page behind it. **Enter** presses the button that has the keyboard. **Escape** closes **Settings** and keeps the selection.
+- A layer exactly on the margin line, on the trim edge or on the bleed edge gives no false warning. Before, some usual margins in millimetres gave one. A layer that is less than 0.000005 pixel past a line is on this line. A layer that is 0.00001 pixel past it gives the warning.
+- While **Settings** is open, no key acts on the page behind it. **Enter** presses the button that has the keyboard. **Escape** closes **Settings** and keeps the selection. A key that you still hold when **Settings** closes does nothing on the page until you release it.
 - Styled text: your own edits no longer make the open editor old. Before, **Apply** was refused after you moved a layer, and only **Discard** helped. A change of another client is still refused, and your text stays.
-- Styled text: **Apply** keeps the keyboard while Studio waits. Before, the next **Backspace** could delete the text layer.
+- Styled text: from the press on **Apply** or on **Discard draft and load current runs**, the button keeps the keyboard until you do something else. This includes the wait, a refusal and a lost answer. Before, the next **Backspace** could delete the text layer.
+- Styled text: a quick second press on **Apply** sends nothing. When the page has another state than the open editor, Studio says it, also when the version number is the same.
 - A number field that is empty or not complete keeps its value when you leave it. Before, Studio saved 0. An empty margin in the canvas settings still means "no margin".
-- Layers panel: a second quick drag puts the layer where you drop it. Before, it could go to a wrong place. A drop at the same place makes no step and keeps the redo steps.
+- Layers panel: a second quick drag puts the layer where you drop it. Before, it could go to a wrong place. A drop at the same place makes no step and keeps the redo steps. If the layer of the drop place is not there anymore, or went into the group that you move, Studio says that the change was not saved.
+- MCP: `assemblash mcp --project` makes no default workspace when an agent reads the list of fonts.
 - Home: the button that clears a search no longer goes away for a moment while Studio reads the list again.
 
 ### Changed
@@ -45,7 +47,6 @@ Each of these faults was also in 1.17.9.
 These limits are also in 1.17.9.
 
 - After a click on a button, layer keys still act on the selected layer. This also occurs after **Move page down**, after the undo of an agent step, and while the dialog of a QR code waits. Use **Undo**.
-- Styled text: after a change of another client, **Apply** or the message can lose the keyboard. After a refusal, click in the panel before you use a key.
 - After a refused edit, an undo that waits can take back an older step. Use **Redo**, and wait for **All changes saved** before you undo.
 - In number fields, use the decimal mark of your browser. In a dash pattern, a comma always separates numbers: write `8.5, 4`.
 - Studio can drop a typed value without a message when another client deletes the layer.
@@ -58,7 +59,7 @@ These limits are also in 1.17.9.
 - **No warnings** is not a proof for a rotated or clipped group. A hidden text can give a warning.
 - A second large export can wait for the first one. A cancelled export can still write its file.
 - A dry run can repair the page list of a project after an interrupted save. It changes no content.
-- With an earlier editor that is still open, a new project and a copy follow the rules of that editor. Restart the editor after an update.
+- When an earlier editor is still open, an AI tool gets the behaviour of that editor for the other tools, for example a new project, a copy, a fill of one slot and `set_layer_box`. Restart the editor after an update.
 - Assemblash ignores a wrong argument name of an MCP tool, except the dry run and the guards that are in the [automation guide](docs/automation.md#mcp). Read the answer. A `dryRun` beside `arguments` is ignored. When a message has the same name two times, the last one counts.
 - Files of a refused `page add-images` command can stay in `assets`.
 - Do not edit a layer in Studio if another program stores whole numbers above 2^53 in it. Studio rounds them.
