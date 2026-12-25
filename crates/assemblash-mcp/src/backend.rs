@@ -975,14 +975,7 @@ impl Backend {
             .layers
             .into_iter()
             .find(|layer| layer.id == id)
-            .ok_or_else(|| {
-                ApiError::new(
-                    axum_status_not_found(),
-                    "noSuchLayer",
-                    format!("no layer {id:?} in this document"),
-                )
-                .with_details(serde_json::json!({ "id": id }))
-            })
+            .ok_or_else(|| no_such_layer(id))
     }
 
     /// What is wrong with a document, if anything.
@@ -1490,6 +1483,15 @@ impl Backend {
             Ok((self.project_name(project), session.document().clone()))
         })
     }
+}
+
+pub(crate) fn no_such_layer(id: &str) -> ApiError {
+    ApiError::new(
+        axum_status_not_found(),
+        "noSuchLayer",
+        format!("no layer {id:?} in this document"),
+    )
+    .with_details(serde_json::json!({ "id": id }))
 }
 
 fn layer_list(document: &Document) -> LayerList {

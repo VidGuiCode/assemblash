@@ -554,9 +554,9 @@ async fn a_fill_is_one_step_or_nothing() {
     client.cancel().await.unwrap();
 }
 
-/// The page that gives the slots is the page that changes: not another folder
-/// that has the place of the project now, and not another page with the same
-/// layer id.
+/// The page that gives the slots or the box is the page that changes: not
+/// another folder that has the place of the project now, and not another page
+/// with the same layer id.
 #[tokio::test]
 async fn a_change_goes_only_to_the_page_that_was_read() {
     let scratch = tempfile::tempdir().unwrap();
@@ -585,10 +585,14 @@ async fn a_change_goes_only_to_the_page_that_was_read() {
     std::fs::rename(&twin, &project).unwrap();
     let before = bytes(&project);
     let fill = json!({ "values": values });
+    let place = json!({ "layerId": HEADLINE, "x": 5.0, "width": 90.0 });
     for (tool, asked, more) in [
         ("fill_template", &fill, json!({ "expectedVersion": 0 })),
         ("fill_template", &fill, json!({})),
         ("fill_template", &fill, json!({ "dryRun": true })),
+        ("set_layer_box", &place, json!({ "expectedVersion": 0 })),
+        ("set_layer_box", &place, json!({})),
+        ("set_layer_box", &place, json!({ "dryRun": true })),
     ] {
         let mut asked = args(asked.clone()).unwrap();
         asked.extend(args(more).unwrap());
@@ -640,6 +644,42 @@ async fn a_change_goes_only_to_the_page_that_was_read() {
     let refused = format!("{:?}", refused.expect_err("no page is named"));
     assert!(refused.contains("pageIdRequired"), "{refused}");
     assert_eq!(bytes(&folder), before);
+
+    // The same layer id is on the removed page, with another box. The box is
+    // read on the page that has the layer now.
+    let find = |folder: &Path| {
+        let page: Document = serde_json::from_slice(&bytes(folder)).unwrap();
+        let layer = page.find_layer(&LayerId::new(HEADLINE)).unwrap().clone();
+        layer.transform
+    };
+    let was = find(&folder);
+    assert_ne!(was, find(&project));
+    let boxed = |more: Value| {
+        let mut asked = args(json!({ "project": "cards", "layerId": HEADLINE })).unwrap();
+        asked.extend(args(more).unwrap());
+        client.call_tool(call("set_layer_box", Some(asked)))
+    };
+    let stale = boxed(json!({ "x": 7.0, "expectedVersion": 40 })).await;
+    let stale = format!("{:?}", stale.expect_err("an old version"));
+    assert!(stale.contains("versionConflict"), "{stale}");
+    let wanted = json!({ "x": 7.0, "y": 9.0, "width": 90.0, "height": 45.0, "rotation": 30.0 });
+    let mut dry = wanted.clone();
+    dry["dryRun"] = json!(true);
+    let dry = structured(&boxed(dry).await.unwrap());
+    assert_eq!(dry["changed"][0], json!(HEADLINE));
+    assert!(dry["transaction"].is_null());
+    assert_eq!(bytes(&folder), before);
+    let done = structured(&boxed(wanted).await.unwrap());
+    assert_eq!(done["pageId"], json!(page));
+    let now = find(&folder);
+    assert_eq!((now.x, now.y, now.rotation), (7.0, 9.0, 30.0));
+    assert_eq!((now.width, now.height), (90.0, 45.0));
+    let same = boxed(json!({ "x": 7.0, "rotation": 30.0 })).await;
+    let same = format!("{:?}", same.expect_err("nothing to change"));
+    assert!(same.contains("already where this asks for"), "{same}");
+    let undo = args(json!({ "project": "cards" }));
+    client.call_tool(call("undo", undo)).await.unwrap();
+    assert_eq!(find(&folder), was);
     client.cancel().await.unwrap();
 }
 

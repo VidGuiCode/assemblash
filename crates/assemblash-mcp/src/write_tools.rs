@@ -27,7 +27,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer};
 
 use crate::backend::{
-    FontInstallReport, FontRemovalReport, ProjectDeleted, ProjectRenamed, ProjectSummary,
+    no_such_layer, FontInstallReport, FontRemovalReport, ProjectDeleted, ProjectRenamed,
+    ProjectSummary,
 };
 use crate::server::{to_error, AssemblashMcp};
 use crate::writes::{ExportResult, ImportedAsset, OpenedProject, WriteEnvelope, WriteOutcome};
@@ -1469,43 +1470,56 @@ impl AssemblashMcp {
         Parameters(args): Parameters<LayerBoxArgs>,
     ) -> Result<Json<WriteOutcome>, ErrorData> {
         let envelope = self.resolved(&args.write);
-        let layer = self
-            .backend()
-            .get_layer(
-                envelope.project.as_deref(),
-                envelope.page_id.as_deref(),
-                &args.layer_id,
-            )
-            .map_err(to_error)?;
         let id = LayerId::new(args.layer_id.clone());
-
-        let mut operations = Vec::new();
-        let dx = args.x.map_or(0.0, |x| x - layer.x);
-        let dy = args.y.map_or(0.0, |y| y - layer.y);
-        if dx != 0.0 || dy != 0.0 {
-            operations.push(Operation::Move {
-                id: id.clone(),
-                dx,
-                dy,
-            });
-        }
-        if args.width.is_some() || args.height.is_some() {
-            let width = args.width.unwrap_or(layer.width);
-            let height = args.height.unwrap_or(layer.height);
-            if width != layer.width || height != layer.height {
-                operations.push(Operation::Resize {
-                    id: id.clone(),
-                    width,
-                    height,
-                });
-            }
-        }
-        if let Some(degrees) = args.rotation {
-            if degrees != layer.rotation {
-                operations.push(Operation::Rotate { id, degrees });
-            }
-        }
-        if operations.is_empty() {
+        // This change of nothing only names the layer, which chooses the page.
+        let named = [Operation::Move {
+            id: id.clone(),
+            dx: 0.0,
+            dy: 0.0,
+        }];
+        // One lock holds the read of the box and the write.
+        let mut differs = false;
+        let outcome = self
+            .backend()
+            .apply_compiled(&envelope, "set layer box", &named, |compiler| {
+                let layer = compiler
+                    .document()
+                    .find_layer(&id)
+                    .ok_or_else(|| no_such_layer(&args.layer_id))?;
+                let now = layer.transform.clone();
+                let mut operations = Vec::new();
+                let dx = args.x.map_or(0.0, |x| x - now.x);
+                let dy = args.y.map_or(0.0, |y| y - now.y);
+                if dx != 0.0 || dy != 0.0 {
+                    operations.push(Operation::Move {
+                        id: id.clone(),
+                        dx,
+                        dy,
+                    });
+                }
+                let width = args.width.unwrap_or(now.width);
+                let height = args.height.unwrap_or(now.height);
+                if width != now.width || height != now.height {
+                    operations.push(Operation::Resize {
+                        id: id.clone(),
+                        width,
+                        height,
+                    });
+                }
+                if let Some(degrees) = args.rotation.filter(|to| *to != now.rotation) {
+                    operations.push(Operation::Rotate {
+                        id: id.clone(),
+                        degrees,
+                    });
+                }
+                differs = !operations.is_empty();
+                for operation in operations {
+                    compiler.apply(operation)?;
+                }
+                Ok(())
+            })
+            .map_err(to_error)?;
+        if !differs {
             return Err(ErrorData::invalid_request(
                 "the layer is already where this asks for: give an x, y, width, height, or \
                  rotation that differs from the layer's own"
@@ -1513,10 +1527,7 @@ impl AssemblashMcp {
                 None,
             ));
         }
-        self.backend()
-            .apply_batch(&envelope, "set layer box", &operations)
-            .map(Json)
-            .map_err(to_error)
+        Ok(Json(outcome))
     }
 
     /// Resizes a layer.
