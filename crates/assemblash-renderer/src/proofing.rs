@@ -141,6 +141,10 @@ fn rounded(value: f64) -> f64 {
     (value * 1_000_000.0).round() / 1_000_000.0
 }
 
+/// Two edges nearer than this, in pixels, are the same line. A box and a
+/// margin in millimetres reach the same line with different rounding.
+const SAME_LINE: f64 = 0.000_01;
+
 /// The four edges of a box, in the order top, right, bottom, left, each as
 /// a distance outward from the matching canvas edge. A positive value is
 /// outside the canvas; a negative value is inside it.
@@ -178,8 +182,8 @@ fn outside_margins(
         .filter(|((_, out), margin)| {
             // `out` is the distance outward from the trim edge; the margin
             // line is `margin` inward from it.
-            let crosses_margin = *out > rounded(-margin);
-            let reaches_trim = *out >= 0.0;
+            let crosses_margin = *out > SAME_LINE - margin;
+            let reaches_trim = *out >= -SAME_LINE;
             *margin > 0.0 && crosses_margin && (is_text || !reaches_trim)
         })
         .map(|((side, _), _)| *side)
@@ -214,7 +218,7 @@ fn inside_bleed(
     let sides: Vec<&str> = outward(document, bounds)
         .iter()
         .zip(widths)
-        .filter(|((_, out), width)| *width > 0.0 && *out >= 0.0 && *out < rounded(*width))
+        .filter(|((_, out), width)| *width > 0.0 && *out >= -SAME_LINE && *out < *width - SAME_LINE)
         .map(|((side, _), _)| *side)
         .collect();
     if sides.is_empty() {

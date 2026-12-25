@@ -258,3 +258,76 @@ fn margins_that_leave_no_safe_area_are_one_warning_and_never_a_panic() {
     });
     let _ = print_warnings(&document, 1.0);
 }
+
+/// Studio and other programs store a position with six decimals. A box on the
+/// line then differs from the line by less than that.
+fn stored(value: f64) -> f64 {
+    (value * 1e6).round() / 1e6
+}
+
+/// Millimetres in CSS pixels.
+fn mm(value: f64) -> f64 {
+    value * 96.0 / 25.4
+}
+
+#[test]
+fn a_box_exactly_on_the_margin_line_is_inside_the_safe_area() {
+    // An A4 page and a page with whole pixels.
+    for (page_width, page_height) in [(mm(210.0), mm(297.0)), (400.0, 300.0)] {
+        for step in 1..=40 {
+            let margin = mm(f64::from(step) * 0.5);
+            // A box of 50 x 40 in the first corner, and one in the last.
+            let on = |past: f64| {
+                let near = stored(margin) - past;
+                let far_x = stored(page_width - margin - 50.0) + past;
+                let far_y = stored(page_height - margin - 40.0) + past;
+                let mut document = document(serde_json::json!([
+                    rect(1, near, near, 50.0, 40.0),
+                    text(2, near, near, 50.0, 40.0),
+                    rect(3, far_x, far_y, 50.0, 40.0),
+                    text(4, far_x, far_y, 50.0, 40.0),
+                ]));
+                document.canvas.width = page_width;
+                document.canvas.height = page_height;
+                with_margins(document, margin)
+            };
+            let case = format!("{page_width} x {page_height}, margin {margin}");
+            assert!(codes(&on(0.0), 1.0).is_empty(), "{case}");
+            assert_eq!(
+                codes(&on(0.001), 1.0),
+                [CONTENT_OUTSIDE_MARGINS; 4],
+                "{case}, 0.001 px past the line"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_box_exactly_on_the_trim_and_on_the_bleed_edge_counts_as_there() {
+    for step in 1..=40 {
+        let bleed = mm(f64::from(step) * 0.5);
+        let bled = |x: f64, width: f64| {
+            let mut document = document(serde_json::json!([rect(1, x, 20.0, width, 10.0)]));
+            document.canvas.width = 200.0;
+            with_bleed(document, bleed)
+        };
+        // To the bleed edge on the left and on the right, with six decimals.
+        let full = bled(-stored(bleed), stored(200.0 + 2.0 * bleed));
+        assert!(codes(&full, 1.0).is_empty(), "bleed {bleed}");
+        let short = bled(-stored(bleed) + 0.001, stored(200.0 + 2.0 * bleed) - 0.002);
+        assert_eq!(codes(&short, 1.0), [CONTENT_INSIDE_BLEED], "bleed {bleed}");
+    }
+    // A width in millimetres: the box ends on the trim edge, give or take
+    // the last decimal, so it is art to the edge in both cases.
+    for last in [-0.000004, 0.0, 0.000004] {
+        let document = document(serde_json::json!([rect(
+            1,
+            100.0,
+            20.0,
+            100.0 + last,
+            10.0
+        )]));
+        let document = with_margins(with_bleed(document, 9.0), 10.0);
+        assert_eq!(codes(&document, 1.0), [CONTENT_INSIDE_BLEED], "{last}");
+    }
+}
