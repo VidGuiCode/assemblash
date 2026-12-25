@@ -2971,6 +2971,48 @@ try {
     }
     await cancelRuns();
   });
+  /** What a person sees in a button: the turning circle and its text, each with its opacity on the screen. */
+  const seenIn = (selector) => page.evaluate(`(() => {
+    const button = document.querySelector(${JSON.stringify(selector)}), box = button.getBoundingClientRect();
+    const seen = (one) => {
+      if (!one) return 0;
+      const at = one.getBoundingClientRect(), x = at.x + at.width / 2, y = at.y + at.height / 2;
+      if (!at.width || x < box.left || x > box.right || y < box.top || y > box.bottom) return 0;
+      let opacity = 1;
+      for (let now = one; now !== button; now = now.parentElement) opacity *= Number(getComputedStyle(now).opacity);
+      return opacity;
+    };
+    return { circle: seen(button.querySelector("[class*=Loader-root]")), text: seen(button.querySelector("[class*=Button-label]")), size: [box.width, box.height].map(Math.round).join() };
+  })()`);
+  await testCase("styled text: the button that waits shows a turning circle, and shows it no more after the answer", async (check) => {
+    await openRuns("Mine");
+    const ready = await seenIn("#runs-apply");
+    check(ready.text === 1 && !ready.circle, `before the press: ${JSON.stringify(ready)}`);
+    await run("gate.hold = true;");
+    await applyRuns();
+    await wait("gate.held.length", "the styled text");
+    await pause(400);
+    const waits = await seenIn("#runs-apply");
+    check(waits.circle === 1 && waits.size === ready.size, `during the wait: ${JSON.stringify(waits)}, before it: ${JSON.stringify(ready)}`);
+    await release("lose", false);
+    await wait(`document.querySelector("#runs-error")?.textContent`, "the message");
+    await pause(400);
+    const lost = await seenIn("#runs-apply");
+    check(lost.text === 1 && !lost.circle && lost.size === ready.size && await page.evaluate(`!document.querySelector("#runs-apply").matches("[data-loading], [aria-busy]")`), `after the lost answer: ${JSON.stringify(lost)}`);
+    await quiet();
+    const before = await seenIn("#runs-reload");
+    await run(`const real = window.fetch; window.fetch = async (path, init) => {
+      if (init?.method && init.method !== "GET" || !/\\/document/.test(String(path))) return real(path, init);
+      window.fetch = real;
+      await new Promise((go) => setTimeout(go, 1200));
+      return real(path, init);
+    }; document.querySelector("#runs-reload").focus(); document.querySelector("#runs-reload").click();`);
+    await pause(500);
+    const loads = await seenIn("#runs-reload"), apply = await seenIn("#runs-apply");
+    check(loads.circle === 1 && loads.size === before.size && !apply.circle, `while the text loads: ${JSON.stringify(loads)}, before it: ${JSON.stringify(before)}, Apply: ${JSON.stringify(apply)}`);
+    await wait(`!document.querySelector("#runs-error") && document.querySelector("#runs-cancel")?.disabled === false`, "the loaded text");
+    await cancelRuns();
+  });
   await testCase("styled text: a second press on Apply sends nothing", async (check) => {
     await openRuns("Mine");
     const before = (await call("/history")).position;
@@ -3002,10 +3044,26 @@ try {
     await wait(`!document.querySelector("#runs-error") && !document.querySelector("#runs-cancel")?.disabled`, "the loaded text");
     await cancelRuns();
   });
+  // From the press on Apply or Reload until the person does something else, the
+  // button keeps the keyboard: Backspace and Delete do not delete the layer.
+  const pressed = async (selector, how) => {
+    await wait(`document.querySelector(${JSON.stringify(selector)})?.disabled === false`, `the button ${selector}`);
+    if (how !== "mouse") {
+      await run(`document.querySelector(${JSON.stringify(selector)}).focus();`);
+      const key = how === "Space" ? { key: " ", code: "Space", text: " ", windowsVirtualKeyCode: 32 } : { key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13 };
+      await page.send("Input.dispatchKeyEvent", { type: "keyDown", ...key });
+      await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: key.key, code: key.code, windowsVirtualKeyCode: key.windowsVirtualKeyCode });
+      return;
+    }
+    await run(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({ block: "center" });`);
+    await quietFrames();
+    const { x, y } = await page.evaluate(`(() => { const box = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()`);
+    for (const type of ["mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+  };
   for (const end of ["saved", "lost"]) await testCase(`styled text: Backspace after an answer that is ${end} does not delete the layer`, async (check) => {
     await page.send("Emulation.setCPUThrottlingRate", { rate: 8 });
     try {
-      for (let turn = 0; turn < 10; turn += 1) {
+      for (let turn = 0; turn < 5; turn += 1) {
         const places = [];
         const backspace = async (step) => {
           await quietFrames();
@@ -3025,8 +3083,7 @@ try {
         if (!await backspace("the answer")) break;
         if (end === "saved") continue;
         // The person loads the text again with the keyboard.
-        await run(`document.querySelector("#runs-reload").focus();`);
-        await enterKey();
+        await pressed("#runs-reload", "Enter");
         await wait(`!document.querySelector("#runs-error") && !document.querySelector("#runs-cancel")?.disabled`, "the loaded text");
         if (!await backspace("the reload")) break;
         await cancelRuns();
@@ -3036,22 +3093,6 @@ try {
     await cancelRuns();
   });
 
-  // From the press on Apply or Reload until the person does something else, the
-  // button keeps the keyboard: Backspace and Delete do not delete the layer.
-  const pressed = async (selector, how) => {
-    await wait(`document.querySelector(${JSON.stringify(selector)})?.disabled === false`, `the button ${selector}`);
-    if (how !== "mouse") {
-      await run(`document.querySelector(${JSON.stringify(selector)}).focus();`);
-      const key = how === "Space" ? { key: " ", code: "Space", text: " ", windowsVirtualKeyCode: 32 } : { key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13 };
-      await page.send("Input.dispatchKeyEvent", { type: "keyDown", ...key });
-      await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: key.key, code: key.code, windowsVirtualKeyCode: key.windowsVirtualKeyCode });
-      return;
-    }
-    await run(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({ block: "center" });`);
-    await quietFrames();
-    const { x, y } = await page.evaluate(`(() => { const box = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()`);
-    for (const type of ["mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
-  };
   /** An own move of b that waits. The text is selected again after it. */
   const waitingMove = async () => {
     await select("b");

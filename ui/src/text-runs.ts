@@ -16,7 +16,8 @@ export interface RunsDraft {
   capture: RunsCapture;
   rows: Array<{ key: number; raw: unknown; legacy?: boolean }>;
   error: string;
-  pending: boolean;
+  /** What Studio waits for: the button that the person pressed. */
+  pending: false | "apply" | "reload";
   reconcile?: boolean;
 }
 let nextRow = 0;
