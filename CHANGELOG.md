@@ -8,11 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 The document schema version is tracked separately from the release version; a
 schema change is always noted explicitly.
 
-## [Unreleased]
+## [1.17.11] — 2026-12-26
 
-`schemaVersion` stays 1. The document format, the operations and the list of MCP tools do not change. After the update, start your agents again too: `assemblash mcp` keeps its version until then.
+**Safer agent messages and keyboard after buttons**
+
+`schemaVersion` stays 1. The document format, the operations, the exported files and the list of MCP tools do not change. After the update, start your agents again too: `assemblash mcp` keeps its version until then.
+
+The checks ran in a headless browser, on Linux. They did not run on a real screen, on Windows or on macOS.
 
 ### Fixed
+
+Each of these faults was also in 1.17.10.
 
 - MCP: `delete_project` with `dryRun` two times in one message, first `true` and then `false`, deleted the project. So did `dryRun` beside `arguments`. Now a call with two equal names in one object is refused, and a guard in a place where no tool reads it is refused too. The guards are `dryRun`, `expectedVersion`, `expectedRevision`, `expectedTransaction` and `expectedPages`, with the exceptions in the [automation guide](docs/automation.md). This applies to `assemblash mcp`, to `assemblash mcp --project` and to `/mcp`.
 - MCP: with `project`, `pageId`, `layerId` or another target beside `arguments`, a call could work on another project or page. Now it is refused, also for the tools that only read.
@@ -33,8 +39,11 @@ schema change is always noted explicitly.
 - MCP: a guard is not found in a list or in a text with JSON that the tool does not know, or in the objects that have your data, such as `values` and `properties`. It has no effect there.
 - MCP: an `assemblash mcp` of an earlier version in front of the new editor sends only the last one of two equal names. Start the agent again.
 - MCP: a cancellation that arrives before its request has no effect. An answer can still arrive after a cancellation.
+- MCP: when an agent sends a request with the id of a request that still waits, only one of the two gets an answer. MCP does not permit such an id.
 - MCP: when an agent does not read its answers, `assemblash mcp` keeps the project locked until the agent reads them or stops.
 - Studio: after a button of the toolbar, zoom or undo, Backspace deletes the selected layer, as before.
+- Studio: when you press a button with Tab and Enter, a second Enter can open the text of the selected layer. Use Space.
+- The other known limits of 1.17.10 stay, except those that are corrected here.
 
 ## [1.17.10] — 2026-12-25
 
