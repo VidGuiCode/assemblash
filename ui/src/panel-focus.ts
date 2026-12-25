@@ -11,8 +11,15 @@
  *   keys still belong to it. They do not go to the layers.
  */
 
-/** The controls that use the keys themselves. */
-export const KEY_CONTROLS = "input, select, textarea, [contenteditable=true], [role=slider], [role=spinbutton]";
+/**
+ * A button that sent an edit, from the press until the person does something
+ * else. It has the keyboard for this time, also when its panel is drawn again:
+ * without it, the next key would be for the layers.
+ */
+const PRESSED_BUTTON = "button[data-keeps-keyboard]";
+
+/** The controls that use the keys themselves, and a button that has the keyboard for an answer. */
+export const KEY_CONTROLS = `input, select, textarea, [contenteditable=true], [role=slider], [role=spinbutton], ${PRESSED_BUTTON}`;
 
 /**
  * The control of a panel that `element` belongs to: itself, or the button that
@@ -49,6 +56,8 @@ export function placeOf(control: HTMLElement, panels: readonly HTMLElement[]): (
   const panel = panels.find((one) => one.contains(control));
   if (!panel) return () => null;
   const { id } = control;
+  // Such a button has no use after its answer. Another button in its place has another use.
+  if (control.matches(PRESSED_BUTTON)) return (now = panel) => now.querySelector<HTMLElement>(`#${CSS.escape(id)}`);
   const index = alike(control, panel).indexOf(control);
   // A dropdown is a new element after the drawing: `now`.
   return (now = panel) => {

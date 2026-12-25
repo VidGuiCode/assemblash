@@ -615,12 +615,20 @@ impl ServerHandler for AssemblashMcp {
                 return Err(ErrorData::invalid_params(reason, None));
             }
         }
+        let reads = crate::guards::reads_workspace(&request.name);
+        let answer = router
+            .call(ToolCallContext::new(self, request, context))
+            .await;
+        // Every answer that only reads passes here after its last file was
+        // read, so no tool has to think of the folder. The refusal goes first:
+        // "not found" would be about the other folder.
+        let answer = match self.backend.check_workspace() {
+            Err(replaced) if reads => Err(to_error(replaced)),
+            _ => answer,
+        };
         // Every refusal of a tool passes here, so no tool has to think of the
         // paths of this machine.
-        router
-            .call(ToolCallContext::new(self, request, context))
-            .await
-            .map_err(|error| self.without_paths(error))
+        answer.map_err(|error| self.without_paths(error))
     }
 
     fn get_info(&self) -> ServerConfig {

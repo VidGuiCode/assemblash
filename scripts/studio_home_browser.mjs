@@ -93,6 +93,10 @@ function observeHome() {
   window.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input, location.href);
     if (init?.method && init.method !== "GET") probe.writes.push(`${init.method} ${url.pathname}`);
+    // The list of the gallery is slow. The list of the picker has no query, and it must arrive first.
+    if (probe.slowLists && url.pathname === "/api/projects" && (probe.cleared || url.searchParams.has("query"))) {
+      await new Promise((go) => probe.slowLists.push(go));
+    }
     if (!url.pathname.endsWith("/thumbnail.png") || url.searchParams.get("view") === "tab") return fetch(input, init);
     const id = decodeURIComponent(url.pathname.split("/").at(-2));
     const card = document.querySelector(`[data-home-project="${CSS.escape(id)}"]`);
@@ -335,12 +339,33 @@ try {
   const deletions = `homeProbe.writes.filter(path => path === "DELETE /api/projects/new-renamed").length`;
   assert.equal(await page.evaluate(deletions), 0, "delete must wait for the pending read");
   const beforeDelete = await page.evaluate(`homeProbe.requests.filter(r => r.id === "new-renamed").length`);
+  // The list loads slowly after the delete. The button to clear the search
+  // stays during that time: a press on it is never lost.
+  await page.evaluate(`(() => {
+    homeProbe.slowLists = [];
+    const look = () => {
+      const button = document.querySelector("#home-clear");
+      if (button) homeProbe.clearCame = true;
+      else if (homeProbe.clearCame && !homeProbe.cleared) homeProbe.clearWent = true;
+      if (document.querySelector(".home-content[data-first-use]")) homeProbe.firstUse = true;
+    };
+    homeProbe.look = new MutationObserver(look);
+    homeProbe.look.observe(document.querySelector(".studio-home"), { subtree: true, childList: true, attributes: true });
+  })()`);
   await page.evaluate("homeProbe.release()");
   await until(() => !existsSync(directory("new-renamed")), "delete after confirmation");
   assert.equal(await page.evaluate(deletions), 1);
-  await page.waitFor(`document.querySelector("#home-clear")`, "empty search result");
+  await page.waitFor("homeProbe.slowLists.length", "the list that loads after the delete");
+  await pause(300);
+  assert.equal(await page.evaluate(`Boolean(document.querySelector("#home-clear")) && !homeProbe.clearWent`), true,
+    "the button to clear the search went away while the list loads");
+  await page.evaluate("homeProbe.cleared = true");
   await page.click("#home-clear");
+  await pause(300);
+  await page.evaluate(`homeProbe.slowLists.splice(0).forEach((go) => go()); homeProbe.slowLists = null`);
   await page.waitFor(`document.querySelector('${card(ids[2])}')`, "reset filter");
+  assert.equal(await page.evaluate(`homeProbe.look.disconnect(), document.querySelector("#home-search").value + String(homeProbe.firstUse)`), "undefined",
+    "one press clears the search, and the first-use page never shows");
   assert.equal(hash(source(ids[2])), original);
   assert.equal(await page.evaluate(`homeProbe.requests.filter(r => r.id === "new-renamed").length`), beforeDelete,
     "deleting a card must not restart its preview");

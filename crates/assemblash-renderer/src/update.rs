@@ -825,12 +825,14 @@ mod tests {
             .as_millis() as u64
     }
 
-    fn temp_root(tag: &str) -> PathBuf {
-        let root =
-            std::env::temp_dir().join(format!("assemblash-update-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        root
+    /// A folder for one test. It goes away with the first value.
+    fn temp_root(tag: &str) -> (tempfile::TempDir, PathBuf) {
+        let folder = tempfile::Builder::new()
+            .prefix(&format!("assemblash-update-{tag}-"))
+            .tempdir()
+            .unwrap();
+        let root = folder.path().to_path_buf();
+        (folder, root)
     }
 
     /// One local HTTP server answering canned paths, counting its requests.
@@ -1076,7 +1078,7 @@ mod tests {
             atom(&["v1.10.1"]).into_bytes(),
         )]);
         let endpoint = format!("{}/releases.atom", server.base);
-        let root = temp_root("cache");
+        let (_folder, root) = temp_root("cache");
 
         let first = check_with_cache(&root, &endpoint, LOCAL, &HttpReleaseFetcher, now()).unwrap();
         assert_eq!(first.remote, "1.10.1");
@@ -1108,7 +1110,7 @@ mod tests {
             atom(&["v1.10.1"]).into_bytes(),
         )]);
         let endpoint = format!("{}/releases.atom", server.base);
-        let root = temp_root("cache-shape");
+        let (_folder, root) = temp_root("cache-shape");
         check_with_cache(&root, &endpoint, LOCAL, &HttpReleaseFetcher, now()).unwrap();
         let cache = read_cache(&root).unwrap();
         assert_eq!(cache.version, 1);
@@ -1155,7 +1157,7 @@ mod tests {
             ("/v1.10.1/SHA256SUMS".to_owned(), sums.into_bytes()),
             (format!("/v1.10.1/{name}"), payload.clone()),
         ]);
-        let root = temp_root("download");
+        let (_folder, root) = temp_root("download");
         let temp = download_verified(&server.base, "v1.10.1", &root, &HttpReleaseFetcher).unwrap();
         assert_eq!(std::fs::read(&temp).unwrap(), payload);
         assert!(
@@ -1175,7 +1177,7 @@ mod tests {
             ("/v1.10.1/SHA256SUMS".to_owned(), sums.into_bytes()),
             (format!("/v1.10.1/{name}"), payload),
         ]);
-        let root = temp_root("mismatch");
+        let (_folder, root) = temp_root("mismatch");
         let error =
             download_verified(&server.base, "v1.10.1", &root, &HttpReleaseFetcher).unwrap_err();
         assert!(matches!(error, UpdateError::HashMismatch { .. }), "{error}");
@@ -1189,7 +1191,7 @@ mod tests {
         let sums_server =
             TestServer::start(vec![("/v1.10.1/SHA256SUMS".to_owned(), sums.into_bytes())]);
         let truncating = TruncatingServer::start(b"partial bytes");
-        let root = temp_root("interrupted");
+        let (_folder, root) = temp_root("interrupted");
         // Text comes from the well-behaved server; the download from the one
         // that cuts the body off.
         let fetcher = SplitFetch {
@@ -1204,7 +1206,7 @@ mod tests {
     #[test]
     fn a_missing_sums_file_is_a_typed_asset_refusal() {
         let server = TestServer::start(vec![]);
-        let root = temp_root("no-sums");
+        let (_folder, root) = temp_root("no-sums");
         let error =
             download_verified(&server.base, "v1.10.1", &root, &HttpReleaseFetcher).unwrap_err();
         assert!(
@@ -1240,7 +1242,7 @@ mod tests {
         // replace — it would delete the cargo binary. The behaviour under
         // test is the rename pair plus the next-start cleanup, exercised on
         // files this test owns.
-        let root = temp_root("swap");
+        let (_folder, root) = temp_root("swap");
         let running = root.join("assemblash-test.exe");
         let replacement = root.join("verified-new");
         std::fs::write(&running, b"old binary").unwrap();
@@ -1261,7 +1263,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
 
         for force_copy in [false, true] {
-            let root = temp_root(if force_copy {
+            let (_folder, root) = temp_root(if force_copy {
                 "copy-mode"
             } else {
                 "rename-mode"
@@ -1305,7 +1307,7 @@ mod tests {
             InstallKind::Managed { manager: "winget" }
         );
         // A directory this process can write to is swappable.
-        let writable = temp_root("swappable");
+        let (_folder, writable) = temp_root("swappable");
         let packages = writable.join("packages");
         std::fs::create_dir(&packages).unwrap();
         assert_eq!(
@@ -1375,7 +1377,7 @@ mod tests {
     /// genuine cross-drive swap stays a CI or person item.
     #[test]
     fn the_forced_copy_fallback_swaps_and_leaves_the_old() {
-        let root = temp_root("swap-copy");
+        let (_folder, root) = temp_root("swap-copy");
         let exe = root.join("assemblash-test.exe");
         let replacement = root.join("workspace").join("update-download.part");
         std::fs::create_dir_all(replacement.parent().unwrap()).unwrap();
@@ -1396,7 +1398,7 @@ mod tests {
 
     #[test]
     fn a_failing_copy_puts_the_old_binary_back_and_refuses_typed() {
-        let root = temp_root("swap-copy-fail");
+        let (_folder, root) = temp_root("swap-copy-fail");
         let exe = root.join("assemblash-test.exe");
         let missing = root.join("no-such-download.part");
         std::fs::write(&exe, b"old binary").unwrap();
@@ -1468,7 +1470,7 @@ mod tests {
     #[test]
     fn a_persistent_lock_refuses_and_keeps_the_original_binary() {
         use std::os::windows::fs::OpenOptionsExt;
-        let root = temp_root("swap-locked");
+        let (_folder, root) = temp_root("swap-locked");
         let exe = root.join("assemblash-test.exe");
         let replacement = root.join("update-download.part");
         std::fs::write(&exe, b"old binary").unwrap();
@@ -1497,7 +1499,7 @@ mod tests {
     #[test]
     fn a_short_lock_on_the_binary_does_not_stop_the_swap() {
         use std::os::windows::fs::OpenOptionsExt;
-        let root = temp_root("swap-brief-lock");
+        let (_folder, root) = temp_root("swap-brief-lock");
         let exe = root.join("assemblash-test.exe");
         let replacement = root.join("update-download.part");
         std::fs::write(&exe, b"old binary").unwrap();

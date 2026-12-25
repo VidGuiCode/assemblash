@@ -604,12 +604,31 @@ pub fn select_documents(
     if every_page {
         return list.iter().map(load).collect();
     }
-    if list.contains(&root.id) {
-        return Ok(vec![root.clone()]);
-    }
-    match list.first() {
+    match first_page(root, list) {
         Some(first) => Ok(vec![load(first)?]),
         None => Ok(vec![root.clone()]),
+    }
+}
+
+/// The page that stands for a project when no page is named, if it is not the
+/// root page: the first page of `list`, when the root page was removed from it.
+fn first_page<'a>(root: &Document, list: &'a [DocumentId]) -> Option<&'a DocumentId> {
+    if list.contains(&root.id) {
+        return None;
+    }
+    list.first()
+}
+
+/// The page that a page set takes from a project, and its revision. It is the
+/// page that an export of this project alone takes. Writes nothing.
+pub fn page_of_set(session: &Session) -> Result<(Document, String), ApiError> {
+    let (root, directory) = (session.document(), session.project_dir());
+    let list = assemblash_core::pages::read_page_list(directory, root)?;
+    match first_page(root, &list) {
+        Some(first) => Ok(assemblash_core::pages::read_listed_page_at_revision(
+            directory, first,
+        )?),
+        None => Ok((root.clone(), session.revision())),
     }
 }
 

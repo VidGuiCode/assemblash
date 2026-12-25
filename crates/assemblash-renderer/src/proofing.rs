@@ -141,16 +141,29 @@ fn rounded(value: f64) -> f64 {
     (value * 1_000_000.0).round() / 1_000_000.0
 }
 
+/// Two edges nearer than this, in pixels, are the same line. A box and a
+/// margin in millimetres reach the same line with different rounding: the
+/// difference is less than 0.000001. Below this limit there is no warning.
+/// From 0.00001 there is always one. Between the two, rounding decides.
+const SAME_LINE: f64 = 0.000_005;
+
+/// The one comparison of two edges, each as a distance outward from the
+/// trim edge: `edge` is past `line`, and is not the same line. The distances
+/// are not rounded before: that would move this limit.
+fn is_past(edge: f64, line: f64) -> bool {
+    edge - line >= SAME_LINE
+}
+
 /// The four edges of a box, in the order top, right, bottom, left, each as
 /// a distance outward from the matching canvas edge. A positive value is
 /// outside the canvas; a negative value is inside it.
 fn outward(document: &Document, bounds: &Rect) -> [(&'static str, f64); 4] {
     let canvas = &document.canvas;
     [
-        ("top", rounded(-bounds.y)),
-        ("right", rounded(bounds.right() - canvas.width)),
-        ("bottom", rounded(bounds.bottom() - canvas.height)),
-        ("left", rounded(-bounds.x)),
+        ("top", -bounds.y),
+        ("right", bounds.right() - canvas.width),
+        ("bottom", bounds.bottom() - canvas.height),
+        ("left", -bounds.x),
     ]
 }
 
@@ -178,8 +191,8 @@ fn outside_margins(
         .filter(|((_, out), margin)| {
             // `out` is the distance outward from the trim edge; the margin
             // line is `margin` inward from it.
-            let crosses_margin = *out > rounded(-margin);
-            let reaches_trim = *out >= 0.0;
+            let crosses_margin = is_past(*out, -margin);
+            let reaches_trim = !is_past(0.0, *out);
             *margin > 0.0 && crosses_margin && (is_text || !reaches_trim)
         })
         .map(|((side, _), _)| *side)
@@ -214,7 +227,7 @@ fn inside_bleed(
     let sides: Vec<&str> = outward(document, bounds)
         .iter()
         .zip(widths)
-        .filter(|((_, out), width)| *width > 0.0 && *out >= 0.0 && *out < rounded(*width))
+        .filter(|((_, out), width)| *width > 0.0 && !is_past(0.0, *out) && is_past(*width, *out))
         .map(|((side, _), _)| *side)
         .collect();
     if sides.is_empty() {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ComponentProps } from "react";
 import { Button, Group, Select, SimpleGrid, Stack, Table, Text, Textarea, TextInput } from "@mantine/core";
 import type { Color, Layer } from "./api.js";
 import type { FontSelectorHost } from "./fonts.js";
@@ -15,6 +15,8 @@ export interface RunsProps {
   drafts: Map<string, RunsDraft>;
   disabled: boolean;
   fonts: FontSelectorHost;
+  /** The state that the page shows now. An own step can be newer than the drawing of the panel. */
+  now(): Pick<RunsCapture, "version" | "revision">;
   submit(draft: RunsDraft): Promise<RunsSubmit>;
   reload(): Promise<string | null>;
 }
@@ -34,13 +36,34 @@ function RunsEditor(props: RunsProps) {
   const root = useRef<HTMLDivElement>(null);
   const key = runsKey(props.capture);
   const draft = props.drafts.get(key);
-  const disabled = props.disabled || !!draft?.pending || !!draft?.reconcile;
+  const disabled = props.disabled || !!draft?.reconcile || !!draft?.pending;
+  const now = props.now();
+  // The version number comes back after an undo. The revision does not.
+  const conflict = !!draft && (draft.capture.version !== now.version ||
+    (draft.capture.revision ?? now.revision) !== (now.revision ?? draft.capture.revision));
+  // From the press on Apply or Reload until the person does something else, the
+  // button keeps the keyboard: without it, the next key would be for the page,
+  // and Backspace deletes the layer. So it is not really disabled while Studio
+  // waits, or when the result is not known. A press does nothing then: see
+  // `apply` and `reload`. The mark is for the drawing of the panel: see `panel-focus.ts`.
+  const pressed = (button: "apply" | "reload", off: boolean) => {
+    const loading = draft?.pending === button;
+    const keeps = !!draft?.pending || !!draft?.error;
+    return {
+      ...(keeps ? { "data-keeps-keyboard": true } : {}),
+      ...(loading ? { "aria-busy": true } : {}),
+      ...(draft?.pending || off ? { "aria-disabled": true, "data-disabled": true } : {}),
+      // Mantine draws the wait, but it also disables the button.
+      loading, renderRoot: (root: ComponentProps<"button">) => <button {...root} disabled={off && !keeps} />,
+    };
+  };
   const refresh = () => { for (const again of shown) again(); };
   const focus = (selector: string, answer = false) => requestAnimationFrame(() => {
     const target = root.current ?? [...document.querySelectorAll<HTMLElement>("[data-runs-editor]")].find((element) => element.dataset["runsIdentity"] === key);
     // An answer comes later. The person can type in a different field then.
+    // The message has a role that says it, so a button of here keeps the keyboard too.
     const now = document.activeElement;
-    if (answer && now && now !== document.body && !target?.contains(now)) return;
+    if (answer && now && now !== document.body) return;
     target?.querySelector<HTMLElement>(selector)?.focus();
   });
   const save = (next: RunsDraft) => { props.drafts.set(key, next); refresh(); };
@@ -54,8 +77,9 @@ function RunsEditor(props: RunsProps) {
     save(draft);
   };
   async function apply() {
-    if (!draft || disabled || !runsChanged(draft)) return;
-    draft.pending = true; draft.error = ""; save(draft);
+    // The draft itself, not the drawing: two presses can come before a drawing.
+    if (!draft || props.disabled || draft.pending || draft.reconcile || !runsChanged(draft)) return;
+    draft.pending = "apply"; draft.error = ""; save(draft);
     const result = await props.submit(draft);
     draft.pending = false;
     if (result.status === "applied") props.drafts.delete(key);
@@ -65,7 +89,7 @@ function RunsEditor(props: RunsProps) {
   }
   async function reload() {
     if (!draft || draft.pending) return;
-    draft.pending = true; save(draft);
+    draft.pending = "reload"; save(draft);
     const error = await props.reload();
     if (error) { draft.pending = false; draft.error = error; save(draft); focus("#runs-error", true); }
     else focus("textarea[data-run-text], #runs-add", true);
@@ -91,7 +115,7 @@ function RunsEditor(props: RunsProps) {
       <Text fw={600}>{t("runs.title")}</Text>
       <Text size="xs" c="dimmed">{t("runs.help")}</Text>
       {!draft ? <Button id="runs-edit" size="xs" variant="light" disabled={props.disabled} onClick={edit}>{t("runs.edit")}</Button> : <>
-        {draft.capture.version !== props.capture.version && <Text size="xs" c="orange" role="status">{t("runs.conflict")}</Text>}
+        {conflict && <Text size="xs" c="orange" role="status">{t("runs.conflict")}</Text>}
         <Table aria-label={t("runs.title")} style={{ tableLayout: "fixed", width: "100%" }}><Table.Tbody>
           {draft.rows.map((row, index) => <Table.Tr key={row.key} data-run-row={row.key}><Table.Td style={{ padding: "8px 0" }}>
             <Stack gap="xs">
@@ -135,10 +159,10 @@ function RunsEditor(props: RunsProps) {
           {draft.rows.some((row) => !editableRun(row)) && <Button id="runs-replace" size="xs" variant="light" disabled={disabled} onClick={() => { const row = newRun(draft.capture.text); draft.rows = [row]; save(draft); focus(`[data-run-row="${row.key}"] textarea`); }}>{t("runs.replace")}</Button>}
         </Group>
         {draft.error && <Text id="runs-error" role="alert" tabIndex={-1} size="xs" c="red">{draft.error}</Text>}
-        {(draft.error || draft.capture.version !== props.capture.version) && <Button id="runs-reload" size="xs" variant="light" disabled={draft.pending} onClick={() => void reload()}>{t("runs.reload")}</Button>}
+        {(draft.error || conflict) && <Button id="runs-reload" size="xs" variant="light" {...pressed("reload", false)} onClick={() => void reload()}>{t("runs.reload")}</Button>}
         <Group gap="xs">
-          <Button id="runs-apply" size="xs" disabled={disabled || !runsChanged(draft)} loading={draft.pending} onClick={() => void apply()}>{t("runs.apply")}</Button>
-          <Button id="runs-cancel" size="xs" variant="default" disabled={draft.pending} onClick={() => { props.drafts.delete(key); refresh(); focus("#runs-edit"); }}>{t("runs.cancel")}</Button>
+          <Button id="runs-apply" size="xs" {...pressed("apply", props.disabled || !!draft.reconcile || !runsChanged(draft))} onClick={() => void apply()}>{t("runs.apply")}</Button>
+          <Button id="runs-cancel" size="xs" variant="default" disabled={!!draft.pending} onClick={() => { props.drafts.delete(key); refresh(); focus("#runs-edit"); }}>{t("runs.cancel")}</Button>
         </Group>
       </>}
     </Stack>

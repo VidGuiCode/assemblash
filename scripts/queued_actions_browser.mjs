@@ -1182,20 +1182,21 @@ try {
     await quiet();
     check(layer(await read(), "t").text === "Styled", "it was not saved");
   });
+  // The layer is the same, but the page has a newer version.
+  const otherClient = async () => {
+    await edit({ op: "rename", id: id.c, name: "Theirs" });
+    await quiet();
+  };
   await testCase("styled text that is refused stays, and its editor works", async (check) => {
     await select("t");
-    await run("gate.hold = true;");
-    await press("ArrowRight");
-    await wait("gate.held.length", "the own move");
     await run(`document.querySelector("#runs-edit").click();`);
     await wait(`document.querySelector("#runs-add")`, "the editor for styled text");
     await run(`document.querySelector("#runs-add").click();`);
     await wait(`document.querySelector("textarea[data-run-text]")`, "a part of the text");
     await run(`type(document.querySelector("textarea[data-run-text]"), "Mine");`);
-    // The text is from before the move, so it is refused. The answer is slow,
-    // and the panel draws the editor again while it waits.
-    await release("pass", false);
-    await quiet();
+    // The text is from before the change of another client, so it is refused.
+    // The answer is slow, and the panel draws the editor again while it waits.
+    await otherClient();
     await run(`gate.slow = 800; document.querySelector("#runs-apply").click();`);
     await pause(1200);
     await quiet();
@@ -1206,21 +1207,15 @@ try {
   });
   await testCase("styled text that is refused leaves the keyboard in another field", async (check) => {
     await select("t");
-    await run("gate.hold = true;");
-    await press("ArrowRight");
-    await wait("gate.held.length", "the own move");
     await run(`document.querySelector("#runs-edit").click();`);
     await wait(`document.querySelector("#runs-add")`, "the editor for styled text");
     await run(`document.querySelector("#runs-add").click();`);
     await wait(`document.querySelector("textarea[data-run-text]")`, "a part of the text");
     await run(`type(document.querySelector("textarea[data-run-text]"), "Mine");`);
-    await release("pass", false);
-    await quiet();
+    await otherClient();
     // The person goes to a different field while the answer is
-    // on its way. Then again without that: the message gets the keyboard.
-    // Known limit, also in 1.17.7: Studio can draw the message after the frame
-    // that gives it the keyboard. The page has the keyboard then, and no other
-    // place may have it. The message must be visible each time.
+    // on its way. Then again without that: Apply keeps the keyboard. The
+    // message must be visible each time.
     const active = () => page.evaluate(`document.activeElement === document.body ? "the page" : document.activeElement.id`);
     for (const away of [true, false]) {
       await run(`gate.slow = 500; document.querySelector("#runs-apply").focus(); document.querySelector("#runs-apply").click();`);
@@ -1232,7 +1227,7 @@ try {
       await wait(`document.querySelector("#runs-error")?.textContent`, "the refusal");
       await quietFrames();
       const at = await active();
-      check((away ? ["elsewhere"] : ["runs-error", "the page"]).includes(at), `the keyboard is in "${at}"`);
+      check(at === (away ? "elsewhere" : "runs-apply"), `the keyboard is in "${at}"`);
       check(await page.evaluate(`document.querySelector("#runs-error").getClientRects().length > 0`), "the message is not visible");
       if (away) await run(`document.querySelector("#elsewhere").remove();`);
     }
@@ -2637,6 +2632,758 @@ try {
     await quiet();
     const now = (await read()).layers.map((one) => names[one.id]).join("");
     check(now === order && (await spoken()).length === 0, `the list is ${now}: ${await page.evaluate("gate.said.join()")}`);
+  });
+
+  // Two drags in the Layers panel, one after another. The place belongs to the
+  // target layer in the page that the edit goes to, not in the list of the press.
+  const rootOrder = async () => { const names = Object.fromEntries(Object.entries(id).map(([name, one]) => [one, name])); return (await read()).layers.map((one) => names[one.id] ?? "g").join(""); };
+  const historyNow = async () => { const { position, entries } = await call("/history"); return JSON.stringify([position, entries?.length]); };
+  await testCase("Layers panel, a second drag while the first one is not saved", async (check) => {
+    await page.click("#layers-tab");
+    await run("gate.hold = true;");
+    await dragRow("a");
+    await dropOn("c");
+    await wait("gate.held.length", "the first drag");
+    await dragRow("t");
+    await dropOn("b");
+    await release("pass", false);
+    await quiet();
+    const now = await rootOrder();
+    check(now === "btca" && (await spoken()).length === 0, `the list is ${now}`);
+  });
+  await testCase("Layers panel, a drop at the same place makes no step", async (check) => {
+    await page.click("#layers-tab");
+    await select("b"); await press("ArrowRight"); await quiet();
+    await page.click("#undo"); await quiet();
+    const before = await historyNow();
+    await run("gate.said.length = 0;");
+    await dragRow("b");
+    await dropOn("a");
+    await quiet();
+    check(await rootOrder() === "abct" && await historyNow() === before, `the drop made a step: ${await historyNow()}, before ${before}`);
+    check(!await page.evaluate(`document.querySelector("#redo").disabled`), "the step to redo is gone");
+    check((await page.evaluate("gate.said")).length === 0, `a message for a drop that did nothing: ${await page.evaluate("gate.said.join()")}`);
+  });
+  await testCase("Layers panel, drops around a group", async (check) => {
+    await page.click("#layers-tab");
+    const { created: [g] } = await edit({ op: "group", ids: [id.a, id.b] });
+    const names = { ...Object.fromEntries(Object.entries(id).map(([name, one]) => [one, name])), [g]: "g" };
+    const tree = async () => { const list = (layers) => layers.map((one) => names[one.id] + (one.children ? `(${list(one.children)})` : "")).join(""); return list((await read()).layers); };
+    id.g = g;
+    await wait(`document.querySelector('.layer[data-id="${g}"]')`, "the group");
+    if (!await page.evaluate(`Boolean(document.querySelector('.layer[data-id="${id.a}"]')?.getClientRects().length)`)) await run(`document.querySelector('[data-layer-toggle="${g}"]').click();`);
+    await wait(`document.querySelector('.layer[data-id="${id.a}"]')?.getClientRects().length`, "the layers in the group");
+    await quiet();
+    check(await tree() === "g(ab)ct", `the start is ${await tree()}`);
+    for (const [moved, to, order] of [["a", "b", "g(ba)ct"], ["c", "b", "g(bca)t"], ["t", "g", "g(bcat)"], ["c", "g", "g(batc)"]]) {
+      await dragRow(moved); await dropOn(to); await quiet();
+      check(await tree() === order, `${moved} dropped on ${to}: ${await tree()} and not ${order}`);
+    }
+    // The top layer of the group, dropped on the group: it is there already.
+    const before = await historyNow();
+    await dragRow("c"); await dropOn("g"); await quiet();
+    check(await tree() === "g(batc)" && await historyNow() === before, `the top layer on its group: ${await tree()}, ${await historyNow()}, before ${before}`);
+    // A group cannot go into its own layer.
+    await run("gate.said.length = 0;");
+    await dragRow("g"); await dropOn("b"); await quiet();
+    check(await tree() === "g(batc)" && /not|cannot/i.test(await page.evaluate("gate.said.join()")), `a group on its own layer: ${await tree()}, ${await page.evaluate("gate.said.join()")}`);
+    await edit({ op: "ungroup", id: g });
+    await quiet();
+  });
+
+  // The place of a drop is not there anymore when the edit is sent.
+  const treeOf = async (more) => { const names = { ...Object.fromEntries(Object.entries(id).map(([name, one]) => [one, name])), ...more }; const list = (layers) => layers.map((one) => (names[one.id] ?? "?") + (one.children ? `(${list(one.children)})` : "")).join(""); return list((await read()).layers); };
+  const NOT_THERE = {
+    "went into the moved group": ["g", async (g) => { await dragRow("t"); await dropOn("g"); return () => ["g(abt)c", { [g]: "g" }]; }],
+    "is deleted": ["a", async (g) => { await select("t"); await press("Delete"); return () => ["g(ab)c", { [g]: "g" }]; }],
+  };
+  for (const [what, [moved, first]] of Object.entries(NOT_THERE)) await testCase(`Layers panel, a drop waits and its place ${what}`, async (check) => {
+    await page.click("#layers-tab");
+    const { created: [g] } = await edit({ op: "group", ids: [id.a, id.b] });
+    id.g = g;
+    await wait(`document.querySelector('.layer[data-id="${g}"]')`, "the group");
+    await quiet();
+    if (moved === "a" && !await page.evaluate(`Boolean(document.querySelector('.layer[data-id="${id.a}"]')?.getClientRects().length)`)) { await run(`document.querySelector('[data-layer-toggle="${g}"]').click();`); await quietFrames(); }
+    await quiet();
+    const before = (await call("/history")).position;
+    // The drag of the second drop starts before the first edit is saved.
+    await run("gate.hold = true;");
+    await run(`document.querySelector('.layer[data-id="${id.t}"]').scrollIntoView();`);
+    const result = await first(g);
+    await wait("gate.held.length", "the first edit");
+    if (!await page.evaluate(`Boolean(document.querySelector('.layer[data-id="${id.t}"]'))`)) throw new Error("the row of the target is gone before the answer");
+    await run("gate.said.length = 0;");
+    await dragRow(moved); await dropOn("t");
+    await release("pass", false);
+    await quiet();
+    const [order, more] = result();
+    check(await treeOf(more) === order, `the layers are ${await treeOf(more)} and not ${order}`);
+    check((await call("/history")).position === before + 1, "a second step");
+    check((await spoken()).length > 0, `no refusal: ${JSON.stringify(await page.evaluate("gate.said"))}`);
+  });
+  await testCase("Layers panel, another client puts a layer in the group while a drop into it waits", async (check) => {
+    await page.click("#layers-tab");
+    const { created: [g] } = await edit({ op: "group", ids: [id.a, id.b] });
+    id.g = g;
+    await wait(`document.querySelector('.layer[data-id="${g}"]')`, "the group");
+    await quiet();
+    await run("gate.hold = true;");
+    await dragRow("c"); await dropOn("g");
+    await wait("gate.held.length", "the drop");
+    await edit({ op: "reorder", id: id.t, to: { at: "in", parent: g } });
+    await release("pass", false);
+    await quiet();
+    const now = await treeOf({ [g]: "g" });
+    check(now === "g(abt)c" && (await spoken()).length > 0, `the layers are ${now} and not g(abt)c`);
+    // Studio shows the other layer now. The dropped layer goes on top of it.
+    await run("gate.said.length = 0;");
+    await dragRow("c"); await dropOn("g"); await quiet();
+    check(await treeOf({ [g]: "g" }) === "g(abtc)" && (await spoken()).length === 0, `the second drop: ${await treeOf({ [g]: "g" })}`);
+  });
+
+  // Settings owns the keyboard while it is open.
+  const settingsOpen = `document.querySelector("#settings-dialog")?.dataset.state === "open"`;
+  const openSettings = async () => { await page.click("#settings"); await wait(settingsOpen, "the settings"); await quietFrames(); await run(`document.querySelector("#settings-close").focus();`); };
+  const chosenLayers = () => page.evaluate(`[...document.querySelectorAll(".layer.selected")].map((one) => one.dataset.id).join()`);
+  await testCase("Settings: a key of its button does nothing on the page", async (check) => {
+    await select("b");
+    const before = await read();
+    await openSettings();
+    for (const [key, code, extra] of [["z", 90, { code: "KeyZ", modifiers: 2 }], ["F10", 121, { modifiers: 8 }], ["Delete", 46], ["Backspace", 8], ["ArrowRight", 39], ["d", 68, { code: "KeyD", modifiers: 2 }]]) {
+      await run(`document.querySelector("#settings-close").focus();`);
+      await special(key, code, extra);
+      await quietFrames();
+      await quiet();
+      const now = await read();
+      check(content(now) === content(before), `${key} changed the page`);
+      check(!await page.evaluate(`Boolean(document.querySelector("#context-menu [role=menuitem]")?.getClientRects().length)`), `${key} opened the menu of the page`);
+      if (content(now) !== content(before)) break;
+    }
+    check(await page.evaluate(settingsOpen), "the settings are closed");
+    await run(`document.querySelector("#settings-close").click();`);
+    await wait(`!(${settingsOpen})`, "the closed settings");
+    // The page has its keys again.
+    await run(`document.querySelector("#canvas").focus();`);
+    await special("ArrowRight", 39);
+    await quiet();
+    check(layer(await read(), "b").transform.x === layer(before, "b").transform.x + 1, "after the settings, the arrow key does not move the layer");
+  }, true);
+  await testCase("Settings: Enter on its button presses the button", async (check) => {
+    await select("t");
+    await openSettings();
+    await run(`document.querySelector("#settings-close").focus();`);
+    await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13 });
+    await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+    await quietFrames();
+    await pause(150);
+    check(await editorText() === null, "the text editor of the page opened");
+    check(!await page.evaluate(settingsOpen), "the button did not work");
+    if (await page.evaluate(settingsOpen)) await run(`document.querySelector("#settings-close").click();`);
+  });
+  for (const held of [false, true]) await testCase(`Settings: ${held ? "a held Escape" : "Escape"} closes it and keeps the selection`, async (check) => {
+    let lost = 0, open = 0;
+    const times = held ? 3 : 24;
+    for (let turn = 0; turn < times; turn += 1) {
+      await select("b");
+      await openSettings();
+      await run(`document.activeElement.blur();`);
+      await page.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      for (let left = held ? 20 : 0; left > 0; left -= 1) { await pause(50); await page.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27, autoRepeat: true }); }
+      await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await pause(80);
+      if (await page.evaluate(settingsOpen)) { open += 1; await run(`document.querySelector("#settings-close").click();`); }
+      await wait(`!(${settingsOpen})`, "the closed settings");
+      if (await chosenLayers() !== id.b) lost += 1;
+    }
+    check(!lost && !open, `of ${times} times, the selection was lost ${lost} times, and the settings stayed open ${open} times`);
+    // The next Escape is for the page again. An open panel to add things closes first.
+    await select("b");
+    if (await page.evaluate(`!document.querySelector("#add-panel").classList.contains("collapsed")`)) await special("Escape", 27);
+    await special("Escape", 27);
+    await quietFrames();
+    check(await chosenLayers() === "", "Escape on the page does not clear the selection");
+  });
+
+  // The key went down while the settings were open. Until its own release, its
+  // repeats do nothing on the page, also after another key.
+  for (const [name, key, code, extra] of [["ArrowRight", "ArrowRight", 39, {}], ["Escape", "Escape", 27, {}], ["Ctrl+Z", "z", 90, { code: "KeyZ", modifiers: 2 }], ["Ctrl+D", "d", 68, { code: "KeyD", modifiers: 2 }], ["Delete", "Delete", 46, {}]]) await testCase(`Settings: ${name} is held, the mouse closes them, another key comes`, async (check) => {
+    await moveB();
+    await quiet();
+    const before = await read(), position = (await call("/history")).position;
+    await openSettings();
+    const down = (more) => page.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key, code: extra.code ?? key, windowsVirtualKeyCode: code, modifiers: extra.modifiers ?? 0, ...more });
+    await down();
+    await down({ autoRepeat: true });
+    if (await page.evaluate(settingsOpen)) {
+      const { x, y } = await page.evaluate(`(() => { const box = document.querySelector("#settings-close").getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()`);
+      for (const type of ["mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+    }
+    await wait(`!(${settingsOpen})`, "the closed settings");
+    await quietFrames();
+    await run(`document.querySelector("#canvas").focus();`);
+    const same = async (step) => {
+      await quietFrames(); await quiet();
+      const now = await read();
+      check(content(now) === content(before) && (await call("/history")).position === position, `${name} changed the page ${step}`);
+      check(await chosenLayers() === id.b, `the selection is gone ${step}`);
+    };
+    await down({ autoRepeat: true });
+    await same("after the settings");
+    await page.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16, modifiers: 8 | (extra.modifiers ?? 0) });
+    await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16, modifiers: extra.modifiers ?? 0 });
+    for (let left = 5; left > 0; left -= 1) await down({ autoRepeat: true });
+    await same("after Shift");
+    // The person looks at another window and comes back. The key is still down.
+    await run(`window.dispatchEvent(new Event("blur")); window.dispatchEvent(new Event("focus"));`);
+    for (let left = 3; left > 0; left -= 1) await down({ autoRepeat: true });
+    await same("after another window");
+    await page.send("Input.dispatchKeyEvent", { type: "keyUp", key, code: extra.code ?? key, windowsVirtualKeyCode: code });
+    if (await page.evaluate(`!document.querySelector("#add-panel").classList.contains("collapsed")`) && name === "Escape") await special("Escape", 27);
+    // After its release, or a new press without one, the key is for the page again.
+    await special(key, code, extra);
+    await quietFrames(); await quiet();
+    check(name === "Escape" ? await chosenLayers() === "" : content(await read()) !== content(before), `after its release, ${name} does nothing on the page`);
+  });
+
+  // The browser itself presses a button with Enter or Space. A key that is held
+  // since the settings does not do this on the page.
+  for (const [name, key] of [["Enter", { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 }], ["Space", { key: " ", code: "Space", windowsVirtualKeyCode: 32 }]]) for (const repeats of [0, 3]) await testCase(`Settings: ${name} is held, then the mouse goes down on Undo, ${repeats} repeats`, async (check) => {
+    await moveB();
+    await quiet();
+    const before = await read(), position = (await call("/history")).position;
+    await openSettings();
+    const down = (more) => page.send("Input.dispatchKeyEvent", { type: "keyDown", ...key, text: name === "Enter" ? "\r" : " ", ...more });
+    const middle = (selector) => page.evaluate(`(() => { const box = document.querySelector("${selector}").getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()`);
+    const mouse = (type, at) => page.send("Input.dispatchMouseEvent", { type, ...at, button: "left", clickCount: 1 });
+    await run(`document.querySelector("#settings-close").focus();`);
+    await down();
+    if (await page.evaluate(settingsOpen)) { const at = await middle("#settings-close"); await mouse("mousePressed", at); await mouse("mouseReleased", at); }
+    await wait(`!(${settingsOpen})`, "the closed settings");
+    await quietFrames();
+    await pause(300);
+    await mouse("mousePressed", await middle("#undo"));
+    for (let left = repeats; left > 0; left -= 1) await down({ autoRepeat: true });
+    await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 700, y: 500, button: "left", buttons: 1 });
+    await mouse("mouseReleased", { x: 700, y: 500 });
+    await page.send("Input.dispatchKeyEvent", { type: "keyUp", ...key });
+    await quiet();
+    check(content(await read()) === content(before) && (await call("/history")).position === position, "the held key pressed Undo");
+    // A new press works. Space on a button of the page moves the view.
+    if (name === "Space") return;
+    await run(`document.querySelector("#undo").focus();`);
+    await down();
+    await page.send("Input.dispatchKeyEvent", { type: "keyUp", ...key });
+    await quiet();
+    check((await call("/history")).position === position - 1, `a new ${name} on Undo does nothing`);
+  });
+
+  await testCase("Settings: a held key does nothing on a tab and in a text field of the page", async (check) => {
+    const send = (type, key, code, value, more) => page.send("Input.dispatchKeyEvent", { type, key, code, windowsVirtualKeyCode: value, ...more });
+    const tabs = () => page.evaluate(`[...document.querySelectorAll("[role=tab][data-tab-id]")].map((one) => one.dataset.tabId).join()`);
+    const closed = async () => {
+      if (await page.evaluate(settingsOpen)) await run(`document.querySelector("#settings-close").click();`);
+      await wait(`!(${settingsOpen})`, "the closed settings");
+      await quietFrames();
+      await pause(300);
+    };
+    const before = await tabs();
+    await openSettings();
+    await send("rawKeyDown", "Delete", "Delete", 46);
+    await closed();
+    await run(`document.querySelector('[role=tab][data-tab-id="deck"]').focus();`);
+    for (let left = 3; left > 0; left -= 1) await send("rawKeyDown", "Delete", "Delete", 46, { autoRepeat: true });
+    await pause(300);
+    check(before.includes("deck") && await tabs() === before, `the tabs are ${await tabs()} and not ${before}`);
+    await send("keyUp", "Delete", "Delete", 46);
+    await openSettings();
+    await send("keyDown", "k", "KeyK", 75, { text: "k" });
+    await closed();
+    await run(`const field = document.createElement("input"); field.id = "elsewhere"; document.body.append(field); field.focus();`);
+    for (let left = 3; left > 0; left -= 1) await send("keyDown", "k", "KeyK", 75, { text: "k", autoRepeat: true });
+    const held = await page.evaluate(`document.querySelector("#elsewhere").value`);
+    await send("keyUp", "k", "KeyK", 75);
+    await send("keyDown", "k", "KeyK", 75, { text: "k" });
+    await send("keyUp", "k", "KeyK", 75);
+    const typed = await page.evaluate(`document.querySelector("#elsewhere").value`);
+    await run(`document.querySelector("#elsewhere").remove();`);
+    check(held === "" && typed === "k", `the held key wrote "${held}", then the field has "${typed}"`);
+  });
+
+  // Styled text. The draft belongs to the text from the moment it opened.
+  const runsText = `document.querySelector("textarea[data-run-text]")`;
+  const openRuns = async (text) => {
+    await select("t");
+    await page.click("#properties-tab");
+    await wait(`document.querySelector("#runs-edit")`, "the button for styled text");
+    await run(`document.querySelector("#runs-edit").click();`);
+    await wait(`document.querySelector("#runs-add")`, "the editor for styled text");
+    await run(`document.querySelector("#runs-add").click();`);
+    await wait(runsText, "a part of the text");
+    if (text) await run(`type(${runsText}, ${JSON.stringify(text)});`);
+  };
+  const applyRuns = async () => { await wait(`document.querySelector("#runs-apply")?.disabled === false`, "the button Apply"); await run(`document.querySelector("#runs-apply").focus(); document.querySelector("#runs-apply").click();`); };
+  const draftNow = () => page.evaluate(`({ text: ${runsText}?.value ?? null, error: document.querySelector("#runs-error")?.textContent ?? "" })`);
+  const cancelRuns = () => run(`document.querySelector("#runs-cancel")?.click();`);
+  for (const which of ["the text itself", "another layer"]) await testCase(`styled text: an own move of ${which} keeps the draft usable`, async (check) => {
+    await openRuns("Mine");
+    await select(which === "another layer" ? "b" : "t");
+    await press("ArrowRight");
+    await quiet();
+    await select("t");
+    await applyRuns();
+    await quiet();
+    check(layer(await read(), "t").text === "Mine" && (await spoken()).length === 0, `the text is ${layer(await read(), "t").text}: ${JSON.stringify(await draftNow())}`);
+    await cancelRuns();
+  });
+  await testCase("styled text: opened while an own move waits", async (check) => {
+    await select("t");
+    await run("gate.hold = true;");
+    await press("ArrowRight");
+    await wait("gate.held.length", "the own move");
+    await openRuns("Mine");
+    await release("pass", false);
+    await quiet();
+    await applyRuns();
+    await quiet();
+    check(layer(await read(), "t").text === "Mine" && (await spoken()).length === 0, `the text is ${layer(await read(), "t").text}: ${JSON.stringify(await draftNow())}`);
+    await cancelRuns();
+  });
+  for (const when of ["before the own move", "after the own move", "while the own move waits"]) await testCase(`styled text: another client changes the page ${when}`, async (check) => {
+    await openRuns("Mine");
+    const theirs = () => edit({ op: "rename", id: id.c, name: "Theirs" });
+    // The page follows another client when the person left the text field.
+    await select("b");
+    if (when.startsWith("before")) { await theirs(); await wait(`document.querySelector('.layer[data-id="${id.c}"]')?.textContent.includes("Theirs")`, "the change of the other client"); await quiet(); }
+    if (when.startsWith("while")) await run("gate.hold = true;");
+    await press("ArrowRight");
+    if (when.startsWith("while")) { await wait("gate.held.length", "the own move"); await theirs(); await release("pass", false); }
+    await quiet();
+    if (when.startsWith("after")) { await theirs(); await wait(`document.querySelector('.layer[data-id="${id.c}"]')?.textContent.includes("Theirs")`, "the change of the other client"); }
+    await quiet();
+    await select("t");
+    await applyRuns();
+    await quiet();
+    const now = await draftNow();
+    check(layer(await read(), "t").text === "Start" && now.text === "Mine" && now.error, `the text is ${layer(await read(), "t").text}, the editor has ${JSON.stringify(now)}`);
+    await cancelRuns();
+  });
+  await testCase("styled text: an own undo of the text refuses the draft", async (check) => {
+    await openEditor();
+    await run(`const area = document.querySelector(".inline-text-editor"); type(area, "Second"); enter(area);`);
+    await quiet();
+    await openRuns("Mine");
+    await page.click("#undo");
+    await quiet();
+    check(layer(await read(), "t").text === "Start", "the undo was not made");
+    await select("t");
+    await applyRuns();
+    await quiet();
+    const now = await draftNow();
+    check(layer(await read(), "t").text === "Start" && now.text === "Mine" && now.error, `the text is ${layer(await read(), "t").text}, the editor has ${JSON.stringify(now)}`);
+    await cancelRuns();
+  });
+  // The button that the person pressed keeps the keyboard while Studio waits.
+  /** A size of 0: the server refuses it, and the page stays as it is. */
+  const refusedDraft = async () => {
+    await openRuns("Mine");
+    await run(`window.sizeField = document.querySelector("[data-run-row] input[id$='-fontSize']").id;`);
+    await run(`const mode = document.getElementById(sizeField).closest("[class*=Stack-root]").querySelector("input"); mode.click();`);
+    await wait(`[...document.querySelectorAll("[role=option]")].some((one) => one.getClientRects().length)`, "the choice");
+    await run(`[...document.querySelectorAll("[role=option]")].filter((one) => one.getClientRects().length).at(-1).click();`);
+    await wait(`document.getElementById(sizeField).disabled === false`, "the field for the size");
+    await run(`type(document.getElementById(sizeField), "0");`);
+    await quietFrames();
+  };
+  const holder = () => page.evaluate(`document.activeElement === document.body ? "the page" : document.activeElement.id || document.activeElement.tagName`);
+  await testCase("styled text: Apply keeps the keyboard during the wait and after a refusal", async (check) => {
+    await refusedDraft();
+    await page.send("Emulation.setCPUThrottlingRate", { rate: 8 });
+    try {
+      for (let turn = 0; turn < 20; turn += 1) {
+        await run("gate.hold = true;");
+        await applyRuns();
+        await wait("gate.held.length", "the styled text");
+        await quietFrames();
+        const during = await holder();
+        await special("Backspace", 8);
+        await special("Delete", 46);
+        await release("pass", false);
+        await wait(`document.querySelector("#runs-error")?.textContent`, "the refusal");
+        await quietFrames();
+        const after = await holder();
+        await special("Backspace", 8);
+        await quiet();
+        const there = at(await read(), "t") !== -1;
+        check(there && during === "runs-apply" && after === "runs-apply", `turn ${turn + 1}: the keyboard was in "${during}", then in "${after}", the layer is ${there ? "there" : "deleted"}`);
+        if (!there || during !== "runs-apply" || after !== "runs-apply") break;
+      }
+    } finally { await page.send("Emulation.setCPUThrottlingRate", { rate: 1 }); }
+    await cancelRuns();
+  });
+  for (const place of ["#runs-cancel", "textarea[data-run-text]"]) await testCase(`styled text: ${place} keeps the keyboard that the person gives it at the answer`, async (check) => {
+    await refusedDraft();
+    for (let turn = 0; turn < 10; turn += 1) {
+      await run("gate.hold = true;");
+      await applyRuns();
+      await wait("gate.held.length", "the styled text");
+      // The place is off during the wait. The person goes there as soon as it is on.
+      await run(`const look = new MutationObserver(() => { const one = document.querySelector(${JSON.stringify(place)}); if (one && !one.disabled) { look.disconnect(); one.focus(); } });
+        look.observe(document.querySelector("[data-runs-editor]"), { subtree: true, childList: true, attributes: true });`);
+      await release("pass", false);
+      await wait(`document.querySelector("#runs-error")?.textContent`, "the refusal");
+      await quietFrames();
+      const same = await page.evaluate(`document.activeElement === document.querySelector(${JSON.stringify(place)})`);
+      check(same, `turn ${turn + 1}: the keyboard is in "${await holder()}"`);
+      if (!same) break;
+      await quiet();
+    }
+    await cancelRuns();
+  });
+  /** What a person sees in a button: the turning circle and its text, each with its opacity on the screen. */
+  const seenIn = (selector) => page.evaluate(`(() => {
+    const button = document.querySelector(${JSON.stringify(selector)}), box = button.getBoundingClientRect();
+    const seen = (one) => {
+      if (!one) return 0;
+      const at = one.getBoundingClientRect(), x = at.x + at.width / 2, y = at.y + at.height / 2;
+      if (!at.width || x < box.left || x > box.right || y < box.top || y > box.bottom) return 0;
+      let opacity = 1;
+      for (let now = one; now !== button; now = now.parentElement) opacity *= Number(getComputedStyle(now).opacity);
+      return opacity;
+    };
+    return { circle: seen(button.querySelector("[class*=Loader-root]")), text: seen(button.querySelector("[class*=Button-label]")), size: [box.width, box.height].map(Math.round).join() };
+  })()`);
+  await testCase("styled text: the button that waits shows a turning circle, and shows it no more after the answer", async (check) => {
+    await openRuns("Mine");
+    const ready = await seenIn("#runs-apply");
+    check(ready.text === 1 && !ready.circle, `before the press: ${JSON.stringify(ready)}`);
+    await run("gate.hold = true;");
+    await applyRuns();
+    await wait("gate.held.length", "the styled text");
+    await pause(400);
+    const waits = await seenIn("#runs-apply");
+    check(waits.circle === 1 && waits.size === ready.size, `during the wait: ${JSON.stringify(waits)}, before it: ${JSON.stringify(ready)}`);
+    await release("lose", false);
+    await wait(`document.querySelector("#runs-error")?.textContent`, "the message");
+    await pause(400);
+    const lost = await seenIn("#runs-apply");
+    check(lost.text === 1 && !lost.circle && lost.size === ready.size && await page.evaluate(`!document.querySelector("#runs-apply").matches("[data-loading], [aria-busy]")`), `after the lost answer: ${JSON.stringify(lost)}`);
+    await quiet();
+    const before = await seenIn("#runs-reload");
+    await run(`const real = window.fetch; window.fetch = async (path, init) => {
+      if (init?.method && init.method !== "GET" || !/\\/document/.test(String(path))) return real(path, init);
+      window.fetch = real;
+      await new Promise((go) => setTimeout(go, 1200));
+      return real(path, init);
+    }; document.querySelector("#runs-reload").focus(); document.querySelector("#runs-reload").click();`);
+    await pause(500);
+    const loads = await seenIn("#runs-reload"), apply = await seenIn("#runs-apply");
+    check(loads.circle === 1 && loads.size === before.size && !apply.circle, `while the text loads: ${JSON.stringify(loads)}, before it: ${JSON.stringify(before)}, Apply: ${JSON.stringify(apply)}`);
+    await wait(`!document.querySelector("#runs-error") && document.querySelector("#runs-cancel")?.disabled === false`, "the loaded text");
+    await cancelRuns();
+  });
+  await testCase("styled text: a second press on Apply sends nothing", async (check) => {
+    await openRuns("Mine");
+    const before = (await call("/history")).position;
+    await run("gate.hold = true;");
+    await applyRuns();
+    await wait("gate.held.length", "the styled text");
+    await run(`document.querySelector("#runs-apply").click(); document.querySelector("#runs-apply").click();`);
+    await quietFrames();
+    check(await page.evaluate("gate.held.length") === 1, "a second request");
+    const waits = await page.evaluate(`(() => { const one = document.querySelector("#runs-apply"); return one.disabled || one.hasAttribute("data-loading"); })()`);
+    check(waits, "the button does not say that it waits");
+    await release("pass", false);
+    await quiet();
+    check((await call("/history")).position === before + 1 && layer(await read(), "t").text === "Mine", "not one step");
+  });
+  await testCase("styled text: after a lost answer, Apply is off", async (check) => {
+    await openRuns("Mine");
+    await run("gate.hold = true;");
+    await applyRuns();
+    await release("lose", false);
+    await wait(`document.querySelector("#runs-error")?.textContent`, "the message");
+    await quietFrames();
+    const before = (await call("/history")).position;
+    check(await page.evaluate(`document.querySelector("#runs-apply").getAttribute("aria-disabled") === "true"`), "Apply is not off");
+    await run(`document.querySelector("#runs-apply").click();`);
+    await quiet();
+    check((await call("/history")).position === before, "a second step");
+    await run(`document.querySelector("#runs-reload").click();`);
+    await wait(`!document.querySelector("#runs-error") && !document.querySelector("#runs-cancel")?.disabled`, "the loaded text");
+    await cancelRuns();
+  });
+  // From the press on Apply or Reload until the person does something else, the
+  // button keeps the keyboard: Backspace and Delete do not delete the layer.
+  const pressed = async (selector, how) => {
+    await wait(`document.querySelector(${JSON.stringify(selector)})?.disabled === false`, `the button ${selector}`);
+    if (how !== "mouse") {
+      await run(`document.querySelector(${JSON.stringify(selector)}).focus();`);
+      const key = how === "Space" ? { key: " ", code: "Space", text: " ", windowsVirtualKeyCode: 32 } : { key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13 };
+      await page.send("Input.dispatchKeyEvent", { type: "keyDown", ...key });
+      await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: key.key, code: key.code, windowsVirtualKeyCode: key.windowsVirtualKeyCode });
+      return;
+    }
+    await run(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({ block: "center" });`);
+    await quietFrames();
+    const { x, y } = await page.evaluate(`(() => { const box = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()`);
+    for (const type of ["mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+  };
+  for (const end of ["saved", "lost"]) await testCase(`styled text: Backspace after an answer that is ${end} does not delete the layer`, async (check) => {
+    await page.send("Emulation.setCPUThrottlingRate", { rate: 8 });
+    try {
+      for (let turn = 0; turn < 5; turn += 1) {
+        const places = [];
+        const backspace = async (step) => {
+          await quietFrames();
+          places.push(await holder());
+          await special("Backspace", 8);
+          await quiet();
+          const there = at(await read(), "t") !== -1;
+          check(there && places.at(-1) !== "the page", `turn ${turn + 1}, after ${step}: the keyboard was in "${places.at(-1)}", the layer is ${there ? "there" : "deleted"}`);
+          return there && places.at(-1) !== "the page";
+        };
+        await openRuns(`Mine ${turn}`);
+        await run("gate.hold = true;");
+        await applyRuns();
+        await wait("gate.held.length", "the styled text");
+        await release(end === "lost" ? "lose" : "pass", false);
+        await wait(end === "lost" ? `document.querySelector("#runs-error")?.textContent` : `document.querySelector("#runs-edit")`, "the answer");
+        if (!await backspace("the answer")) break;
+        if (end === "saved") continue;
+        // The person loads the text again with the keyboard.
+        await pressed("#runs-reload", "Enter");
+        await wait(`!document.querySelector("#runs-error") && !document.querySelector("#runs-cancel")?.disabled`, "the loaded text");
+        if (!await backspace("the reload")) break;
+        await cancelRuns();
+        await wait(`document.querySelector("#runs-edit")`, "the closed editor");
+      }
+    } finally { await page.send("Emulation.setCPUThrottlingRate", { rate: 1 }); }
+    await cancelRuns();
+  });
+
+  /** An own move of b that waits. The text is selected again after it. */
+  const waitingMove = async () => {
+    await select("b");
+    await run("gate.hold = true;");
+    await press("ArrowRight");
+    await wait("gate.held.length", "the own move");
+    await select("t");
+    await wait(`document.querySelector("#runs-apply")`, "the draft");
+  };
+  const message = `document.querySelector("#runs-error")?.textContent`;
+  const loaded = `!document.querySelector("#runs-error") && document.querySelector("#runs-cancel")?.disabled === false`;
+  const ANSWERS = {
+    "alone": async ({ apply, keys, end }) => { await run("gate.hold = true;"); await apply(); await wait("gate.held.length", "the styled text"); await keys("the press"); await end("pass", "saved"); },
+    "behind an own move": async ({ apply, keys, end }) => { await waitingMove(); await apply(); await keys("the press"); await release("pass", true); await wait("gate.held.length", "the styled text"); await keys("the own move"); await end("pass", "saved"); },
+    "behind an own move, with a change of another client": async ({ apply, keys, end }) => {
+      await waitingMove(); await apply(); await keys("the press");
+      await edit({ op: "rename", id: id.c, name: "Theirs" });
+      await release("pass", true); await quietFrames(); await keys("the own move");
+      if (await page.evaluate("gate.held.length")) await end("pass", "refused"); else { await run("gate.hold = false;"); await end(null, "refused"); }
+    },
+    "with a change of another client": async ({ apply, keys, end }) => { await run("gate.hold = true;"); await apply(); await wait("gate.held.length", "the styled text"); await edit({ op: "rename", id: id.c, name: "Theirs" }); await pause(150); await keys("the change of the other client"); await end("pass", "refused"); },
+    "refused by the server": async ({ apply, keys, end }) => { await run("gate.hold = true;"); await apply(); await wait("gate.held.length", "the styled text"); await keys("the press"); await end("pass", "refused"); },
+    "with a lost answer": async ({ apply, keys, end }) => { await run("gate.hold = true;"); await apply(); await wait("gate.held.length", "the styled text"); await keys("the press"); await end("lose", "unknown"); },
+    "with a request that did not arrive": async ({ apply, keys, end }) => { await run("gate.hold = true;"); await apply(); await wait("gate.held.length", "the styled text"); await keys("the press"); await end("drop", "unknown"); },
+  };
+  for (const how of ["mouse", "Enter", "Space"]) for (const [name, act] of Object.entries(ANSWERS)) await testCase(`styled text: Apply with ${how}, ${name}: the keyboard stays`, async (check) => {
+    if (name.startsWith("refused")) await refusedDraft(); else await openRuns("Mine");
+    const position = (await call("/history")).position;
+    const keys = async (step) => {
+      for (const [key, code] of [["Backspace", 8], ["Delete", 46]]) {
+        await quietFrames();
+        const at = await holder();
+        check(at !== "the page" && at !== "canvas", `after ${step}, before ${key}, the keyboard is in "${at}"`);
+        await special(key, code);
+        await quietFrames();
+      }
+    };
+    const there = async (step) => check(at(await read(), "t") !== -1, `after ${step}, the layer is deleted`);
+    let steps = name.includes("own move") ? 1 : 0;
+    await act({ apply: () => pressed("#runs-apply", how), keys, end: async (fate, answer) => {
+      if (fate) await release(fate, false);
+      await wait(answer === "saved" ? `document.querySelector("#runs-edit")` : message, "the answer");
+      await keys("the answer");
+      await quiet();
+      await there("the answer");
+      if (answer === "saved") { steps += 1; check(layer(await read(), "t").text === "Mine", "the text is not saved"); }
+      if (answer === "refused") {
+        check(layer(await read(), "t").text === "Start", "a refused text is saved");
+        check(await page.evaluate(`document.querySelector("#runs-apply").getAttribute("aria-disabled") === null`), "Apply stays off");
+      }
+      if (fate === "lose") steps += 1;
+      if (answer === "unknown") {
+        check(await page.evaluate(`document.querySelector("#runs-apply").getAttribute("aria-disabled") === "true"`), "Apply is not off");
+        await pressed("#runs-apply", how);
+        await keys("the second press");
+        await quiet();
+        await there("the second press");
+      }
+    } });
+    if (name.includes("another client")) steps += 1;
+    const now = (await call("/history")).position;
+    check(now === position + steps, `the history went from ${position} to ${now}, and not ${steps} steps`);
+    await cancelRuns();
+    if (await page.evaluate(`Boolean(document.querySelector("#runs-reload"))`)) { await run(`document.querySelector("#runs-reload").click();`); await wait(loaded, "the loaded text"); await cancelRuns(); }
+  });
+  // Another client locks the text while Apply waits, and unlocks it later.
+  for (const how of ["mouse", "Enter", "Space"]) await testCase(`styled text: Apply with ${how}, another client locks the text: the keyboard stays`, async (check) => {
+    await openRuns("Mine");
+    const holds = async (step) => {
+      for (const [key, code] of [["Backspace", 8], ["Delete", 46]]) {
+        await quietFrames();
+        const at = await holder();
+        check(at === "runs-apply", `${step}, before ${key}, the keyboard is in "${at}"`);
+        await special(key, code);
+        await quietFrames();
+      }
+    };
+    const lock = async (locked) => { await edit({ op: "setLocked", id: id.t, locked }); await pause(300); };
+    await run("gate.hold = true;");
+    await pressed("#runs-apply", how);
+    await wait("gate.held.length", "the styled text");
+    await lock(true);
+    await holds("while Apply waits and the text is locked");
+    await release("pass", false);
+    await wait(message, "the refusal");
+    await quiet();
+    await holds("after the refusal");
+    const position = (await call("/history")).position;
+    await run(`document.querySelector("#runs-apply").click();`);
+    await quiet();
+    check((await call("/history")).position === position, "a press on Apply of a locked text sends something");
+    await lock(false);
+    await quiet();
+    await holds("after the text is unlocked");
+    await quiet();
+    check(at(await read(), "t") !== -1, "the layer is deleted");
+    check(layer(await read(), "t").text === "Start", "the refused text is saved");
+    await run(`document.querySelector("#runs-reload").click();`);
+    await wait(loaded, "the loaded text");
+    await cancelRuns();
+  });
+  for (const how of ["mouse", "Enter", "Space"]) for (const before of ["alone", "behind an own move", "that fails"]) await testCase(`styled text: Reload with ${how}, ${before}: the keyboard stays`, async (check) => {
+    await openRuns("Mine");
+    await run("gate.hold = true;");
+    await applyRuns();
+    await release("lose", false);
+    await wait(message, "the message");
+    await quiet();
+    const keys = async (step) => {
+      for (const [key, code] of [["Backspace", 8], ["Delete", 46]]) {
+        await quietFrames();
+        const at = await holder();
+        check(at !== "the page" && at !== "canvas", `after ${step}, before ${key}, the keyboard is in "${at}"`);
+        await special(key, code);
+        await quietFrames();
+      }
+    };
+    if (before === "behind an own move") { await waitingMove(); await pressed("#runs-reload", how); await keys("the press"); await release("pass", false); }
+    else {
+      await run(`const real = window.fetch; window.fetch = async (path, init) => {
+        if (init?.method && init.method !== "GET" || !/\\/document/.test(String(path))) return real(path, init);
+        window.fetch = real;
+        await new Promise((go) => setTimeout(go, 600));
+        if (${before === "that fails"}) throw new TypeError("Failed to fetch");
+        return real(path, init);
+      };`);
+      await pressed("#runs-reload", how);
+      await keys("the press");
+    }
+    await wait(before === "that fails" ? `${message} && !document.querySelector("#runs-reload").hasAttribute("aria-disabled")` : loaded, "the answer");
+    await keys("the answer");
+    await quiet();
+    check(at(await read(), "t") !== -1, "the layer is deleted");
+    if (before === "that fails") { await run(`document.querySelector("#runs-reload").click();`); await wait(loaded, "the loaded text"); }
+    await cancelRuns();
+  });
+  // Two presses can come before Studio draws the button again.
+  for (const button of ["#runs-apply", "#runs-reload"]) await testCase(`styled text: two presses on ${button} in one task do one thing`, async (check) => {
+    await openRuns("Mine");
+    const position = (await call("/history")).position;
+    if (button === "#runs-reload") { await run("gate.hold = true;"); await applyRuns(); await release("lose", false); await wait(message, "the message"); await quiet(); }
+    await run(`const real = window.fetch; window.sent = []; window.fetch = (path, init) => { sent.push((init?.method ?? "GET") + " " + String(path)); return real(path, init); }; window.unwrap = () => { window.fetch = real; };`);
+    await run(`const one = document.querySelector("${button}"); one.focus(); one.click(); one.click(); one.click();`);
+    await wait(button === "#runs-apply" ? `document.querySelector("#runs-edit")` : loaded, "the answer");
+    await quiet();
+    const sent = (await page.evaluate("sent")).filter((one) => button === "#runs-apply" ? /^POST .*operations/.test(one) : /^GET .*\/document/.test(one));
+    await run("unwrap();");
+    check(sent.length === 1, `it sent ${JSON.stringify(sent)}`);
+    check((await call("/history")).position === position + 1, "not one step");
+    await cancelRuns();
+  });
+  // An undo gives the page its earlier version number again. The next edit gives
+  // it the number of the draft, but the page is another page.
+  await testCase("styled text: a draft from another state with the same version number says so", async (check) => {
+    const move = async (x) => edit({ op: "update", id: id.b, transform: { ...layer(await read(), "b").transform, x } });
+    await move(310); await quiet();
+    await openRuns("Mine");
+    const old = await read();
+    await select("b");
+    await call("/undo", { actor }); await move(320);
+    await wait(`document.querySelector('.layer-hitbox[data-id="${id.b}"]')`, "the page");
+    await quiet(); await pause(300); await quiet();
+    const now = await read();
+    check(now.version === old.version && layer(now, "b").transform.x === 320 && layer(old, "b").transform.x === 310, `the versions are ${old.version} and ${now.version}`);
+    await select("t");
+    await wait(`document.querySelector("#runs-apply")`, "the draft");
+    check(await page.evaluate(`Boolean(document.querySelector("#runs-reload"))`), "no button to load the text again, and no message");
+    await cancelRuns();
+  });
+
+  // A number field without a number has nothing to save.
+  await testCase("a number field without a number saves nothing", async (check) => {
+    await edit({ op: "update", id: id.b, effects: [{ type: "blur", radius: 4 }], opacity: 0.5 });
+    const blur = "[data-effect=blur] input";
+    const FIELDS = [["#transform-x", "b"], ["#transform-width", "b"], ["#transform-opacity", "b"], [blur, "b"], ["#shape-corner-radius", "b"], ["#toolbar-font-size", "t"], ["#field-properties-fontSize", "t"], ["#position-x", "b"]];
+    for (const [field, name] of FIELDS) {
+      // A value of 0 would hide a wrong 0.
+      const { x } = layer(await read(), "b").transform;
+      if (x !== 300) await edit({ op: "move", id: id.b, dx: 300 - x, dy: 0 });
+      await wait(`document.querySelector('.layer-hitbox[data-id="${id.b}"]')`, "the layer");
+      const open = async () => {
+        await select(name);
+        await page.click("#properties-tab");
+        if (field === "#position-x" && !await page.evaluate(`Boolean(document.querySelector("#position-x")?.getClientRects().length)`)) await page.click(".position-button");
+        await wait(`document.querySelector("${field}")`, field);
+        if (field === blur) await run(`const section = document.querySelector("${blur}").closest(".dock-section").querySelector(".dock-section-control"); if (section.getAttribute("aria-expanded") !== "true") section.click();`);
+        await wait(`document.querySelector("${field}")?.getClientRects().length`, field);
+      };
+      await open();
+      await quiet();
+      const before = await read(), { position } = await call("/history");
+      const shown = await page.evaluate(`document.querySelector("${field}").value`);
+      for (const [how, act] of [["empty and Tab", async () => { await special("Delete", 46); await tab(); }], ["- and Enter", async () => { await keys("-"); await enterKey(); }]]) {
+        await open();
+        await into(field);
+        await act();
+        await quietFrames();
+        await quiet();
+        const now = await read();
+        check(content(now) === content(before) && (await call("/history")).position === position, `${field}, ${how}: a step`);
+        check(await page.evaluate(`document.querySelector("${field}")?.value`) === shown, `${field}, ${how}: it shows "${await page.evaluate(`document.querySelector("${field}")?.value`)}" and not "${shown}"`);
+      }
+    }
+  });
+  await testCase("a number field saves a typed 0", async (check) => {
+    await edit({ op: "update", id: id.b, opacity: 0.5 });
+    for (const [field, stored] of [["#transform-x", (doc) => layer(doc, "b").transform.x], ["#transform-opacity", (doc) => layer(doc, "b").opacity]]) {
+      await panel(field);
+      await into(field);
+      await keys("0");
+      await enterKey();
+      await quiet();
+      check(stored(await read()) === 0, `${field}: ${stored(await read())}`);
+    }
+  });
+  await testCase("empty margins in the page settings take the margins away", async (check) => {
+    await edit({ op: "updateCanvas", margins: { top: 10, right: 11, bottom: 12, left: 13 } });
+    await canvasField("#canvas-margins-top");
+    await wait(`document.querySelector("#canvas-margins-top").value === "10"`, "the margins");
+    for (const side of ["top", "right", "bottom", "left"]) { await into(`#canvas-margins-${side}`); await special("Delete", 46); }
+    await page.click("#canvas-apply");
+    await quiet();
+    check(!(await read()).canvas.margins, `the margins are ${JSON.stringify((await read()).canvas.margins)}`);
   });
 
   // A tap selects a layer. Only a long press opens its menu.

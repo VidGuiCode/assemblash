@@ -177,6 +177,7 @@ Position `0` is before the first page. Without `--at`, the new pages go at the e
 - A change goes to that page. Without `--page`, a change goes to the page of the layers that it names. A change that names no layer goes to the root page.
 - `show`, `render`, `bounds`, and `overlaps` read that page. Without `--page`, they read the root page.
 - `export` writes that page. Without `--page`, a PDF holds all pages in order, and the other formats hold the root page.
+- If the root page is not in the page list, these commands use the first page of the list.
 - `--page` with `--pages` (a page set) is refused with `pageWithPageSet`.
 - `export` can also write some of the pages (1.17.3). See [Selected pages](paint-and-rendering.md#selected-pages).
 - `history`, `slots`, `preset list`, and `variants` read the root page.
@@ -317,7 +318,7 @@ An export request has this shape. Every field is optional:
 - `format` is `png` (the default), `svg`, `pdf`, `jpeg` (or `jpg`), or `webp`.
 - `quality` is the JPEG quality, 1 to 100. The default is 90.
 - `pages` selects pages of a page set. The file goes to the `exports/` directory of the project in the URL.
-- `pageId` selects one page of the project, in every format (1.17.1). Without it, a PDF holds all pages of the project in order, and the other formats hold the root page. Do not use `pageId` with `pages`.
+- `pageId` selects one page of the project, in every format (1.17.1). Without it, a PDF holds all pages of the project in order, and the other formats hold the root page. If the root page is not in the page list, they hold the first page of the list. Do not use `pageId` with `pages`.
 - `pageNumbers`, for example `"1,3-5"`, or `pageIds`, a list of page IDs, selects some pages of the project (1.17.3). `expectedPages` refuses a page list that changed. `separateFiles` writes one image file for each page. See [Selected pages](paint-and-rendering.md#selected-pages).
 - `expectedPages` with `pages` (1.17.9) has all project IDs of the page set, in order, also when `pages` selects some of them. If the page set changed, the export is refused with `pageListChanged`. The server checks the set again before it writes the file. The CLI and MCP do not have this.
 - `print` adds trim and bleed boxes and crop marks. PDF only.
@@ -405,6 +406,8 @@ From 1.17.7, the page list also has `undoStep` and `redoStep`: the step that und
   "dryRun": false
 }
 ```
+
+HTTP ignores a field that it does not know. For example, a change with `dry_run` in place of `dryRun` is made. Read `dryRun` in the response.
 
 The response has `dryRun`, `transaction`, `pageIds`, and `pages`. `pageIds` lists the new pages, or the page that the change moved or removed. `pages` is the page list after the change. A dry run has no `transaction`. A dry run of an insert has no new page IDs. A change sends a `workspace` event. See [Page errors](document-model.md#page-errors) for the refusals.
 
@@ -655,6 +658,8 @@ Add `--project /path/to/project` to serve one project instead of the workspace. 
 
 The server has read tools for documents, layers, validation, history, and rendered previews. The tools that change a document have a dry run, a version check, a protection check, and an undo transaction ID. `change_pages` has a dry run and `expectedPages`, but no `expectedVersion`. `add_chart_layer`, `add_qr_layer`, `add_table_layer`, and `regenerate_layer` have no dry run. They have `dryRun` in the schema and refuse it.
 
+From 1.17.10, `fill_template` is one step for all slots. If one slot is refused, no slot changes. One undo takes back all of them. The version increases by one. A valid call without values makes no step, and the version stays the same. When `expectedVersion` is not the version of the page, the call is refused and nothing changes. The earlier releases made one step for each slot, and a call with `expectedVersion` stopped after the first slot.
+
 These tools have no `dryRun`, no `expectedVersion`, and no undo: `create_project`, `delete_project`, `duplicate_project`, `export_document`, `import_asset`, `install_font_pack`, `remove_font_family`, `rename_project`, and `render_variants`. They do the action at once.
 
 From 1.17.9, the MCP server refuses these calls and says that nothing was changed:
@@ -668,7 +673,7 @@ Omit `dryRun` when you do not want a dry run. `duplicate_project`, `import_asset
 
 Send a dry run as one `dryRun` in `arguments`. A `dryRun` beside `arguments` does not count. When a message has the same name two times, the last one counts.
 
-An earlier version ignored most of these arguments and did the action. When the running editor is older, the relay of 1.17.9 refuses these calls.
+An earlier version ignored most of these arguments and did the action. When the running editor is older, the relay (1.17.9 and newer) refuses these calls. From 1.17.10, the relay also refuses a `fill_template` of more than one slot and an `export_document` with `pages` when the running editor is older than 1.17.10. Nothing is changed then. Start the editor again with the new version.
 
 | Tool family | Examples |
 | --- | --- |

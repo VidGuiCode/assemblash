@@ -8,6 +8,66 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 The document schema version is tracked separately from the release version; a
 schema change is always noted explicitly.
 
+## [1.17.10] — 2026-12-25
+
+**Workflow checks and defect sweep**
+
+`schemaVersion` stays 1. The document format, the operations and the list of MCP tools do not change. The exported files do not change, with one exception: a page set with a removed first page. See **Fixed**.
+
+The checks ran in a headless browser, on Linux. They did not run on a real screen, on Windows or on macOS.
+
+### Fixed
+
+Each of these faults was also in 1.17.9.
+
+- MCP: `fill_template` fills all slots or none. Before, a call with `expectedVersion` stopped after the first slot, and one undo took back only the last slot. Now a fill is one step: the version increases by one, and one undo takes back all slots.
+- MCP: `fill_template` and `set_layer_box` change only the page that they read. If another folder has the place of the project, the call is refused with `projectReplaced`. If the first page was removed, `fill_template` needs a `pageId`. Before, these tools could change another project, or a layer with the same id on another page. `set_layer_box` could also give a wrong position when another client moved the layer in the same moment.
+- An export or a review of a page set takes the same page as an export of that project alone. When the first page of a project was removed, this is now the first page of its page list. Before, the page set exported the removed page. If Assemblash cannot read the page list or this page, it refuses the page set. This applies to HTTP, MCP and the command line.
+- When the folder of the workspace is renamed or replaced while the editor runs, Studio and agents no longer get an answer from the other folder. This includes the list of projects, and the pictures of the projects and pages with their images. Before, some requests answered with empty lists and made a new workspace at the old path. Then you could not put the folder back. Now these requests are refused with `folderReplaced`, and nothing is made.
+- A new project is refused in a folder that still has the page list of another project, also when Assemblash cannot read this list. Before, the project was made, and its pages could not be opened.
+- In a copy of a project with a new name, each page with the name of the original gets the new name. Before, only the first page got it.
+- A layer exactly on the margin line, on the trim edge or on the bleed edge gives no false warning. Before, some usual margins in millimetres gave one. A layer that is 0.00001 pixel or more past a line always gives the warning. For a smaller distance there can be no warning, because rounding decides.
+- While **Settings** is open, no key acts on the page behind it. **Enter** presses the button that has the keyboard. **Escape** closes **Settings** and keeps the selection. A key that you still hold when **Settings** closes does nothing on the page until you release it, also when you go to another window and come back.
+- Styled text: your own edits no longer make the open editor old. Before, **Apply** was refused after you moved a layer, and only **Discard** helped. A change of another client is still refused, and your text stays.
+- Styled text: from the press on **Apply** or on **Discard draft and load current runs**, the button keeps the keyboard until you do something else. This includes the wait, a refusal and a lost answer. For **Apply**, it includes also a text layer that another client locks during the wait. Before, the next **Backspace** could delete the text layer.
+- Styled text: a quick second press on **Apply** sends nothing. When the page has another state than the open editor, Studio says it, also when the version number is the same.
+- A number field that is empty or not complete keeps its value when you leave it. Before, Studio saved 0. An empty margin in the canvas settings still means "no margin".
+- Layers panel: a second quick drag puts the layer where you drop it. Before, it could go to a wrong place. A drop at the same place makes no step and keeps the redo steps. If the layer of the drop place is not there anymore, or went into the group that you move, Studio says that the change was not saved.
+- MCP: `assemblash mcp --project` makes no default workspace when an agent reads the list of fonts. If a file has the place of this workspace, if its folder cannot be read, or if the text of its `config.toml` is not valid, the agent gets an error without the path.
+- Home: the button that clears a search no longer goes away for a moment while Studio reads the list again.
+
+### Changed
+
+- An AI tool that uses version 1.17.10 while an earlier editor is open: a fill of two or more slots and an export of a page set are refused, and nothing is changed. The message says which version is necessary. Install the update in the editor, or stop the editor and start it again with the new version. A fill of one slot still works.
+- [How to restore a backup](README.md#find-your-workspace) says to stop Assemblash and to put back the complete project folder.
+- The [automation guide](docs/automation.md) says that HTTP ignores a field that it does not know in a change of pages.
+
+### Known limits
+
+These limits are also in 1.17.9.
+
+- After a click on a button, layer keys still act on the selected layer. This also occurs after **Move page down**, after the undo of an agent step, and while the dialog of a QR code waits. Use **Undo**.
+- After a refused edit, an undo that waits can take back an older step. Use **Redo**, and wait for **All changes saved** before you undo.
+- In number fields, use the decimal mark of your browser. In a dash pattern, a comma always separates numbers: write `8.5, 4`.
+- Studio can drop a typed value without a message when another client deletes the layer.
+- Apply the JSON of a gradient before you select another layer. Studio does not keep it.
+- Styled text: in two cases, **Backspace** can delete the text layer. The first is after **Apply** succeeds and another client changes the page. The second is after **Discard draft and load current runs**, when another client locks the text layer during the wait. Use **Undo**.
+- When the folder of the workspace is replaced and put back during one request, the answer can still have data of the other folder.
+- Drop one file at a time on the canvas. Studio adds only the first one.
+- After you rename a project, Studio still shows the name in the document in some places.
+- If page folders are missing, Studio shows only the first page. Put the folders back. Do this also before you copy the project.
+- An export knows a project by its name. When another program gives this name to a different project while the **Export** dialog is open, the export can take that project.
+- When you open **Export** again after the button of an entry, **All pages** and a page set have the pages of that time.
+- **No warnings** is not a proof for a rotated or clipped group. A hidden text can give a warning.
+- A second large export can wait for the first one. A cancelled export can still write its file.
+- A dry run can repair the page list of a project after an interrupted save. It changes no content.
+- When an earlier editor is still open, an AI tool gets the behaviour of that editor for the other tools, for example a new project, a copy, a fill of one slot and `set_layer_box`. Restart the editor after an update.
+- Assemblash ignores a wrong argument name of an MCP tool, except the dry run and the guards that are in the [automation guide](docs/automation.md#mcp). Read the answer. A `dryRun` beside `arguments` is ignored. When a message has the same name two times, the last one counts.
+- Files of a refused `page add-images` command can stay in `assets`.
+- Do not edit a layer in Studio if another program stores whole numbers above 2^53 in it. Studio rounds them.
+- When you rename a project folder by hand while the project is open, Studio asks if it may take the lock. Answer yes.
+- **Layout guides** dialog: a press on **Cancel** during a change of another client can do nothing. Press again, or use **Escape**.
+
 ## [1.17.9] — 2026-12-25
 
 **Print review before export**

@@ -564,7 +564,7 @@ impl AppState {
             return Ok((fonts.clone(), *generation));
         }
 
-        let fonts = store.load_available_families(&families)?;
+        let fonts = self.read_workspace(|_| store.load_available_families(&families))?;
         assemblash_renderer::check_text_fonts(document, fonts.font_set())?;
         let generation = self
             .inner
@@ -587,10 +587,7 @@ impl AppState {
         document: &Document,
         project_dir: &std::path::Path,
     ) -> Result<std::sync::Arc<assemblash_renderer::AssetHrefs>, ApiError> {
-        self.inner
-            .hrefs
-            .get(document, project_dir)
-            .map_err(ApiError::from)
+        Ok(self.asset_hrefs_keyed(document, project_dir)?.0)
     }
 
     /// [`AppState::asset_hrefs`], with the number of the build the strings
@@ -600,10 +597,9 @@ impl AppState {
         document: &Document,
         project_dir: &std::path::Path,
     ) -> Result<(std::sync::Arc<assemblash_renderer::AssetHrefs>, u64), ApiError> {
-        self.inner
-            .hrefs
-            .get_keyed(document, project_dir)
-            .map_err(ApiError::from)
+        self.inner.hrefs.get_keyed(document, project_dir, || {
+            Ok(self.workspace().folder().check()?)
+        })
     }
 
     /// The preview caches.
@@ -659,8 +655,12 @@ impl AppState {
             std::thread::sleep(std::time::Duration::from_millis(20));
         };
 
-        let directory = self.inner.workspace.existing_project_dir(id)?;
-        let session = if self.inner.reclaim_stale_locks {
+        // The folder can change between the check above and the opening.
+        let session = self.read_workspace(|workspace| {
+            let directory = workspace.existing_project_dir(id)?;
+            if !self.inner.reclaim_stale_locks {
+                return Ok(Session::open(&directory, now)?);
+            }
             let (session, reclaim) = Session::open_reclaiming(&directory, now)?;
             if let Reclaim::Reclaimed { pid, host } = reclaim {
                 self.record_reclaim(ReclaimEvent {
@@ -670,10 +670,8 @@ impl AppState {
                     at: now.unwrap_or_default(),
                 });
             }
-            session
-        } else {
-            Session::open(&directory, now)?
-        };
+            Ok::<_, ApiError>(session)
+        })?;
         let session = Arc::new(Mutex::new(session));
         open.open.insert(id.to_string(), Arc::clone(&session));
         Ok(session)
@@ -733,7 +731,36 @@ impl AppState {
         Ok((read(&session), directory))
     }
 
-    /// Every page of a page-set export: its project and current document.
+    /// What `read` takes from the workspace, when its folder is still the one
+    /// that this server opened. For what the server keeps or writes: an open
+    /// project, a page set that an export uses, a cache. The check is after the
+    /// reading, and it goes first when both refuse. An answer that only reads
+    /// has its check in one place for all of them: `from_this_folder` in the
+    /// API, and the call of a tool in the MCP server.
+    fn read_workspace<T, E: Into<ApiError>>(
+        &self,
+        read: impl FnOnce(&Workspace) -> Result<T, E>,
+    ) -> Result<T, ApiError> {
+        let read = read(self.workspace());
+        self.workspace().folder().check()?;
+        read.map_err(Into::into)
+    }
+
+    /// The page sets of the workspace, by name.
+    pub fn page_sets(&self) -> Result<Vec<assemblash_core::page_sets::PageSetName>, ApiError> {
+        Ok(self.workspace().page_sets()?)
+    }
+
+    /// One page set of the workspace, with its flat, ordered page list.
+    pub fn resolve_page_set(
+        &self,
+        name: &assemblash_core::page_sets::PageSetName,
+    ) -> Result<assemblash_core::page_sets::ResolvedPageSet, ApiError> {
+        self.read_workspace(|workspace| workspace.resolve_page_set(name))
+    }
+
+    /// Every page of a page-set export: its project, and the page that an
+    /// export of this project alone takes.
     ///
     /// The fonts and assets of each page are loaded later, by the thread
     /// that renders it, with [`AppState::page_assets`].
@@ -744,7 +771,9 @@ impl AppState {
         pages
             .iter()
             .map(|page| {
-                let (document, directory) = self.current_document(&page.project)?;
+                let (read, directory) =
+                    self.read_current(&page.project, crate::pages::page_of_set)?;
+                let (document, _) = read?;
                 Ok(crate::render::PageSource {
                     page: None,
                     project: page.project.to_string(),
@@ -801,7 +830,7 @@ impl AppState {
         request: &crate::render::PageRequest,
         expected: Option<&[String]>,
     ) -> Result<assemblash_core::page_sets::ResolvedPageSet, ApiError> {
-        let resolved = self.inner.workspace.resolve_page_set(&request.set)?;
+        let resolved = self.resolve_page_set(&request.set)?;
         let Some(expected) = expected else {
             return Ok(resolved);
         };
@@ -831,10 +860,9 @@ impl AppState {
         selected
             .iter()
             .map(|page| {
-                let ((document, revision), directory) = self
-                    .read_current(&page.project, |session| {
-                        (session.document().clone(), session.revision())
-                    })?;
+                let (read, directory) =
+                    self.read_current(&page.project, crate::pages::page_of_set)?;
+                let (document, revision) = read?;
                 Ok(crate::review::ReviewSource {
                     // A set has each project one time.
                     number: resolved

@@ -323,6 +323,14 @@ jobs:
           python scripts/paragraph_spacing_smoke.py
           --binary "${{ runner.os == 'Windows' && 'target/debug/assemblash.exe' || 'target/debug/assemblash' }}"
           --workspace "${{ runner.temp }}/assemblash-paragraph-spacing-smoke"
+
+      - name: Verify the complete page workflow across CLI, HTTP and MCP
+        timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: >-
+          python scripts/page_workflow_smoke.py
+          --binary "${{ runner.os == 'Windows' && 'target/debug/assemblash.exe' || 'target/debug/assemblash' }}"
+          --workspace "${{ runner.temp }}/assemblash-page-workflow-smoke"
       - name: Verify justified alignment across CLI, HTTP and MCP
         timeout-minutes: 45
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}

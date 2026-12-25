@@ -364,6 +364,8 @@ The engine resolves a set to a flat, ordered page list. It never drops a page. I
 
 A set with no pages is valid. It resolves to no pages.
 
+A project gives one page to a set: the page that a PNG export of this project alone holds. This is the root page. If the root page is not in the page list of the project, it is the first page of the list (1.17.10).
+
 Export the pages of a set with `pages`, for example `deck:1-3,5`. A PDF holds one page for each selected page. See [Page sets](paint-and-rendering.md#page-sets) in the export formats.
 
 Read page sets with `assemblash page-set list` and `assemblash page-set show <name>`, with `GET /api/page-sets` and `GET /api/page-sets/{name}`, or with the MCP tools `list_page_sets` and `get_page_set`. No interface writes a page-set file. Write the file to make or change a set.

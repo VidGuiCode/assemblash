@@ -988,3 +988,371 @@ fn a_page_list_keeps_an_absent_step_apart_from_no_step() {
     assert_eq!(again["undoStep"]["transaction"], "txn_a");
     assert_eq!(again.get("redoStep"), Some(&Value::Null));
 }
+
+/// Every file and folder below `root`. An absent folder has none.
+#[cfg(unix)]
+fn everything(root: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(root).into_iter().flatten() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.push((path.clone(), Vec::new()));
+            found.extend(everything(&path));
+        } else {
+            found.push((path.clone(), std::fs::read(&path).unwrap()));
+        }
+    }
+    found.sort();
+    found
+}
+
+/// A read answers for the folder that the server opened, or it refuses. It
+/// makes no folder at the old path, so the person can put the folder back.
+#[cfg(unix)]
+#[test]
+fn a_read_never_answers_for_another_workspace_and_makes_none() {
+    use assemblash_core::workspace::Workspace;
+
+    let harness = Harness::start();
+    let root = harness.root().to_path_buf();
+    if assemblash_core::folder::Folder::open(&root).id().is_none() {
+        return;
+    }
+    create_project(&harness, "deck");
+    super::write_page_set(&harness, "mine", r#"{"pages":[{"project":"deck"}]}"#);
+    let consent = json!({ "updateCheck": "off" });
+    let answered = http::post_json(&harness.url("/api/update-consent"), &consent);
+    assert_eq!(answered.status, 200);
+    let tabs = json!({ "projects": ["deck"], "active": "deck" });
+    let url = harness.url("/api/open-tabs");
+    let bytes = serde_json::to_vec(&tabs).unwrap();
+    let stored = http::request("PUT", &url, Some("application/json"), Some(&bytes));
+    assert_eq!(stored.status, 200);
+
+    let read = || {
+        let set = json!({ "format": "pdf", "pages": "mine", "name": "set" });
+        [
+            "/api/update-status",
+            "/api/open-tabs",
+            "/api/page-sets",
+            "/api/page-sets/mine",
+            "/api/page-sets/none",
+            "/api/projects",
+            "/api/fonts",
+        ]
+        .map(|route| (route, http::get(&harness.url(route))))
+        .into_iter()
+        .chain(["export", "export-review"].map(|route| {
+            let url = harness.url(&format!("/api/projects/deck/{route}"));
+            (route, http::post_json(&url, &set))
+        }))
+        .collect::<Vec<_>>()
+    };
+    let good = |case: &str| {
+        for (route, answer) in read() {
+            let wanted = if route.ends_with("none") { 404 } else { 200 };
+            assert_eq!(answer.status, wanted, "{case}: {route}: {}", answer.json());
+            match route {
+                "/api/update-status" => assert_eq!(answer.json()["consent"], "off"),
+                "/api/open-tabs" => assert_eq!(answer.json(), tabs),
+                "/api/page-sets" => assert_eq!(answer.json()["pageSets"], json!(["mine"])),
+                _ => {}
+            }
+        }
+    };
+    let refused = |case: &str| {
+        for (route, answer) in read() {
+            assert_eq!(answer.status, 409, "{case}: {route}: {}", answer.json());
+            assert_eq!(error_code(&answer), "folderReplaced", "{case}: {route}");
+        }
+    };
+    good("at first");
+
+    // The folder has a new name, and nothing has the old one.
+    let away = root.with_file_name("away");
+    std::fs::rename(&root, &away).unwrap();
+    let before = everything(&away);
+    refused("renamed");
+    assert!(!root.exists(), "a read made {root:?}");
+    assert_eq!(everything(&away), before);
+
+    // Another workspace has the old name, with a set and tabs of its own.
+    let other = root.with_file_name("other");
+    drop(Workspace::open_or_create(&other).unwrap());
+    std::fs::create_dir_all(other.join("page-sets")).unwrap();
+    std::fs::write(other.join("page-sets/theirs.json"), r#"{"pages":[]}"#).unwrap();
+    std::fs::write(other.join("page-sets/mine.json"), r#"{"pages":[]}"#).unwrap();
+    std::fs::write(other.join("open-tabs.json"), r#"{"projects":["theirs"]}"#).unwrap();
+    std::fs::rename(&other, &root).unwrap();
+    let theirs = everything(&root);
+    refused("another folder");
+    assert_eq!(everything(&root), theirs);
+    std::fs::rename(&root, &other).unwrap();
+
+    // The old name is a link to the folder of the server: it is that folder.
+    std::os::unix::fs::symlink(&away, &root).unwrap();
+    good("a link to the folder");
+    std::fs::remove_file(&root).unwrap();
+    std::os::unix::fs::symlink(&other, &root).unwrap();
+    refused("a link to another folder");
+    std::fs::remove_file(&root).unwrap();
+
+    std::fs::rename(&away, &root).unwrap();
+    good("put back");
+}
+
+/// The folder of the workspace changes while the list is read, with the cache
+/// of the list and without it.
+#[cfg(unix)]
+#[test]
+fn a_project_list_never_mixes_two_workspaces() {
+    for cache in [true, false] {
+        let (harness, _state) = Harness::start_prepared(Default::default(), |root| {
+            // A folder in the place of the cache: there is no cache.
+            if !cache {
+                std::fs::create_dir(root.join("index.db")).unwrap();
+            }
+        });
+        let root = harness.root().to_path_buf();
+        if assemblash_core::folder::Folder::open(&root).id().is_none() {
+            return;
+        }
+        let (away, other) = (root.with_file_name("away"), root.with_file_name("other"));
+        create_project(&harness, "p");
+        let mine = std::fs::read_to_string(root.join("projects/p/document.json")).unwrap();
+        let theirs = mine.replace("\"width\": 400", "\"width\": 500");
+        assert_ne!(mine, theirs);
+        for (root, document) in [(&root, &mine), (&other, &theirs)] {
+            for number in 0..60 {
+                let folder = root.join(format!("projects/p{number}"));
+                std::fs::create_dir_all(&folder).unwrap();
+                std::fs::write(folder.join("document.json"), document).unwrap();
+            }
+        }
+        for route in ["/api/projects?limit=200", "/api/projects/recent"] {
+            let url = harness.url(route);
+            for step in 0..40 {
+                let answer = std::thread::scope(|scope| {
+                    scope.spawn(|| {
+                        std::thread::sleep(std::time::Duration::from_micros(step * 150));
+                        std::fs::rename(&root, &away).unwrap();
+                        std::fs::rename(&other, &root).unwrap();
+                    });
+                    http::get(&url)
+                });
+                std::fs::rename(&root, &other).unwrap();
+                std::fs::rename(&away, &root).unwrap();
+                if answer.status == 200 {
+                    let list = answer.json();
+                    let rows = list["projects"].as_array().unwrap();
+                    assert!(
+                        rows.iter().all(|row| row["width"] != 500.0),
+                        "cache {cache}, {route}, step {step}"
+                    );
+                    let all = if route.ends_with("recent") { 12 } else { 61 };
+                    assert_eq!(rows.len(), all, "cache {cache}, {route}, step {step}");
+                } else {
+                    assert_eq!(error_code(&answer), "folderReplaced", "{route}");
+                }
+            }
+            assert_eq!(http::get(&url).status, 200);
+        }
+    }
+}
+
+/// The folder of the workspace changes while the list for variants is read.
+/// The other folder has the project without its images, so a read from it is
+/// an error about an image.
+#[cfg(unix)]
+#[test]
+fn a_list_for_variants_is_never_read_with_another_workspace() {
+    let harness = Harness::start();
+    let root = harness.root().to_path_buf();
+    if assemblash_core::folder::Folder::open(&root).id().is_none() {
+        return;
+    }
+    let (away, other) = (root.with_file_name("away"), root.with_file_name("other"));
+    create_project(&harness, "deck");
+    let (project, name) = (root.join("projects/deck"), "document.json");
+    let mut document: Value =
+        serde_json::from_slice(&std::fs::read(project.join(name)).unwrap()).unwrap();
+    let assets = (0..3000).map(|number| {
+        json!({ "id": format!("asset_{number}"), "path": "one.png",
+                "hash": format!("sha256:{:064}", number), "mediaType": "image/png" })
+    });
+    document["assets"] = assets.collect();
+    let document = document.to_string();
+    std::fs::create_dir_all(project.join("assets")).unwrap();
+    std::fs::write(project.join("assets/one.png"), "x").unwrap();
+    std::fs::create_dir_all(other.join("projects/deck")).unwrap();
+    for root in [&root, &other] {
+        std::fs::write(root.join("projects/deck").join(name), &document).unwrap();
+    }
+    let close = harness.url("/api/projects/deck/close");
+    assert_eq!(http::post_json(&close, &json!({})).status, 200);
+
+    let url = harness.url("/api/projects/deck/variants/csv");
+    let mut time = std::time::SystemTime::now();
+    let mut read = |exchange_after: Option<std::time::Duration>| {
+        // A new time, so the server reads the document again.
+        time += std::time::Duration::from_secs(5);
+        let file = std::fs::File::options()
+            .write(true)
+            .open(project.join(name));
+        file.unwrap().set_modified(time).unwrap();
+        std::thread::scope(|scope| {
+            if let Some(wait) = exchange_after {
+                let (root, away, other) = (&root, &away, &other);
+                scope.spawn(move || {
+                    std::thread::sleep(wait);
+                    std::fs::rename(root, away).unwrap();
+                    std::fs::rename(other, root).unwrap();
+                });
+            }
+            http::post_json(&url, &json!({ "csv": "name\none\n" }))
+        })
+    };
+    assert_eq!(read(None).status, 200);
+    let start = std::time::Instant::now();
+    assert_eq!(read(None).status, 200);
+    let whole = start.elapsed();
+    let mut refused = 0;
+    for step in 0..40 {
+        let answer = read(Some(whole * step / 40));
+        std::fs::rename(&root, &other).unwrap();
+        std::fs::rename(&away, &root).unwrap();
+        if answer.status != 200 {
+            assert_eq!(error_code(&answer), "folderReplaced", "step {step}");
+            refused += 1;
+        }
+    }
+    assert!(refused > 0);
+    assert_eq!(read(None).status, 200);
+}
+
+/// The open project is in another workspace that has the path now. Its
+/// pictures refuse as its document does.
+#[cfg(unix)]
+#[test]
+fn a_thumbnail_does_not_answer_from_another_workspace() {
+    let harness = Harness::start();
+    let root = harness.root().to_path_buf();
+    if assemblash_core::folder::Folder::open(&root).id().is_none() {
+        return;
+    }
+    create_project(&harness, "deck");
+    let read = |case: &str, status: u16| {
+        for route in [
+            "thumbnail.png?view=gallery",
+            "thumbnail.png?view=tab",
+            "thumbnail.png",
+            "preview.png",
+            "document",
+        ] {
+            let answer = http::get(&harness.url(&format!("/api/projects/deck/{route}")));
+            assert_eq!(answer.status, status, "{case}: {route}");
+            if status != 200 {
+                assert_eq!(error_code(&answer), "folderReplaced", "{case}: {route}");
+            }
+        }
+    };
+    read("at first", 200);
+    let away = root.with_file_name("away");
+    std::fs::rename(&root, &away).unwrap();
+    std::fs::create_dir_all(root.join("projects")).unwrap();
+    std::fs::rename(away.join("projects/deck"), root.join("projects/deck")).unwrap();
+    read("another workspace", 409);
+    std::fs::rename(root.join("projects/deck"), away.join("projects/deck")).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    std::fs::rename(&away, &root).unwrap();
+    read("put back", 200);
+}
+
+/// Each route that reads, also one that is added later: the routes come from
+/// the source of the router. Only a route without any content of the workspace
+/// answers when another folder has the path.
+#[test]
+fn every_answer_that_reads_belongs_to_the_folder_of_the_server() {
+    let harness = Harness::start();
+    let root = harness.root().to_path_buf();
+    if cfg!(windows) || assemblash_core::folder::Folder::open(&root).id().is_none() {
+        return;
+    }
+    create_project(&harness, "deck");
+    std::fs::create_dir_all(root.join("page-sets")).unwrap();
+    let set = r#"{"pages":[{"project":"deck"}]}"#;
+    std::fs::write(root.join("page-sets/mine.json"), set).unwrap();
+    let png = json!({ "format": "png", "name": "x" });
+    let exported = http::post_json(&harness.url("/api/projects/deck/export"), &png);
+    assert_eq!(exported.status, 200);
+
+    let source = include_str!("../../src/api.rs");
+    let routes: Vec<&str> = source
+        .split(".route(")
+        .skip(1)
+        .filter_map(|entry| {
+            let (route, handler) = entry.trim_start().strip_prefix('"')?.split_once("\",")?;
+            (route.starts_with("/api/") && handler.trim_start().starts_with("get("))
+                .then_some(route)
+        })
+        .collect();
+    assert!(routes.len() > 25, "{routes:?}");
+    let open = [
+        "/api/activity",
+        "/api/capabilities",
+        "/api/fonts/catalogue",
+        "/api/schema/document",
+        "/api/schema/event",
+        "/api/schema/operation",
+        "/api/version",
+    ];
+    let answers = |case: &str, replaced: bool| {
+        // The stream of events does not end.
+        for route in routes.iter().filter(|route| **route != "/api/events") {
+            let path = route
+                .replace("{id}", "deck")
+                .replace("{name}", "mine")
+                .replace("{file}", "x.png");
+            let answer = http::get(&harness.url(&path));
+            if replaced && !open.contains(route) {
+                assert_eq!(answer.status, 409, "{case}: {route}");
+                assert_eq!(error_code(&answer), "folderReplaced", "{case}: {route}");
+            } else {
+                // Two of them want fields that this test does not send.
+                let wants = ["/api/fonts/specimen.png", "/api/projects/{id}/text-layout"];
+                let wanted = if wants.contains(route) { 400 } else { 200 };
+                assert_eq!(answer.status, wanted, "{case}: {route}");
+            }
+        }
+        // The project is open, so its own refusal must not come first.
+        for body in [json!({}), json!({ "format": "pdf", "pages": "mine" })] {
+            let review = harness.url("/api/projects/deck/export-review");
+            let answer = http::post_json(&review, &body);
+            if replaced {
+                assert_eq!(error_code(&answer), "folderReplaced", "{case}: {body}");
+            } else {
+                assert_eq!(answer.status, 200, "{case}: {body}");
+            }
+        }
+        // A list for variants is read and not written, also a wrong one.
+        for (csv, wanted) in [("name\none\n", 200), ("name,nothing\none,x\n", 422)] {
+            let url = harness.url("/api/projects/deck/variants/csv");
+            let answer = http::post_json(&url, &json!({ "csv": csv }));
+            if replaced {
+                assert_eq!(error_code(&answer), "folderReplaced", "{case}: {csv}");
+            } else {
+                assert_eq!(answer.status, wanted, "{case}: {csv}");
+            }
+        }
+    };
+    answers("at first", false);
+    let away = root.with_file_name("away");
+    std::fs::rename(&root, &away).unwrap();
+    answers("nothing at the path", true);
+    assert!(!root.exists());
+    std::fs::create_dir_all(root.join("projects")).unwrap();
+    answers("another folder", true);
+    std::fs::remove_dir_all(&root).unwrap();
+    std::fs::rename(&away, &root).unwrap();
+    answers("put back", false);
+}

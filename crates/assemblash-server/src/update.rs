@@ -66,10 +66,10 @@ pub struct ConsentRequest {
 /// The config is read from disk rather than from the state captured at
 /// start-up, so an answer written by `POST /api/update-consent` (or by a
 /// hand edit of `config.toml`) is what the next read sees.
+///
+/// A read makes nothing: a workspace folder that was renamed stays away.
 pub fn status_of(root: &Path, current: &str) -> UpdateStatus {
-    let consent = Workspace::open_or_create(root)
-        .ok()
-        .and_then(|workspace| workspace.config().update_check);
+    let consent = recorded_consent(root);
     match update::read_cache(root) {
         Some(cache) => {
             let info = update::info_for(current, &cache.latest, cache.notes_url);
@@ -93,16 +93,21 @@ pub fn status_of(root: &Path, current: &str) -> UpdateStatus {
     }
 }
 
+/// The answer in `config.toml`, if there is one.
+fn recorded_consent(root: &Path) -> Option<UpdateCheck> {
+    let config = assemblash_core::workspace::read_config(root).ok()??;
+    config.update_check
+}
+
 /// `GET /api/update-status`. Read-only; behind the same access check as the
 /// other routes.
 pub async fn get_update_status(
     State(state): State<AppState>,
     studio: Option<axum::Extension<StudioUpdates>>,
-) -> Json<UpdateStatus> {
-    let root = state.workspace().root().to_path_buf();
-    let mut status = status_of(&root, env!("CARGO_PKG_VERSION"));
+) -> Result<Json<UpdateStatus>, ApiError> {
+    let mut status = status_of(state.workspace().root(), env!("CARGO_PKG_VERSION"));
     status.studio = studio.map(|handle| handle.status());
-    Json(status)
+    Ok(Json(status))
 }
 
 /// `POST /api/update-consent`. Records the one-time answer in
@@ -119,7 +124,7 @@ pub async fn post_update_consent(
     let mut config = workspace.config().clone();
     config.update_check = Some(request.update_check);
     workspace.set_config(config)?;
-    Ok(get_update_status(State(state), studio).await)
+    get_update_status(State(state), studio).await
 }
 
 /// The one passive check `serve` may run (decision D28, U1 + U2).
@@ -136,9 +141,7 @@ pub fn startup_check(
     fetcher: &dyn ReleaseFetcher,
     now_ms: u64,
 ) -> Result<Option<UpdateInfo>, UpdateError> {
-    let consent = Workspace::open_or_create(root)
-        .ok()
-        .and_then(|workspace| workspace.config().update_check);
+    let consent = recorded_consent(root);
     let cache = update::read_cache(root);
     if !update::should_check(consent, cache.as_ref(), now_ms) {
         return Ok(
@@ -162,14 +165,14 @@ mod tests {
 
     const LOCAL: &str = env!("CARGO_PKG_VERSION");
 
-    fn temp_root(tag: &str) -> std::path::PathBuf {
-        let root = std::env::temp_dir().join(format!(
-            "assemblash-server-update-{tag}-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        root
+    /// A folder for one test. It goes away with the first value.
+    fn temp_root(tag: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+        let folder = tempfile::Builder::new()
+            .prefix(&format!("assemblash-server-update-{tag}-"))
+            .tempdir()
+            .unwrap();
+        let root = folder.path().to_path_buf();
+        (folder, root)
     }
 
     fn atom(titles: &[&str]) -> String {
@@ -280,7 +283,7 @@ mod tests {
     fn a_gated_check_costs_zero_requests() {
         let server = CountingServer::start(atom(&["v9.9.9"]));
         let endpoint = format!("{}/releases.atom", server.base);
-        let root = temp_root("gated");
+        let (_folder, root) = temp_root("gated");
         for consent in [None, Some(UpdateCheck::Off)] {
             set_consent(&root, consent);
             let answered =
@@ -298,7 +301,7 @@ mod tests {
     /// with no retry — and `serve` continues, which is the caller's part.
     #[test]
     fn an_offline_check_fails_once_and_does_not_retry() {
-        let root = temp_root("offline");
+        let (_folder, root) = temp_root("offline");
         set_consent(&root, Some(UpdateCheck::Notify));
         // Port 1 on loopback is closed by construction.
         let endpoint = "http://127.0.0.1:1/releases.atom";
@@ -318,7 +321,7 @@ mod tests {
         let tag = next_tag();
         let server = CountingServer::start(atom(&[&tag]));
         let endpoint = format!("{}/releases.atom", server.base);
-        let root = temp_root("due");
+        let (_folder, root) = temp_root("due");
         set_consent(&root, Some(UpdateCheck::Notify));
 
         let answered = startup_check(&root, &endpoint, LOCAL, &HttpReleaseFetcher, now())
@@ -357,7 +360,7 @@ mod tests {
         let tag = next_tag();
         let server = CountingServer::start(atom(&[&tag]));
         let endpoint = format!("{}/releases.atom", server.base);
-        let root = temp_root("status");
+        let (_folder, root) = temp_root("status");
         set_consent(&root, Some(UpdateCheck::Notify));
         let none = status_of(&root, LOCAL);
         assert_eq!(none.consent, Some(UpdateCheck::Notify));
@@ -371,7 +374,7 @@ mod tests {
         assert_eq!(server.count(), 1, "reading the status must not fetch");
 
         // An unanswered consent reads as `null` on the wire.
-        let fresh = temp_root("status-fresh");
+        let (_folder, fresh) = temp_root("status-fresh");
         let unanswered = status_of(&fresh, LOCAL);
         assert_eq!(unanswered.consent, None);
     }
@@ -379,7 +382,7 @@ mod tests {
     /// The consent answer is recorded in `config.toml` and read back.
     #[test]
     fn a_recorded_consent_survives_a_reopen() {
-        let root = temp_root("consent");
+        let (_folder, root) = temp_root("consent");
         set_consent(&root, Some(UpdateCheck::Off));
         set_consent(&root, Some(UpdateCheck::Notify));
         let workspace = Workspace::open_or_create(&root).unwrap();
@@ -392,7 +395,7 @@ mod tests {
     /// The cache file shape the status route reads back (round trip).
     #[test]
     fn a_cache_round_trips_through_the_workspace() {
-        let root = temp_root("cache-shape");
+        let (_folder, root) = temp_root("cache-shape");
         let latest = next_patch_version();
         let notes_url = format!("https://example.com/tag/v{latest}");
         let cache = UpdateCache {

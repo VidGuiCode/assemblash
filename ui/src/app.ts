@@ -587,10 +587,48 @@ const structurePanel = mountStructurePanel(el<HTMLElement>("structure-panel"), {
     heldBases.delete(drag);
     // The layer and the list that it goes to must be as they were at the start.
     const opened: Basis = { ...drag, ids: [draggedId, targetId], seen: new Map([draggedId, targetId].map((id) => [id, drag.seen.get(id) ?? ""])), checked: null };
-    const to = position.at === "root"
-      ? { at: "root" as const, index: position.index }
-      : { at: "in" as const, parent: position.parent, index: position.index };
-    actOn(opened, () => void send("reorder layer", { op: "reorder", id: draggedId, to } as Operation));
+    // The place is above the target, or on top in a group, in the page that the
+    // edit goes to: an own edit before it can change the list.
+    const into = position.at === "in" && position.parent === targetId;
+    const asDropped = { op: "reorder", id: draggedId, to: position } as Operation;
+    const placeIn = (doc: Document) => {
+      const flat = api.flatten(api.layersOf(doc));
+      return (id: string | null | undefined) => flat.find(({ layer }) => layer.id === id);
+    };
+    /** A layer went away, or the target is in the layer that is dropped on it. */
+    const isGone = (doc: Document): boolean => {
+      const place = placeIn(doc);
+      let at = place(targetId);
+      if (!at || !place(draggedId)) return true;
+      while (at && at.layer.id !== draggedId) at = place(at.parent);
+      return Boolean(at);
+    };
+    let refused = false;
+    const step = (doc: Document): Operation | null => {
+      if (isGone(doc)) {
+        // The server refuses a drop of a group on a layer in it, with its reason.
+        if (refused) return asDropped;
+        // The place that the person saw is gone. Another place would be a guess.
+        throw new api.ApiError("versionConflict", "edit not made", null);
+      }
+      const place = placeIn(doc);
+      const parent = into ? targetId : place(targetId)?.parent ?? null;
+      const group = parent === null ? null : place(parent)?.layer;
+      const list = group ? (group.type === "group" ? group.children ?? [] : []) : api.layersOf(doc);
+      const others = list.filter(({ id }) => id !== draggedId);
+      const index = into ? others.length : others.findIndex(({ id }) => id === targetId) + 1;
+      if (list[index]?.id === draggedId) return null;
+      // Without a number, the server puts it on top, also above a layer that
+      // another client adds before this edit.
+      if (into) return asDropped;
+      return { op: "reorder", id: draggedId, to: parent === null ? { at: "root", index } : { at: "in", parent, index } } as Operation;
+    };
+    actOn(opened, () => {
+      // A drop at the same place is no step.
+      refused = state.document !== null && isGone(state.document);
+      if (!pendingEdits.size && state.document && !step(state.document)) return;
+      void send("reorder layer", step);
+    });
   },
   presses: {
     down: (event) => selectionPresses.down(event),
@@ -3819,6 +3857,7 @@ function drawInspectorContent(): void {
       pane.append(target);
       mountedInspectorWidgets.push(mountRunsEditor(target, {
         capture, layer, drafts: runsDrafts, disabled: why !== null,
+        now: () => state.document?.id === capture.document ? runsCapture(capture.project, state.document, layer) : capture,
         fonts: { store: () => fontStore }, submit: submitRuns,
         reload: async () => {
           const outcome = await queue.outcome("reload runs", async () => {
@@ -4905,6 +4944,17 @@ function takeOver(from: Document, to: Document): void {
     const before = statesOf(from, basis), after = statesOf(to, basis);
     for (const id of basis.seen.keys()) if (basis.seen.get(id) === before.get(id)) basis.seen.set(id, after.get(id)!);
     basis.checked = null;
+  }
+  // The same for a draft of styled text, while the step leaves its text as it was.
+  for (const { capture } of runsDrafts.values()) {
+    if (capture.project !== state.project || capture.document !== to.id ||
+        capture.version !== api.versionOf(from) || (capture.revision ?? null) !== api.revisionOf(from)) continue;
+    const text = (doc: Document): string | null => {
+      const layer = layersById(doc).get(capture.layer);
+      return layer?.type === "text" ? JSON.stringify([layer.text, layer.runs ?? []]) : null;
+    };
+    const now = text(to);
+    if (now !== null && now === text(from)) Object.assign(capture, { version: api.versionOf(to), revision: api.revisionOf(to) ?? undefined });
   }
 }
 
@@ -8470,6 +8520,8 @@ function showCommands(): void {
 el("command-palette").addEventListener("click", showCommands);
 window.addEventListener("keydown", (event) => {
   if (palette.isOpen() || updates.busy() || event.isComposing || event.defaultPrevented) return;
+  // Each key belongs to the settings while they are open, also the one that closes them.
+  if (settings.ownedKey()) return;
   if (guideGesture.active) {
     // Escape ends the drag. No other key acts on a page with a drag in work.
     event.preventDefault();

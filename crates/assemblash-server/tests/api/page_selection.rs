@@ -765,3 +765,173 @@ fn both_previews_take_the_version_of_the_interface() {
         assert!(plain.body == versioned.body, "{path}");
     }
 }
+
+/// A page set takes the page that an image of the project alone holds: the
+/// root page, or the first page when the root page was removed.
+#[test]
+fn a_page_set_holds_no_page_that_was_removed() {
+    let harness = Harness::start();
+    let pages = a4_project(&harness, "deck");
+    super::create_project_sized(&harness, "plain", 100.0, 100.0);
+    super::write_page_set(
+        &harness,
+        "both",
+        r#"{"pages":[{"project":"plain"},{"project":"deck"}]}"#,
+    );
+    let change = |body: Value| {
+        let url = harness.url("/api/projects/deck/pages");
+        let done = http::post_json(&url, &body);
+        assert_eq!(done.status, 200, "{}", done.json());
+    };
+    let step = |route: &str| {
+        let url = harness.url(&format!("/api/projects/deck/{route}"));
+        assert_eq!(http::post_json(&url, &json!({})).status, 200, "{route}");
+    };
+    // The set has the same page as `wanted`, open and closed.
+    let holds = |case: &str, wanted: &str| {
+        let list = http::get(&harness.url("/api/projects/deck/pages")).json();
+        let revision = list["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|page| page["pageId"] == wanted)
+            .unwrap()["revision"]
+            .clone();
+        for format in [
+            json!({ "format": "png" }),
+            json!({ "format": "svg" }),
+            json!({ "format": "pdf", "pdfMode": "raster" }),
+            json!({ "format": "pdf", "pdfMode": "vector", "print": true }),
+        ] {
+            let with = |more: Value| {
+                let mut body = format.clone();
+                body.as_object_mut()
+                    .unwrap()
+                    .extend(more.as_object().unwrap().clone());
+                body
+            };
+            let file = |name: &str| {
+                let extension = format["format"].as_str().unwrap();
+                output(&harness, "deck", &format!("{name}.{extension}"))
+            };
+            export(
+                &harness,
+                "deck",
+                &with(json!({ "pageId": wanted, "name": "one" })),
+            );
+            let one = file("one");
+            for closed in [false, true] {
+                if closed {
+                    let url = harness.url("/api/projects/deck/close");
+                    assert!(http::post_json(&url, &json!({})).status < 300);
+                }
+                let review = http::post_json(
+                    &harness.url("/api/projects/plain/export-review"),
+                    &with(json!({ "pages": "both:2" })),
+                );
+                assert_eq!(review.status, 200, "{case}: {}", review.json());
+                let page = &review.json()["pages"][0];
+                assert_eq!(page["pageId"], wanted, "{case} {format} closed: {closed}");
+                assert_eq!(page["revision"], revision, "{case} {format}");
+                assert_eq!(page["number"], 2, "{case} {format}");
+                let set = with(json!({ "pages": "both:2", "name": "set" }));
+                export(&harness, "plain", &set);
+                let extension = format["format"].as_str().unwrap();
+                let set = output(&harness, "plain", &format!("set.{extension}"));
+                assert!(set == one, "{case} {format} closed: {closed}: another page");
+            }
+        }
+    };
+    holds("three pages", &pages[0]);
+    change(json!({ "action": "move", "pageId": pages[0], "to": 1 }));
+    holds("the root page is the second one", &pages[0]);
+    change(json!({ "action": "remove", "pageId": pages[0] }));
+    holds("the root page was removed", &pages[1]);
+    change(json!({ "action": "move", "pageId": pages[2], "to": 0 }));
+    holds("the other pages changed places", &pages[2]);
+    step("undo");
+    step("undo");
+    holds("the root page is back", &pages[0]);
+    step("redo");
+    holds("the root page was removed again", &pages[1]);
+}
+
+/// Without the page that the set holds there is no file, as for the project
+/// alone. The other pages do not take its place.
+#[test]
+fn a_page_set_without_its_page_is_refused() {
+    let harness = Harness::start();
+    let pages = a4_project(&harness, "deck");
+    super::create_project_sized(&harness, "plain", 100.0, 100.0);
+    super::write_page_set(
+        &harness,
+        "both",
+        r#"{"pages":[{"project":"plain"},{"project":"deck"}]}"#,
+    );
+    let folder = directory(&harness, "deck");
+    let ask = |route: &str, project: &str, body: Value| {
+        let url = harness.url(&format!("/api/projects/{project}/{route}"));
+        http::post_json(&url, &body)
+    };
+    let close = || assert!(ask("close", "deck", json!({})).status < 300);
+    let code = |answer: &http::Response| super::error_code(answer);
+    let set = json!({ "format": "pdf", "pages": "both", "name": "set" });
+    let alone = json!({ "format": "png", "name": "alone" });
+
+    // A page that the set does not hold can be absent.
+    close();
+    let second = folder.join("pages").join(&pages[1]);
+    let away = harness.root().join("away");
+    std::fs::rename(&second, &away).unwrap();
+    assert_eq!(ask("export", "plain", set.clone()).status, 200);
+    std::fs::rename(&away, &second).unwrap();
+    let file = directory(&harness, "plain").join("exports").join("set.pdf");
+    std::fs::remove_file(&file).unwrap();
+
+    let removed = ask(
+        "pages",
+        "deck",
+        json!({ "action": "remove", "pageId": pages[0] }),
+    );
+    assert_eq!(removed.status, 200, "{}", removed.json());
+    close();
+    let refuse = |case: &str| {
+        let wanted = ask("export", "deck", alone.clone());
+        assert!(wanted.status >= 400, "{case}");
+        for route in ["export", "export-review"] {
+            let answer = ask(route, "plain", set.clone());
+            assert_eq!(answer.status, wanted.status, "{case}: {}", answer.json());
+            assert_eq!(code(&answer), code(&wanted), "{case}: {route}");
+            // JSON writes each separator of Windows two times.
+            let text = String::from_utf8_lossy(&answer.body).replace("\\\\", "\\");
+            let root = harness.root().display().to_string();
+            assert!(
+                !text.contains(&root),
+                "{case}: {route} shows a path: {text}"
+            );
+        }
+        assert!(!file.exists(), "{case}: a file without its page");
+        close();
+    };
+    std::fs::rename(&second, &away).unwrap();
+    refuse("the folder of the page is absent");
+    std::fs::create_dir(&second).unwrap();
+    std::fs::write(second.join("document.json"), "{").unwrap();
+    refuse("the page is damaged");
+    std::fs::remove_dir_all(&second).unwrap();
+    std::fs::rename(&away, &second).unwrap();
+    let index = folder.join("pages.json");
+    let good = std::fs::read(&index).unwrap();
+    std::fs::write(&index, "{").unwrap();
+    refuse("the page list is damaged");
+
+    // An interrupted write: the journal is newer than the index.
+    let mut old: Value = serde_json::from_slice(&good).unwrap();
+    old["pages"] = json!(pages);
+    old["position"] = json!(0);
+    std::fs::write(&index, old.to_string()).unwrap();
+    let review = ask("export-review", "plain", set.clone());
+    assert_eq!(review.json()["pages"][1]["pageId"], json!(pages[1]));
+    std::fs::write(&index, &good).unwrap();
+    assert_eq!(ask("export", "plain", set).status, 200);
+}

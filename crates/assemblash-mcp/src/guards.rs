@@ -35,6 +35,12 @@ const READ_ONLY: [&str; 17] = [
     "validate_document",
 ];
 
+/// Whether the answer of a tool only reads, and has something of the
+/// workspace or of a project in it.
+pub(crate) fn reads_workspace(tool: &str) -> bool {
+    READ_ONLY.contains(&tool) && tool != "list_capabilities"
+}
+
 /// The tools that do something and have no `dryRun` and no
 /// `expectedVersion`, for the instructions of the server. A test compares
 /// this list with the schemas.

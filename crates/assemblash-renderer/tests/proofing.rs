@@ -258,3 +258,162 @@ fn margins_that_leave_no_safe_area_are_one_warning_and_never_a_panic() {
     });
     let _ = print_warnings(&document, 1.0);
 }
+
+/// Studio and other programs store a position with six decimals. A box on the
+/// line then differs from the line by less than that.
+fn stored(value: f64) -> f64 {
+    (value * 1e6).round() / 1e6
+}
+
+/// Millimetres in CSS pixels.
+fn mm(value: f64) -> f64 {
+    value * 96.0 / 25.4
+}
+
+#[test]
+fn a_box_exactly_on_the_margin_line_is_inside_the_safe_area() {
+    // An A4 page and a page with whole pixels.
+    for (page_width, page_height) in [(mm(210.0), mm(297.0)), (400.0, 300.0)] {
+        for step in 1..=40 {
+            let margin = mm(f64::from(step) * 0.5);
+            // A box of 50 x 40 in the first corner, and one in the last.
+            let on = |past: f64| {
+                let near = stored(margin) - past;
+                let far_x = stored(page_width - margin - 50.0) + past;
+                let far_y = stored(page_height - margin - 40.0) + past;
+                let mut document = document(serde_json::json!([
+                    rect(1, near, near, 50.0, 40.0),
+                    text(2, near, near, 50.0, 40.0),
+                    rect(3, far_x, far_y, 50.0, 40.0),
+                    text(4, far_x, far_y, 50.0, 40.0),
+                ]));
+                document.canvas.width = page_width;
+                document.canvas.height = page_height;
+                with_margins(document, margin)
+            };
+            let case = format!("{page_width} x {page_height}, margin {margin}");
+            assert!(codes(&on(0.0), 1.0).is_empty(), "{case}");
+            assert_eq!(
+                codes(&on(0.001), 1.0),
+                [CONTENT_OUTSIDE_MARGINS; 4],
+                "{case}, 0.001 px past the line"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_box_exactly_on_the_trim_and_on_the_bleed_edge_counts_as_there() {
+    for step in 1..=40 {
+        let bleed = mm(f64::from(step) * 0.5);
+        let bled = |x: f64, width: f64| {
+            let mut document = document(serde_json::json!([rect(1, x, 20.0, width, 10.0)]));
+            document.canvas.width = 200.0;
+            with_bleed(document, bleed)
+        };
+        // To the bleed edge on the left and on the right, with six decimals.
+        let full = bled(-stored(bleed), stored(200.0 + 2.0 * bleed));
+        assert!(codes(&full, 1.0).is_empty(), "bleed {bleed}");
+        let short = bled(-stored(bleed) + 0.001, stored(200.0 + 2.0 * bleed) - 0.002);
+        assert_eq!(codes(&short, 1.0), [CONTENT_INSIDE_BLEED], "bleed {bleed}");
+    }
+    // A width in millimetres: the box ends on the trim edge, give or take
+    // the last decimal, so it is art to the edge in both cases.
+    for last in [-0.000004, 0.0, 0.000004] {
+        let document = document(serde_json::json!([rect(
+            1,
+            100.0,
+            20.0,
+            100.0 + last,
+            10.0
+        )]));
+        let document = with_margins(with_bleed(document, 9.0), 10.0);
+        assert_eq!(codes(&document, 1.0), [CONTENT_INSIDE_BLEED], "{last}");
+    }
+}
+
+/// One limit for all lines and sides, between the largest difference of the
+/// rounding (below 0.000001 px) and the smallest one of a person (0.00001 px).
+#[test]
+fn the_same_line_ends_before_a_hundred_thousandth_of_a_pixel() {
+    // A box that is `gap` from a line on one side of a 200 x 100 page.
+    // `line` is the distance of this line outward from the trim edge.
+    let near = |side: usize, line: f64, gap: f64| {
+        let out = line - gap;
+        let (x, y) = match side {
+            0 => (50.0, -out),
+            1 => (200.0 + out - 20.0, 40.0),
+            2 => (50.0, 100.0 + out - 20.0),
+            _ => (-out, 40.0),
+        };
+        document(serde_json::json!([rect(1, x, y, 20.0, 20.0)]))
+    };
+    for (side, name) in ["top", "right", "bottom", "left"].iter().enumerate() {
+        for (gap, same) in [
+            (0.000_010_4, false),
+            (0.000_01, false),
+            (0.000_006, false),
+            (0.000_004, true),
+            (0.000_000_9, true),
+            (0.0, true),
+        ] {
+            let case = format!("{name}, {gap}");
+            // Past the margin line, toward the trim edge.
+            let margin = with_margins(near(side, -10.0, -gap), 10.0);
+            let wanted: &[&str] = if same {
+                &[]
+            } else {
+                &[CONTENT_OUTSIDE_MARGINS]
+            };
+            assert_eq!(codes(&margin, 1.0), wanted, "margin line, {case}");
+            // Before the trim edge: art to the edge crosses no margin.
+            let trim = with_margins(near(side, 0.0, gap), 10.0);
+            assert_eq!(codes(&trim, 1.0), wanted, "trim edge, {case}");
+            // Before the bleed edge.
+            let bleed = with_bleed(near(side, 9.0, gap), 9.0);
+            let wanted: &[&str] = if same { &[] } else { &[CONTENT_INSIDE_BLEED] };
+            assert_eq!(codes(&bleed, 1.0), wanted, "bleed edge, {case}");
+        }
+    }
+}
+
+/// Numbers that a person can type, 0.00001 px past each line on each side. The
+/// rounding of a coordinate can make this distance a little smaller.
+#[test]
+fn a_typed_distance_past_a_line_always_warns() {
+    let step = 0.000_01;
+    for size in [11.0, 16.0, 24.0, 64.0, 100.0, 133.3] {
+        let last = 190.0 - size;
+        // The page is 200 x 100. Each box is inside the other lines.
+        for (name, x, y, width, height) in [
+            ("left", 10.0 - step, 30.0, 40.0, 10.0),
+            ("right", size + step, 30.0, last, 10.0),
+            ("top", 50.0, 10.0 - step, 10.0, 40.0),
+            ("bottom", 50.0, 30.0 + step, 10.0, 60.0),
+        ] {
+            let page = document(serde_json::json!([rect(1, x, y, width, height)]));
+            let found = codes(&with_margins(page, 10.0), 1.0);
+            assert_eq!(found, [CONTENT_OUTSIDE_MARGINS], "margin, {name}, {size}");
+        }
+        for (name, x, y, width, height) in [
+            ("left", step, 30.0, 40.0, 10.0),
+            ("right", size, 30.0, 200.0 - size - step, 10.0),
+            ("top", 50.0, step, 10.0, 40.0),
+            ("bottom", 50.0, 30.0, 10.0, 70.0 - step),
+        ] {
+            let page = document(serde_json::json!([rect(1, x, y, width, height)]));
+            let found = codes(&with_margins(page, 10.0), 1.0);
+            assert_eq!(found, [CONTENT_OUTSIDE_MARGINS], "trim, {name}, {size}");
+        }
+        for (name, x, y, width, height) in [
+            ("left", step - 9.0, 30.0, 40.0, 10.0),
+            ("right", size, 30.0, 209.0 - size - step, 10.0),
+            ("top", 50.0, step - 9.0, 10.0, 40.0),
+            ("bottom", 50.0, 30.0, 10.0, 79.0 - step),
+        ] {
+            let page = document(serde_json::json!([rect(1, x, y, width, height)]));
+            let found = codes(&with_bleed(page, 9.0), 1.0);
+            assert_eq!(found, [CONTENT_INSIDE_BLEED], "bleed, {name}, {size}");
+        }
+    }
+}

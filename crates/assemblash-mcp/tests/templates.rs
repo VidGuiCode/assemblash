@@ -351,17 +351,12 @@ async fn a_slot_cannot_fill_a_protected_layer() {
         .expect_err("filling a protected slot must be refused");
     assert!(format!("{refused:?}").contains("protected"));
 
-    // `headline` was applied before `legal` was refused — slots are applied in
-    // the document's own order and each is its own recorded change. What must
-    // not have happened is the protected line changing.
-    let document: Document =
-        serde_json::from_slice(&std::fs::read(project.join("document.json")).unwrap()).unwrap();
-    let chrome = document.find_layer(&LayerId::new(CHROME)).unwrap();
-    let LayerKind::Text(chrome) = &chrome.kind else {
-        panic!("the chrome is a text layer");
-    };
-    assert_eq!(chrome.text, "Assemblash Ltd — all rights reserved");
-    let _ = before;
+    // `headline` comes before `legal`. A fill is one step, so it is not
+    // applied either.
+    assert!(
+        std::fs::read(project.join("document.json")).unwrap() == before,
+        "a refused fill changes nothing"
+    );
 
     client.cancel().await.unwrap();
 }
@@ -457,5 +452,273 @@ async fn a_variants_csv_gives_the_same_files_as_json() {
     assert!(text.contains("colour"), "{text}");
     assert!(text.contains("templateRefused"), "{text}");
 
+    client.cancel().await.unwrap();
+}
+
+/// The text of a layer, and its colour.
+fn text_of(document: &Value, layer: &str) -> (String, String) {
+    let layer = document["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|one| one["id"] == layer)
+        .unwrap();
+    let field = |name: &str| layer[name].as_str().unwrap().to_owned();
+    (field("text"), field("color"))
+}
+
+/// A fill is one step, or it changes nothing. Before 1.17.10 each slot was a
+/// step of its own, so `expectedVersion` stopped the fill after the first one.
+#[tokio::test]
+async fn a_fill_is_one_step_or_nothing() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("workspace");
+    workspace_with(&root, false);
+    let project = root.join("projects/cards");
+    // A third slot, on the layer of the first one.
+    let mut template: Document =
+        serde_json::from_slice(&std::fs::read(project.join("document.json")).unwrap()).unwrap();
+    template.slots.push(Slot {
+        name: "tone".to_owned(),
+        layer: LayerId::new(HEADLINE),
+        kind: SlotKind::Color,
+        description: None,
+        required: false,
+        extra: Extras::new(),
+    });
+    assemblash_core::storage::save(&template, &project).unwrap();
+
+    let mut command = tokio::process::Command::new(binary());
+    command.arg("mcp").arg("--workspace").arg(&root);
+    let client = ().serve(TokioChildProcess::new(command).unwrap()).await.unwrap();
+    let tool = |name: &'static str, more: Value| {
+        let mut arguments = json!({ "project": "cards" });
+        arguments
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        client.call_tool(call(name, args(arguments)))
+    };
+    let state = || async {
+        structured(&tool("get_document_state", json!({})).await.unwrap())["document"].clone()
+    };
+    let first = state().await;
+    let (headline, price) = (text_of(&first, HEADLINE), text_of(&first, PRICE));
+
+    let values = json!({ "headline": "New", "price": "£5", "tone": "#ff0000" });
+    // A dry run names each layer and changes nothing.
+    let dry = structured(
+        &tool(
+            "fill_template",
+            json!({ "values": values, "expectedVersion": 0, "dryRun": true }),
+        )
+        .await
+        .unwrap(),
+    );
+    assert_eq!(dry["dryRun"], true, "{dry}");
+    let changed = dry["changed"].as_array().unwrap();
+    assert!(changed.contains(&json!(HEADLINE)) && changed.contains(&json!(PRICE)));
+    assert_eq!(state().await, first);
+
+    // An old version is refused, and no slot is filled.
+    let stale = tool(
+        "fill_template",
+        json!({ "values": values, "expectedVersion": 7 }),
+    )
+    .await
+    .expect_err("an old version is refused");
+    assert!(format!("{stale:?}").contains("versionConflict"));
+    assert_eq!(state().await, first);
+
+    let filled = tool(
+        "fill_template",
+        json!({ "values": values, "expectedVersion": 0 }),
+    )
+    .await
+    .expect("a fill with the version of now");
+    let filled = structured(&filled);
+    assert_eq!(filled["version"], 1, "one step: {filled}");
+    let now = state().await;
+    assert_eq!(
+        text_of(&now, HEADLINE),
+        ("New".to_owned(), "#ff0000".to_owned())
+    );
+    assert_eq!(text_of(&now, PRICE).0, "£5");
+
+    // One undo takes back the whole fill.
+    tool("undo", json!({})).await.unwrap();
+    let back = state().await;
+    assert_eq!(text_of(&back, HEADLINE), headline);
+    assert_eq!(text_of(&back, PRICE), price);
+
+    client.cancel().await.unwrap();
+}
+
+/// The page that gives the slots or the box is the page that changes: not
+/// another folder that has the place of the project now, and not another page
+/// with the same layer id.
+#[tokio::test]
+async fn a_change_goes_only_to_the_page_that_was_read() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("workspace");
+    workspace_with(&root, false);
+    let project = root.join("projects/cards");
+    let twin = scratch.path().join("twin");
+    build_template(&twin);
+    let connect = |root: std::path::PathBuf| async move {
+        let mut command = tokio::process::Command::new(binary());
+        command.arg("mcp").arg("--workspace").arg(root);
+        ().serve(TokioChildProcess::new(command).unwrap())
+            .await
+            .unwrap()
+    };
+    let values = json!({ "headline": "New", "price": "£5" });
+    let bytes = |folder: &Path| std::fs::read(folder.join("document.json")).unwrap();
+
+    // The agent reads the project. Then another template has its place.
+    let client = connect(root.clone()).await;
+    let state = args(json!({ "project": "cards" }));
+    let read = client.call_tool(call("get_document_state", state));
+    read.await.unwrap();
+    let away = scratch.path().join("away");
+    std::fs::rename(&project, &away).unwrap();
+    std::fs::rename(&twin, &project).unwrap();
+    let before = bytes(&project);
+    let fill = json!({ "values": values });
+    let place = json!({ "layerId": HEADLINE, "x": 5.0, "width": 90.0 });
+    for (tool, asked, more) in [
+        ("fill_template", &fill, json!({ "expectedVersion": 0 })),
+        ("fill_template", &fill, json!({})),
+        ("fill_template", &fill, json!({ "dryRun": true })),
+        ("set_layer_box", &place, json!({ "expectedVersion": 0 })),
+        ("set_layer_box", &place, json!({})),
+        ("set_layer_box", &place, json!({ "dryRun": true })),
+    ] {
+        let mut asked = args(asked.clone()).unwrap();
+        asked.extend(args(more).unwrap());
+        asked.insert("project".into(), json!("cards"));
+        let refused = client.call_tool(call(tool, Some(asked))).await;
+        let refused = format!("{:?}", refused.expect_err("another folder"));
+        assert!(refused.contains("projectReplaced"), "{refused}");
+        assert_eq!(bytes(&project), before);
+    }
+    client.cancel().await.unwrap();
+
+    // The root page is removed, and the page that stays has no slot, but a
+    // layer with the id of the first one.
+    let run = |arguments: &[&str]| {
+        let done = std::process::Command::new(binary())
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{arguments:?}: {done:?}");
+        String::from_utf8(done.stdout).unwrap().trim().to_owned()
+    };
+    let root = scratch.path().join("second");
+    workspace_with(&root, false);
+    let project = root.join("projects/cards");
+    let path = project.to_str().unwrap();
+    let mut first: Document = serde_json::from_slice(&bytes(&project)).unwrap();
+    // A page with a protected layer cannot be removed.
+    first.layers.retain(|layer| !layer.protected);
+    std::fs::write(
+        project.join("document.json"),
+        serde_json::to_vec_pretty(&first).unwrap(),
+    )
+    .unwrap();
+    let page = run(&["--no-forward", "page", "add", path]);
+    run(&["--no-forward", "page", "remove", path, first.id.as_str()]);
+    let folder = project.join("pages").join(&page);
+    let mut stays: Document = serde_json::from_slice(&bytes(&folder)).unwrap();
+    stays.layers.push(text(HEADLINE, 300.0, "Mine", 32.0));
+    assert!(stays.slots.is_empty());
+    std::fs::write(
+        folder.join("document.json"),
+        serde_json::to_vec_pretty(&stays).unwrap(),
+    )
+    .unwrap();
+    let before = bytes(&folder);
+    let client = connect(root.clone()).await;
+    let one = json!({ "project": "cards", "values": { "headline": "New" } });
+    let refused = client.call_tool(call("fill_template", args(one))).await;
+    let refused = format!("{:?}", refused.expect_err("no page is named"));
+    assert!(refused.contains("pageIdRequired"), "{refused}");
+    assert_eq!(bytes(&folder), before);
+
+    // The same layer id is on the removed page, with another box. The box is
+    // read on the page that has the layer now.
+    let find = |folder: &Path| {
+        let page: Document = serde_json::from_slice(&bytes(folder)).unwrap();
+        let layer = page.find_layer(&LayerId::new(HEADLINE)).unwrap().clone();
+        layer.transform
+    };
+    let was = find(&folder);
+    assert_ne!(was, find(&project));
+    let boxed = |more: Value| {
+        let mut asked = args(json!({ "project": "cards", "layerId": HEADLINE })).unwrap();
+        asked.extend(args(more).unwrap());
+        client.call_tool(call("set_layer_box", Some(asked)))
+    };
+    let stale = boxed(json!({ "x": 7.0, "expectedVersion": 40 })).await;
+    let stale = format!("{:?}", stale.expect_err("an old version"));
+    assert!(stale.contains("versionConflict"), "{stale}");
+    let wanted = json!({ "x": 7.0, "y": 9.0, "width": 90.0, "height": 45.0, "rotation": 30.0 });
+    let mut dry = wanted.clone();
+    dry["dryRun"] = json!(true);
+    let dry = structured(&boxed(dry).await.unwrap());
+    assert_eq!(dry["changed"][0], json!(HEADLINE));
+    assert!(dry["transaction"].is_null());
+    assert_eq!(bytes(&folder), before);
+    let done = structured(&boxed(wanted).await.unwrap());
+    assert_eq!(done["pageId"], json!(page));
+    let now = find(&folder);
+    assert_eq!((now.x, now.y, now.rotation), (7.0, 9.0, 30.0));
+    assert_eq!((now.width, now.height), (90.0, 45.0));
+    let same = boxed(json!({ "x": 7.0, "rotation": 30.0 })).await;
+    let same = format!("{:?}", same.expect_err("nothing to change"));
+    assert!(same.contains("already where this asks for"), "{same}");
+    let undo = args(json!({ "project": "cards" }));
+    client.call_tool(call("undo", undo)).await.unwrap();
+    assert_eq!(find(&folder), was);
+    client.cancel().await.unwrap();
+}
+
+/// A fill without a value is no step. The answer has the version of now.
+#[tokio::test]
+async fn a_fill_without_a_value_is_no_step() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("workspace");
+    workspace_with(&root, false);
+    let project = root.join("projects/cards");
+    let mut template: Document =
+        serde_json::from_slice(&std::fs::read(project.join("document.json")).unwrap()).unwrap();
+    template.slots[0].required = false;
+    assemblash_core::storage::save(&template, &project).unwrap();
+    let before = std::fs::read(project.join("document.json")).unwrap();
+
+    let mut command = tokio::process::Command::new(binary());
+    command.arg("mcp").arg("--workspace").arg(&root);
+    let client = ().serve(TokioChildProcess::new(command).unwrap()).await.unwrap();
+    let nothing = structured(
+        &client
+            .call_tool(call(
+                "fill_template",
+                args(json!({ "project": "cards", "values": {} })),
+            ))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(nothing["version"], 0);
+    assert_eq!(nothing["changed"], json!([]));
+    assert!(nothing["transaction"].is_null());
+    // The version is compared also when no slot gets a value.
+    let stale = json!({ "project": "cards", "values": {}, "expectedVersion": 10 });
+    let refused = client.call_tool(call("fill_template", args(stale))).await;
+    let refused = format!("{:?}", refused.expect_err("an old version"));
+    assert!(refused.contains("versionConflict"), "{refused}");
+    assert_eq!(
+        std::fs::read(project.join("document.json")).unwrap(),
+        before
+    );
     client.cancel().await.unwrap();
 }

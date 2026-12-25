@@ -525,15 +525,36 @@ impl Session {
         // Callers check first, but another process can create a project here
         // between their check and the lock. A history without a document, or
         // the staging folder of a copy, is what an interrupted copy leaves:
-        // the next open would bring that project back over the new one.
-        for (name, reason) in [
-            (crate::copy::STAGING_DIR, FolderNotFree::UnfinishedCopy),
-            (storage::DOCUMENT_FILE, FolderNotFree::Project),
-            (crate::history::HISTORY_DIR, FolderNotFree::Leftovers),
+        // the next open would bring that project back over the new one. The
+        // page list of another project would refuse each read of the pages.
+        let [page_index, page_journal] = crate::pages::list_files(project_dir);
+        for (path, reason) in [
+            (
+                project_dir.join(crate::copy::STAGING_DIR),
+                FolderNotFree::UnfinishedCopy,
+            ),
+            (
+                project_dir.join(storage::DOCUMENT_FILE),
+                FolderNotFree::Project,
+            ),
+            (
+                project_dir.join(crate::history::HISTORY_DIR),
+                FolderNotFree::Leftovers,
+            ),
         ] {
-            if crate::copy::is_there(&project_dir.join(name)) {
+            if crate::copy::is_there(&path) {
                 return Err(crate::copy::not_free(project_dir, reason).into());
             }
+        }
+        // Through a link: one that leads nowhere holds no old pages. What
+        // cannot be read can hold them. `NotADirectory`: a file of the person
+        // is named `pages`.
+        let can_hold = |path: &Path| match path.try_exists() {
+            Ok(there) => there,
+            Err(error) => error.kind() != std::io::ErrorKind::NotADirectory,
+        };
+        if can_hold(&page_index) || can_hold(&page_journal) {
+            return Err(crate::copy::not_free(project_dir, FolderNotFree::Leftovers).into());
         }
 
         storage::save(&document, project_dir)?;

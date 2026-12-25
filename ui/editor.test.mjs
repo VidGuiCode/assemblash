@@ -1055,8 +1055,17 @@ async function startFixtureServer() {
   };
 }
 
-async function openProject(page) {
+async function openProject(page, fixture) {
+  // The status can still say "Opened" from the test before. Studio then reads
+  // the project again, which clears the selection, and says the same words.
+  // After that it asks for the summary of the project.
+  const summaries = () => fixture.reads.filter((path) => path === "/api/projects/demo").length;
+  const words = () => page.evaluate(`document.querySelector("#status")?.textContent ?? ""`);
+  const [asked, said] = [summaries(), await words()];
   await chooseProject(page, "demo");
+  if (said.includes("Opened")) {
+    await waitFor(async () => summaries() > asked || await words() !== said, "the project to be read again");
+  }
   await page.waitFor(`!document.querySelector("#canvas").hidden && document.querySelector("#status")?.textContent?.includes("Opened")`, "project open");
 }
 
@@ -1638,7 +1647,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
   await t.test("Runs drafts retain raw values through remounts, refusal, row actions and one atomic Apply", async () => {
     fixture.reset();
     fixture.useStyledRuns();
-    await openProject(page);
+    await openProject(page, fixture);
     await selectLayer(page, "layer_text");
     await page.click("#runs-edit");
     await page.waitFor(`document.querySelectorAll("[data-run-row]").length === 2`, "run rows");
@@ -1704,7 +1713,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     });
     fixture.reset();
     fixture.useGroupedLayers();
-    await openProject(page);
+    await openProject(page, fixture);
     await page.click("#layers-tab");
     await page.waitFor(`document.querySelector('#layers[data-tree-root] [role="group"]') !== null`, "Mantine nested layer hierarchy");
     assert.deepEqual(await page.evaluate(`[...document.querySelectorAll("#layers .layer")].map((row) => ({
@@ -1871,7 +1880,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
       projectList: document.querySelector("#project-search").getAttribute("aria-controls"),
       legacyPickerAbsent: document.querySelector("#projects") === null
     })`), { hidden: true, projectList: "project-options", legacyPickerAbsent: true });
-    await openProject(page);
+    await openProject(page, fixture);
     for (const [tool, title, visible] of [
       ["#add-text", "Text", "#add-text-section"],
       ["#add-image", "Uploads", "#add-upload-section"],
@@ -2165,7 +2174,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     assert.equal(JSON.parse(fixture.documentJson()).assets.length, assetCount + 1, "file selection imports one asset");
 
     fixture.reset();
-    await openProject(page);
+    await openProject(page, fixture);
     await page.click("#add-image");
     const dropDirectory = mkdtempSync(join(tmpdir(), "assemblash-ui-drop-"));
     const imagePath = join(dropDirectory, "dropped.png");
@@ -3024,7 +3033,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
   await t.test("responsive layout keeps Home, panels, toolbar, and canvas reachable", { only: LAYOUT_ONLY }, runResponsiveLayoutJourney);
   await t.test("canvas settings in Properties apply one resize", async () => {
     fixture.reset();
-    await openProject(page);
+    await openProject(page, fixture);
     // Canvas data is in Properties when no layer is selected.
     await page.click("#edit-canvas");
     assert.equal(await page.evaluate(`document.querySelector("#settings-dialog").open`), false);
@@ -3073,7 +3082,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
 
   await t.test("margins and bleed apply once, keep what was typed after a refusal, and clear", async () => {
     fixture.reset();
-    await openProject(page);
+    await openProject(page, fixture);
     await page.click("#edit-canvas");
     const type = (id, value) => page.evaluate(`(() => {
       const input = document.getElementById(${JSON.stringify(id)});
@@ -3145,7 +3154,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
 
   await t.test("canvas gradients apply once, remain editable after a refusal, and clear transparently", async () => {
     fixture.reset();
-    await openProject(page);
+    await openProject(page, fixture);
     await page.click("#edit-canvas");
     await page.click('#canvas-background-paint input[type="radio"][value="json"]');
     await page.waitFor(`document.querySelector("#canvas-background-json") !== null`, "the canvas JSON paint editor");
@@ -3202,7 +3211,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
 
   await t.test("canvas background image upload, fit, and clear use typed canvas operations", async () => {
     fixture.reset();
-    await openProject(page);
+    await openProject(page, fixture);
     await page.click("#edit-canvas");
     await page.evaluate(`(() => {
       const transfer = new DataTransfer();
@@ -3242,7 +3251,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
 
   await t.test("text and shape gradients keep typed paint, stroke width, and one-step undo", async () => {
     fixture.reset();
-    await openProject(page);
+    await openProject(page, fixture);
     await waitForSaved(page);
     await selectLayer(page, "layer_text");
     await page.waitFor(`document.querySelector('[data-paint-trigger="text-color"]')?.getClientRects().length`, "visible text color control");
@@ -3342,7 +3351,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
 
   await t.test("Settings opens from the toolbar and Escape commits nothing", async () => {
     fixture.reset();
-    await openProject(page);
+    await openProject(page, fixture);
     await page.click("#settings");
     await page.waitFor(`document.querySelector("#settings-dialog").open`, "the settings modal");
 
@@ -3387,7 +3396,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
 
   await t.test("appearance defaults to system, persists each choice, and leaves canvas paint unchanged", async () => {
     fixture.reset();
-    await openProject(page);
+    await openProject(page, fixture);
     const originalBackground = JSON.parse(fixture.documentJson()).canvas.background;
     fixture.writes.length = 0;
     await page.click("#settings");
@@ -3488,7 +3497,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
 
   await t.test("the follow preference survives a reload and gates the follow poll", async () => {
     fixture.reset();
-    await openProject(page);
+    await openProject(page, fixture);
     await waitForSaved(page);
     fixture.setAgentCount(0);
     await page.click("#settings");
@@ -3504,7 +3513,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
       "editor startup after reload",
       10000,
     );
-    await openProject(page);
+    await openProject(page, fixture);
     await waitForSaved(page);
 
     // With following off, an agent's edit does not appear on its own.
@@ -3602,7 +3611,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     assert.equal(banner.consent, true, "an answered consent never asks again");
 
     // The banner never blocks: a project opens and saves while it shows.
-    await openProject(page);
+    await openProject(page, fixture);
     await waitForSaved(page);
 
     await page.click("#update-banner-dismiss");
@@ -3642,7 +3651,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     // A journey before this one panned the canvas. The hint shows only until
     // the first pan of a browser session, so this journey starts a new one.
     await page.evaluate(`(() => { sessionStorage.removeItem("assemblash-pan-hint-v1"); return true; })()`);
-    await openProject(page);
+    await openProject(page, fixture);
     assert.equal(await page.evaluate(`document.querySelector("#canvas-hints").hidden`), false);
     const hint = await page.evaluate(`document.querySelector("#canvas-hints").textContent`);
     assert.match(hint, /Space/);
@@ -3733,7 +3742,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
 
   await t.test("a slot is edited beside its row as one updateSlot operation", async () => {
     fixture.reset();
-    await openProject(page);
+    await openProject(page, fixture);
     await selectLayer(page, "layer_text");
     await page.waitFor(
       `document.querySelector('.slot-edit[data-slot="headline"]') !== null`,
@@ -3777,7 +3786,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
   await t.test("an empty font store offers the pack it would download, and text needs no terminal", async () => {
     fixture.reset();
     fixture.setFonts([]);
-    await openProject(page);
+    await openProject(page, fixture);
     await openFontsPanel(page);
     await page.waitFor(`!document.querySelector("#font-empty").hidden`, "the empty font state");
     await waitForSaved(page);
@@ -3932,7 +3941,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
 
   await t.test("the font selector searches, refuses an unknown family at the control, and applies a listed one", async () => {
     fixture.reset();
-    await openProject(page);
+    await openProject(page, fixture);
     await selectLayer(page, "layer_text");
 
     // Search: typing filters the list the page drew, not a browser datalist.
@@ -4020,7 +4029,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
   await t.test("the install is explained where it is offered", async () => {
     fixture.reset();
     fixture.setFonts([]);
-    await openProject(page);
+    await openProject(page, fixture);
     await openFontsPanel(page);
     await page.waitFor(`!document.querySelector("#font-empty").hidden`, "the empty font state");
     await waitForSaved(page);
@@ -4047,7 +4056,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
 
   await t.test("optional font packs name their files before one explicit install", async () => {
     fixture.reset();
-    await openProject(page);
+    await openProject(page, fixture);
     await openFontsPanel(page);
     await page.waitFor(`!document.querySelector("#font-pack-section").hidden`, "optional font packs");
     const before = fixture.fontCalls.filter((call) => call.method === "POST").length;
@@ -4068,7 +4077,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
   });
   await t.test("at 1280x800 the editor fits, the inspector stays usable, and panels collapse", async () => {
     fixture.reset();
-    await openProject(page);
+    await openProject(page, fixture);
     await selectLayer(page, "layer_text");
     await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
     await page.waitFor(`window.innerWidth === 1280`, "the 13-inch viewport");
@@ -4188,7 +4197,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     // The server drains the reclaim on read, so reopening the same project
     // fetches a summary with no `reclaimedLock` and shows the ordinary
     // "Opened" status instead.
-    await openProject(page);
+    await openProject(page, fixture);
     assert.doesNotMatch(
       await page.evaluate(`document.querySelector("#status").textContent`),
       /Recovered this project automatically/,
@@ -4197,7 +4206,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
 
   await t.test("each shape is added by one create carrying its geometry and paint", async () => {
     fixture.reset();
-    await openProject(page);
+    await openProject(page, fixture);
     // Opening says so before its last read has returned. Waiting for the
     // saved state keeps this journey counting one interaction's writes at a
     // time; a create rushed in before that would queue behind the open and
@@ -4591,7 +4600,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
 
   await t.test("resize modifiers replay stationary keys and commit one batch; Escape cancels", async () => {
     fixture.reset(); fixture.useResizeShape();
-    await openProject(page); await waitForSaved(page); await selectLayer(page, "layer_resize");
+    await openProject(page, fixture); await waitForSaved(page); await selectLayer(page, "layer_resize");
     await page.click("#zoom-100");
     await page.waitFor(`document.querySelector('#zoom-value').textContent==='100%'`, "natural-scale resize input");
     fixture.writes.length = 0;
@@ -4622,7 +4631,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
   });
 
   await t.test("a held free-text height cannot replace a newer ratio preview or commit", async () => {
-    fixture.reset(); await openProject(page); await waitForSaved(page); await selectLayer(page, "layer_text");
+    fixture.reset(); await openProject(page, fixture); await waitForSaved(page); await selectLayer(page, "layer_text");
     await page.click("#zoom-100");
     await page.waitFor(`document.querySelector('#zoom-value').textContent==='100%'`, "natural-scale text resize input");
     fixture.writes.length = 0;
@@ -4644,7 +4653,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
 
   await t.test("justified alignment uses the shared toolbar and preserves text", async () => {
     fixture.reset();
-    await openProject(page);
+    await openProject(page, fixture);
     await waitForSaved(page);
     await selectLayer(page, "layer_text");
     fixture.writes.length = 0;
@@ -4677,7 +4686,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
 
   await t.test("canvas Enter, F2, and Space keep their existing shortcuts", async () => {
     fixture.reset();
-    await openProject(page);
+    await openProject(page, fixture);
     await waitForSaved(page);
     await selectLayer(page, "layer_text");
     fixture.writes.length = 0;
@@ -4703,7 +4712,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
 
   await t.test("a refused edit behind an accepted one leaves the page on the newest version", async () => {
     fixture.reset();
-    await openProject(page);
+    await openProject(page, fixture);
     await waitForSaved(page);
     await selectLayer(page, "layer_text");
     // Two nudges before either returns: the second one's snapshot is taken
@@ -4747,7 +4756,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
 
   await t.test("a preview the engine refuses is reported, not only logged", async () => {
     fixture.reset();
-    await openProject(page);
+    await openProject(page, fixture);
     await waitForSaved(page);
     // Every preview fails for the moment, so the one this nudge asks for is
     // refused whatever the preview of the open was still doing.
@@ -4763,7 +4772,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
 
   await t.test("following another client waits while the person types in a field", async () => {
     fixture.reset();
-    await openProject(page);
+    await openProject(page, fixture);
     await waitForSaved(page);
     await selectLayer(page, "layer_text");
     // A person types only in a field that shows and has the keyboard.
@@ -4815,7 +4824,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     fixture.setHistoryPosition(2);
     // A new page: these steps were there when the project opened.
     await page.reload();
-    await openProject(page);
+    await openProject(page, fixture);
     await waitForSaved(page);
     await waitForWorkspacePoll(page, fixture);
     assert.equal(await page.evaluate(`document.querySelectorAll("#project-options [role=option]").length`), 0);
@@ -4848,7 +4857,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
 
   await t.test("the status bar says when AI agents are connected", async () => {
     fixture.reset();
-    await openProject(page);
+    await openProject(page, fixture);
     assert.equal(await page.evaluate(`document.querySelector("#agents-connected").hidden`), true);
 
     fixture.setAgentCount(1);
@@ -4913,7 +4922,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
 
   await t.test("an agent's edit appears without any action, and a project it creates is listed", async () => {
     fixture.reset();
-    await openProject(page);
+    await openProject(page, fixture);
     await waitForSaved(page);
     const startX = fixture.layers().find((one) => one.id === "layer_text").transform.x;
     fixture.writes.length = 0;
@@ -4957,7 +4966,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
 
   await t.test("inline rename commits one rename with Enter, cancels with Escape, and shows in the tree", async () => {
     fixture.reset();
-    await openProject(page);
+    await openProject(page, fixture);
     await waitForSaved(page);
 
     // Enter commits exactly one rename operation.
@@ -5013,7 +5022,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
 
   await t.test("effect reorder is one update, and one undo returns the byte-identical document", async () => {
     fixture.reset();
-    await openProject(page);
+    await openProject(page, fixture);
     await waitForSaved(page);
     await selectLayer(page, "layer_text");
 
@@ -5058,7 +5067,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
 
   await t.test("every parameter of one effect is set and read back from the document", async () => {
     fixture.reset();
-    await openProject(page);
+    await openProject(page, fixture);
     await waitForSaved(page);
     await selectLayer(page, "layer_text");
 
@@ -5088,7 +5097,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
 
   await t.test("a path layer is added by one create, and a bad d is refused writing nothing", async () => {
     fixture.reset();
-    await openProject(page);
+    await openProject(page, fixture);
     await waitForSaved(page);
 
     // An invalid d: the engine's typed refusal, nothing written, nothing created.
@@ -5158,7 +5167,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
 
   await t.test("a dash pattern is checked at the control, and both marker ends land on a line", async () => {
     fixture.reset();
-    await openProject(page);
+    await openProject(page, fixture);
     await waitForSaved(page);
     await page.click("#add-shape");
 
@@ -5233,7 +5242,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
 
   await t.test("rename asks for a name, refuses a taken one, and the picker reloads under the new id", async () => {
     fixture.reset();
-    await openProject(page);
+    await openProject(page, fixture);
     await waitForSaved(page);
 
     // A name that is taken is refused in the engine's words; the project
@@ -5285,7 +5294,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     fixture.useTemplate(true);
     await page.reload();
     await page.waitFor(`document.readyState === "complete" && document.querySelector("#status")?.textContent?.toLowerCase().includes("ready")`, "editor reload");
-    await openProject(page);
+    await openProject(page, fixture);
     await page.click("#templates-toggle");
     await page.waitFor(`!document.querySelector("#templates").hidden && document.querySelector("#templates").classList.contains("open")`, "template panel");
     await page.waitFor(`document.querySelector('#slot-form [data-slot="headline"] input') !== null`, "headline slot control");
@@ -5316,7 +5325,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     fixture.useSecondProject(true);
     await page.reload();
     await page.waitFor(`document.readyState === "complete" && document.querySelector("#status")?.textContent?.toLowerCase().includes("ready")`, "editor reload");
-    await openProject(page);
+    await openProject(page, fixture);
     await waitForSaved(page);
 
     // The confirmation names the project and says the files are gone; a
@@ -5485,7 +5494,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
   };
   const freshEditor = async (width, height, deviceScaleFactor, prepare = () => {}) => {
     await freshPage(width, height, deviceScaleFactor, prepare);
-    await openProject(page);
+    await openProject(page, fixture);
     await waitForSaved(page);
   };
 
@@ -5535,7 +5544,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     await page.click("#panels-toggle");
     await page.reload();
     await page.waitFor(`!document.querySelector("#canvas")?.getClientRects().length && document.querySelector("#status")?.textContent?.toLowerCase().includes("ready")`, "reload");
-    await openProject(page);
+    await openProject(page, fixture);
     assert.equal(await page.evaluate(`document.querySelector("#workspace").classList.contains("panels-hidden")`), true);
     await page.click("#panels-toggle");
     assert.equal(await page.evaluate(`document.querySelector("#structure-panel").classList.contains("dock-closed")`), true);
@@ -6730,7 +6739,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     fixture.delayPreviews(0);
     fixture.delayClose(0);
     const reopened = thumbnails().length;
-    await openProject(page);
+    await openProject(page, fixture);
     await page.waitFor(`${rowsWithPicture} === 3`, "the layer thumbnails after the project opened again");
     assert.ok(thumbnails().length > reopened, "the project that opened again asked for no thumbnail");
   });
@@ -6924,7 +6933,7 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
       10000,
     );
     assert.ok(fixture.sessionCookieReads().filter((cookie) => cookie === "assemblash-session=fixture").length >= 2);
-    await openProject(page);
+    await openProject(page, fixture);
     await waitForSaved(page);
   });
 

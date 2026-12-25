@@ -48,8 +48,9 @@ struct Cli {
     /// The page to read, change or export, in a project with several pages
     /// (ids from `page list`). Without it, a change goes to the page of the
     /// layers it names, or to the root page (the page in `document.json`); a
-    /// read and a PNG, JPEG, WebP or SVG export use the root page; a PDF
-    /// export holds every page.
+    /// read and a PNG, JPEG, WebP or SVG export use the root page, or the
+    /// first page of the list when the root page was removed; a PDF export
+    /// holds every page.
     #[arg(long, global = true, value_name = "PAGE_ID")]
     page: Option<String>,
 }
@@ -2438,7 +2439,8 @@ fn export_page_set(
     let mut sources = Vec::with_capacity(selected.len());
     for page in selected {
         let directory = workspace.existing_project_dir(&page.project)?;
-        let document = Session::open_read_only(&directory)?.document().clone();
+        let session = Session::open_read_only(&directory)?;
+        let (document, _) = assemblash_server::pages::page_of_set(&session).map_err(api_error)?;
         sources.push(render::PageSource {
             page: None,
             project: page.project.to_string(),

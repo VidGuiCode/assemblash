@@ -847,12 +847,13 @@ impl Backend {
     pub fn list_projects(&self) -> Result<ProjectList, ApiError> {
         match &self.root {
             Root::Workspace(state) => {
+                let workspace = state.workspace();
                 let mut projects = Vec::new();
                 let mut unreadable = Vec::new();
-                for id in state.workspace().projects()? {
+                for id in workspace.projects()? {
                     // Read from disk rather than opening a session: listing
                     // must not take a lock on every project in the workspace.
-                    let directory = state.workspace().project_dir(&id);
+                    let directory = workspace.project_dir(&id);
                     match assemblash_core::storage::load(&directory) {
                         Ok(document) => projects.push(summarise(id.as_str(), &document)),
                         // Left out of the list, and said on standard error:
@@ -888,7 +889,7 @@ impl Backend {
     /// sets: the list is empty.
     pub fn list_page_sets(&self) -> Result<PageSetList, ApiError> {
         let page_sets = match &self.root {
-            Root::Workspace(state) => state.workspace().page_sets()?,
+            Root::Workspace(state) => state.page_sets()?,
             Root::SingleProject { .. } => Vec::new(),
         };
         Ok(PageSetList { page_sets })
@@ -901,7 +902,7 @@ impl Backend {
     ) -> Result<assemblash_core::page_sets::ResolvedPageSet, ApiError> {
         let name = assemblash_core::page_sets::PageSetName::new(name)?;
         match &self.root {
-            Root::Workspace(state) => Ok(state.workspace().resolve_page_set(&name)?),
+            Root::Workspace(state) => state.resolve_page_set(&name),
             Root::SingleProject { .. } => {
                 Err(assemblash_core::page_sets::PageSetError::NotFound { name }.into())
             }
@@ -939,10 +940,9 @@ impl Backend {
         page: Option<&str>,
     ) -> Result<DocumentState, ApiError> {
         let name = self.project_name(project);
-        let opened = self.open_to_read(project)?;
-        let mut session = lock_project(&opened)?;
-        let (document, revision) =
-            assemblash_server::pages::read_page_at_revision(&mut session, page)?;
+        let (document, revision) = self.read_session(project, |session| {
+            assemblash_server::pages::read_page_at_revision(session, page)
+        })?;
         Ok(DocumentState {
             project: name,
             version: document.version,
@@ -969,22 +969,14 @@ impl Backend {
         page: Option<&str>,
         id: &str,
     ) -> Result<LayerSummary, ApiError> {
-        let opened = self.open_to_read(project)?;
-        let mut session = lock_project(&opened)?;
-        let document = assemblash_server::pages::read_page_of_layer(&mut session, page, id)?;
-        drop(session);
+        let document = self.read_session(project, |session| {
+            assemblash_server::pages::read_page_of_layer(session, page, id)
+        })?;
         layer_list(&document)
             .layers
             .into_iter()
             .find(|layer| layer.id == id)
-            .ok_or_else(|| {
-                ApiError::new(
-                    axum_status_not_found(),
-                    "noSuchLayer",
-                    format!("no layer {id:?} in this document"),
-                )
-                .with_details(serde_json::json!({ "id": id }))
-            })
+            .ok_or_else(|| no_such_layer(id))
     }
 
     /// What is wrong with a document, if anything.
@@ -1282,11 +1274,12 @@ impl Backend {
         match &self.root {
             Root::Workspace(state) => state.font_store(),
             // A single project has no workspace to take fonts from, so it
-            // takes them from the one the machine would have used. Rendering
-            // still refuses a family that is not installed.
+            // takes them from the one the machine would have used. It does not
+            // make this workspace: without it, no font is installed, and
+            // rendering refuses the family.
             Root::SingleProject { .. } => {
-                let workspace = Workspace::open_default()?;
-                Ok(assemblash_renderer::FontStore::open(workspace.fonts_dir())?)
+                let fonts = Workspace::default_fonts_dir()?;
+                Ok(assemblash_renderer::FontStore::open(fonts)?)
             }
         }
     }
@@ -1446,27 +1439,56 @@ impl Backend {
         })
     }
 
+    /// Refuses when the path of the workspace leads to another folder now.
+    /// One project has no workspace.
+    pub(crate) fn check_workspace(&self) -> Result<(), ApiError> {
+        match &self.root {
+            Root::Workspace(state) => Ok(state.workspace().folder().check()?),
+            Root::SingleProject { .. } => Ok(()),
+        }
+    }
+
+    /// What `read` takes from one project, without holding the lock any longer
+    /// than the read.
+    fn read_session<T>(
+        &self,
+        project: Option<&str>,
+        read: impl FnOnce(&mut assemblash_core::session::Session) -> Result<T, ApiError>,
+    ) -> Result<T, ApiError> {
+        let opened = self.open_to_read(project)?;
+        let mut session = lock_project(&opened)?;
+        read(&mut session)
+    }
+
     /// Reads one page without holding the lock any longer than the read.
     fn read_page(
         &self,
         project: Option<&str>,
         page: Option<&str>,
     ) -> Result<(String, Document, PathBuf), ApiError> {
-        let name = self.project_name(project);
-        let opened = self.open_to_read(project)?;
-        let mut session = lock_project(&opened)?;
-        let document = assemblash_server::pages::read_page(&mut session, page)?;
-        Ok((name, document, session.project_dir().to_path_buf()))
+        self.read_session(project, |session| {
+            let document = assemblash_server::pages::read_page(session, page)?;
+            let directory = session.project_dir().to_path_buf();
+            Ok((self.project_name(project), document, directory))
+        })
     }
 
     /// Reads a project's document without holding the lock any longer than the
     /// read.
     fn read(&self, project: Option<&str>) -> Result<(String, Document), ApiError> {
-        let name = self.project_name(project);
-        let opened = self.open_to_read(project)?;
-        let session = lock_project(&opened)?;
-        Ok((name, session.document().clone()))
+        self.read_session(project, |session| {
+            Ok((self.project_name(project), session.document().clone()))
+        })
     }
+}
+
+pub(crate) fn no_such_layer(id: &str) -> ApiError {
+    ApiError::new(
+        axum_status_not_found(),
+        "noSuchLayer",
+        format!("no layer {id:?} in this document"),
+    )
+    .with_details(serde_json::json!({ "id": id }))
 }
 
 fn layer_list(document: &Document) -> LayerList {

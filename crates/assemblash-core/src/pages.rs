@@ -780,11 +780,15 @@ fn committed_index(project_dir: &Path, root: &DocumentId) -> Result<Option<PageI
 
 /// Whether the project has a page index or a project journal.
 pub(crate) fn has_pages(project_dir: &Path) -> bool {
-    project_dir.join(PAGE_INDEX_FILE).is_file()
-        || project_dir
-            .join(PAGES_DIR)
-            .join(PAGE_JOURNAL_FILE)
-            .is_file()
+    list_files(project_dir).iter().any(|path| path.is_file())
+}
+
+/// The two files that say which pages a project has.
+pub(crate) fn list_files(project_dir: &Path) -> [PathBuf; 2] {
+    [
+        project_dir.join(PAGE_INDEX_FILE),
+        project_dir.join(PAGES_DIR).join(PAGE_JOURNAL_FILE),
+    ]
 }
 
 /// The project a folder is an additional page of, if it is one.
@@ -2342,6 +2346,20 @@ pub fn duplicate_pages(
     now: Option<u64>,
     ids: &mut dyn IdSource,
 ) -> Result<(), PagesError> {
+    duplicate_named_pages(source_dir, target_dir, None, now, ids)
+}
+
+/// [`duplicate_pages`] for a copy with a new name. `names` has the name of the
+/// source and the one of the copy: a page that has the name of its project
+/// gets the new one. A page with a name of its own, or without a name, keeps
+/// it.
+pub(crate) fn duplicate_named_pages(
+    source_dir: &Path,
+    target_dir: &Path,
+    names: Option<(&str, &str)>,
+    now: Option<u64>,
+    ids: &mut dyn IdSource,
+) -> Result<(), PagesError> {
     let source_root = storage::load(source_dir)?.id;
     let Some(index) = committed_index(source_dir, &source_root)? else {
         return Ok(());
@@ -2358,6 +2376,9 @@ pub fn duplicate_pages(
         let (document, _) = load_page(source_dir, page)?;
         let mut copy = crate::copy::duplicate_document(&document, ids)?;
         copy.extra.remove(PAGE_MARKER_KEY);
+        if let Some((_, new)) = names.filter(|(old, _)| copy.name.as_deref() == Some(*old)) {
+            copy.name = Some(new.to_owned());
+        }
         crate::copy::copy_assets(&copy, source_dir, target_dir)?;
         order.push(copy.id.clone());
         copies.push(copy);

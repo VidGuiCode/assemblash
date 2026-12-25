@@ -199,6 +199,12 @@ pub fn router_with_limits(
         .route("/api/projects/{id}/slots", get(get_slots))
         .route("/api/projects/{id}/variants", post(render_variants))
         .route("/api/projects/{id}/variants/csv", post(read_variants_csv))
+        // Every answer that only reads passes here, so no handler has to think
+        // of the folder.
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            from_this_folder,
+        ))
         // Every refusal passes here, so no handler has to think of the paths.
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
@@ -221,6 +227,49 @@ pub fn router_with_limits(
         .layer(axum::Extension(access))
         .layer(axum::Extension(stop))
         .with_state(state)
+}
+
+/// The routes with `GET` that have nothing of the workspace in the answer.
+const WITHOUT_WORKSPACE: [&str; 8] = [
+    "/api/activity",
+    "/api/capabilities",
+    "/api/events",
+    "/api/fonts/catalogue",
+    "/api/schema/document",
+    "/api/schema/event",
+    "/api/schema/operation",
+    "/api/version",
+];
+
+/// Refuses an answer that only reads, when the workspace path leads to another
+/// folder now.
+///
+/// The one place for this rule, and it runs after the handler made its
+/// complete answer: each file of the answer was then read before the check.
+/// It goes before each other refusal, because "not found" would be about the
+/// other folder. An answer about a write is not one of these: a write has its
+/// own checks, and it happened or it did not.
+async fn from_this_folder(
+    State(state): State<AppState>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let path = request.uri().path();
+    let reads = match *request.method() {
+        axum::http::Method::GET | axum::http::Method::HEAD => {
+            path.starts_with("/api/") && !WITHOUT_WORKSPACE.contains(&path)
+        }
+        // These two only read, and they have a body.
+        _ => {
+            path.starts_with("/api/projects/")
+                && (path.ends_with("/export-review") || path.ends_with("/variants/csv"))
+        }
+    };
+    let answer = next.run(request).await;
+    match state.workspace().folder().check() {
+        Err(replaced) if reads => ApiError::from(replaced).into_response(),
+        _ => answer,
+    }
 }
 
 /// What `GET /api/agent-sessions` answers.
@@ -1153,7 +1202,7 @@ struct PageSetList {
 /// The directory scan runs on the blocking pool, not on the thread that
 /// serves the other connections.
 async fn list_page_sets(State(state): State<AppState>) -> Result<Json<PageSetList>, ApiError> {
-    let page_sets = tokio::task::spawn_blocking(move || state.workspace().page_sets())
+    let page_sets = tokio::task::spawn_blocking(move || state.page_sets())
         .await
         .map_err(join_error)??;
     Ok(Json(PageSetList { page_sets }))
@@ -1167,7 +1216,7 @@ async fn get_page_set(
     Path(name): Path<String>,
 ) -> Result<Json<assemblash_core::page_sets::ResolvedPageSet>, ApiError> {
     let name = assemblash_core::page_sets::PageSetName::new(name)?;
-    let resolved = tokio::task::spawn_blocking(move || state.workspace().resolve_page_set(&name))
+    let resolved = tokio::task::spawn_blocking(move || state.resolve_page_set(&name))
         .await
         .map_err(join_error)??;
     Ok(Json(resolved))
@@ -1390,6 +1439,8 @@ async fn thumbnail(
     // workers, behind every other request the page is making.
     let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, ApiError> {
         let rendered = render::png_for_loaded(&document, &fonts, &hrefs, scale)?;
+        // The stored picture stays: it is a write.
+        state.workspace().folder().check()?;
         state.with_index(|index| index.set_thumbnail(&project_id, version, &rendered.bytes));
         Ok(rendered.bytes)
     })

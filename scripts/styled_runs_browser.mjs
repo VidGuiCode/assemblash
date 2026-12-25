@@ -219,10 +219,20 @@ try {
       };
     })()`);
     await page.click("#runs-apply");
-    await page.waitFor(`document.querySelector('#runs-error') && document.querySelector('#runs-apply').disabled`, mode + " reconciliation");
+    await page.waitFor(`document.querySelector('#runs-error') && document.querySelector('#runs-apply').getAttribute('aria-disabled') === 'true'`, mode + " reconciliation");
     assert.equal((await request("/api/projects/runs/history")).position, before + 1);
     assert.equal((await text()).text, mode === "lostResponse" ? "Lost bold ب" : "Saved bold ب");
-    await page.click("#runs-apply");
+    // The button keeps the keyboard, so it is not really disabled. A press sends nothing.
+    assert.equal(await page.evaluate(`(async () => {
+      const real = window.fetch;
+      let sent = 0;
+      window.fetch = (path, init) => { if (init?.method && init.method !== 'GET') sent += 1; return real(path, init); };
+      try {
+        document.querySelector('#runs-apply').click();
+        await new Promise((done) => setTimeout(done, 300));
+        return sent;
+      } finally { window.fetch = real; }
+    })()`), 0, mode + ": a press on Apply sent a request");
     assert.equal((await request("/api/projects/runs/history")).position, before + 1);
     await page.click("#runs-reload");
     await page.waitFor(`!document.querySelector('#runs-error') && !document.querySelector('#runs-cancel').disabled && document.querySelector('textarea[data-run-text]')?.value === ${JSON.stringify(mode === "lostResponse" ? "Lost " : "Saved ")}`, "reconciled current runs");

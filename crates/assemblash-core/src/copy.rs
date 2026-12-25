@@ -94,8 +94,8 @@ fn duplicate_into(
 ) -> Result<Document, crate::SessionError> {
     let source = committed_root(source_dir)?;
     let mut copy = duplicate_document(&source, ids)?;
-    if let Some(name) = name {
-        copy.name = Some(name);
+    if name.is_some() {
+        copy.name.clone_from(&name);
     }
     copy_assets(&copy, source_dir, dir)?;
     // The session, and with it the lock, ends here: the pages are copied
@@ -103,7 +103,9 @@ fn duplicate_into(
     crate::Session::create(dir, copy, now).map(drop)?;
     #[cfg(test)]
     tests::between_root_and_pages();
-    crate::pages::duplicate_pages(source_dir, dir, now, ids).map_err(StorageError::from)?;
+    let names = source.name.as_deref().zip(name.as_deref());
+    crate::pages::duplicate_named_pages(source_dir, dir, names, now, ids)
+        .map_err(StorageError::from)?;
     Ok(storage::load(dir)?)
 }
 

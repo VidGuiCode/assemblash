@@ -1061,6 +1061,10 @@ impl Remote {
 /// checked. An argument with the value `null` counts too. An editor before
 /// 1.17.9 also ignores a guard that the tool cannot obey, such as a dry run of
 /// `delete_project`; see [`crate::guards`].
+///
+/// An editor before 1.17.10 makes one step for each value of `fill_template`,
+/// so a call can stop after the first one. It also exports a page that was
+/// removed, when a page set has the project of this page.
 fn needs_newer_editor(message: &Value, editor: &str) -> Option<String> {
     if message["method"] != "tools/call" {
         return None;
@@ -1092,6 +1096,16 @@ fn needs_newer_editor(message: &Value, editor: &str) -> Option<String> {
             ("expectedRevision needs", [1, 17, 7])
         }
         "undo" | "redo" if has("expectedTransaction") => ("expectedTransaction needs", [1, 17, 7]),
+        "fill_template"
+            if params["arguments"]["values"]
+                .as_object()
+                .is_some_and(|values| values.len() > 1) =>
+        {
+            ("a fill of more than one slot needs", [1, 17, 10])
+        }
+        "export_document" if params["arguments"]["pages"].is_string() => {
+            ("an export of a page set needs", [1, 17, 10])
+        }
         // Such an editor refuses the action. This says why.
         "change_pages" if params["arguments"]["change"]["action"] == "removeUnchanged" => {
             ("removeUnchanged needs", [1, 17, 7])
@@ -1291,6 +1305,50 @@ mod tests {
             needs_newer_editor(&json!({ "method": "ping" }), "1.0.0"),
             None
         );
+    }
+
+    /// Before 1.17.10, a fill of two slots was two steps, and a page set could
+    /// hold a page that was removed.
+    #[test]
+    fn a_call_that_an_older_editor_does_in_another_way_is_not_sent_to_it() {
+        let call = |tool: &str, arguments: Value| {
+            json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": tool, "arguments": arguments }
+            })
+        };
+        let two = json!({ "a": "1", "b": "2" });
+        for message in [
+            call("fill_template", json!({ "project": "p", "values": two })),
+            call("fill_template", json!({ "values": two, "dryRun": true })),
+            call(
+                "export_document",
+                json!({ "project": "p", "pages": "deck" }),
+            ),
+        ] {
+            for old in ["1.17.9", "1.17.0", "1.9.12", "unknown"] {
+                let reason = needs_newer_editor(&message, old).unwrap();
+                assert!(reason.contains("1.17.10 or newer"), "{reason}");
+                assert!(reason.contains("Nothing was changed"), "{reason}");
+            }
+            for new in ["1.17.10", "1.17.11", "1.18.0", "2.0.0"] {
+                assert_eq!(needs_newer_editor(&message, new), None, "{new}");
+            }
+        }
+        for message in [
+            call(
+                "fill_template",
+                json!({ "values": { "a": "1" }, "expectedVersion": 3 }),
+            ),
+            call("fill_template", json!({ "values": {} })),
+            call("export_document", json!({ "project": "p", "pages": null })),
+            call(
+                "export_document",
+                json!({ "project": "p", "pageNumbers": "1,3" }),
+            ),
+        ] {
+            assert_eq!(needs_newer_editor(&message, "1.17.9"), None, "{message}");
+        }
     }
 
     #[test]

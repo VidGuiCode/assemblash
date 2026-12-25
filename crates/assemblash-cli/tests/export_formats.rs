@@ -1344,3 +1344,73 @@ mod writes;
 
 #[path = "export_formats/together.rs"]
 mod together;
+
+/// `export --pages` holds the pages of now: not a root page that was removed.
+#[test]
+fn a_page_set_of_the_command_line_holds_no_removed_page() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("workspace");
+    deck_workspace(&root);
+    let cover = root.join("projects/cover");
+    let list = || {
+        let (out, _) = run(&["--no-forward", "page", "list", text(&cover)]);
+        out.lines()
+            .map(|line| line.split('\t').next().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    run(&["--no-forward", "page", "add", text(&cover)]);
+    let first = list()[0].clone();
+    let export = |name: &str, arguments: &[&str]| {
+        let file = scratch.path().join(name);
+        let mut all = vec!["--no-forward", "export"];
+        all.extend(arguments);
+        all.push(text(&file));
+        run(&all);
+        std::fs::read(&file).unwrap()
+    };
+    let set = ["--workspace", text(&root), "--pages", "deck:1"];
+    let before = export("before.png", &set);
+    assert_eq!(before, export("alone-before.png", &[text(&cover)]));
+    run(&["--no-forward", "page", "remove", text(&cover), &first]);
+    assert_ne!(list()[0], first);
+    let after = export("after.png", &set);
+    assert!(
+        after == export("alone.png", &[text(&cover)]),
+        "another page"
+    );
+    assert!(after != before, "the removed page");
+    // All pages of the set, as a PDF.
+    let set = [
+        "--workspace",
+        text(&root),
+        "--pages",
+        "deck",
+        "--format",
+        "pdf",
+    ];
+    export("all.pdf", &set);
+
+    // Without the folder of its page, the set is refused as the project alone.
+    std::fs::rename(
+        cover.join("pages").join(&list()[0]),
+        scratch.path().join("away"),
+    )
+    .unwrap();
+    let refusal = |name: &str, arguments: &[&str]| {
+        let file = scratch.path().join(name);
+        let mut all = vec!["--no-forward", "export"];
+        all.extend(arguments);
+        all.push(text(&file));
+        let output = assemblash().args(&all).output().unwrap();
+        assert!(!file.exists(), "{all:?} wrote a file");
+        // A path in the message can have the two separators of Windows.
+        let said = String::from_utf8_lossy(&output.stderr).replace('\\', "/");
+        assert!(said.contains("noSuchProject"), "{all:?}: {said}");
+        (output.status.code(), said)
+    };
+    let set = ["--workspace", text(&root), "--pages", "deck:1"];
+    assert_eq!(
+        refusal("no-page.png", &set),
+        refusal("no-page-alone.png", &[text(&cover)])
+    );
+}

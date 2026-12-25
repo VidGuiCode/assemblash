@@ -1733,6 +1733,185 @@ fn a_new_project_refuses_the_leftovers_of_a_copy() {
     }
 }
 
+/// The page data of another project is not a place for a new one: the new
+/// project then had pages that it could not read.
+#[test]
+fn a_new_project_refuses_the_page_data_of_another_one() {
+    let source = tempfile::tempdir().unwrap();
+    three_page_project(source.path());
+    let journal = Path::new(PAGES_DIR).join(PAGE_JOURNAL_FILE);
+    for names in [
+        vec![PathBuf::from(PAGE_INDEX_FILE)],
+        vec![journal.clone()],
+        vec![PathBuf::from(PAGE_INDEX_FILE), journal],
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(PAGES_DIR)).unwrap();
+        for name in &names {
+            std::fs::copy(source.path().join(name), dir.path().join(name)).unwrap();
+        }
+        let before = files_in(dir.path());
+        let document = Document::new(&mut UlidIdSource, 10.0, 10.0);
+        let error = Session::create(dir.path(), document, None).unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                SessionError::Storage(StorageError::FolderNotFree {
+                    reason: crate::storage::FolderNotFree::Leftovers,
+                    ..
+                })
+            ),
+            "{names:?}: {error:?}"
+        );
+        assert_eq!(files_in(dir.path()), before, "{names:?}");
+        assert!(!dir.path().join(crate::session::LOCK_FILE).exists());
+    }
+}
+
+/// A link that leads nowhere has no old pages: the project starts, as before
+/// 1.17.10. A folder with the name, or a link to old pages, stops it.
+#[cfg(unix)]
+#[test]
+fn a_new_project_starts_beside_a_link_that_leads_nowhere() {
+    let source = tempfile::tempdir().unwrap();
+    three_page_project(source.path());
+    let journal = Path::new(PAGES_DIR).join(PAGE_JOURNAL_FILE);
+    for name in [PathBuf::from(PAGE_INDEX_FILE), journal] {
+        for (case, starts) in [("nowhere", true), ("old pages", false), ("folder", false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(&name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            match case {
+                "folder" => std::fs::create_dir(&path).unwrap(),
+                "nowhere" => std::os::unix::fs::symlink("unused", &path).unwrap(),
+                _ => std::os::unix::fs::symlink(source.path().join(&name), &path).unwrap(),
+            }
+            let document = Document::new(&mut UlidIdSource, 10.0, 10.0);
+            let created = Session::create(dir.path(), document, None);
+            assert_eq!(created.is_ok(), starts, "{name:?}, {case}: {created:?}");
+            assert_eq!(dir.path().join(DOCUMENT_FILE).exists(), starts);
+        }
+    }
+}
+
+/// Old pages that cannot be read are not "no old pages".
+#[cfg(unix)]
+#[test]
+fn a_new_project_does_not_start_over_page_data_that_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = |path: &Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let source = tempfile::tempdir().unwrap();
+    three_page_project(source.path());
+    for list in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        let closed = if list {
+            // A list in a folder of its own, and a link to it.
+            let archive = dir.path().join("archive");
+            std::fs::create_dir_all(&project).unwrap();
+            std::fs::create_dir(&archive).unwrap();
+            std::fs::copy(source.path().join(PAGE_INDEX_FILE), archive.join("list")).unwrap();
+            std::os::unix::fs::symlink(archive.join("list"), project.join(PAGE_INDEX_FILE))
+                .unwrap();
+            archive
+        } else {
+            let pages = project.join(PAGES_DIR);
+            std::fs::create_dir_all(&pages).unwrap();
+            let journal = Path::new(PAGES_DIR).join(PAGE_JOURNAL_FILE);
+            std::fs::copy(source.path().join(&journal), project.join(&journal)).unwrap();
+            pages
+        };
+        mode(&closed, 0o600);
+        // The administrator can read each folder.
+        let everything = std::fs::metadata(closed.join("list")).is_ok()
+            || std::fs::metadata(closed.join(PAGE_JOURNAL_FILE)).is_ok();
+        let document = Document::new(&mut UlidIdSource, 10.0, 10.0);
+        let created = Session::create(&project, document, None);
+        mode(&closed, 0o700);
+        if everything {
+            return;
+        }
+        assert!(
+            matches!(
+                created,
+                Err(SessionError::Storage(StorageError::FolderNotFree { .. }))
+            ),
+            "{list}: {created:?}"
+        );
+        assert!(!project.join(DOCUMENT_FILE).exists());
+    }
+}
+
+/// A folder that a person prepared still takes a new project.
+#[test]
+fn a_new_project_starts_beside_files_of_a_person() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("assets")).unwrap();
+    std::fs::write(dir.path().join("assets/logo.svg"), "<svg/>").unwrap();
+    std::fs::write(dir.path().join(PAGES_DIR), "my list").unwrap();
+    std::fs::write(dir.path().join("notes.txt"), "mine").unwrap();
+    let document = Document::new(&mut UlidIdSource, 10.0, 10.0);
+    drop(Session::create(dir.path(), document, None).unwrap());
+    let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
+    assert_eq!(read(PAGES_DIR), "my list");
+    assert_eq!(read("assets/logo.svg"), "<svg/>");
+}
+
+/// Each page that had the name of the project gets the name of the copy.
+#[test]
+fn every_page_of_a_copy_has_its_name() {
+    let names = |root: Option<&str>, name: Option<&str>| {
+        let ids = &mut UlidIdSource;
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source");
+        let mut document = Document::new(ids, A4_W, A4_H);
+        document.name = root.map(str::to_owned);
+        let first = document.id.clone();
+        drop(Session::create(&source, document, None).unwrap());
+        let mut pages = ProjectPages::open(&source, None).unwrap();
+        // A copy of the first page, a blank page without a name, and a page
+        // with a name of its own.
+        pages.duplicate_page(&first, &human(), None, ids).unwrap();
+        pages
+            .insert_blank(2, A4_W, A4_H, &human(), None, ids)
+            .unwrap();
+        let mut other = Document::new(ids, A4_W, A4_H);
+        other.name = Some("Back cover".to_owned());
+        pages
+            .insert_documents(3, vec![other], &human(), None, ids)
+            .unwrap();
+        // The root page is the second page now.
+        pages.move_page(&first, 1, &human(), None, ids).unwrap();
+        drop(pages);
+        let target = dir.path().join("copy");
+        crate::copy::duplicate(&source, &target, name.map(str::to_owned), None, ids).unwrap();
+        let copy = ProjectPages::open(&target, None).unwrap();
+        assert!(!copy.can_undo(), "a copy starts with an empty history");
+        assert_eq!(copy.pages()[1], copy.root_id().clone());
+        copy.pages()
+            .iter()
+            .map(|page| copy.page_document(page).unwrap().name)
+            .collect::<Vec<_>>()
+    };
+    let some = |name: &str| Some(name.to_owned());
+    let back = some("Back cover");
+    assert_eq!(
+        names(Some("Poster"), Some("Flyer")),
+        [some("Flyer"), some("Flyer"), None, back.clone()]
+    );
+    assert_eq!(
+        names(Some("Poster"), None),
+        [some("Poster"), some("Poster"), None, back.clone()]
+    );
+    // Without a name in the source, only the root page gets one, as before.
+    assert_eq!(
+        names(None, Some("Flyer")),
+        [None, some("Flyer"), None, back]
+    );
+}
+
 // --- a page folder with the document of another page -------------------------
 
 /// Each file under `dir`, but not the lock, with its content.

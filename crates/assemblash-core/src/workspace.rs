@@ -345,18 +345,13 @@ impl Workspace {
                 .map_err(|e| WorkspaceError::io("creating", &directory, e))?;
         }
 
-        let config_path = root.join(CONFIG_FILE);
-        let config = if config_path.is_file() {
-            let text = std::fs::read_to_string(&config_path)
-                .map_err(|e| WorkspaceError::io("reading", &config_path, e))?;
-            toml::from_str(&text).map_err(|source| WorkspaceError::MalformedConfig {
-                path: config_path.clone(),
-                source,
-            })?
-        } else {
-            let config = Config::default();
-            write_config(&config_path, &config)?;
-            config
+        let config = match read_config(&root)? {
+            Some(config) => config,
+            None => {
+                let config = Config::default();
+                write_config(&root.join(CONFIG_FILE), &config)?;
+                config
+            }
         };
 
         let folder = Folder::open(&root);
@@ -378,17 +373,7 @@ impl Workspace {
         if !root.join(PROJECTS_DIR).is_dir() {
             return Err(WorkspaceError::NoWorkspace { path: root });
         }
-        let config_path = root.join(CONFIG_FILE);
-        let config = if config_path.is_file() {
-            let text = std::fs::read_to_string(&config_path)
-                .map_err(|e| WorkspaceError::io("reading", &config_path, e))?;
-            toml::from_str(&text).map_err(|source| WorkspaceError::MalformedConfig {
-                path: config_path.clone(),
-                source,
-            })?
-        } else {
-            Config::default()
-        };
+        let config = read_config(&root)?.unwrap_or_default();
         let folder = Folder::open(&root);
         Ok(Self {
             root,
@@ -400,6 +385,30 @@ impl Workspace {
     /// Opens the workspace this machine uses by default.
     pub fn open_default() -> Result<Self, WorkspaceError> {
         Self::open_or_create(Self::default_dir()?)
+    }
+
+    /// The font directory of the workspace this machine uses by default, for a
+    /// program that only reads. It creates nothing.
+    ///
+    /// Without a workspace, this directory does not exist, and no font is
+    /// installed. What [`Workspace::open_default`] refuses is refused here
+    /// too: something else in the place of a directory, or a configuration
+    /// that cannot be read. So a broken workspace is not an empty one.
+    pub fn default_fonts_dir() -> Result<PathBuf, WorkspaceError> {
+        let root = Self::default_dir()?;
+        let fonts = root.join(FONTS_DIR);
+        if is_missing(&root)? {
+            return Ok(fonts);
+        }
+        for directory in [root.join(PROJECTS_DIR), fonts.clone()] {
+            is_missing(&directory)?;
+        }
+        let config = root.join(CONFIG_FILE);
+        if read_config(&root)?.is_none() && config.is_dir() {
+            let error = std::io::ErrorKind::IsADirectory.into();
+            return Err(WorkspaceError::io("reading", &config, error));
+        }
+        Ok(fonts)
     }
 
     /// The workspace directory.
@@ -579,6 +588,34 @@ impl PageSetSource for Workspace {
             Err(source) => Err(PageSetError::Io { path, source }),
         }
     }
+}
+
+/// Whether nothing is at this path. Something other than a directory there,
+/// also a link that leads nowhere, is an error.
+fn is_missing(directory: &Path) -> Result<bool, WorkspaceError> {
+    if directory.is_dir() {
+        return Ok(false);
+    }
+    let error = match std::fs::symlink_metadata(directory) {
+        Ok(_) => std::io::ErrorKind::NotADirectory.into(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        Err(error) => error,
+    };
+    Err(WorkspaceError::io("reading", directory, error))
+}
+
+/// The settings of the workspace at a path, or `None` without a
+/// `config.toml`. Creates nothing, and asks nothing about the other folders.
+pub fn read_config(root: &Path) -> Result<Option<Config>, WorkspaceError> {
+    let path = root.join(CONFIG_FILE);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let text =
+        std::fs::read_to_string(&path).map_err(|e| WorkspaceError::io("reading", &path, e))?;
+    toml::from_str(&text)
+        .map(Some)
+        .map_err(|source| WorkspaceError::MalformedConfig { path, source })
 }
 
 fn write_config(path: &Path, config: &Config) -> Result<(), WorkspaceError> {

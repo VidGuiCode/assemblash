@@ -1,7 +1,7 @@
 //! Templates over MCP: filling slots, and rendering variants.
 //!
 //! Both go through the same places everything else does. Filling is a batch of
-//! ordinary `Update` operations applied through `Session::apply`, so a slot
+//! ordinary `Update` operations applied as one transaction, so a slot
 //! pointing at a protected layer refuses exactly where every other route to it
 //! refuses. Rendering variants never touches the project at all.
 
@@ -28,55 +28,35 @@ impl Backend {
         })
     }
 
-    /// Fills a template's slots in the project, as one change per slot.
+    /// Fills a template's slots in the project, as one change.
     ///
-    /// Every operation goes through the one choke point, so the whole
-    /// safeguard set applies: dry run, expected version, protected layers, and
-    /// a transaction id per change. The result reports the last one, which is
-    /// what undo steps back through.
+    /// One lock holds the read of the slots, the version check and the write,
+    /// so the page that gave the slots is the page that changes. Without a
+    /// page in the envelope this is the root page, and never the page that a
+    /// layer of a slot is found on. A refusal of one slot leaves the document
+    /// as it was, and one undo takes back all the slots. With no slot to fill,
+    /// nothing is written.
     pub fn fill_template(
         &self,
         envelope: &WriteEnvelope,
         values: &assemblash_core::SlotValues,
     ) -> Result<WriteOutcome, ApiError> {
-        let (document, version) = if envelope.page_id.is_some() {
-            let document = self.page_document(envelope)?;
-            let version = document.version;
-            (document, version)
-        } else {
-            let state = self.document_state(envelope.project.as_deref())?;
-            (state.document, state.version)
-        };
-        let operations =
-            assemblash_core::templates::fill_operations(&document, values).map_err(|error| {
-                ApiError::new(
-                    assemblash_server::StatusCode::UNPROCESSABLE_ENTITY,
-                    "templateRefused",
-                    error.to_string(),
-                )
-            })?;
-
-        let mut outcome = WriteOutcome {
-            version,
-            dry_run: envelope.dry_run,
-            transaction: None,
-            created: Vec::new(),
-            changed: Vec::new(),
-            removed: Vec::new(),
-            page_id: envelope.page_id.clone(),
-            warnings: Vec::new(),
-        };
-        for operation in operations {
-            // Each is applied on its own, so a refusal — a protected layer,
-            // say — stops the batch with everything before it already
-            // recorded and undoable, rather than half-applying invisibly.
-            let step = self.apply(envelope, operation)?;
-            outcome.version = step.version;
-            outcome.transaction = step.transaction.or(outcome.transaction);
-            outcome.changed.extend(step.changed);
-            outcome.page_id = step.page_id.or(outcome.page_id);
-        }
-        Ok(outcome)
+        self.apply_compiled(envelope, "fill template", &[], |compiler| {
+            let operations =
+                assemblash_core::templates::fill_operations(compiler.document(), values).map_err(
+                    |error| {
+                        ApiError::new(
+                            assemblash_server::StatusCode::UNPROCESSABLE_ENTITY,
+                            "templateRefused",
+                            error.to_string(),
+                        )
+                    },
+                )?;
+            for operation in operations {
+                compiler.apply(operation)?;
+            }
+            Ok(())
+        })
     }
 
     /// Renders a template once per set of values, leaving it untouched.
