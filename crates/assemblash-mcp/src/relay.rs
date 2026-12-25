@@ -1049,21 +1049,15 @@ impl Remote {
                 if answered(&answers, message.get("id")) {
                     return;
                 }
-                // The editor closes the stream of a request that the client
-                // cancelled.
-                if request_id(message).is_some_and(|id| output.is_expected(id)) {
-                    let reason = lost_answer(
-                        message,
-                        "the editor closed the answer stream before it answered; send the \
-                         request again",
-                        "the editor closed the answer stream before it answered",
-                    );
-                    answer_error(output, message, &reason);
-                }
+                answer_lost(
+                    output,
+                    message,
+                    "the editor closed the answer stream before it answered; send the request \
+                     again",
+                    "the editor closed the answer stream before it answered",
+                );
             }
-            Err(PostError::Lost(error)) => {
-                answer_error(output, message, &lost_answer(message, &error, &error));
-            }
+            Err(PostError::Lost(error)) => answer_lost(output, message, &error, &error),
             Err(error) => answer_error(output, message, &error_text(&error)),
         }
     }
@@ -1302,6 +1296,16 @@ fn lost_answer(message: &Value, plain: &str, cause: &str) -> String {
         "{cause}. It is not known if the change was made. Read the project or the list of \
          projects or fonts before you send the request again"
     )
+}
+
+/// Answers a request that went out and got no answer; see [`lost_answer`]. A
+/// client that cancelled its request waits for none. An editor closes the
+/// connection of such a request.
+fn answer_lost(output: &Output, message: &Value, plain: &str, cause: &str) {
+    if request_id(message).is_some_and(|id| !output.is_expected(id)) {
+        return;
+    }
+    answer_error(output, message, &lost_answer(message, plain, cause));
 }
 
 /// Answers a message that no tool may get.

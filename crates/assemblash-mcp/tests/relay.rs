@@ -1730,6 +1730,8 @@ const LOST: u8 = 2;
 /// does it. The answer to one tool call does not arrive.
 struct LossyWay {
     next: std::sync::Arc<std::sync::atomic::AtomicU8>,
+    /// Keeps the lost answer back until the client cancelled its request.
+    waits: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl LossyWay {
@@ -1739,11 +1741,12 @@ impl LossyWay {
         let base = format!("http://{}", listener.local_addr().unwrap());
         let to = editor.base.trim_start_matches("http://").to_owned();
         let next = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(PASS));
-        let mode = next.clone();
+        let waits = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (mode, wait) = (next.clone(), waits.clone());
         std::thread::spawn(move || {
             for stream in listener.incoming() {
-                let (to, mode) = (to.clone(), mode.clone());
-                std::thread::spawn(move || Self::carry(stream.unwrap(), &to, &mode));
+                let (to, mode, wait) = (to.clone(), mode.clone(), wait.clone());
+                std::thread::spawn(move || Self::carry(stream.unwrap(), &to, &mode, &wait));
             }
         });
         let path = root.join("running.json");
@@ -1751,11 +1754,16 @@ impl LossyWay {
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         record["url"] = json!(base);
         std::fs::write(&path, record.to_string()).unwrap();
-        Self { next }
+        Self { next, waits }
     }
 
     /// One request and one answer for each connection.
-    fn carry(mut client: std::net::TcpStream, to: &str, mode: &std::sync::atomic::AtomicU8) {
+    fn carry(
+        mut client: std::net::TcpStream,
+        to: &str,
+        mode: &std::sync::atomic::AtomicU8,
+        waits: &std::sync::atomic::AtomicBool,
+    ) {
         use std::io::Read as _;
         let mut reader = BufReader::new(client.try_clone().unwrap());
         let (mut head, mut length) = (String::new(), 0);
@@ -1785,12 +1793,19 @@ impl LossyWay {
         editor.write_all(&body).unwrap();
         let mut answer = Vec::new();
         let _ = editor.read_to_end(&mut answer);
-        let call = String::from_utf8_lossy(&body).contains("\"tools/call\"");
+        let has = |text: &str| String::from_utf8_lossy(&body).contains(text);
+        if has("\"notifications/cancelled\"") {
+            waits.store(false, std::sync::atomic::Ordering::Release);
+        }
+        let call = has("\"tools/call\"");
         let now = if call {
             mode.swap(PASS, std::sync::atomic::Ordering::AcqRel)
         } else {
             PASS
         };
+        while now != PASS && waits.load(std::sync::atomic::Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let answer: &[u8] = match now {
             CUT => {
                 b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
@@ -2254,4 +2269,48 @@ fn an_editor_gets_only_the_names_of_the_protocol_removed() {
         assert_eq!(arrived[0]["params"]["_meta"], meta);
     }
     drop(relay);
+}
+
+/// The client stopped the request, so it needs no advice about it, wherever
+/// the connection ends. A read and a change are the same here.
+#[test]
+fn a_cancelled_request_gets_no_advice_when_its_answer_is_lost() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = workspace(scratch.path());
+    let editor = Editor::start(&root, false);
+    let way = LossyWay::before(&editor, &root);
+    let mut relay = Relay::start(&root);
+    let new = json!({ "project": "p", "width": 40.0, "height": 30.0 });
+    relay.call("create_project", new).unwrap();
+    for (name, how) in [("cut", CUT), ("lost", LOST)] {
+        for tool in ["get_document_state", "update_canvas"] {
+            way.waits.store(true, std::sync::atomic::Ordering::Release);
+            way.lose_the_next_answer(how);
+            let id = relay.next_id;
+            relay.next_id += 1;
+            relay.write(&json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call",
+                "params": { "name": tool, "arguments": { "project": "p" } } }));
+            wait_until("the call to arrive", || way.was_used());
+            relay.write(
+                &json!({ "jsonrpc": "2.0", "method": "notifications/cancelled",
+                "params": { "requestId": id } }),
+            );
+            // Every line of the next second.
+            let late = Instant::now() + Duration::from_secs(1);
+            while let Ok(line) = relay
+                .lines
+                .recv_timeout(late.saturating_duration_since(Instant::now()))
+            {
+                let message: Value = serde_json::from_str(&line).unwrap();
+                assert_ne!(message["id"], json!(id), "{name}, {tool}: {line}");
+            }
+            assert!(
+                !way.waits.load(std::sync::atomic::Ordering::Acquire),
+                "{name}, {tool}: the cancellation did not arrive"
+            );
+            relay.call("list_projects", json!({})).unwrap();
+        }
+    }
+    relay.finish();
+    drop(editor);
 }
