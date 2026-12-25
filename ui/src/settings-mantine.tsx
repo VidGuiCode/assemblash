@@ -30,7 +30,8 @@ function byId<T extends HTMLElement>(id: string): T {
 // repeats too, until this key goes up. The dialog can close by this same key
 // before the page asks. So these listeners start with the module: the dialog
 // adds its own later. Each key has its own entry: another key can go down and
-// up while this one is held.
+// up while this one is held. Its release can go to another window, and it can
+// still be down when the person comes back: only a new press ends it then.
 const view: { current: SettingsView | null } = { current: null };
 const held = new Set<string>();
 let owned = false;
@@ -42,8 +43,6 @@ if (typeof window !== "undefined") {
     owned = held.has(code(event));
   }, true);
   window.addEventListener("keyup", (event) => held.delete(code(event)), true);
-  // The release of a key can go to another window.
-  window.addEventListener("blur", () => held.clear());
 }
 
 function SettingsModal({ controller }: { controller: { current: SettingsView | null } }) {

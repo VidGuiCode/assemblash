@@ -2833,9 +2833,13 @@ try {
     await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16, modifiers: extra.modifiers ?? 0 });
     for (let left = 5; left > 0; left -= 1) await down({ autoRepeat: true });
     await same("after Shift");
+    // The person looks at another window and comes back. The key is still down.
+    await run(`window.dispatchEvent(new Event("blur")); window.dispatchEvent(new Event("focus"));`);
+    for (let left = 3; left > 0; left -= 1) await down({ autoRepeat: true });
+    await same("after another window");
     await page.send("Input.dispatchKeyEvent", { type: "keyUp", key, code: extra.code ?? key, windowsVirtualKeyCode: code });
     if (await page.evaluate(`!document.querySelector("#add-panel").classList.contains("collapsed")`) && name === "Escape") await special("Escape", 27);
-    // After its release, the key is for the page again.
+    // After its release, or a new press without one, the key is for the page again.
     await special(key, code, extra);
     await quietFrames(); await quiet();
     check(name === "Escape" ? await chosenLayers() === "" : content(await read()) !== content(before), `after its release, ${name} does nothing on the page`);
