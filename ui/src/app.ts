@@ -3857,7 +3857,7 @@ function drawInspectorContent(): void {
       pane.append(target);
       mountedInspectorWidgets.push(mountRunsEditor(target, {
         capture, layer, drafts: runsDrafts, disabled: why !== null,
-        version: () => state.document?.id === capture.document ? api.versionOf(state.document) : capture.version,
+        now: () => state.document?.id === capture.document ? runsCapture(capture.project, state.document, layer) : capture,
         fonts: { store: () => fontStore }, submit: submitRuns,
         reload: async () => {
           const outcome = await queue.outcome("reload runs", async () => {
