@@ -1058,6 +1058,42 @@ add("review: the layer is gone, and following is off", async (id) => {
   } finally { await following(true); }
 });
 
+add("choice: an SVG of the only page, and another client changes the pages", async (id) => {
+  const small = { width: 100, height: 100 }, other = { width: 222, height: 333 };
+  // The dialog does not know the change before the press on Export.
+  const change = async (name, removes) => {
+    const deck = await make(name, [[margins(10), rect("Outside", { x: 1, y: 40, width: 20, height: 20 })]], small);
+    await open(name);
+    await openExport();
+    await choose("format", "svg");
+    await run(`gate.hold = "GET .*/pages";`);
+    await deck.change({ action: "insert", at: 1, ...other });
+    if (removes) await deck.change({ action: "remove", pageId: deck.ids[0] });
+    await press("#export-confirm");
+    return deck;
+  };
+  // The page of the dialog is not there: nothing is downloaded.
+  await change(`${id}-gone`, true);
+  await wait(`document.querySelector("#export-error") || !document.querySelector("#export-download").hidden`, "an answer");
+  const file = () => page.evaluate(`(async () => { const link = document.querySelector("#export-download"); return link.hidden ? null : (await (await fetch(link.href)).text()).slice(0, 300); })()`);
+  assert.equal(await file(), null, `a download of a page that nobody chose; the dialog says ${await text(".export-footer")}`);
+  assert.equal(await page.evaluate(`document.querySelector("#export-error").dataset.errorCode`), "noSuchPage");
+  await release();
+  await wait(`document.querySelector("#export-dialog").textContent.includes("page")`, "the pages of now");
+  await calm();
+  assert.equal(await page.evaluate(`document.querySelector("#export-confirm").disabled`), true, "another page is chosen");
+  await shut();
+  // The page is there, and the project has one more: this page and its warnings.
+  await change(`${id}-more`, false);
+  await wait(`!document.querySelector("#export-download").hidden`, "the file");
+  assert.match(await file(), /width="100"[^>]*height="100"/);
+  assert.match(await text("#export-other-warnings") ?? "", /^The export has 1 more warning\./);
+  await release();
+  await wait(`document.querySelector("#export-pages-changed")`, "the message about the new page");
+  assert.match(await file(), /width="100"/);
+  await shut();
+});
+
 add("after a failed review, an export still tells its warnings", async (id) => {
   await printed(id);
   await open(id);

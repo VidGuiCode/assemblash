@@ -5149,6 +5149,36 @@ fn both_previews_accept_the_version_that_studio_adds() {
     assert_eq!(preview("preview.svg", "version=7").status, 400);
 }
 
+/// Studio names the page of an SVG download, also in a project whose document
+/// has an id of an unusual form.
+#[test]
+fn a_listed_page_is_found_whatever_the_form_of_its_id() {
+    let harness = Harness::start();
+    paged_project(&harness, "deck");
+    let projects = harness.root().join("projects");
+    let text = std::fs::read_to_string(projects.join("deck/document.json")).unwrap();
+    let mut document: Value = serde_json::from_str(&text).unwrap();
+    document["id"] = json!("doc_my-old_poster");
+    std::fs::create_dir(projects.join("old")).unwrap();
+    std::fs::write(projects.join("old/document.json"), document.to_string()).unwrap();
+
+    let svg =
+        |query: &str| http::get(&harness.url(&format!("/api/projects/old/preview.svg{query}")));
+    let plain = svg("");
+    assert_eq!(plain.status, 200);
+    let named = svg("?pageId=doc_my-old_poster");
+    assert_eq!(named.status, 200);
+    assert_eq!(named.body, plain.body);
+    // Any other id is refused as before.
+    let bad = svg("?pageId=doc_my-other_poster");
+    assert_eq!(
+        (bad.status, error_code(&bad)),
+        (400, "invalidPageId".into())
+    );
+    let unknown = svg("?pageId=doc_01M8HD41MVVXZGC24NRV1NVJS1");
+    assert_eq!(error_code(&unknown), "noSuchPage");
+}
+
 #[test]
 fn a_page_revision_names_the_content_in_the_list_and_on_the_preview() {
     let harness = Harness::start();

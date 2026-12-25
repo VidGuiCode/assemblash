@@ -626,7 +626,10 @@ function ExportView({ host, controller }: { host: ExportHost; controller: Export
     // The only page of a project is an SVG without a file in the project. A
     // named page goes through the engine's export, which checks the list.
     const direct = format === "svg" && !list?.named;
-    const target = downloadTargetFor(format, project, document, cleanName, !direct);
+    // Another client can put another page in its place, so the download names
+    // the page of the dialog. Only an older server has no list and no page ids.
+    const only = chosen?.[0]?.id ?? null;
+    const target = downloadTargetFor(format, project, document, cleanName, !direct, only);
 
     choiceChanged();
     const token = run.current;
@@ -664,8 +667,10 @@ function ExportView({ host, controller }: { host: ExportHost; controller: Export
         } else {
           blob = direct ? await api.fetchBlob(target.url) : await api.fetchExport(target.url, result);
         }
-        // This SVG comes without the warnings of an export.
-        const found = !direct ? result.warnings ?? [] : await api.reviewExport(project, scale, options)
+        // This SVG comes without the warnings of an export. The review is about
+        // the page of the file, also when the project has more pages now.
+        const { expectedPages: _all, ...rest } = options;
+        const found = !direct ? result.warnings ?? [] : await api.reviewExport(project, scale, only ? { ...rest, pageIds: [only] } : options)
           .then((answer) => answer?.pages.flatMap((one) => one.warnings) ?? [], () => []);
         if (stale()) return;
         heldUrl.current = URL.createObjectURL(blob);

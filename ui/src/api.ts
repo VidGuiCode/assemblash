@@ -1659,9 +1659,12 @@ export async function installFontPack(
  * then differ from the export precisely where determinism matters. The canvas
  * shows the rasterized render; this is here because an SVG is a useful thing
  * to be able to take away.
+ *
+ * `page` is the page that the person chose. The server refuses it when the
+ * project does not have it now. `null` is for a server without page lists.
  */
-export function svgUrl(project: string, version: number): string {
-  return onPage(activePages.get(project), `/api/projects/${encodeURIComponent(project)}/preview.svg?v=${version}`);
+export function svgUrl(project: string, version: number, page: string | null): string {
+  return onPage(page, `/api/projects/${encodeURIComponent(project)}/preview.svg?v=${version}`);
 }
 
 /**

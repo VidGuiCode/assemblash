@@ -424,7 +424,7 @@ From 1.17.9, you can get the warnings and the refusals of an export without a fi
 
 A review uses the same checks as the export of the same request. It writes no file, no history step and no event. It has these limits:
 
-- It does not read all of an image file. It does not find an image with a correct start and damaged data.
+- It does not decode the data of an image. It does not find an image with a correct start and damaged data.
 - It draws nothing. It does not find a computer without sufficient memory or disk space for the export.
 - A page that the export refuses has the entry of its first refusal only. The other refusals come after you correct it. A page with a missing font also has no warnings before you correct it.
 - An export can also refuse to write its file, for example because the target is a folder. A review does not check the target. In Studio, it also does not check the file name. The HTTP route checks a `name` that you send.

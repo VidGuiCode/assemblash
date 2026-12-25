@@ -467,12 +467,12 @@ fn check_position(at: usize, len: usize) -> Result<(), ApiError> {
 }
 
 fn require_page(pages: &ProjectPages<&mut Session>, page: &str) -> Result<DocumentId, ApiError> {
-    let page = page_id(page)?;
-    if pages.pages().contains(&page) {
-        Ok(page)
-    } else {
-        Err(PagesError::UnknownPage(page).into())
+    // An id that an old document has is good, whatever its form.
+    let listed = DocumentId::new(page);
+    if pages.pages().contains(&listed) {
+        return Ok(listed);
     }
+    Err(PagesError::UnknownPage(page_id(page)?).into())
 }
 
 /// The checks of a change, without the change. Answers the pages it
