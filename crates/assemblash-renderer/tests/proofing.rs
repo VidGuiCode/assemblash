@@ -331,3 +331,61 @@ fn a_box_exactly_on_the_trim_and_on_the_bleed_edge_counts_as_there() {
         assert_eq!(codes(&document, 1.0), [CONTENT_INSIDE_BLEED], "{last}");
     }
 }
+
+/// One limit for all lines and sides: a real distance below 0.00001 px is the
+/// same line, and a distance from 0.00001 px is not.
+#[test]
+fn the_same_line_ends_at_a_hundred_thousandth_of_a_pixel() {
+    // A box that is `gap` from a line on one side of a 200 x 100 page.
+    // `line` is the distance of this line outward from the trim edge.
+    let near = |side: usize, line: f64, gap: f64| {
+        let out = line - gap;
+        let (x, y) = match side {
+            0 => (50.0, -out),
+            1 => (200.0 + out - 20.0, 40.0),
+            2 => (50.0, 100.0 + out - 20.0),
+            _ => (-out, 40.0),
+        };
+        document(serde_json::json!([rect(1, x, y, 20.0, 20.0)]))
+    };
+    for (side, name) in ["top", "right", "bottom", "left"].iter().enumerate() {
+        for (gap, same) in [
+            (0.000_010_4, false),
+            (0.000_010_1, false),
+            (0.000_009_85, true),
+            (0.000_004, true),
+            (0.0, true),
+        ] {
+            let case = format!("{name}, {gap}");
+            // Past the margin line, toward the trim edge.
+            let margin = with_margins(near(side, -10.0, -gap), 10.0);
+            let wanted: &[&str] = if same {
+                &[]
+            } else {
+                &[CONTENT_OUTSIDE_MARGINS]
+            };
+            assert_eq!(codes(&margin, 1.0), wanted, "margin line, {case}");
+            // Before the trim edge: art to the edge crosses no margin.
+            let trim = with_margins(near(side, 0.0, gap), 10.0);
+            assert_eq!(codes(&trim, 1.0), wanted, "trim edge, {case}");
+            // Before the bleed edge.
+            let bleed = with_bleed(near(side, 9.0, gap), 9.0);
+            let wanted: &[&str] = if same { &[] } else { &[CONTENT_INSIDE_BLEED] };
+            assert_eq!(codes(&bleed, 1.0), wanted, "bleed edge, {case}");
+        }
+    }
+    // Numbers that a person can type: the box is 0.00001 before the trim
+    // edge, and 0.00000985 past the margin line.
+    let typed = |x: f64, margin: f64| {
+        with_margins(
+            document(serde_json::json!([rect(1, x, 20.0, 15.0, 10.0)])),
+            margin,
+        )
+    };
+    assert_eq!(
+        codes(&typed(0.000_01, 10.0), 1.0),
+        [CONTENT_OUTSIDE_MARGINS]
+    );
+    assert_eq!(codes(&typed(0.000_009_9, 10.0), 1.0), [""; 0]);
+    assert_eq!(codes(&typed(9.999_990_45, 10.000_000_3), 1.0), [""; 0]);
+}
