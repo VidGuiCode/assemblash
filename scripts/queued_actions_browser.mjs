@@ -2804,6 +2804,43 @@ try {
     check(await chosenLayers() === "", "Escape on the page does not clear the selection");
   });
 
+  // The key went down while the settings were open. Until its own release, its
+  // repeats do nothing on the page, also after another key.
+  for (const [name, key, code, extra] of [["ArrowRight", "ArrowRight", 39, {}], ["Escape", "Escape", 27, {}], ["Ctrl+Z", "z", 90, { code: "KeyZ", modifiers: 2 }], ["Ctrl+D", "d", 68, { code: "KeyD", modifiers: 2 }], ["Delete", "Delete", 46, {}]]) await testCase(`Settings: ${name} is held, the mouse closes them, another key comes`, async (check) => {
+    await moveB();
+    await quiet();
+    const before = await read(), position = (await call("/history")).position;
+    await openSettings();
+    const down = (more) => page.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key, code: extra.code ?? key, windowsVirtualKeyCode: code, modifiers: extra.modifiers ?? 0, ...more });
+    await down();
+    await down({ autoRepeat: true });
+    if (await page.evaluate(settingsOpen)) {
+      const { x, y } = await page.evaluate(`(() => { const box = document.querySelector("#settings-close").getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()`);
+      for (const type of ["mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+    }
+    await wait(`!(${settingsOpen})`, "the closed settings");
+    await quietFrames();
+    await run(`document.querySelector("#canvas").focus();`);
+    const same = async (step) => {
+      await quietFrames(); await quiet();
+      const now = await read();
+      check(content(now) === content(before) && (await call("/history")).position === position, `${name} changed the page ${step}`);
+      check(await chosenLayers() === id.b, `the selection is gone ${step}`);
+    };
+    await down({ autoRepeat: true });
+    await same("after the settings");
+    await page.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16, modifiers: 8 | (extra.modifiers ?? 0) });
+    await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16, modifiers: extra.modifiers ?? 0 });
+    for (let left = 5; left > 0; left -= 1) await down({ autoRepeat: true });
+    await same("after Shift");
+    await page.send("Input.dispatchKeyEvent", { type: "keyUp", key, code: extra.code ?? key, windowsVirtualKeyCode: code });
+    if (await page.evaluate(`!document.querySelector("#add-panel").classList.contains("collapsed")`) && name === "Escape") await special("Escape", 27);
+    // After its release, the key is for the page again.
+    await special(key, code, extra);
+    await quietFrames(); await quiet();
+    check(name === "Escape" ? await chosenLayers() === "" : content(await read()) !== content(before), `after its release, ${name} does nothing on the page`);
+  });
+
   // Styled text. The draft belongs to the text from the moment it opened.
   const runsText = `document.querySelector("textarea[data-run-text]")`;
   const openRuns = async (text) => {

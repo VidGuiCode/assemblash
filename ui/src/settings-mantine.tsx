@@ -26,15 +26,25 @@ function byId<T extends HTMLElement>(id: string): T {
   return node as T;
 }
 
-// A key belongs to the settings when they are open as it goes down. The dialog
-// can close by this same key before the page asks. So this listener starts with
-// the module: the dialog adds its own later. A key that is held stays with the
-// settings until the next press.
+// A key belongs to the settings when they are open as it goes down, and its
+// repeats too, until this key goes up. The dialog can close by this same key
+// before the page asks. So these listeners start with the module: the dialog
+// adds its own later. Each key has its own entry: another key can go down and
+// up while this one is held.
 const view: { current: SettingsView | null } = { current: null };
+const held = new Set<string>();
 let owned = false;
-if (typeof window !== "undefined") window.addEventListener("keydown", (event) => {
-  owned = (event.repeat && owned) || (view.current?.isOpen() ?? false);
-}, true);
+if (typeof window !== "undefined") {
+  const code = (event: KeyboardEvent): string => event.code || event.key;
+  window.addEventListener("keydown", (event) => {
+    if (!event.repeat) held.delete(code(event));
+    if (view.current?.isOpen()) held.add(code(event));
+    owned = held.has(code(event));
+  }, true);
+  window.addEventListener("keyup", (event) => held.delete(code(event)), true);
+  // The release of a key can go to another window.
+  window.addEventListener("blur", () => held.clear());
+}
 
 function SettingsModal({ controller }: { controller: { current: SettingsView | null } }) {
   const { status, phase, error, note } = useSyncExternalStore(updates.subscribe, updates.snapshot);
