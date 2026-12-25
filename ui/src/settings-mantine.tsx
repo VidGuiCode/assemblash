@@ -39,10 +39,18 @@ if (typeof window !== "undefined") {
   const code = (event: KeyboardEvent): string => event.code || event.key;
   window.addEventListener("keydown", (event) => {
     if (!event.repeat) held.delete(code(event));
-    if (view.current?.isOpen()) held.add(code(event));
+    const open = view.current?.isOpen() ?? false;
+    if (open) held.add(code(event));
     owned = held.has(code(event));
+    // After the settings, the repeat of this key is for nothing on the page:
+    // not for the browser, that presses a button, and not for a control with
+    // its own keys.
+    if (owned && !open && event.repeat) { event.preventDefault(); event.stopImmediatePropagation(); }
   }, true);
-  window.addEventListener("keyup", (event) => held.delete(code(event)), true);
+  window.addEventListener("keyup", (event) => {
+    // The browser presses a button with Space at the release.
+    if (held.delete(code(event)) && !view.current?.isOpen()) event.preventDefault();
+  }, true);
 }
 
 function SettingsModal({ controller }: { controller: { current: SettingsView | null } }) {

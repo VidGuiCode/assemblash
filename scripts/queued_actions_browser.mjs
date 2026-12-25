@@ -2845,6 +2845,70 @@ try {
     check(name === "Escape" ? await chosenLayers() === "" : content(await read()) !== content(before), `after its release, ${name} does nothing on the page`);
   });
 
+  // The browser itself presses a button with Enter or Space. A key that is held
+  // since the settings does not do this on the page.
+  for (const [name, key] of [["Enter", { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 }], ["Space", { key: " ", code: "Space", windowsVirtualKeyCode: 32 }]]) for (const repeats of [0, 3]) await testCase(`Settings: ${name} is held, then the mouse goes down on Undo, ${repeats} repeats`, async (check) => {
+    await moveB();
+    await quiet();
+    const before = await read(), position = (await call("/history")).position;
+    await openSettings();
+    const down = (more) => page.send("Input.dispatchKeyEvent", { type: "keyDown", ...key, text: name === "Enter" ? "\r" : " ", ...more });
+    const middle = (selector) => page.evaluate(`(() => { const box = document.querySelector("${selector}").getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()`);
+    const mouse = (type, at) => page.send("Input.dispatchMouseEvent", { type, ...at, button: "left", clickCount: 1 });
+    await run(`document.querySelector("#settings-close").focus();`);
+    await down();
+    if (await page.evaluate(settingsOpen)) { const at = await middle("#settings-close"); await mouse("mousePressed", at); await mouse("mouseReleased", at); }
+    await wait(`!(${settingsOpen})`, "the closed settings");
+    await quietFrames();
+    await pause(300);
+    await mouse("mousePressed", await middle("#undo"));
+    for (let left = repeats; left > 0; left -= 1) await down({ autoRepeat: true });
+    await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 700, y: 500, button: "left", buttons: 1 });
+    await mouse("mouseReleased", { x: 700, y: 500 });
+    await page.send("Input.dispatchKeyEvent", { type: "keyUp", ...key });
+    await quiet();
+    check(content(await read()) === content(before) && (await call("/history")).position === position, "the held key pressed Undo");
+    // A new press works. Space on a button of the page moves the view.
+    if (name === "Space") return;
+    await run(`document.querySelector("#undo").focus();`);
+    await down();
+    await page.send("Input.dispatchKeyEvent", { type: "keyUp", ...key });
+    await quiet();
+    check((await call("/history")).position === position - 1, `a new ${name} on Undo does nothing`);
+  });
+
+  await testCase("Settings: a held key does nothing on a tab and in a text field of the page", async (check) => {
+    const send = (type, key, code, value, more) => page.send("Input.dispatchKeyEvent", { type, key, code, windowsVirtualKeyCode: value, ...more });
+    const tabs = () => page.evaluate(`[...document.querySelectorAll("[role=tab][data-tab-id]")].map((one) => one.dataset.tabId).join()`);
+    const closed = async () => {
+      if (await page.evaluate(settingsOpen)) await run(`document.querySelector("#settings-close").click();`);
+      await wait(`!(${settingsOpen})`, "the closed settings");
+      await quietFrames();
+      await pause(300);
+    };
+    const before = await tabs();
+    await openSettings();
+    await send("rawKeyDown", "Delete", "Delete", 46);
+    await closed();
+    await run(`document.querySelector('[role=tab][data-tab-id="deck"]').focus();`);
+    for (let left = 3; left > 0; left -= 1) await send("rawKeyDown", "Delete", "Delete", 46, { autoRepeat: true });
+    await pause(300);
+    check(before.includes("deck") && await tabs() === before, `the tabs are ${await tabs()} and not ${before}`);
+    await send("keyUp", "Delete", "Delete", 46);
+    await openSettings();
+    await send("keyDown", "k", "KeyK", 75, { text: "k" });
+    await closed();
+    await run(`const field = document.createElement("input"); field.id = "elsewhere"; document.body.append(field); field.focus();`);
+    for (let left = 3; left > 0; left -= 1) await send("keyDown", "k", "KeyK", 75, { text: "k", autoRepeat: true });
+    const held = await page.evaluate(`document.querySelector("#elsewhere").value`);
+    await send("keyUp", "k", "KeyK", 75);
+    await send("keyDown", "k", "KeyK", 75, { text: "k" });
+    await send("keyUp", "k", "KeyK", 75);
+    const typed = await page.evaluate(`document.querySelector("#elsewhere").value`);
+    await run(`document.querySelector("#elsewhere").remove();`);
+    check(held === "" && typed === "k", `the held key wrote "${held}", then the field has "${typed}"`);
+  });
+
   // Styled text. The draft belongs to the text from the moment it opened.
   const runsText = `document.querySelector("textarea[data-run-text]")`;
   const openRuns = async (text) => {
