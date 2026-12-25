@@ -8,6 +8,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 The document schema version is tracked separately from the release version; a
 schema change is always noted explicitly.
 
+## [Unreleased]
+
+`schemaVersion` stays 1. The document format, the operations and the list of MCP tools do not change. After the update, start your agents again too: `assemblash mcp` keeps its version until then.
+
+### Fixed
+
+- MCP: `delete_project` with `dryRun` two times in one message, first `true` and then `false`, deleted the project. So did `dryRun` beside `arguments`. Now a call with two equal names in one object is refused, and a guard in a place where no tool reads it is refused too. The guards are `dryRun`, `expectedVersion`, `expectedRevision`, `expectedTransaction` and `expectedPages`. This applies to `assemblash mcp`, to `assemblash mcp --project` and to `/mcp`. The [automation guide](docs/automation.md) has the complete list.
+- MCP: with `project`, `pageId`, `layerId` or another target beside `arguments`, a call could work on another project or page. Now it is refused, also for the tools that only read.
+- MCP: an agent that sends no `initialize` (protocol 2026-07-28) works through a running editor. Before, each call failed when the editor started after the agent. An agent that did nothing kept its projects locked for the editor.
+- MCP: when the answer to a change does not arrive, `assemblash mcp` says that it is not known if the change was made. Before, it said to send the request again, and the change could be made two times. A request that the agent cancelled gets no such message.
+
+### Changed
+
+- MCP: a tool that writes refuses each guard that it does not check. For example, `export_document` refuses `expectedVersion`, and `move_layer` refuses `expectedRevision`. `open_project` refuses `dryRun` and `expectedVersion`. Before, these calls ignored the guard.
+
+### Known limits
+
+- MCP: a guard is not found in a list or in a text with JSON that the tool does not know, or in the objects that have your data, such as `values` and `properties`. It has no effect there.
+- MCP: an `assemblash mcp` of an earlier version in front of the new editor sends only the last one of two equal names. Start the agent again.
+- MCP: a cancellation that arrives before its request has no effect.
+
 ## [1.17.10] — 2026-12-25
 
 **Workflow checks and defect sweep**

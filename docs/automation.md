@@ -638,7 +638,7 @@ args = ['mcp']
 
 Use the full path of the executable. A downloaded binary is not on your `PATH`. Use the bare name `assemblash` only when a package or `cargo install` put the executable on your `PATH`. On macOS or Linux, the full path has the form `/Users/you/Downloads/assemblash`. Add `"--workspace", "<path>"` to `args` when the editor uses another workspace.
 
-`assemblash mcp` finds the editor on the same workspace and sends the agent's requests to it. It opens no project itself while the editor runs, so it cannot lock you out of a project. When no editor runs, it serves the workspace itself. It checks about once a second. If the agent starts first, it releases its projects when the editor starts. It moves back when the editor stops. A request in progress at the move can fail. When the answer to a change does not arrive, the relay says that it is not known if the change was made. Then read the project, or the list of projects or fonts, before you send the request again.
+`assemblash mcp` finds the editor on the same workspace and sends the agent's requests to it. It opens no project itself while the editor runs, so it cannot lock you out of a project. When no editor runs, it serves the workspace itself. It checks about once a second. If the agent starts first, it releases its projects when the editor starts. It moves back when the editor stops. From 1.17.11, this is the same for an agent that sends no `initialize` (protocol 2026-07-28). A request in progress at the move can fail. When the answer to a change does not arrive, the relay says that it is not known if the change was made. Then read the project, or the list of projects or fonts, before you send the request again.
 
 Clients that take a URL can connect to `http://127.0.0.1:8787/mcp` (Streamable HTTP). Use the command form when the client supports it. The editor uses another port when 8787 is in use, and the command finds the editor on any port.
 
@@ -676,14 +676,18 @@ From 1.17.11, the MCP server also refuses these calls and says that nothing was 
 - A call that has the same name two times in one object, also with equal values. Earlier, only the last one counted.
 - A guard that the tool does not check, for example `expectedVersion` for `export_document`, or `expectedRevision` for `move_layer`. The guards are `dryRun`, `expectedVersion`, `expectedRevision`, `expectedTransaction` and `expectedPages`. A guard in one of the `variants` of `render_variants` is refused too. The value `null` asks for nothing. The read tools ignore a guard.
 - A guard beside `arguments`, beside `params` or directly in `_meta`. Put it in `arguments`. The read tools ignore it.
-- The target of the call beside `arguments` or beside `params`, for example `project`, `pageId` or `layerId`, when the tool knows this argument. This applies also to the read tools.
+- The target of the call beside `arguments` or beside `params`, for example `project`, `pageId` or `layerId`, when the tool knows this argument. This applies also to the tools that only read, for example `list_layers` with `project` beside `arguments`.
 - An object that the tool does not know, when a guard, `project`, `pageId` or `layerId` is directly in it. For example, `"options": {"dryRun": true}`.
 
 A name beside `arguments` with the same value as in `arguments` is permitted.
 
 These places are not checked: an object in a list that the tool does not know, a text with JSON in it, a project name in `_meta`, and the objects that have your data, such as `value`, `values`, `properties` and `metadata`. A guard there has no effect.
 
-An earlier version ignored most of these arguments and did the action. When the running editor is older, the relay refuses these calls. An earlier relay in front of a newer editor sends only the last one of two equal names, so start your agents again after an update. From 1.17.10, the relay also refuses a `fill_template` of more than one slot and an `export_document` with `pages` when the running editor is older than 1.17.10. Nothing is changed then. Start the editor again with the new version.
+An earlier version ignored most of these arguments and did the action. When the running editor is older, the relay refuses these calls.
+
+After an update, start your agents again, and not only the editor. An agent starts `assemblash mcp`, and this relay keeps its version until the agent starts it again. An earlier relay sends only the last one of two equal names to the new editor, so the editor cannot refuse the call. An earlier relay also loses an agent that sends no `initialize` when the editor starts.
+
+From 1.17.10, the relay also refuses a `fill_template` of more than one slot and an `export_document` with `pages` when the running editor is older than 1.17.10. Nothing is changed then. Start the editor again with the new version.
 
 | Tool family | Examples |
 | --- | --- |
