@@ -15,7 +15,10 @@
 //! The `_meta` of each request decides, and not the client. A message without
 //! these names never changes, nor does its answer.
 
-use rmcp::model::{ErrorCode, ProtocolVersion, RequestMetaObject};
+use rmcp::model::{
+    ClientJsonRpcMessage, ClientRequest, ErrorCode, GetMeta as _, ProtocolVersion,
+    RequestMetaObject,
+};
 use serde_json::{json, Map, Value};
 
 use crate::messages::Refusal;
@@ -65,6 +68,27 @@ pub(crate) fn own_initialize(message: &Value) -> Option<Value> {
     }))
 }
 
+/// Whether the server in this process has a client from this message on.
+/// Before that, a notification stops it. `ping` and `server/discover` leave it
+/// in its first state.
+pub(crate) fn opens(message: &Value) -> bool {
+    let Ok(ClientJsonRpcMessage::Request(sent)) = serde_json::from_value(message.clone()) else {
+        return false;
+    };
+    match &sent.request {
+        ClientRequest::InitializeRequest(_) => true,
+        ClientRequest::PingRequest(_) | ClientRequest::DiscoverRequest(_) => false,
+        request => {
+            let meta = request.get_meta();
+            meta.missing_required_keys(&ProtocolVersion::V_2026_07_28)
+                .is_empty()
+                && meta
+                    .protocol_version()
+                    .is_some_and(|version| ProtocolVersion::KNOWN_VERSIONS.contains(&version))
+        }
+    }
+}
+
 /// The request for a session at the editor. `None` when it goes there as it
 /// is, and a refusal when the server in this process would refuse it too.
 pub(crate) fn to_session(message: &Value) -> Option<Result<Value, Refusal>> {
@@ -91,16 +115,25 @@ pub(crate) fn to_session(message: &Value) -> Option<Result<Value, Refusal>> {
 }
 
 /// Gives an answer from a session the form of 2026-07-28. An error has the
-/// same form in both.
+/// same form in both, and so has the answer to `ping`.
 pub(crate) fn from_session(method: &Value, answer: &mut Value) {
+    if method == "ping" {
+        return;
+    }
     let Some(result) = answer.get_mut("result").and_then(Value::as_object_mut) else {
         return;
     };
     let mut complete = Map::new();
     complete.insert("resultType".to_owned(), json!("complete"));
-    if method == "tools/list" {
+    // As the server in this process says it.
+    let scope = match method.as_str() {
+        Some("tools/list") => Some("public"),
+        Some("resources/list" | "resources/templates/list" | "prompts/list") => Some("private"),
+        _ => None,
+    };
+    if let Some(scope) = scope {
         complete.insert("ttlMs".to_owned(), json!(0));
-        complete.insert("cacheScope".to_owned(), json!("public"));
+        complete.insert("cacheScope".to_owned(), json!(scope));
     }
     // What the editor says itself counts.
     complete.append(result);

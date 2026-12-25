@@ -2091,8 +2091,12 @@ fn a_client_without_initialize_gets_the_same_answers_with_an_editor() {
         let mut relay = Relay::start_stateless(&root);
         let call = |name: &str| json!({ "name": name, "arguments": {} });
         let mut answers = vec![
+            relay.request("ping", json!({})),
             relay.request("tools/call", call("list_projects")),
             relay.request("tools/list", json!({})),
+            relay.request("resources/list", json!({})),
+            relay.request("resources/templates/list", json!({})),
+            relay.request("prompts/list", json!({})),
             relay.request("tools/call", call("no_such_tool")),
             relay.request("tools/call", call("delete_project")),
             relay.request("no/such", json!({})),
@@ -2124,10 +2128,11 @@ fn a_client_without_initialize_gets_the_same_answers_with_an_editor() {
         drop(editor);
     }
     let [local, editor] = <[Vec<String>; 2]>::try_from(seen).unwrap();
+    assert_eq!(local[0], r#"{"jsonrpc":"2.0","id":1,"result":{}}"#);
     assert!(
-        local[0].contains(r#""resultType":"complete""#),
+        local[1].contains(r#""resultType":"complete""#),
         "{}",
-        local[0]
+        local[1]
     );
     for (local, editor) in local.iter().zip(&editor) {
         assert_eq!(editor, local);
@@ -2313,4 +2318,157 @@ fn a_cancelled_request_gets_no_advice_when_its_answer_is_lost() {
     }
     relay.finish();
     drop(editor);
+}
+
+/// Without an editor, a client that sends no `initialize` gets what the local
+/// server says itself. The relay starts a session only at an editor. For
+/// some hours, it started one at the local server too, and `ping` failed.
+#[test]
+fn the_local_server_gets_no_session_that_the_client_did_not_start() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = workspace(scratch.path());
+    let cancel = json!({ "jsonrpc": "2.0", "method": "notifications/cancelled",
+                         "params": { "requestId": 77 } });
+    let mut without = names();
+    without
+        .as_object_mut()
+        .unwrap()
+        .remove("io.modelcontextprotocol/clientCapabilities");
+    for (complete, meta) in [(true, names()), (false, without)] {
+        for before in ["nothing", "server/discover", "ping", "an editor"] {
+            let mut relay = Relay::start_stateless(&root);
+            relay.meta = Some(meta.clone());
+            let list = json!({ "name": "list_projects", "arguments": {} });
+            match before {
+                "nothing" => {}
+                "an editor" => {
+                    relay.request("tools/call", list.clone());
+                    let editor = Editor::start(&root, true);
+                    relay.request("tools/call", list.clone());
+                    editor.stop();
+                }
+                method => {
+                    relay.request(method, json!({}));
+                }
+            }
+            let answer = relay.request("ping", json!({}));
+            assert_eq!(
+                answer["result"],
+                json!({}),
+                "{complete}, {before}: {answer}"
+            );
+            // The local server is in its first state, and it lives on.
+            relay.write(&cancel);
+            let answer = relay.request("tools/call", list.clone());
+            assert_eq!(answer["result"].is_object(), complete, "{before}: {answer}");
+            assert_ne!(answer["error"]["code"], json!(-32603), "{before}: {answer}");
+            relay.write(&cancel);
+            // After a real request, the protocol has no `ping`.
+            let answer = relay.request("ping", json!({}));
+            assert_eq!(answer["error"].is_object(), complete, "{before}: {answer}");
+            relay.finish();
+        }
+    }
+}
+
+/// A call before `initialize`, with an editor. The reason is the call itself
+/// when no tool may get it. Else the client learns what is missing.
+#[test]
+fn a_call_before_initialize_says_why_an_editor_does_not_get_it() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = workspace(scratch.path());
+    let editor = Editor::start(&root, true);
+    let mut relay = Relay::spawn(Command::new(binary()), &root, &[], Stdio::null());
+    let answer = relay.request(
+        "tools/call",
+        json!({ "name": "delete_project", "arguments": { "project": "p" }, "dryRun": true }),
+    );
+    assert_eq!(answer["error"]["code"], -32602, "{answer}");
+    let text = answer["error"]["message"].as_str().unwrap();
+    assert!(text.contains("has no dry run"), "{text}");
+    for method in ["tools/call", "tools/list", "ping"] {
+        let list = json!({ "name": "list_projects", "arguments": {} });
+        let answer = relay.request(method, list);
+        let text = answer["error"]["message"].as_str().unwrap();
+        for part in ["no session", "`initialize`", "Nothing was changed"] {
+            assert!(text.contains(part), "{method}: {text}");
+        }
+        assert!(!text.contains("ended"), "{method}: {text}");
+    }
+    assert_eq!(
+        editor.api("GET", "/api/activity", None).1["agents"],
+        json!([])
+    );
+    relay.initialize();
+    relay.call("list_projects", json!({})).unwrap();
+    relay.finish();
+    drop(editor);
+}
+
+/// An agent that does not read its answers holds the local server up. When an
+/// editor starts then, the relay answers the open requests itself. The late
+/// answers of the local server must not come after that.
+#[test]
+fn a_request_of_a_slow_reader_has_one_answer() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = workspace(scratch.path());
+    let mut child = Command::new(binary())
+        .args(["mcp", "--workspace"])
+        .arg(&root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut write = |message: Value| writeln!(stdin, "{message}").unwrap();
+    write(
+        json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {},
+        "clientInfo": { "name": "slow", "version": "0" } } }),
+    );
+    lines.next().unwrap().unwrap();
+    write(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+    // Each answer is larger than the pipes.
+    for id in 1..=6 {
+        write(json!({ "jsonrpc": "2.0", "id": id, "method": "tools/list", "params": {} }));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let editor = Editor::start(&root, true);
+    // One second to see the editor, and five for the local server to answer.
+    std::thread::sleep(Duration::from_millis(7500));
+    write(json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/list", "params": {} }));
+    let mut answers = std::collections::BTreeMap::<u64, Vec<bool>>::new();
+    // The late answers are there before the one of the editor, or soon after.
+    let read = std::thread::spawn(move || {
+        for line in lines {
+            let message: Value = serde_json::from_str(&line.unwrap()).unwrap();
+            let id = message["id"].as_u64().unwrap();
+            answers
+                .entry(id)
+                .or_default()
+                .push(message["result"].is_object());
+            if id == 7 {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        }
+        answers
+    });
+    wait_until("the editor to have the client", || {
+        editor.api("GET", "/api/activity", None).1["agents"] == json!([{ "name": "slow" }])
+    });
+    std::thread::sleep(Duration::from_secs(1));
+    drop(stdin);
+    let answers = read.join().unwrap();
+    child.wait().unwrap();
+    drop(editor);
+    assert_eq!(
+        answers.keys().copied().collect::<Vec<_>>(),
+        [1, 2, 3, 4, 5, 6, 7]
+    );
+    assert!(answers.values().all(|all| all.len() == 1), "{answers:?}");
+    // The test is of use only when the relay answered some of them itself.
+    assert!(answers.values().any(|all| !all[0]), "{answers:?}");
+    assert!(answers[&7][0], "{answers:?}");
 }
