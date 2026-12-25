@@ -1182,20 +1182,21 @@ try {
     await quiet();
     check(layer(await read(), "t").text === "Styled", "it was not saved");
   });
+  // The layer is the same, but the page has a newer version.
+  const otherClient = async () => {
+    await edit({ op: "rename", id: id.c, name: "Theirs" });
+    await quiet();
+  };
   await testCase("styled text that is refused stays, and its editor works", async (check) => {
     await select("t");
-    await run("gate.hold = true;");
-    await press("ArrowRight");
-    await wait("gate.held.length", "the own move");
     await run(`document.querySelector("#runs-edit").click();`);
     await wait(`document.querySelector("#runs-add")`, "the editor for styled text");
     await run(`document.querySelector("#runs-add").click();`);
     await wait(`document.querySelector("textarea[data-run-text]")`, "a part of the text");
     await run(`type(document.querySelector("textarea[data-run-text]"), "Mine");`);
-    // The text is from before the move, so it is refused. The answer is slow,
-    // and the panel draws the editor again while it waits.
-    await release("pass", false);
-    await quiet();
+    // The text is from before the change of another client, so it is refused.
+    // The answer is slow, and the panel draws the editor again while it waits.
+    await otherClient();
     await run(`gate.slow = 800; document.querySelector("#runs-apply").click();`);
     await pause(1200);
     await quiet();
@@ -1206,21 +1207,15 @@ try {
   });
   await testCase("styled text that is refused leaves the keyboard in another field", async (check) => {
     await select("t");
-    await run("gate.hold = true;");
-    await press("ArrowRight");
-    await wait("gate.held.length", "the own move");
     await run(`document.querySelector("#runs-edit").click();`);
     await wait(`document.querySelector("#runs-add")`, "the editor for styled text");
     await run(`document.querySelector("#runs-add").click();`);
     await wait(`document.querySelector("textarea[data-run-text]")`, "a part of the text");
     await run(`type(document.querySelector("textarea[data-run-text]"), "Mine");`);
-    await release("pass", false);
-    await quiet();
+    await otherClient();
     // The person goes to a different field while the answer is
-    // on its way. Then again without that: the message gets the keyboard.
-    // Known limit, also in 1.17.7: Studio can draw the message after the frame
-    // that gives it the keyboard. The page has the keyboard then, and no other
-    // place may have it. The message must be visible each time.
+    // on its way. Then again without that: Apply keeps the keyboard. The
+    // message must be visible each time.
     const active = () => page.evaluate(`document.activeElement === document.body ? "the page" : document.activeElement.id`);
     for (const away of [true, false]) {
       await run(`gate.slow = 500; document.querySelector("#runs-apply").focus(); document.querySelector("#runs-apply").click();`);
@@ -1232,7 +1227,7 @@ try {
       await wait(`document.querySelector("#runs-error")?.textContent`, "the refusal");
       await quietFrames();
       const at = await active();
-      check((away ? ["elsewhere"] : ["runs-error", "the page"]).includes(at), `the keyboard is in "${at}"`);
+      check(at === (away ? "elsewhere" : "runs-apply"), `the keyboard is in "${at}"`);
       check(await page.evaluate(`document.querySelector("#runs-error").getClientRects().length > 0`), "the message is not visible");
       if (away) await run(`document.querySelector("#elsewhere").remove();`);
     }
@@ -2700,6 +2695,164 @@ try {
     await special("Escape", 27);
     await quietFrames();
     check(await chosenLayers() === "", "Escape on the page does not clear the selection");
+  });
+
+  // Styled text. The draft belongs to the text from the moment it opened.
+  const runsText = `document.querySelector("textarea[data-run-text]")`;
+  const openRuns = async (text) => {
+    await select("t");
+    await page.click("#properties-tab");
+    await wait(`document.querySelector("#runs-edit")`, "the button for styled text");
+    await run(`document.querySelector("#runs-edit").click();`);
+    await wait(`document.querySelector("#runs-add")`, "the editor for styled text");
+    await run(`document.querySelector("#runs-add").click();`);
+    await wait(runsText, "a part of the text");
+    if (text) await run(`type(${runsText}, ${JSON.stringify(text)});`);
+  };
+  const applyRuns = async () => { await wait(`document.querySelector("#runs-apply")?.disabled === false`, "the button Apply"); await run(`document.querySelector("#runs-apply").focus(); document.querySelector("#runs-apply").click();`); };
+  const draftNow = () => page.evaluate(`({ text: ${runsText}?.value ?? null, error: document.querySelector("#runs-error")?.textContent ?? "" })`);
+  const cancelRuns = () => run(`document.querySelector("#runs-cancel")?.click();`);
+  for (const which of ["the text itself", "another layer"]) await testCase(`styled text: an own move of ${which} keeps the draft usable`, async (check) => {
+    await openRuns("Mine");
+    await select(which === "another layer" ? "b" : "t");
+    await press("ArrowRight");
+    await quiet();
+    await select("t");
+    await applyRuns();
+    await quiet();
+    check(layer(await read(), "t").text === "Mine" && (await spoken()).length === 0, `the text is ${layer(await read(), "t").text}: ${JSON.stringify(await draftNow())}`);
+    await cancelRuns();
+  });
+  await testCase("styled text: opened while an own move waits", async (check) => {
+    await select("t");
+    await run("gate.hold = true;");
+    await press("ArrowRight");
+    await wait("gate.held.length", "the own move");
+    await openRuns("Mine");
+    await release("pass", false);
+    await quiet();
+    await applyRuns();
+    await quiet();
+    check(layer(await read(), "t").text === "Mine" && (await spoken()).length === 0, `the text is ${layer(await read(), "t").text}: ${JSON.stringify(await draftNow())}`);
+    await cancelRuns();
+  });
+  for (const when of ["before the own move", "after the own move", "while the own move waits"]) await testCase(`styled text: another client changes the page ${when}`, async (check) => {
+    await openRuns("Mine");
+    const theirs = () => edit({ op: "rename", id: id.c, name: "Theirs" });
+    // The page follows another client when the person left the text field.
+    await select("b");
+    if (when.startsWith("before")) { await theirs(); await wait(`document.querySelector('.layer[data-id="${id.c}"]')?.textContent.includes("Theirs")`, "the change of the other client"); await quiet(); }
+    if (when.startsWith("while")) await run("gate.hold = true;");
+    await press("ArrowRight");
+    if (when.startsWith("while")) { await wait("gate.held.length", "the own move"); await theirs(); await release("pass", false); }
+    await quiet();
+    if (when.startsWith("after")) { await theirs(); await wait(`document.querySelector('.layer[data-id="${id.c}"]')?.textContent.includes("Theirs")`, "the change of the other client"); }
+    await quiet();
+    await select("t");
+    await applyRuns();
+    await quiet();
+    const now = await draftNow();
+    check(layer(await read(), "t").text === "Start" && now.text === "Mine" && now.error, `the text is ${layer(await read(), "t").text}, the editor has ${JSON.stringify(now)}`);
+    await cancelRuns();
+  });
+  await testCase("styled text: an own undo of the text refuses the draft", async (check) => {
+    await openEditor();
+    await run(`const area = document.querySelector(".inline-text-editor"); type(area, "Second"); enter(area);`);
+    await quiet();
+    await openRuns("Mine");
+    await page.click("#undo");
+    await quiet();
+    check(layer(await read(), "t").text === "Start", "the undo was not made");
+    await select("t");
+    await applyRuns();
+    await quiet();
+    const now = await draftNow();
+    check(layer(await read(), "t").text === "Start" && now.text === "Mine" && now.error, `the text is ${layer(await read(), "t").text}, the editor has ${JSON.stringify(now)}`);
+    await cancelRuns();
+  });
+  // The button that the person pressed keeps the keyboard while Studio waits.
+  /** A size of 0: the server refuses it, and the page stays as it is. */
+  const refusedDraft = async () => {
+    await openRuns("Mine");
+    await run(`window.sizeField = document.querySelector("[data-run-row] input[id$='-fontSize']").id;`);
+    await run(`const mode = document.getElementById(sizeField).closest("[class*=Stack-root]").querySelector("input"); mode.click();`);
+    await wait(`[...document.querySelectorAll("[role=option]")].some((one) => one.getClientRects().length)`, "the choice");
+    await run(`[...document.querySelectorAll("[role=option]")].filter((one) => one.getClientRects().length).at(-1).click();`);
+    await wait(`document.getElementById(sizeField).disabled === false`, "the field for the size");
+    await run(`type(document.getElementById(sizeField), "0");`);
+    await quietFrames();
+  };
+  const holder = () => page.evaluate(`document.activeElement === document.body ? "the page" : document.activeElement.id || document.activeElement.tagName`);
+  await testCase("styled text: Apply keeps the keyboard during the wait and after a refusal", async (check) => {
+    await refusedDraft();
+    await page.send("Emulation.setCPUThrottlingRate", { rate: 8 });
+    try {
+      for (let turn = 0; turn < 20; turn += 1) {
+        await run("gate.hold = true;");
+        await applyRuns();
+        await wait("gate.held.length", "the styled text");
+        await quietFrames();
+        const during = await holder();
+        await special("Backspace", 8);
+        await special("Delete", 46);
+        await release("pass", false);
+        await wait(`document.querySelector("#runs-error")?.textContent`, "the refusal");
+        await quietFrames();
+        const after = await holder();
+        await special("Backspace", 8);
+        await quiet();
+        const there = at(await read(), "t") !== -1;
+        check(there && during === "runs-apply" && after === "runs-apply", `turn ${turn + 1}: the keyboard was in "${during}", then in "${after}", the layer is ${there ? "there" : "deleted"}`);
+        if (!there || during !== "runs-apply" || after !== "runs-apply") break;
+      }
+    } finally { await page.send("Emulation.setCPUThrottlingRate", { rate: 1 }); }
+    await cancelRuns();
+  });
+  for (const place of ["#runs-cancel", "textarea[data-run-text]"]) await testCase(`styled text: ${place} keeps the keyboard that the person gives it at the answer`, async (check) => {
+    await refusedDraft();
+    for (let turn = 0; turn < 10; turn += 1) {
+      await run("gate.hold = true;");
+      await applyRuns();
+      await wait("gate.held.length", "the styled text");
+      // The place is off during the wait. The person goes there as soon as it is on.
+      await run(`const look = new MutationObserver(() => { const one = document.querySelector(${JSON.stringify(place)}); if (one && !one.disabled) { look.disconnect(); one.focus(); } });
+        look.observe(document.querySelector("[data-runs-editor]"), { subtree: true, childList: true, attributes: true });`);
+      await release("pass", false);
+      await wait(`document.querySelector("#runs-error")?.textContent`, "the refusal");
+      await quietFrames();
+      const same = await page.evaluate(`document.activeElement === document.querySelector(${JSON.stringify(place)})`);
+      check(same, `turn ${turn + 1}: the keyboard is in "${await holder()}"`);
+      if (!same) break;
+      await quiet();
+    }
+    await cancelRuns();
+  });
+  await testCase("styled text: a second press on Apply sends nothing", async (check) => {
+    await openRuns("Mine");
+    const before = (await call("/history")).position;
+    await run("gate.hold = true;");
+    await applyRuns();
+    await wait("gate.held.length", "the styled text");
+    await run(`document.querySelector("#runs-apply").click(); document.querySelector("#runs-apply").click();`);
+    await quietFrames();
+    check(await page.evaluate("gate.held.length") === 1, "a second request");
+    const waits = await page.evaluate(`(() => { const one = document.querySelector("#runs-apply"); return one.disabled || one.hasAttribute("data-loading"); })()`);
+    check(waits, "the button does not say that it waits");
+    await release("pass", false);
+    await quiet();
+    check((await call("/history")).position === before + 1 && layer(await read(), "t").text === "Mine", "not one step");
+  });
+  await testCase("styled text: after a lost answer, Apply is off", async (check) => {
+    await openRuns("Mine");
+    await run("gate.hold = true;");
+    await applyRuns();
+    await release("lose", false);
+    await wait(`document.querySelector("#runs-error")?.textContent`, "the message");
+    await quietFrames();
+    check(await page.evaluate(`document.querySelector("#runs-apply").disabled`), "Apply is not off");
+    await run(`document.querySelector("#runs-reload").click();`);
+    await wait(`!document.querySelector("#runs-error") && !document.querySelector("#runs-cancel")?.disabled`, "the loaded text");
+    await cancelRuns();
   });
 
   // A tap selects a layer. Only a long press opens its menu.

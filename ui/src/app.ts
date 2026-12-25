@@ -3819,6 +3819,7 @@ function drawInspectorContent(): void {
       pane.append(target);
       mountedInspectorWidgets.push(mountRunsEditor(target, {
         capture, layer, drafts: runsDrafts, disabled: why !== null,
+        version: () => state.document?.id === capture.document ? api.versionOf(state.document) : capture.version,
         fonts: { store: () => fontStore }, submit: submitRuns,
         reload: async () => {
           const outcome = await queue.outcome("reload runs", async () => {
@@ -4905,6 +4906,17 @@ function takeOver(from: Document, to: Document): void {
     const before = statesOf(from, basis), after = statesOf(to, basis);
     for (const id of basis.seen.keys()) if (basis.seen.get(id) === before.get(id)) basis.seen.set(id, after.get(id)!);
     basis.checked = null;
+  }
+  // The same for a draft of styled text, while the step leaves its text as it was.
+  for (const { capture } of runsDrafts.values()) {
+    if (capture.project !== state.project || capture.document !== to.id ||
+        capture.version !== api.versionOf(from) || (capture.revision ?? null) !== api.revisionOf(from)) continue;
+    const text = (doc: Document): string | null => {
+      const layer = layersById(doc).get(capture.layer);
+      return layer?.type === "text" ? JSON.stringify([layer.text, layer.runs ?? []]) : null;
+    };
+    const now = text(to);
+    if (now !== null && now === text(from)) Object.assign(capture, { version: api.versionOf(to), revision: api.revisionOf(to) ?? undefined });
   }
 }
 
