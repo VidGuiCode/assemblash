@@ -232,6 +232,50 @@ fn page_sets_come_only_from_the_folder_that_the_editor_opened() {
     }
 }
 
+/// The folder of the workspace changes while the list is read. The answer has
+/// the projects of the folder that the editor opened, or it is a refusal.
+#[cfg(unix)]
+#[test]
+fn a_project_list_never_mixes_two_workspaces() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("workspace");
+    let away = scratch.path().join("away");
+    let other = scratch.path().join("other");
+    for (root, colour) in [(&root, "#ff0000"), (&other, "#00ff00")] {
+        let first = workspace(root, "p", colour);
+        let document = std::fs::read_to_string(first.join("document.json")).unwrap();
+        for number in 0..60 {
+            let folder = root.join(format!("projects/p{number}"));
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::write(folder.join("document.json"), &document).unwrap();
+        }
+    }
+    if assemblash_core::folder::Folder::open(&root).id().is_none() {
+        return;
+    }
+    for editor in [true, false] {
+        let mut agent = Agent::start(&root, editor);
+        let whole = agent.call("list_projects", json!({})).unwrap();
+        assert_eq!(whole["projects"].as_array().unwrap().len(), 61);
+        for step in 0..60 {
+            let answer = std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    std::thread::sleep(std::time::Duration::from_micros(step * 100));
+                    std::fs::rename(&root, &away).unwrap();
+                    std::fs::rename(&other, &root).unwrap();
+                });
+                agent.call("list_projects", json!({}))
+            });
+            std::fs::rename(&root, &other).unwrap();
+            std::fs::rename(&away, &root).unwrap();
+            if let Ok(list) = answer {
+                assert_eq!(list, whole, "editor {editor}, step {step}");
+            }
+        }
+        assert_eq!(agent.call("list_projects", json!({})).unwrap(), whole);
+    }
+}
+
 /// The root page is not in the page list, so the set holds the first page.
 #[test]
 fn a_page_set_export_of_an_agent_holds_no_removed_page() {

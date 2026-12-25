@@ -659,8 +659,12 @@ impl AppState {
             std::thread::sleep(std::time::Duration::from_millis(20));
         };
 
-        let directory = self.inner.workspace.existing_project_dir(id)?;
-        let session = if self.inner.reclaim_stale_locks {
+        // The folder can change between the check above and the opening.
+        let session = self.read_workspace(|workspace| {
+            let directory = workspace.existing_project_dir(id)?;
+            if !self.inner.reclaim_stale_locks {
+                return Ok(Session::open(&directory, now)?);
+            }
             let (session, reclaim) = Session::open_reclaiming(&directory, now)?;
             if let Reclaim::Reclaimed { pid, host } = reclaim {
                 self.record_reclaim(ReclaimEvent {
@@ -670,10 +674,8 @@ impl AppState {
                     at: now.unwrap_or_default(),
                 });
             }
-            session
-        } else {
-            Session::open(&directory, now)?
-        };
+            Ok::<_, ApiError>(session)
+        })?;
         let session = Arc::new(Mutex::new(session));
         open.open.insert(id.to_string(), Arc::clone(&session));
         Ok(session)
@@ -734,10 +736,11 @@ impl AppState {
     }
 
     /// What `read` takes from the workspace, when its folder is still the one
-    /// that this server opened. The check is after the reading, and it goes
-    /// first when both refuse: nothing from another folder is an answer, also
-    /// not that a page set is missing there.
-    fn read_workspace<T, E: Into<ApiError>>(
+    /// that this server opened. Each answer that is read from files of the
+    /// workspace or of a project comes through here. The check is after the
+    /// reading, and it goes first when both refuse: nothing from another
+    /// folder is an answer, also not that a page set is missing there.
+    pub fn read_workspace<T, E: Into<ApiError>>(
         &self,
         read: impl FnOnce(&Workspace) -> Result<T, E>,
     ) -> Result<T, ApiError> {

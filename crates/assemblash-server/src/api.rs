@@ -597,7 +597,7 @@ struct FontsResponse {
 /// `families` is what this route has always returned and is unchanged;
 /// `faces` is additive, so a client written against 1.4.0 keeps working.
 async fn fonts(State(state): State<AppState>) -> Result<Json<FontsResponse>, ApiError> {
-    let store = state.font_store()?;
+    let store = state.read_workspace(|_| state.font_store())?;
     Ok(Json(FontsResponse {
         families: store.families(),
         faces: faces_of(&store),
@@ -1203,7 +1203,9 @@ async fn list_projects(
     let limit = query.limit.unwrap_or(DEFAULT_LIMIT);
     let wanted = query.query.unwrap_or_default();
     tokio::task::spawn_blocking(move || {
-        project_cards(&state, &wanted, order, templates_only, limit).map(Json)
+        state
+            .read_workspace(|_| project_cards(&state, &wanted, order, templates_only, limit))
+            .map(Json)
     })
     .await
     .map_err(join_error)?
@@ -1325,24 +1327,26 @@ async fn project_thumbnail(
 ) -> Result<axum::response::Response, ApiError> {
     let source = state.clone();
     let job = tokio::task::spawn_blocking(move || {
-        let generation = source.previews().generation(project.as_str());
-        let (document, directory) = source.current_document(&project)?;
-        let long_edge = document.canvas.width.max(document.canvas.height);
-        let scale = (max_edge / long_edge).min(1.0) as f32;
-        crate::preview::check_canvas(scale, &document)?;
-        let (fonts, fonts_generation) = source.fonts_for_keyed(&document)?;
-        let (hrefs, assets_generation) = source.asset_hrefs_keyed(&document, &directory)?;
-        Ok::<_, ApiError>(crate::preview::PreviewJob {
-            project: project.as_str().to_owned(),
-            document,
-            fonts,
-            fonts_generation,
-            hrefs,
-            assets_generation,
-            scale,
-            region: None,
-            encoding: crate::preview::PngEncoding::Fast,
-            generation,
+        source.read_workspace(|_| {
+            let generation = source.previews().generation(project.as_str());
+            let (document, directory) = source.current_document(&project)?;
+            let long_edge = document.canvas.width.max(document.canvas.height);
+            let scale = (max_edge / long_edge).min(1.0) as f32;
+            crate::preview::check_canvas(scale, &document)?;
+            let (fonts, fonts_generation) = source.fonts_for_keyed(&document)?;
+            let (hrefs, assets_generation) = source.asset_hrefs_keyed(&document, &directory)?;
+            Ok::<_, ApiError>(crate::preview::PreviewJob {
+                project: project.as_str().to_owned(),
+                document,
+                fonts,
+                fonts_generation,
+                hrefs,
+                assets_generation,
+                scale,
+                region: None,
+                encoding: crate::preview::PngEncoding::Fast,
+                generation,
+            })
         })
     })
     .await
@@ -1586,19 +1590,21 @@ async fn get_document(
 ) -> Result<impl IntoResponse, ApiError> {
     let id = ProjectId::new(id)?;
     let page = parse_page_id(query.page_id)?;
-    let project = state.project_to_read(&id, now_millis())?;
-    let mut session = lock_project(&project)?;
-    let Some(page) = page else {
-        let revision = session.revision();
-        return Ok(document_at_revision(session.document().clone(), revision));
-    };
-    let directory = session.project_dir().to_path_buf();
-    let pages = ProjectPages::attach(&mut *session, &directory, now_millis())?;
-    if !pages.pages().contains(&page) {
-        return Err(assemblash_core::pages::PagesError::UnknownPage(page).into());
-    }
-    let (document, revision) = pages.page_at_revision(&page)?;
-    Ok(document_at_revision(document, revision))
+    state.read_workspace(|_| {
+        let project = state.project_to_read(&id, now_millis())?;
+        let mut session = lock_project(&project)?;
+        let Some(page) = page else {
+            let revision = session.revision();
+            return Ok(document_at_revision(session.document().clone(), revision));
+        };
+        let directory = session.project_dir().to_path_buf();
+        let pages = ProjectPages::attach(&mut *session, &directory, now_millis())?;
+        if !pages.pages().contains(&page) {
+            return Err(assemblash_core::pages::PagesError::UnknownPage(page).into());
+        }
+        let (document, revision) = pages.page_at_revision(&page)?;
+        Ok::<_, ApiError>(document_at_revision(document, revision))
+    })
 }
 
 /// A document, with its revision beside it.
@@ -2488,15 +2494,17 @@ async fn list_pages(
 ) -> Result<Json<crate::pages::PageList>, ApiError> {
     let id = ProjectId::new(id)?;
     let list = tokio::task::spawn_blocking(move || -> Result<_, ApiError> {
-        let project = state.project_to_read(&id, now_millis())?;
-        let mut session = lock_project(&project)?;
-        let mut list = crate::pages::list(&mut session)?;
-        let steps = [&mut list.undo_step, &mut list.redo_step];
-        state.name_requests(id.as_str(), &find, steps.into_iter().flatten().flatten());
-        if query.all_steps {
-            list.all_steps = Some(crate::pages::all_steps(&mut session)?);
-        }
-        Ok(list)
+        state.read_workspace(|_| {
+            let project = state.project_to_read(&id, now_millis())?;
+            let mut session = lock_project(&project)?;
+            let mut list = crate::pages::list(&mut session)?;
+            let steps = [&mut list.undo_step, &mut list.redo_step];
+            state.name_requests(id.as_str(), &find, steps.into_iter().flatten().flatten());
+            if query.all_steps {
+                list.all_steps = Some(crate::pages::all_steps(&mut session)?);
+            }
+            Ok::<_, ApiError>(list)
+        })
     })
     .await
     .map_err(join_error)??;
@@ -2967,11 +2975,13 @@ async fn preview(
     let generation = state.previews().generation(&id);
     let (document, revision, directory) = {
         let id = ProjectId::new(id.clone())?;
-        let project = state.project(&id, now_millis())?;
-        let mut session = lock_project(&project)?;
-        let (document, revision) =
-            crate::pages::read_page_at_revision(&mut session, query.page_id.as_deref())?;
-        (document, revision, session.project_dir().to_path_buf())
+        state.read_workspace(|_| {
+            let project = state.project(&id, now_millis())?;
+            let mut session = lock_project(&project)?;
+            let (document, revision) =
+                crate::pages::read_page_at_revision(&mut session, query.page_id.as_deref())?;
+            Ok::<_, ApiError>((document, revision, session.project_dir().to_path_buf()))
+        })?
     };
     let document = filtered_preview(document, query.only.as_deref(), query.exclude.as_deref())?;
     // The output limits, before the fonts, the assets, and the parse.
@@ -3718,8 +3728,11 @@ async fn get_export(
     let stem = render::safe_stem(stem)?;
 
     let directory = project_directory(&state, id)?;
-    let bytes = crate::export_files::ExportFolder::of_folder(&directory)
-        .read(&format!("{stem}.{extension}"))?
+    let bytes = state
+        .read_workspace(|_| {
+            crate::export_files::ExportFolder::of_folder(&directory)
+                .read(&format!("{stem}.{extension}"))
+        })?
         .ok_or_else(|| {
             ApiError::new(
                 StatusCode::NOT_FOUND,
@@ -3938,10 +3951,12 @@ fn read_page_for_render(
         return read_for_render(state, id);
     }
     let id = ProjectId::new(id)?;
-    let project = state.project(&id, now_millis())?;
-    let mut session = lock_project(&project)?;
-    let document = read(&mut session, page)?;
-    Ok((document, session.project_dir().to_path_buf()))
+    state.read_workspace(|_| {
+        let project = state.project(&id, now_millis())?;
+        let mut session = lock_project(&project)?;
+        let document = read(&mut session, page)?;
+        Ok::<_, ApiError>((document, session.project_dir().to_path_buf()))
+    })
 }
 
 fn read_for_render(

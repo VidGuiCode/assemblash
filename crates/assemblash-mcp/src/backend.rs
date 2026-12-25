@@ -846,13 +846,13 @@ impl Backend {
     /// Every project this server can see.
     pub fn list_projects(&self) -> Result<ProjectList, ApiError> {
         match &self.root {
-            Root::Workspace(state) => {
+            Root::Workspace(state) => state.read_workspace(|workspace| {
                 let mut projects = Vec::new();
                 let mut unreadable = Vec::new();
-                for id in state.workspace().projects()? {
+                for id in workspace.projects()? {
                     // Read from disk rather than opening a session: listing
                     // must not take a lock on every project in the workspace.
-                    let directory = state.workspace().project_dir(&id);
+                    let directory = workspace.project_dir(&id);
                     match assemblash_core::storage::load(&directory) {
                         Ok(document) => projects.push(summarise(id.as_str(), &document)),
                         // Left out of the list, and said on standard error:
@@ -867,11 +867,11 @@ impl Backend {
                         }
                     }
                 }
-                Ok(ProjectList {
+                Ok::<_, ApiError>(ProjectList {
                     projects,
                     unreadable,
                 })
-            }
+            }),
             Root::SingleProject { directory, name } => {
                 let document = assemblash_core::storage::load(directory)?;
                 Ok(ProjectList {
@@ -939,10 +939,9 @@ impl Backend {
         page: Option<&str>,
     ) -> Result<DocumentState, ApiError> {
         let name = self.project_name(project);
-        let opened = self.open_to_read(project)?;
-        let mut session = lock_project(&opened)?;
-        let (document, revision) =
-            assemblash_server::pages::read_page_at_revision(&mut session, page)?;
+        let (document, revision) = self.read_session(project, |session| {
+            assemblash_server::pages::read_page_at_revision(session, page)
+        })?;
         Ok(DocumentState {
             project: name,
             version: document.version,
@@ -969,10 +968,9 @@ impl Backend {
         page: Option<&str>,
         id: &str,
     ) -> Result<LayerSummary, ApiError> {
-        let opened = self.open_to_read(project)?;
-        let mut session = lock_project(&opened)?;
-        let document = assemblash_server::pages::read_page_of_layer(&mut session, page, id)?;
-        drop(session);
+        let document = self.read_session(project, |session| {
+            assemblash_server::pages::read_page_of_layer(session, page, id)
+        })?;
         layer_list(&document)
             .layers
             .into_iter()
@@ -1157,7 +1155,7 @@ impl Backend {
     /// draws — the families a text layer may name, and the faces behind
     /// them.
     pub fn list_fonts(&self) -> Result<FontStoreListing, ApiError> {
-        let store = self.fonts()?;
+        let store = self.read_files(|| self.fonts())?;
         Ok(FontStoreListing {
             families: store.families(),
             faces: store.records().to_vec(),
@@ -1446,26 +1444,51 @@ impl Backend {
         })
     }
 
+    /// What `read` takes from files. In a workspace this obeys
+    /// `AppState::read_workspace`.
+    pub(crate) fn read_files<T>(
+        &self,
+        read: impl FnOnce() -> Result<T, ApiError>,
+    ) -> Result<T, ApiError> {
+        match &self.root {
+            Root::Workspace(state) => state.read_workspace(|_| read()),
+            Root::SingleProject { .. } => read(),
+        }
+    }
+
+    /// [`Backend::read_files`] for one project, without holding the lock any
+    /// longer than the read.
+    fn read_session<T>(
+        &self,
+        project: Option<&str>,
+        read: impl FnOnce(&mut assemblash_core::session::Session) -> Result<T, ApiError>,
+    ) -> Result<T, ApiError> {
+        self.read_files(|| {
+            let opened = self.open_to_read(project)?;
+            let mut session = lock_project(&opened)?;
+            read(&mut session)
+        })
+    }
+
     /// Reads one page without holding the lock any longer than the read.
     fn read_page(
         &self,
         project: Option<&str>,
         page: Option<&str>,
     ) -> Result<(String, Document, PathBuf), ApiError> {
-        let name = self.project_name(project);
-        let opened = self.open_to_read(project)?;
-        let mut session = lock_project(&opened)?;
-        let document = assemblash_server::pages::read_page(&mut session, page)?;
-        Ok((name, document, session.project_dir().to_path_buf()))
+        self.read_session(project, |session| {
+            let document = assemblash_server::pages::read_page(session, page)?;
+            let directory = session.project_dir().to_path_buf();
+            Ok((self.project_name(project), document, directory))
+        })
     }
 
     /// Reads a project's document without holding the lock any longer than the
     /// read.
     fn read(&self, project: Option<&str>) -> Result<(String, Document), ApiError> {
-        let name = self.project_name(project);
-        let opened = self.open_to_read(project)?;
-        let session = lock_project(&opened)?;
-        Ok((name, session.document().clone()))
+        self.read_session(project, |session| {
+            Ok((self.project_name(project), session.document().clone()))
+        })
     }
 }
 

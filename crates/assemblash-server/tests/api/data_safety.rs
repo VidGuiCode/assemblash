@@ -1100,3 +1100,100 @@ fn a_read_never_answers_for_another_workspace_and_makes_none() {
     std::fs::rename(&away, &root).unwrap();
     good("put back");
 }
+
+/// The folder of the workspace changes while the list is read, with the cache
+/// of the list and without it.
+#[cfg(unix)]
+#[test]
+fn a_project_list_never_mixes_two_workspaces() {
+    for cache in [true, false] {
+        let (harness, _state) = Harness::start_prepared(Default::default(), |root| {
+            // A folder in the place of the cache: there is no cache.
+            if !cache {
+                std::fs::create_dir(root.join("index.db")).unwrap();
+            }
+        });
+        let root = harness.root().to_path_buf();
+        if assemblash_core::folder::Folder::open(&root).id().is_none() {
+            return;
+        }
+        let (away, other) = (root.with_file_name("away"), root.with_file_name("other"));
+        create_project(&harness, "p");
+        let mine = std::fs::read_to_string(root.join("projects/p/document.json")).unwrap();
+        let theirs = mine.replace("\"width\": 400", "\"width\": 500");
+        assert_ne!(mine, theirs);
+        for (root, document) in [(&root, &mine), (&other, &theirs)] {
+            for number in 0..60 {
+                let folder = root.join(format!("projects/p{number}"));
+                std::fs::create_dir_all(&folder).unwrap();
+                std::fs::write(folder.join("document.json"), document).unwrap();
+            }
+        }
+        for route in ["/api/projects?limit=200", "/api/projects/recent"] {
+            let url = harness.url(route);
+            for step in 0..40 {
+                let answer = std::thread::scope(|scope| {
+                    scope.spawn(|| {
+                        std::thread::sleep(std::time::Duration::from_micros(step * 150));
+                        std::fs::rename(&root, &away).unwrap();
+                        std::fs::rename(&other, &root).unwrap();
+                    });
+                    http::get(&url)
+                });
+                std::fs::rename(&root, &other).unwrap();
+                std::fs::rename(&away, &root).unwrap();
+                if answer.status == 200 {
+                    let list = answer.json();
+                    let rows = list["projects"].as_array().unwrap();
+                    assert!(
+                        rows.iter().all(|row| row["width"] != 500.0),
+                        "cache {cache}, {route}, step {step}"
+                    );
+                    let all = if route.ends_with("recent") { 12 } else { 61 };
+                    assert_eq!(rows.len(), all, "cache {cache}, {route}, step {step}");
+                } else {
+                    assert_eq!(error_code(&answer), "folderReplaced", "{route}");
+                }
+            }
+            assert_eq!(http::get(&url).status, 200);
+        }
+    }
+}
+
+/// The open project is in another workspace that has the path now. Its
+/// pictures refuse as its document does.
+#[cfg(unix)]
+#[test]
+fn a_thumbnail_does_not_answer_from_another_workspace() {
+    let harness = Harness::start();
+    let root = harness.root().to_path_buf();
+    if assemblash_core::folder::Folder::open(&root).id().is_none() {
+        return;
+    }
+    create_project(&harness, "deck");
+    let read = |case: &str, status: u16| {
+        for route in [
+            "thumbnail.png?view=gallery",
+            "thumbnail.png?view=tab",
+            "thumbnail.png",
+            "preview.png",
+            "document",
+        ] {
+            let answer = http::get(&harness.url(&format!("/api/projects/deck/{route}")));
+            assert_eq!(answer.status, status, "{case}: {route}");
+            if status != 200 {
+                assert_eq!(error_code(&answer), "folderReplaced", "{case}: {route}");
+            }
+        }
+    };
+    read("at first", 200);
+    let away = root.with_file_name("away");
+    std::fs::rename(&root, &away).unwrap();
+    std::fs::create_dir_all(root.join("projects")).unwrap();
+    std::fs::rename(away.join("projects/deck"), root.join("projects/deck")).unwrap();
+    read("another workspace", 409);
+    std::fs::rename(root.join("projects/deck"), away.join("projects/deck")).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    std::fs::rename(&away, &root).unwrap();
+    read("put back", 200);
+}

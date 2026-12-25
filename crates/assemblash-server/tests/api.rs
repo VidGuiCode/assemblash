@@ -87,9 +87,18 @@ impl Harness {
     fn start_with_state(
         limits: assemblash_server::api::BodyLimits,
     ) -> (Self, assemblash_server::AppState) {
+        Self::start_prepared(limits, |_| {})
+    }
+
+    /// The same, after `prepare` changed the new workspace.
+    fn start_prepared(
+        limits: assemblash_server::api::BodyLimits,
+        prepare: impl FnOnce(&Path),
+    ) -> (Self, assemblash_server::AppState) {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().join("workspace");
         let workspace = Workspace::open_or_create(&root).unwrap();
+        prepare(&root);
         let state = assemblash_server::AppState::new(workspace);
         let shared = state.clone();
 
