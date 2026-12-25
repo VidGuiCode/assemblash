@@ -50,7 +50,7 @@ Each of these faults was also in earlier releases.
 - MCP: a dry run counts only as one `dryRun` in `arguments`. A `dryRun` beside `arguments` is ignored. When a message has the same name two times, the last one counts.
 - The other cases of 1.17.8 in which a key can change the page when you do not expect it are still there.
 
-## [1.17.8] — 2026-12-24
+## [1.17.8] — 2026-12-25
 
 **Layout guides and template reuse**
 
