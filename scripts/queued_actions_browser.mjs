@@ -2634,6 +2634,63 @@ try {
     check(now === order && (await spoken()).length === 0, `the list is ${now}: ${await page.evaluate("gate.said.join()")}`);
   });
 
+  // Two drags in the Layers panel, one after another. The place belongs to the
+  // target layer in the page that the edit goes to, not in the list of the press.
+  const rootOrder = async () => { const names = Object.fromEntries(Object.entries(id).map(([name, one]) => [one, name])); return (await read()).layers.map((one) => names[one.id] ?? "g").join(""); };
+  const historyNow = async () => { const { position, entries } = await call("/history"); return JSON.stringify([position, entries?.length]); };
+  await testCase("Layers panel, a second drag while the first one is not saved", async (check) => {
+    await page.click("#layers-tab");
+    await run("gate.hold = true;");
+    await dragRow("a");
+    await dropOn("c");
+    await wait("gate.held.length", "the first drag");
+    await dragRow("t");
+    await dropOn("b");
+    await release("pass", false);
+    await quiet();
+    const now = await rootOrder();
+    check(now === "btca" && (await spoken()).length === 0, `the list is ${now}`);
+  });
+  await testCase("Layers panel, a drop at the same place makes no step", async (check) => {
+    await page.click("#layers-tab");
+    await select("b"); await press("ArrowRight"); await quiet();
+    await page.click("#undo"); await quiet();
+    const before = await historyNow();
+    await run("gate.said.length = 0;");
+    await dragRow("b");
+    await dropOn("a");
+    await quiet();
+    check(await rootOrder() === "abct" && await historyNow() === before, `the drop made a step: ${await historyNow()}, before ${before}`);
+    check(!await page.evaluate(`document.querySelector("#redo").disabled`), "the step to redo is gone");
+    check((await page.evaluate("gate.said")).length === 0, `a message for a drop that did nothing: ${await page.evaluate("gate.said.join()")}`);
+  });
+  await testCase("Layers panel, drops around a group", async (check) => {
+    await page.click("#layers-tab");
+    const { created: [g] } = await edit({ op: "group", ids: [id.a, id.b] });
+    const names = { ...Object.fromEntries(Object.entries(id).map(([name, one]) => [one, name])), [g]: "g" };
+    const tree = async () => { const list = (layers) => layers.map((one) => names[one.id] + (one.children ? `(${list(one.children)})` : "")).join(""); return list((await read()).layers); };
+    id.g = g;
+    await wait(`document.querySelector('.layer[data-id="${g}"]')`, "the group");
+    if (!await page.evaluate(`Boolean(document.querySelector('.layer[data-id="${id.a}"]')?.getClientRects().length)`)) await run(`document.querySelector('[data-layer-toggle="${g}"]').click();`);
+    await wait(`document.querySelector('.layer[data-id="${id.a}"]')?.getClientRects().length`, "the layers in the group");
+    await quiet();
+    check(await tree() === "g(ab)ct", `the start is ${await tree()}`);
+    for (const [moved, to, order] of [["a", "b", "g(ba)ct"], ["c", "b", "g(bca)t"], ["t", "g", "g(bcat)"], ["c", "g", "g(batc)"]]) {
+      await dragRow(moved); await dropOn(to); await quiet();
+      check(await tree() === order, `${moved} dropped on ${to}: ${await tree()} and not ${order}`);
+    }
+    // The top layer of the group, dropped on the group: it is there already.
+    const before = await historyNow();
+    await dragRow("c"); await dropOn("g"); await quiet();
+    check(await tree() === "g(batc)" && await historyNow() === before, `the top layer on its group: ${await tree()}, ${await historyNow()}, before ${before}`);
+    // A group cannot go into its own layer.
+    await run("gate.said.length = 0;");
+    await dragRow("g"); await dropOn("b"); await quiet();
+    check(await tree() === "g(batc)" && /not|cannot/i.test(await page.evaluate("gate.said.join()")), `a group on its own layer: ${await tree()}, ${await page.evaluate("gate.said.join()")}`);
+    await edit({ op: "ungroup", id: g });
+    await quiet();
+  });
+
   // Settings owns the keyboard while it is open.
   const settingsOpen = `document.querySelector("#settings-dialog")?.dataset.state === "open"`;
   const openSettings = async () => { await page.click("#settings"); await wait(settingsOpen, "the settings"); await quietFrames(); await run(`document.querySelector("#settings-close").focus();`); };

@@ -587,10 +587,29 @@ const structurePanel = mountStructurePanel(el<HTMLElement>("structure-panel"), {
     heldBases.delete(drag);
     // The layer and the list that it goes to must be as they were at the start.
     const opened: Basis = { ...drag, ids: [draggedId, targetId], seen: new Map([draggedId, targetId].map((id) => [id, drag.seen.get(id) ?? ""])), checked: null };
-    const to = position.at === "root"
-      ? { at: "root" as const, index: position.index }
-      : { at: "in" as const, parent: position.parent, index: position.index };
-    actOn(opened, () => void send("reorder layer", { op: "reorder", id: draggedId, to } as Operation));
+    // The place is above the target, or on top in a group, in the page that the
+    // edit goes to: an own edit before it can change the list.
+    const into = position.at === "in" && position.parent === targetId;
+    const step = (doc: Document): Operation | null => {
+      const flat = api.flatten(api.layersOf(doc));
+      const place = (id: string) => flat.find(({ layer }) => layer.id === id);
+      const moved = place(draggedId), target = place(targetId);
+      const inside = (id: string | null | undefined): boolean => Boolean(id) && (id === draggedId || inside(place(id!)?.parent));
+      // The server refuses these, with its reason.
+      if (!moved || !target || inside(targetId)) return { op: "reorder", id: draggedId, to: position } as Operation;
+      const parent = into ? targetId : target.parent ?? null;
+      const group = parent === null ? null : place(parent)?.layer;
+      const list = group ? (group.type === "group" ? group.children ?? [] : []) : api.layersOf(doc);
+      const others = list.filter(({ id }) => id !== draggedId);
+      const index = into ? others.length : others.findIndex(({ id }) => id === targetId) + 1;
+      if (list[index]?.id === draggedId) return null;
+      return { op: "reorder", id: draggedId, to: parent === null ? { at: "root", index } : { at: "in", parent, index } } as Operation;
+    };
+    actOn(opened, () => {
+      // A drop at the same place is no step.
+      if (!pendingEdits.size && state.document && !step(state.document)) return;
+      void send("reorder layer", step);
+    });
   },
   presses: {
     down: (event) => selectionPresses.down(event),
