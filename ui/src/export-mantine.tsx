@@ -409,7 +409,7 @@ function ExportView({ host, controller }: { host: ExportHost; controller: Export
       const [answer, projects] = await Promise.all([api.listPages(from), readSet(set?.set)]);
       if (token !== reading.current) return;
       const next = exportPagesFrom(answer);
-      const kept = choiceAfterRead(reason, where, shown?.pages ?? null, choice, next?.pages ?? [], host.document()?.id);
+      const kept = choiceAfterRead(reason, where, shown?.pages ?? null, choice, next?.pages ?? []);
       if (kept === "ask" || (reason === "refusal" && setExport && set?.projects && projects && !sameProjects(set.projects, projects))) {
         setPageList({ status: "ready", list: shown });
         setOtherPages(true);

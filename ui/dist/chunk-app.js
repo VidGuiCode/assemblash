@@ -8117,11 +8117,8 @@ function AE(e, t, n, r) {
 function LE(e, t) {
   return new Set(e.filter((n) => t.has(n.id)).map((n) => n.id));
 }
-function vh(e, t, n, r, o, s = null) {
-  const a = (c) => o.some((d) => d.id === c);
-  if (n && e === "quiet" && !RE(n, o) || n && e === "refusal" && t === "all" && o.some((c) => !n.some((d) => d.id === c.id))) return "ask";
-  const i = LE(o, r.selected);
-  return a(r.current) ? { current: r.current, selected: i } : e !== "opening" ? { current: null, selected: i } : { current: a(s) ? s : o[0]?.id ?? null, selected: i };
+function vh(e, t, n, r, o) {
+  return n && e === "quiet" && !RE(n, o) || n && e === "refusal" && t === "all" && o.some((a) => !n.some((i) => i.id === a.id)) ? "ask" : { current: o.some((a) => a.id === r.current) ? r.current : null, selected: LE(o, r.selected) };
 }
 function $E(e, t) {
   return t?.where === "this" ? { choice: { current: t.current, selected: t.selected }, reason: "person" } : { choice: { current: e, selected: t?.selected ?? /* @__PURE__ */ new Set() }, reason: "opening" };
@@ -8864,7 +8861,7 @@ function h1({ host: e, controller: t }) {
     try {
       const [ot, Gt] = await Promise.all([Pd(U), er(yt?.set)]);
       if (Ge !== he.current) return;
-      const _t = mh(ot), _n = vh(Me, Ne, Ft?.pages ?? null, Se, _t?.pages ?? [], e.document()?.id);
+      const _t = mh(ot), _n = vh(Me, Ne, Ft?.pages ?? null, Se, _t?.pages ?? []);
       if (_n === "ask" || Me === "refusal" && It && yt?.projects && Gt && !yh(yt.projects, Gt)) {
         m({ status: "ready", list: Ft }), ne(!0);
         return;

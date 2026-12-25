@@ -167,7 +167,7 @@ test("each refusal of an export selection has a text, and no text has a hole", (
   }
 });
 
-test("only the opening and an act of the person choose pages", () => {
+test("no reading of the page list chooses a page", () => {
   const list = (ids) => [...ids].map((id, index) => ({ id, number: index + 1, width: 1, height: 1, version: 0, revision: null, bleed: false }));
   const shown = list("abc");
   const old = { current: "b", selected: new Set(["b", "c"]) };
@@ -177,7 +177,7 @@ test("only the opening and an act of the person choose pages", () => {
   for (const scope of ["this", "selected", "all"]) for (const reason of ["quiet", "refusal", "person", "opening"]) for (const ids of lists) {
     rows += 1;
     const next = list(ids), what = `${scope}, ${reason}, now ${ids || "no page"}`;
-    const found = choiceAfterRead(reason, scope, shown, old, next, "a");
+    const found = choiceAfterRead(reason, scope, shown, old, next);
     if (reason === "quiet") {
       assert.equal(found === "ask", ids !== "abc", what);
       if (ids !== "abc") continue;
@@ -191,12 +191,24 @@ test("only the opening and an act of the person choose pages", () => {
     const kept = [...ids].filter((id) => held[scope].includes(id));
     // The person who asks for the new pages gets all of them for "All pages".
     if (scope === "all" && (reason === "person" || reason === "opening")) assert.deepEqual(pages, [...ids], what);
-    else if (scope === "this" && reason === "opening" && !ids.includes("b")) assert.deepEqual(pages, ids === "" ? [] : [ids.includes("a") ? "a" : ids[0]], what);
     else assert.deepEqual(pages, kept, what);
   }
   assert.equal(rows, 168);
   // Without a list before, there is nothing to compare with.
-  assert.deepEqual(choiceAfterRead("person", "this", null, { current: "x", selected: new Set() }, list("ab"), "a"), { current: null, selected: new Set() });
+  assert.deepEqual(choiceAfterRead("person", "this", null, { current: "x", selected: new Set() }, list("ab")), { current: null, selected: new Set() });
+});
+
+test("the page on the screen is gone at the opening: no other page is chosen", () => {
+  const list = (ids) => [...ids].map((id, index) => ({ id, number: index + 1, width: 1, height: 1, version: 0, revision: null, bleed: false }));
+  for (const [ids, format, pages] of [
+    ["ab", "this", "b"], ["ba", "this", "b"], ["b", "this", "b"],
+    ["a", "this", ""], ["ac", "this", ""], ["", "this", ""], ["ac", "selected", ""], ["ac", "all", "ac"],
+  ]) {
+    const { choice, reason } = choiceAtOpening("b", null);
+    assert.equal(reason, "opening");
+    const found = choiceAfterRead(reason, "this", null, choice, list(ids));
+    assert.equal(chosenPages(list(ids), format, found.current, found.selected).map((page) => page.id).join(""), pages, `now ${ids || "no page"}, ${format}`);
+  }
 });
 
 test("the return from an entry is an opening, except for the choice Current page", () => {
@@ -213,7 +225,7 @@ test("the return from an entry is an opening, except for the choice Current page
     const what = `${before?.where ?? "no return"}, without ${removed || "nothing"}, then ${format}`;
     const { choice, reason } = choiceAtOpening("d", before);
     const next = list.filter((page) => page.id !== removed);
-    const found = choiceAfterRead(reason, before?.where ?? "this", null, choice, next, "d");
+    const found = choiceAfterRead(reason, before?.where ?? "this", null, choice, next);
     assert.notEqual(found, "ask", what);
     assert.equal(chosenPages(next, format, found.current, found.selected).map((page) => page.id).join(""), pages, what);
   }

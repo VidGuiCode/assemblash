@@ -155,9 +155,10 @@ export type PageRead = "opening" | "person" | "refusal" | "quiet";
  * The choice after a reading of the page list, or `ask`: the dialog keeps its
  * list, and the person decides about the new one.
  *
- * Only the opening of the dialog and an act of the person choose pages. Any
- * other reading can take pages away from the choice, but it never adds one or
- * puts another one in its place. An empty choice stays empty.
+ * Only the page on the screen at the opening and an act of the person choose
+ * pages. A reading, also the first one, can take pages away from the choice,
+ * but it never adds one or puts another one in its place. An empty choice
+ * stays empty: the dialog says that the page was removed.
  */
 export function choiceAfterRead(
   reason: PageRead,
@@ -166,16 +167,11 @@ export function choiceAfterRead(
   shown: readonly ExportPage[] | null,
   choice: ChosenPages,
   next: readonly ExportPage[],
-  /** The page on the canvas. */
-  onCanvas: string | null = null,
 ): ChosenPages | "ask" {
-  const has = (id: string | null): boolean => next.some((page) => page.id === id);
   if (shown && reason === "quiet" && !samePages(shown, next)) return "ask";
   if (shown && reason === "refusal" && scope === "all" && next.some((page) => !shown.some((old) => old.id === page.id))) return "ask";
-  const selected = keepSelection(next, choice.selected);
-  if (has(choice.current)) return { current: choice.current, selected };
-  if (reason !== "opening") return { current: null, selected };
-  return { current: has(onCanvas) ? onCanvas : next[0]?.id ?? null, selected };
+  const there = next.some((page) => page.id === choice.current);
+  return { current: there ? choice.current : null, selected: keepSelection(next, choice.selected) };
 }
 
 /**

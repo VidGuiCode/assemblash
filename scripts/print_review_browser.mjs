@@ -1077,6 +1077,47 @@ add("choice: an SVG of the page on the screen, without the list of the pages", a
   await shut();
 });
 
+add("choice: the page on the screen is gone at the opening", async (id) => {
+  // Studio gets the message after the opening, or while the dialog reads the pages.
+  for (const [pages, when, format] of [[2, "after", "svg"], [2, "after", "png"], [3, "after", "svg"], [3, "after", "jpeg"], [2, "during", "svg"], [3, "during", "png"]]) {
+    const name = `${id}-${pages}-${when}-${format}`, what = `${pages} pages, ${when}, ${format}`;
+    const deck = await make(name, Array.from({ length: pages }, () => []), { width: 100, height: 110 });
+    await open(name);
+    await goToPage(2, pages);
+    const summary = `document.querySelector("#export-summary").textContent`;
+    const start = () => run(`document.querySelector("#export").click();`);
+    if (when === "after") {
+      await run(`gate.hold = "GET .*/pages";`);
+      await deck.change({ action: "remove", pageId: deck.ids[1] });
+      await wait("gate.held.length > 0", "the hint");
+      await run(`gate.hold = null; window.hint = gate.held.splice(0);`);
+      await start();
+    } else {
+      await run(`gate.hold = "GET .*/pages$";`);
+      await start();
+      await wait("gate.held.length > 0", "the reading of the dialog");
+      await run(`gate.hold = null; window.hint = gate.held.splice(0);`);
+      await deck.change({ action: "remove", pageId: deck.ids[1] });
+      await wait(`document.querySelector("#page-indicator").textContent.trim() === "1 / ${pages - 1}"`, "Studio shows another page");
+      await run(`for (const go of hint) go("pass");`);
+    }
+    await wait(`document.querySelector('#export-dialog[data-state="open"]') && !${summary}.includes("Reading")`, "the pages");
+    await choose("format", format);
+    assert.equal(await page.evaluate(summary), "This page was removed. Choose other pages.", what);
+    assert.equal(await page.evaluate(`document.querySelector("#export-confirm").disabled`), true, `${what}: another page is chosen`);
+    assert.equal(await exportedPages(name), null, what);
+    // The other pages are one press away.
+    if (when === "after") await run(`for (const go of hint) go("pass");`);
+    await wait(`document.querySelector("#page-indicator").textContent.trim() === "1 / ${pages - 1}"`, "Studio shows another page");
+    await calm();
+    await choose("pages", "all");
+    await press("#export-confirm");
+    await exportEnds();
+    assert.equal(await page.evaluate(`document.querySelector("#export-error")?.dataset.errorCode ?? null`), null, what);
+    await shut();
+  }
+});
+
 add("choice: an SVG of the only page, and another client changes the pages", async (id) => {
   const small = { width: 100, height: 100 }, other = { width: 222, height: 333 };
   // The dialog does not know the change before the press on Export.
