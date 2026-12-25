@@ -677,9 +677,9 @@ From 1.17.11, the MCP server also refuses these calls and says that nothing was 
 - A guard that the tool does not check, for example `expectedVersion` for `export_document`, or `expectedRevision` for `move_layer`. The guards are `dryRun`, `expectedVersion`, `expectedRevision`, `expectedTransaction` and `expectedPages`. A guard in one of the `variants` of `render_variants` is refused too. The value `null` asks for nothing. The read tools ignore a guard.
 - A guard beside `arguments`, beside `params` or directly in `_meta`. Put it in `arguments`. The read tools ignore it.
 - The target of the call beside `arguments` or beside `params`, for example `project`, `pageId` or `layerId`, when the tool knows this argument. This applies also to the tools that only read, for example `list_layers` with `project` beside `arguments`.
-- An object that the tool does not know, when a guard, `project`, `pageId` or `layerId` is directly in it. For example, `"options": {"dryRun": true}`.
+- A guard or a target directly in an object that the tool does not know, for example `"options": {"dryRun": true}`. The rules are the same as beside `arguments`.
 
-A name beside `arguments` with the same value as in `arguments` is permitted.
+A guard or a target in one of these places is permitted when `arguments` has the same value under the name that the tool knows. A target that the tool does not know is permitted too, because it has no meaning there.
 
 These places are not checked: an object in a list that the tool does not know, a text with JSON in it, a project name in `_meta`, and the objects that have your data, such as `value`, `values`, `properties` and `metadata`. A guard there has no effect.
 

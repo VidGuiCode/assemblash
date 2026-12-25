@@ -12,7 +12,7 @@
 
 use std::sync::LazyLock;
 
-use rmcp::model::Tool;
+use rmcp::model::{ErrorData, Tool};
 use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde_json::{json, Map, Value};
 
@@ -20,8 +20,6 @@ use crate::guards::{self, same_name};
 
 /// JSON-RPC: the message is no request that a server can do.
 const INVALID_REQUEST: i64 = -32600;
-/// JSON-RPC: the tool cannot do the call with these arguments.
-const INVALID_PARAMS: i64 = -32602;
 
 /// The arguments that say which project, page or layer a call is for. A test
 /// compares this list with the schemas.
@@ -38,8 +36,8 @@ const SELECTORS: [&str; 10] = [
     "parent",
 ];
 
-/// The names beside `arguments` that belong to the protocol.
-const PROTOCOL: [&str; 4] = ["_meta", "task", "inputResponses", "requestState"];
+/// The names beside `arguments` that belong to the protocol, without `_meta`.
+const PROTOCOL: [&str; 3] = ["task", "inputResponses", "requestState"];
 
 /// A message that must not reach a tool.
 #[derive(Debug, Clone, PartialEq)]
@@ -229,21 +227,41 @@ pub(crate) enum Holds<'a> {
     One(&'a str),
 }
 
-/// A name in a place where no tool reads it.
-struct Outside<'a> {
+/// Where a name is that no tool reads.
+#[derive(Debug, Clone, Copy)]
+enum Place<'a> {
+    BesideArguments,
+    BesideParams,
+    /// The own names of the client are here, so a project in it is not ours.
+    Meta,
+    /// Directly in an object that the tool does not know. The object is in
+    /// one of the places above, or in `arguments`.
+    Unknown(&'a str),
+}
+
+impl std::fmt::Display for Place<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BesideArguments => f.write_str("beside `arguments`"),
+            Self::BesideParams => f.write_str("beside `params`"),
+            Self::Meta => f.write_str("in `_meta`"),
+            Self::Unknown(object) => write!(f, "in `{}`", short(object)),
+        }
+    }
+}
+
+/// A name of the client in such a place.
+struct Found<'a> {
     name: &'a str,
     value: &'a Value,
-    place: &'static str,
-    /// The own names of the client are here, so a project or a page in it is
-    /// not ours.
-    meta: bool,
+    place: Place<'a>,
 }
 
 /// Why a tool call has a guard or a target in a place where no tool reads it.
 /// `None` when the call can go to its tool.
 ///
-/// The tool itself checks the names in `arguments`; see
-/// [`guards::refusal`].
+/// [`judge`] has the rules. The tool itself checks the names in `arguments`;
+/// see [`guards::refusal`].
 pub(crate) fn misplaced(message: &Value, holds: Holds) -> Option<Refusal> {
     if message["method"] != "tools/call" {
         return None;
@@ -259,142 +277,136 @@ pub(crate) fn misplaced(message: &Value, holds: Holds) -> Option<Refusal> {
         .get("arguments")
         .and_then(Value::as_object)
         .unwrap_or(&empty);
-    let outside = outside(message, params);
-    let refused = |reason| Some(Refusal::new(message, INVALID_PARAMS, reason));
-
-    // The same value in both places has one meaning.
-    let same = |found: &Outside| arguments.get(found.name) == Some(found.value);
-    if !guards::only_reads(&tool.name) {
-        for found in outside.iter().filter(|found| !same(found)) {
-            if let Some(guard) = guards::guard(found.name, found.value) {
-                return refused(guard_outside(tool, guard, found));
-            }
-        }
-    }
-    let schema = tool.input_schema.get("properties");
-    let takes = |name: &str| schema.is_some_and(|known| known.get(name).is_some());
-    for found in outside
+    let fault = find(message, params, arguments, tool)
         .iter()
-        .filter(|found| !found.meta && !found.value.is_null() && !same(found))
-    {
-        let selector = SELECTORS
-            .into_iter()
-            .find(|known| same_name(found.name, known) && takes(known));
-        match (selector, holds) {
-            (None, _) => {}
-            (Some("project"), Holds::One(held)) if found.value == held => {}
-            (Some("project"), Holds::One(held)) if found.value.is_string() => {
-                let asked = found.value.as_str().unwrap_or_default();
-                let error =
-                    crate::server::to_error(crate::backend::holds_another_project(held, asked));
-                return Some(Refusal {
-                    data: error.data,
-                    ..Refusal::new(message, i64::from(error.code.0), error.message.into_owned())
-                });
-            }
-            (Some(known), _) => {
-                return refused(format!(
-                    "`{}` is {}, where no tool reads it. Nothing was changed. Put `{known}` in \
-                     `arguments` and send the call again",
-                    short(found.name),
-                    found.place
-                ));
-            }
-        }
-    }
-
-    // An object that the tool does not know, with a name that would matter.
-    if message
-        .get("arguments")
-        .is_some_and(|value| !value.is_null())
-    {
-        return refused(
-            "`arguments` is beside `params`, where no tool reads it. Nothing was changed. Put \
-             `arguments` in `params` and send the call again"
-                .to_owned(),
-        );
-    }
-    let inside = arguments.iter().filter(|(name, _)| !takes(name));
-    let beside = outside
-        .iter()
-        .filter(|found| !found.meta)
-        .map(|found| (found.name, found.value));
-    for (name, value) in inside
-        .map(|(name, value)| (name.as_str(), value))
-        .chain(beside)
-    {
-        let hidden = value.as_object().and_then(|object| {
-            object.iter().find_map(|(inner, value)| {
-                let target = ["project", "pageId", "layerId"]
-                    .into_iter()
-                    .find(|known| same_name(inner, known) && !value.is_null());
-                guards::guard(inner, value).or(target)
+        .find_map(|found| judge(tool, found, arguments, holds));
+    let error = fault.or_else(|| {
+        // Its names are the ones of a call, so nobody can say which call the
+        // client means.
+        message
+            .get("arguments")
+            .is_some_and(|value| !value.is_null())
+            .then(|| {
+                let reason = "`arguments` is beside `params`, where no tool reads it. Nothing was \
+                              changed. Put `arguments` in `params` and send the call again";
+                ErrorData::invalid_params(reason, None)
             })
-        });
-        if let Some(known) = hidden {
-            return refused(format!(
-                "`{}` is an object that {} does not know, so `{known}` in it has no effect. \
-                 Nothing was changed. Put `{known}` directly in `arguments` and send the call \
-                 again",
-                short(name),
-                tool.name
-            ));
-        }
-    }
-    None
+    })?;
+    Some(Refusal {
+        data: error.data,
+        ..Refusal::new(message, error.code.0.into(), error.message.into_owned())
+    })
 }
 
-/// The text for a guard beside `arguments`: where it must go, or that no
-/// place helps.
-fn guard_outside(tool: &Tool, guard: &'static str, found: &Outside) -> String {
-    if !guards::checks(tool, guard) {
-        return guards::not_checked(&tool.name, guard, &short(found.name));
+/// The one place with the rules for a name that no tool reads.
+///
+/// | The tool | Guard | Target |
+/// |---|---|---|
+/// | reads it, and `arguments` has the same value under the correct name | permitted | permitted |
+/// | reads it, with another value or none | refused: "put it in `arguments`" | the same |
+/// | does not read it | refused: "does not check" | permitted: it has no meaning there |
+/// | only reads files | permitted | as the first two rows |
+///
+/// In `_meta`, only a guard counts. `null` asks for nothing, and neither does
+/// `dryRun: false`. A server of one project uses it for each call, so its
+/// name is always the same value.
+fn judge(
+    tool: &Tool,
+    found: &Found,
+    arguments: &Map<String, Value>,
+    holds: Holds,
+) -> Option<ErrorData> {
+    let guard = guards::guard(found.name, found.value);
+    let target = || {
+        SELECTORS
+            .into_iter()
+            .find(|known| same_name(found.name, known) && !found.value.is_null())
+    };
+    // The name that the tool reads, in whatever spelling the client sent it.
+    let known = guard.or_else(target)?;
+    let reads = if guard.is_some() {
+        guards::checks(tool, known)
+    } else {
+        takes(tool, known)
+    };
+    let permitted = if guard.is_some() {
+        guards::only_reads(&tool.name)
+    } else {
+        !reads || matches!(found.place, Place::Meta)
+    };
+    if permitted || (reads && arguments.get(known) == Some(found.value)) {
+        return None;
     }
-    format!(
-        "`{}` is {}, where no tool reads it. Nothing was changed. Put `{guard}` in `arguments` \
+    if !reads {
+        let reason = guards::not_checked(&tool.name, known, &short(found.name));
+        return Some(ErrorData::invalid_params(reason, None));
+    }
+    if let (Holds::One(held), "project", Some(asked)) = (holds, known, found.value.as_str()) {
+        return (asked != held)
+            .then(|| crate::server::to_error(crate::backend::holds_another_project(held, asked)));
+    }
+    let reason = format!(
+        "`{}` is {}, where no tool reads it. Nothing was changed. Put `{known}` in `arguments` \
          and send the call again",
         short(found.name),
         found.place
-    )
+    );
+    Some(ErrorData::invalid_params(reason, None))
 }
 
-/// Each name of a call that is not in `arguments` and not a part of the
-/// protocol.
-fn outside<'a>(message: &'a Value, params: &'a Map<String, Value>) -> Vec<Outside<'a>> {
-    let mut found = Vec::new();
-    let mut add = |object: Option<&'a Map<String, Value>>, own: &[&str], place, meta| {
-        for (name, value) in object.into_iter().flatten() {
-            if !own.contains(&name.as_str()) && (meta || !PROTOCOL.contains(&name.as_str())) {
-                found.push(Outside {
-                    name,
-                    value,
-                    place,
-                    meta,
-                });
-            }
+fn takes(tool: &Tool, name: &str) -> bool {
+    let known = tool.input_schema.get("properties");
+    known.is_some_and(|known| known.get(name).is_some())
+}
+
+/// Each name of a call in a place where no tool reads it, without the names
+/// of the protocol.
+fn find<'a>(
+    message: &'a Value,
+    params: &'a Map<String, Value>,
+    arguments: &'a Map<String, Value>,
+    tool: &Tool,
+) -> Vec<Found<'a>> {
+    let mut all = Vec::new();
+    let mut objects = Vec::new();
+    let beside = params
+        .iter()
+        .filter(|(name, _)| !["name", "arguments"].contains(&name.as_str()))
+        .map(|entry| (entry, Place::BesideArguments));
+    let outside = message
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(name, _)| {
+            !["jsonrpc", "id", "method", "params", "arguments"].contains(&name.as_str())
+        })
+        .map(|entry| (entry, Place::BesideParams));
+    for ((name, value), place) in beside.chain(outside) {
+        if name == "_meta" {
+            objects.push((value, Place::Meta));
+        } else if !PROTOCOL.contains(&name.as_str()) {
+            all.push(Found { name, value, place });
+            objects.push((value, Place::Unknown(name)));
         }
-    };
-    let meta = |object: Option<&'a Value>| object.and_then(Value::as_object);
-    add(
-        Some(params),
-        &["name", "arguments"],
-        "beside `arguments`",
-        false,
-    );
-    add(
-        message.as_object(),
-        &["jsonrpc", "id", "method", "params", "arguments"],
-        "beside `params`",
-        false,
-    );
-    add(meta(params.get("_meta")), &[], "in `_meta`", true);
-    add(meta(message.get("_meta")), &[], "in `_meta`", true);
-    found
+    }
+    for (name, value) in arguments {
+        if !takes(tool, name) {
+            objects.push((value, Place::Unknown(name)));
+        }
+    }
+    for (object, place) in objects {
+        for (name, value) in object.as_object().into_iter().flatten() {
+            all.push(Found { name, value, place });
+        }
+    }
+    all
 }
 
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::panic)]
+
+    use rmcp::model::ErrorCode;
 
     use super::*;
 
@@ -452,6 +464,161 @@ mod tests {
                 message[*name] = Value::Null;
             }
             assert_eq!(misplaced(&message, Holds::Workspace), None, "{}", tool.name);
+        }
+    }
+
+    /// The table of the rules, for each tool, place, name and spelling, and
+    /// for each value that `arguments` can have. The cells are made here from
+    /// the schemas, and not with [`judge`].
+    #[test]
+    fn each_cell_of_the_table_has_its_answer() {
+        const GUARDS: [&str; 5] = [
+            "dryRun",
+            "expectedVersion",
+            "expectedRevision",
+            "expectedTransaction",
+            "expectedPages",
+        ];
+        let snake = |name: &str| {
+            let mut text = String::new();
+            for letter in name.chars() {
+                if letter.is_uppercase() {
+                    text.push('_');
+                }
+                text.extend(letter.to_lowercase());
+            }
+            text
+        };
+        let capital = |name: &str| name[..1].to_uppercase() + &name[1..];
+        let (mut cells, mut refused, mut wrong) = (0, 0, Vec::new());
+        for tool in crate::AssemblashMcp::all_tools().list_all() {
+            let name = tool.name.as_ref();
+            for known in GUARDS.into_iter().chain(SELECTORS) {
+                let is_guard = GUARDS.contains(&known);
+                let reads = tool.input_schema["properties"].get(known).is_some()
+                    && !(known == "dryRun" && guards::NO_DRY_RUN.contains(&name));
+                let value = if known == "dryRun" {
+                    json!(true)
+                } else {
+                    json!("x")
+                };
+                for sent in [known.to_owned(), snake(known), capital(known)] {
+                    for (state, inside) in [
+                        ("the same", json!({ known: value })),
+                        ("another", json!({ known: "y" })),
+                        ("null", json!({ known: null })),
+                        ("none", json!({})),
+                        // Only the name that the tool reads counts.
+                        (
+                            "the wrong name",
+                            if sent == known {
+                                json!({})
+                            } else {
+                                json!({ sent.clone(): value })
+                            },
+                        ),
+                    ] {
+                        for place in [
+                            "beside arguments",
+                            "beside params",
+                            "_meta",
+                            "_meta beside params",
+                            "object in arguments",
+                            "object beside arguments",
+                            "object beside params",
+                        ] {
+                            let mut message = call(name, inside.clone());
+                            let object = json!({ sent.clone(): value });
+                            match place {
+                                "beside arguments" => message["params"][&sent] = value.clone(),
+                                "beside params" => message[&sent] = value.clone(),
+                                "_meta" => message["params"]["_meta"] = object,
+                                "_meta beside params" => message["_meta"] = object,
+                                "object in arguments" => {
+                                    message["params"]["arguments"]["ownThing"] = object;
+                                }
+                                "object beside arguments" => {
+                                    message["params"]["ownThing"] = object;
+                                }
+                                _ => message["ownThing"] = object,
+                            }
+                            let same = state == "the same";
+                            let want = if is_guard {
+                                if guards::only_reads(name) || (reads && same) {
+                                    None
+                                } else if reads {
+                                    Some("in `arguments` and send")
+                                } else if known == "dryRun" {
+                                    Some("has no dry run")
+                                } else {
+                                    Some("does not check")
+                                }
+                            } else if !reads || same || place.starts_with("_meta") {
+                                None
+                            } else {
+                                Some("in `arguments` and send")
+                            };
+                            let got = misplaced(&message, Holds::Workspace);
+                            cells += 1;
+                            refused += usize::from(want.is_some());
+                            let right = match (want, &got) {
+                                (None, None) => true,
+                                (Some(want), Some(got)) => {
+                                    got.code == i64::from(ErrorCode::INVALID_PARAMS.0)
+                                        && got.reason.contains(want)
+                                        && got.reason.contains("Nothing was changed")
+                                        // The text helps only with a name that
+                                        // the tool reads, in the right place.
+                                        && (!reads
+                                            || got.reason.contains(&format!("Put `{known}`")))
+                                }
+                                _ => false,
+                            };
+                            if !right {
+                                wrong.push(format!(
+                                    "{name}, {sent} {place}, {state} in arguments: {want:?}, {got:?}"
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(cells > 100_000 && refused > 10_000, "{refused} of {cells}");
+        assert!(
+            wrong.is_empty(),
+            "{} of {cells} cells:\n{}",
+            wrong.len(),
+            wrong
+                .iter()
+                .step_by(wrong.len().div_ceil(25))
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+    }
+
+    /// A server of one project uses it for a call without `project`. So its
+    /// name is the same value in each place, and another name gets the answer
+    /// that it has in `arguments`.
+    #[test]
+    fn the_name_of_the_held_project_is_the_same_value() {
+        for (name, permitted) in [("held", true), ("other", false)] {
+            for place in ["beside", "object", "object beside"] {
+                let mut message = call("move_layer", json!({}));
+                match place {
+                    "beside" => message["params"]["Project"] = json!(name),
+                    "object" => {
+                        message["params"]["arguments"]["own"] = json!({ "project": name });
+                    }
+                    _ => message["params"]["own"] = json!({ "project": name }),
+                }
+                let got = misplaced(&message, Holds::One("held"));
+                assert_eq!(got.is_none(), permitted, "{name} {place}: {got:?}");
+                if let Some(got) = got {
+                    assert!(got.reason.contains("holds only"), "{}", got.reason);
+                }
+            }
         }
     }
 

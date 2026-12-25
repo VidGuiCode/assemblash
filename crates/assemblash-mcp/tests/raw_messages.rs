@@ -945,15 +945,13 @@ fn wrong_places(at: &Place) -> Vec<Case> {
         ("options", r#"{"dryRun":true}"#.to_owned()),
         ("options", r#"{"expectedVersion":999}"#.to_owned()),
         ("input", r#"{"dry_run":true}"#.to_owned()),
-        ("args", format!(r#"{{"project":{project}}}"#)),
         ("target", format!(r#"{{"pageId":{last}}}"#)),
-        ("target", format!(r#"{{"layerId":{first}}}"#)),
+        ("target", format!(r#"{{"layerId":{}}}"#, at.second)),
     ] {
         let unknown = format!(r#""{name}":{inner}"#);
         let hint = match name {
             "options" => misplaced("`options`"),
             "input" => misplaced("`input`"),
-            "args" => misplaced("`args`"),
             _ => misplaced("`target`"),
         };
         add(
@@ -975,6 +973,44 @@ fn wrong_places(at: &Place) -> Vec<Case> {
             ),
         );
     }
+    // The seven other names of a target, for a tool that reads them.
+    let rect = format!(r#""project":{project},"shape":"rect","x":1,"y":1,"width":9,"height":9"#);
+    add(
+        "parent in options",
+        misplaced("Put `parent`"),
+        tool(
+            "add_shape_layer",
+            &format!(r#"{rect},"options":{{"parent":{first}}}"#),
+            "",
+        ),
+    );
+    add(
+        "pageNumbers in options",
+        misplaced("Put `pageNumbers`"),
+        tool(
+            "export_document",
+            &format!(r#""project":{project},"name":"new","options":{{"pageNumbers":"2"}}"#),
+            "",
+        ),
+    );
+    // The wrong name in both places: the tool reads neither.
+    add(
+        "page_id inside and beside",
+        misplaced("Put `pageId`"),
+        tool(
+            "update_canvas",
+            &format!(r#"{canvas},"page_id":{last}"#),
+            &format!(r#","page_id":{last}"#),
+        ),
+    );
+    add(
+        "Parent inside and beside params",
+        misplaced("Put `parent`"),
+        message(
+            &format!(r#""name":"add_shape_layer","arguments":{{{rect},"Parent":{first}}}"#),
+            &format!(r#","Parent":{first}"#),
+        ),
+    );
     add(
         "arguments in arguments",
         misplaced("`arguments`"),
@@ -999,6 +1035,15 @@ fn wrong_places(at: &Place) -> Vec<Case> {
     );
 
     if let Some(other) = other {
+        add(
+            "Project inside and beside",
+            misplaced("Put `project`"),
+            tool(
+                "update_canvas",
+                &format!(r#""Project":{other},"width":33"#),
+                &format!(r#","Project":{other}"#),
+            ),
+        );
         add(
             "project beside",
             misplaced(INSIDE),
@@ -1035,7 +1080,8 @@ fn wrong_places(at: &Place) -> Vec<Case> {
             );
             add(
                 &format!("a delete, {guard} in options"),
-                misplaced("`options`"),
+                // It must not say to put it in `arguments`.
+                hint,
                 tool(
                     "delete_project",
                     &format!(r#"{named},"options":{{{guard}}}"#),
@@ -1277,6 +1323,43 @@ fn must_stay(at: &Place) -> Vec<Case> {
             "get_document_state",
             &format!(r#""project":{project}"#),
             &format!(r#","project":{project}"#),
+        ),
+    );
+    add(
+        "a read, a guard in an own object",
+        Want::Read,
+        tool(
+            "get_document_state",
+            &format!(r#""project":{project},"options":{{"dryRun":true}}"#),
+            "",
+        ),
+    );
+    for (inside, beside) in [
+        (r#""clientContext":{"project":"my-app"}"#, ""),
+        ("", r#","clientContext":{"project":"my-app","pageId":"x"}"#),
+    ] {
+        add(
+            &format!("an own project of the client {inside}{beside}"),
+            Want::Read,
+            tool("list_capabilities", inside, beside),
+        );
+    }
+    add(
+        "the same dry run with another name",
+        Want::Read,
+        tool(
+            "move_layer",
+            &format!(r#"{go},"dryRun":true"#),
+            r#","dry_run":true,"options":{"dryRun":true}"#,
+        ),
+    );
+    add(
+        "the same target in an own object",
+        Want::Done,
+        tool(
+            "move_layer",
+            &format!(r#"{go},"target":{{"layerId":{first}}}"#),
+            &format!(r#","args":{{"project":{project}}}"#),
         ),
     );
     add(
@@ -1742,4 +1825,103 @@ fn another_project_beside_the_arguments_of_one_project_is_refused() {
     assert!(texts[0].is_some(), "{texts:?}");
     assert_eq!(texts[0], texts[1]);
     agent.end();
+}
+
+/// A refusal gives the id back as the client sent it, in the same way on each
+/// path. With two ids, nobody can say which one, so it is `null`. An answer
+/// without `id` is no answer that a client can read.
+#[test]
+fn a_refusal_gives_each_id_back() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = workspace(scratch.path());
+    let (project, go) = moved(&root);
+    let before = files(&project);
+    let mut wrong = Vec::new();
+    for way in ["--workspace", "--project", "/mcp"] {
+        let running = (way == "/mcp").then(|| editor(&root));
+        let mut agent = match (way, &running) {
+            (_, Some((_, base))) => Agent::http(base, Client::Session),
+            ("--project", _) => Agent::stdio(way, &project, Client::Session),
+            _ => Agent::stdio(way, &root, Client::Session),
+        };
+        for (id, back) in [
+            ("7", "7"),
+            (r#""a""#, r#""a""#),
+            ("null", "null"),
+            (r#"6,"id":7"#, "null"),
+            ("-3", "-3"),
+            ("9223372036854775808", "9223372036854775808"),
+            ("18446744073709551615", "18446744073709551615"),
+            ("1.5", "1.5"),
+            ("[1]", "[1]"),
+        ] {
+            for (kind, text) in [
+                ("beside", tool("move_layer", &go, r#","dryRun":true"#)),
+                (
+                    "equal names",
+                    tool(
+                        "move_layer",
+                        &format!(r#"{go},"dryRun":true,"dryRun":false"#),
+                        "",
+                    ),
+                ),
+            ] {
+                let line = text
+                    .replace('§', "")
+                    .replace(r#""id":7"#, &format!(r#""id":{id}"#));
+                let (_, answers) = agent.raw(line.as_bytes(), true);
+                let got: Vec<_> = answers
+                    .iter()
+                    .map(|answer| answer.get("id").map(Value::to_string))
+                    .collect();
+                if got != [Some(back.to_owned())] || answers[0]["error"].is_null() {
+                    wrong.push(format!("{way}, {kind}, id {id}: {got:?}"));
+                }
+            }
+        }
+        agent.end();
+    }
+    assert!(files(&project) == before);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The check reads a line as the server behind it does: one mark, and then
+/// JSON with its four signs for a space. The server drops each other line, so
+/// the check gives no answer to it.
+#[test]
+fn the_check_cuts_no_other_signs_than_the_reader() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = workspace(scratch.path());
+    let (project, go) = moved(&root);
+    let refused = tool("move_layer", &go, r#","dryRun":true"#).replace('§', "");
+    let mark = "\u{feff}";
+    let before = files(&project);
+    let mut agent = Agent::stdio("--project", &project, Client::Session);
+    let mut wrong = Vec::new();
+    for (start, end, reads) in [
+        (" \t\r", " \t\r", true),
+        (mark, "", true),
+        ("\u{feff} \t", "", true),
+        (" \u{feff}", "", false),
+        ("\u{feff}\u{feff}", "", false),
+        ("\u{c}", "", false),
+        ("", "\u{c}", false),
+        ("\u{feff}\u{c}", "", false),
+        ("\u{b}", "", false),
+        ("\u{a0}", "", false),
+    ] {
+        let line = format!("{start}{refused}{end}");
+        let (_, answers) = agent.raw(line.as_bytes(), reads);
+        if answers.len() != usize::from(reads) {
+            wrong.push(format!("{start:?} {end:?}: {answers:?}"));
+        }
+    }
+    // A line with only such signs is no message.
+    for line in ["", " ", "\u{c}", mark] {
+        let (_, answers) = agent.raw(line.as_bytes(), false);
+        assert!(answers.is_empty(), "{line:?}: {answers:?}");
+    }
+    agent.end();
+    assert!(files(&project) == before);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

@@ -2,22 +2,24 @@
 //!
 //! The reader of `rmcp` parses a line and keeps only the last one of two
 //! equal names, so each line is checked here before that reader gets it; see
-//! [`crate::messages`]. An accepted line goes on byte for byte. A refusal
-//! goes out through the same writer as each answer, which writes one message
-//! after the other.
+//! [`crate::messages`]. An accepted line goes on byte for byte.
+//!
+//! Each answer goes out through one writer, one complete line after the
+//! other. A refusal is written here and not by `rmcp`, which leaves out an id
+//! that it cannot use. Then the client could not find its request.
 
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{ready, Context, Poll};
 
-use rmcp::model::{ErrorCode, ErrorData, RequestId};
 use rmcp::service::{RoleServer, RxJsonRpcMessage, TxJsonRpcMessage};
 use rmcp::transport::async_rw::{AsyncRwTransport, DEFAULT_MAX_LINE_LENGTH};
 use rmcp::transport::Transport;
-use tokio::io::{AsyncBufRead as _, AsyncRead, AsyncWrite, BufReader, ReadBuf};
-use tokio::sync::mpsc;
+use tokio::io::{AsyncBufRead as _, AsyncRead, AsyncWrite, AsyncWriteExt as _, BufReader, ReadBuf};
+use tokio::sync::{mpsc, Mutex};
 use tokio::task::JoinSet;
 
-use crate::messages::{self, Holds, Refusal, Text};
+use crate::messages::{self, Holds, Text};
 
 /// The bytes of a client without the messages that no tool may get.
 pub(crate) struct Checked<R> {
@@ -33,11 +35,11 @@ pub(crate) struct Checked<R> {
     /// such a line, so nothing has to check it.
     too_long: bool,
     ended: bool,
-    refused: mpsc::UnboundedSender<Refusal>,
+    answers: mpsc::UnboundedSender<Vec<u8>>,
 }
 
 impl<R: AsyncRead + Unpin> Checked<R> {
-    fn new(read: R, project: String, refused: mpsc::UnboundedSender<Refusal>) -> Self {
+    fn new(read: R, project: String, answers: mpsc::UnboundedSender<Vec<u8>>) -> Self {
         Self {
             read: BufReader::new(read),
             project,
@@ -46,16 +48,20 @@ impl<R: AsyncRead + Unpin> Checked<R> {
             given: 0,
             too_long: false,
             ended: false,
-            refused,
+            answers,
         }
     }
 
     /// Whether the line can go on.
     fn accepts(&self) -> bool {
-        let text = self.line.trim_ascii();
-        // The reader behind this one permits one byte order mark.
-        let text = text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(text);
-        if text.is_empty() {
+        // The reader behind this one permits one byte order mark, and it is
+        // the first thing in the line. The other signs before and after a
+        // message are the matter of the JSON reader, as they are there.
+        let text = self
+            .line
+            .strip_prefix(b"\xef\xbb\xbf")
+            .unwrap_or(&self.line);
+        if text.trim_ascii().is_empty() {
             return true;
         }
         let refusal = match messages::read(text) {
@@ -69,8 +75,11 @@ impl<R: AsyncRead + Unpin> Checked<R> {
         let Some(refusal) = refusal else {
             return true;
         };
-        // The other end lives as long as the server.
-        let _ = self.refused.send(refusal);
+        eprintln!("assemblash mcp: {}", refusal.reason);
+        if let Some(answer) = refusal.answer() {
+            // The other end lives as long as the server.
+            let _ = self.answers.send(format!("{answer}\n").into_bytes());
+        }
         false
     }
 }
@@ -122,11 +131,52 @@ impl<R: AsyncRead + Unpin> AsyncRead for Checked<R> {
     }
 }
 
-/// The transport of `rmcp`, with the check before its reader.
-pub(crate) struct ProjectStdio<R: AsyncRead + Unpin, W: AsyncWrite> {
-    inner: AsyncRwTransport<RoleServer, Checked<R>, W>,
-    refused: mpsc::UnboundedReceiver<Refusal>,
-    /// The refusals on their way out.
+/// The writer of the reader of `rmcp`. That reader answers a message that is
+/// JSON and no request. It writes each answer whole.
+struct Answers(mpsc::UnboundedSender<Vec<u8>>);
+
+impl AsyncWrite for Answers {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        line: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        // The other end lives as long as the server.
+        let _ = self.0.send(line.to_vec());
+        Poll::Ready(Ok(line.len()))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+/// Writes one line, and no other line can come between its parts. There is no
+/// writer when the transport is closed.
+async fn write_line<W: AsyncWrite + Unpin>(
+    writer: &Mutex<Option<W>>,
+    line: &[u8],
+) -> std::io::Result<()> {
+    let mut writer = writer.lock().await;
+    let Some(writer) = writer.as_mut() else {
+        return Err(std::io::ErrorKind::NotConnected.into());
+    };
+    writer.write_all(line).await?;
+    writer.flush().await
+}
+
+/// The transport of `rmcp`, with the check before its reader and one writer
+/// for all answers.
+pub(crate) struct ProjectStdio<R: AsyncRead + Unpin, W> {
+    reader: AsyncRwTransport<RoleServer, Checked<R>, Answers>,
+    writer: Arc<Mutex<Option<W>>>,
+    /// The lines that are no answer of the server: refusals.
+    answers: mpsc::UnboundedReceiver<Vec<u8>>,
+    /// These lines on their way out.
     sending: JoinSet<()>,
 }
 
@@ -136,34 +186,24 @@ where
     W: AsyncWrite + Send + Unpin + 'static,
 {
     pub(crate) fn new(read: R, write: W, project: String) -> Self {
-        let (send, refused) = mpsc::unbounded_channel();
+        let (send, answers) = mpsc::unbounded_channel();
+        let checked = Checked::new(read, project, send.clone());
         Self {
-            inner: AsyncRwTransport::new(Checked::new(read, project, send), write),
-            refused,
+            reader: AsyncRwTransport::new(checked, Answers(send)),
+            writer: Arc::new(Mutex::new(Some(write))),
+            answers,
             sending: JoinSet::new(),
         }
     }
 
     /// A task of its own: `receive` can be stopped at each `await`, and an
     /// answer must not be lost or sent two times.
-    fn answer(&mut self, refusal: Refusal) {
+    fn answer(&mut self, line: Vec<u8>) {
         while self.sending.try_join_next().is_some() {}
-        eprintln!("assemblash mcp: {}", refusal.reason);
-        let Some(id) = refusal.id else {
-            return;
-        };
-        let error = ErrorData::new(
-            ErrorCode(i32::try_from(refusal.code).unwrap_or(ErrorCode::INVALID_REQUEST.0)),
-            refusal.reason,
-            refusal.data,
-        );
-        let id = serde_json::from_value::<RequestId>(id).ok();
-        let sent = self
-            .inner
-            .send(TxJsonRpcMessage::<RoleServer>::error(error, id));
+        let writer = self.writer.clone();
         self.sending.spawn(async move {
             // A client that is gone needs no answer.
-            let _ = sent.await;
+            let _ = write_line(&writer, &line).await;
         });
     }
 }
@@ -179,22 +219,27 @@ where
         &mut self,
         item: TxJsonRpcMessage<RoleServer>,
     ) -> impl std::future::Future<Output = Result<(), Self::Error>> + Send + 'static {
-        self.inner.send(item)
+        let writer = self.writer.clone();
+        async move {
+            let mut line = serde_json::to_vec(&item)?;
+            line.push(b'\n');
+            write_line(&writer, &line).await
+        }
     }
 
     async fn receive(&mut self) -> Option<RxJsonRpcMessage<RoleServer>> {
         loop {
             let message = tokio::select! {
-                Some(refusal) = self.refused.recv() => {
-                    self.answer(refusal);
+                Some(line) = self.answers.recv() => {
+                    self.answer(line);
                     continue;
                 }
-                message = self.inner.receive() => message,
+                message = self.reader.receive() => message,
             };
             if message.is_none() {
                 // The client can close its end and still read each answer.
-                while let Ok(refusal) = self.refused.try_recv() {
-                    self.answer(refusal);
+                while let Ok(line) = self.answers.try_recv() {
+                    self.answer(line);
                 }
                 while self.sending.join_next().await.is_some() {}
             }
@@ -203,6 +248,7 @@ where
     }
 
     async fn close(&mut self) -> Result<(), Self::Error> {
-        self.inner.close().await
+        drop(self.writer.lock().await.take());
+        self.reader.close().await
     }
 }
