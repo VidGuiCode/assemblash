@@ -1783,6 +1783,59 @@ fn a_new_project_starts_beside_files_of_a_person() {
     assert_eq!(read("assets/logo.svg"), "<svg/>");
 }
 
+/// Each page that had the name of the project gets the name of the copy.
+#[test]
+fn every_page_of_a_copy_has_its_name() {
+    let names = |root: Option<&str>, name: Option<&str>| {
+        let ids = &mut UlidIdSource;
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source");
+        let mut document = Document::new(ids, A4_W, A4_H);
+        document.name = root.map(str::to_owned);
+        let first = document.id.clone();
+        drop(Session::create(&source, document, None).unwrap());
+        let mut pages = ProjectPages::open(&source, None).unwrap();
+        // A copy of the first page, a blank page without a name, and a page
+        // with a name of its own.
+        pages.duplicate_page(&first, &human(), None, ids).unwrap();
+        pages
+            .insert_blank(2, A4_W, A4_H, &human(), None, ids)
+            .unwrap();
+        let mut other = Document::new(ids, A4_W, A4_H);
+        other.name = Some("Back cover".to_owned());
+        pages
+            .insert_documents(3, vec![other], &human(), None, ids)
+            .unwrap();
+        // The root page is the second page now.
+        pages.move_page(&first, 1, &human(), None, ids).unwrap();
+        drop(pages);
+        let target = dir.path().join("copy");
+        crate::copy::duplicate(&source, &target, name.map(str::to_owned), None, ids).unwrap();
+        let copy = ProjectPages::open(&target, None).unwrap();
+        assert!(!copy.can_undo(), "a copy starts with an empty history");
+        assert_eq!(copy.pages()[1], copy.root_id().clone());
+        copy.pages()
+            .iter()
+            .map(|page| copy.page_document(page).unwrap().name)
+            .collect::<Vec<_>>()
+    };
+    let some = |name: &str| Some(name.to_owned());
+    let back = some("Back cover");
+    assert_eq!(
+        names(Some("Poster"), Some("Flyer")),
+        [some("Flyer"), some("Flyer"), None, back.clone()]
+    );
+    assert_eq!(
+        names(Some("Poster"), None),
+        [some("Poster"), some("Poster"), None, back.clone()]
+    );
+    // Without a name in the source, only the root page gets one, as before.
+    assert_eq!(
+        names(None, Some("Flyer")),
+        [None, some("Flyer"), None, back]
+    );
+}
+
 // --- a page folder with the document of another page -------------------------
 
 /// Each file under `dir`, but not the lock, with its content.
