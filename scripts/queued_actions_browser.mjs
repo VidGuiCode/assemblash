@@ -3575,7 +3575,7 @@ try {
     "Add images with a closed window": async () => {
       await page.send("Page.setInterceptFileChooserDialog", { enabled: true });
       await clickAt(".page-controls button[aria-haspopup]"); await wait(visible("[role=menuitem]"), "the menu"); await pause(200);
-      await run(`document.querySelectorAll("[role=menuitem]")[1].dataset.probe = "images";`);
+      await run(`[...document.querySelectorAll("[role=menuitem]")].find((one) => /Add images as pages/.test(one.textContent)).dataset.probe = "images";`);
       await clickAt("[data-probe=images]");
       await page.send("Page.setInterceptFileChooserDialog", { enabled: false });
     },
