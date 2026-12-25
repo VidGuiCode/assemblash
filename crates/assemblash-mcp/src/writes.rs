@@ -266,6 +266,11 @@ pub struct Compiler {
 }
 
 impl Compiler {
+    /// The page with the operations until now.
+    pub fn document(&self) -> &assemblash_core::Document {
+        &self.candidate
+    }
+
     /// Applies one operation to the copy and records it.
     pub fn apply(
         &mut self,
@@ -342,14 +347,6 @@ impl Backend {
         Ok(outcome)
     }
 
-    /// The document of the page `envelope` names, as it is now.
-    pub(crate) fn page_document(&self, envelope: &WriteEnvelope) -> Result<Document, ApiError> {
-        let opened = self.open(envelope.project.as_deref())?;
-        let mut session = lock_project(&opened)?;
-        let mut pages = project_pages(&mut session)?;
-        Ok(page_target(&mut pages, envelope, &[])?.document)
-    }
-
     /// The outcome of a write that was saved.
     fn saved(
         &self,
@@ -379,7 +376,8 @@ impl Backend {
     /// checks an operation that depends on an earlier one in the batch.
     ///
     /// `named` are the operations known before the build, which choose the
-    /// page when the envelope names none.
+    /// page when the envelope names none. A build without an operation writes
+    /// nothing and has no transaction.
     pub fn apply_compiled(
         &self,
         envelope: &WriteEnvelope,
@@ -402,7 +400,7 @@ impl Backend {
         };
         build(&mut compiler)?;
 
-        if envelope.dry_run {
+        if envelope.dry_run || compiler.compiled.is_empty() {
             // A layer made in this batch and then changed is reported once,
             // as created.
             let created = compiler.created;
@@ -413,7 +411,7 @@ impl Backend {
                 .collect();
             return Ok(WriteOutcome {
                 version: target.document.version,
-                dry_run: true,
+                dry_run: envelope.dry_run,
                 transaction: None,
                 created: ids(&created),
                 changed: ids(&changed),

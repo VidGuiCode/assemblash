@@ -30,45 +30,33 @@ impl Backend {
 
     /// Fills a template's slots in the project, as one change.
     ///
-    /// The operations go through [`Backend::apply_batch`], so the whole
-    /// safeguard set applies: dry run, expected version and protected layers.
-    /// A refusal of one slot leaves the document as it was, and one undo takes
-    /// back all the slots. With no slot to fill, nothing is written.
+    /// One lock holds the read of the slots, the version check and the write,
+    /// so the page that gave the slots is the page that changes. Without a
+    /// page in the envelope this is the root page, and never the page that a
+    /// layer of a slot is found on. A refusal of one slot leaves the document
+    /// as it was, and one undo takes back all the slots. With no slot to fill,
+    /// nothing is written.
     pub fn fill_template(
         &self,
         envelope: &WriteEnvelope,
         values: &assemblash_core::SlotValues,
     ) -> Result<WriteOutcome, ApiError> {
-        let (document, version) = if envelope.page_id.is_some() {
-            let document = self.page_document(envelope)?;
-            let version = document.version;
-            (document, version)
-        } else {
-            let state = self.document_state(envelope.project.as_deref())?;
-            (state.document, state.version)
-        };
-        let operations =
-            assemblash_core::templates::fill_operations(&document, values).map_err(|error| {
-                ApiError::new(
-                    assemblash_server::StatusCode::UNPROCESSABLE_ENTITY,
-                    "templateRefused",
-                    error.to_string(),
-                )
-            })?;
-
-        if operations.is_empty() {
-            return Ok(WriteOutcome {
-                version,
-                dry_run: envelope.dry_run,
-                transaction: None,
-                created: Vec::new(),
-                changed: Vec::new(),
-                removed: Vec::new(),
-                page_id: envelope.page_id.clone(),
-                warnings: Vec::new(),
-            });
-        }
-        self.apply_batch(envelope, "fill template", &operations)
+        self.apply_compiled(envelope, "fill template", &[], |compiler| {
+            let operations =
+                assemblash_core::templates::fill_operations(compiler.document(), values).map_err(
+                    |error| {
+                        ApiError::new(
+                            assemblash_server::StatusCode::UNPROCESSABLE_ENTITY,
+                            "templateRefused",
+                            error.to_string(),
+                        )
+                    },
+                )?;
+            for operation in operations {
+                compiler.apply(operation)?;
+            }
+            Ok(())
+        })
     }
 
     /// Renders a template once per set of values, leaving it untouched.
