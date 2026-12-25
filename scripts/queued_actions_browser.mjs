@@ -3670,6 +3670,59 @@ try {
     } finally { await bothTabs(); }
   });
 
+  // Enter on a button that the person reached with Tab presses the button, also
+  // while a text layer is selected.
+  const tabTo = async (selector) => {
+    await wait(visible(selector), selector);
+    await run(`${visible(selector)}.focus();`);
+    await special("Tab", 9, { modifiers: 8 });
+    await tab();
+    await quietFrames();
+    assert.ok(await page.evaluate(`document.activeElement.matches(${JSON.stringify(selector)})`), `Tab came to ${await holder()}`);
+  };
+  const editing = () => page.evaluate(`Boolean(document.querySelector(".inline-text-editor"))`);
+  const indicator = () => page.evaluate(`document.querySelector("#page-indicator").textContent.trim()`);
+  const BY_ENTER = {
+    "a preset": [styled, PRESET, async () => layer(await read(), "t").opacity === 0.8],
+    "an effect up": [styled, UP, async () => layer(await read(), "t").effects[0].type === "brightness"],
+    "a list": [styled, "[data-picker=blend]", () => page.evaluate(`Boolean(document.activeElement.closest("[role=dialog], [role=listbox], [role=menu]"))`)],
+    "the next page": [() => select("t"), "#page-next", async () => await indicator() === "2 / 2"],
+    "a page beside": [() => select("t"), BESIDE, async () => (await pagesOf()).length === 3],
+    "zoom": [async () => { await select("t"); await page.click("#zoom-100"); }, "#zoom-in", () => page.evaluate(`document.querySelector("#zoom-value").textContent.trim() === "120%"`)],
+    "undo of an agent step": [async () => { await edit({ op: "rename", id: id.c, name: "Theirs" }); await select("t"); await page.click("#activity-tab"); await wait(`${visible(".activity-undo")}?.disabled === false`, "an undo"); }, ".activity-undo", async () => layer(await read(), "c").name === "c"],
+  };
+  for (const [name, [prepare, button, done]] of Object.entries(BY_ENTER)) await testCase(`Enter after Tab on ${name} presses it`, async (check) => {
+    await prepare();
+    await settled();
+    await tabTo(button);
+    await pressKey("Enter");
+    await settled();
+    check(!await editing(), "the text editor opened");
+    check(await done(), "the button was not pressed");
+  });
+  await testCase("Enter on an item of the menu of a layer presses the item", async (check) => {
+    await clickAt(`.layer-hitbox[data-id="${id.t}"]`);
+    await special("F10", 121, { modifiers: 8 });
+    await wait(visible("#context-menu [role=menuitem]"), "the menu");
+    const index = await page.evaluate(`[...document.querySelectorAll("#context-menu [role=menuitem]:not(:disabled)")].findIndex((one) => one.textContent.trim() === "Duplicate")`);
+    for (let left = index; left > 0; left -= 1) await special("ArrowDown", 40);
+    await pressKey("Enter");
+    await settled();
+    check(!await editing() && (await read()).layers.length === 5, `the editor is ${await editing() ? "open" : "closed"}, and there are ${(await read()).layers.length} layers`);
+  });
+  // After a press with the mouse, and on the page, Enter is for the layer.
+  const FOR_TEXT = {
+    "a press on zoom": () => clickAt("#zoom-in"), "a press on a preset": async () => { await styled(); await clickAt(PRESET); await settled(); },
+    "Tab to a handle": () => tabTo(".resize-handle.handle-e"), "a press on the text": () => clickAt(`.layer-hitbox[data-id="${id.t}"]`),
+  };
+  for (const [name, go] of Object.entries(FOR_TEXT)) await testCase(`Enter after ${name} opens the text`, async (check) => {
+    await select("t");
+    await settled();
+    await go();
+    await pressKey("Enter");
+    check(await editing(), "the text editor is not open");
+  });
+
   // A tap selects a layer. Only a long press opens its menu.
   await testCase("a tap on a layer that is not selected opens no menu", async (check) => {
     await select("a");
