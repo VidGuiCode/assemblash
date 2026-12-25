@@ -3226,6 +3226,42 @@ try {
     await cancelRuns();
     if (await page.evaluate(`Boolean(document.querySelector("#runs-reload"))`)) { await run(`document.querySelector("#runs-reload").click();`); await wait(loaded, "the loaded text"); await cancelRuns(); }
   });
+  // Another client locks the text while Apply waits, and unlocks it later.
+  for (const how of ["mouse", "Enter", "Space"]) await testCase(`styled text: Apply with ${how}, another client locks the text: the keyboard stays`, async (check) => {
+    await openRuns("Mine");
+    const holds = async (step) => {
+      for (const [key, code] of [["Backspace", 8], ["Delete", 46]]) {
+        await quietFrames();
+        const at = await holder();
+        check(at === "runs-apply", `${step}, before ${key}, the keyboard is in "${at}"`);
+        await special(key, code);
+        await quietFrames();
+      }
+    };
+    const lock = async (locked) => { await edit({ op: "setLocked", id: id.t, locked }); await pause(300); };
+    await run("gate.hold = true;");
+    await pressed("#runs-apply", how);
+    await wait("gate.held.length", "the styled text");
+    await lock(true);
+    await holds("while Apply waits and the text is locked");
+    await release("pass", false);
+    await wait(message, "the refusal");
+    await quiet();
+    await holds("after the refusal");
+    const position = (await call("/history")).position;
+    await run(`document.querySelector("#runs-apply").click();`);
+    await quiet();
+    check((await call("/history")).position === position, "a press on Apply of a locked text sends something");
+    await lock(false);
+    await quiet();
+    await holds("after the text is unlocked");
+    await quiet();
+    check(at(await read(), "t") !== -1, "the layer is deleted");
+    check(layer(await read(), "t").text === "Start", "the refused text is saved");
+    await run(`document.querySelector("#runs-reload").click();`);
+    await wait(loaded, "the loaded text");
+    await cancelRuns();
+  });
   for (const how of ["mouse", "Enter", "Space"]) for (const before of ["alone", "behind an own move", "that fails"]) await testCase(`styled text: Reload with ${how}, ${before}: the keyboard stays`, async (check) => {
     await openRuns("Mine");
     await run("gate.hold = true;");

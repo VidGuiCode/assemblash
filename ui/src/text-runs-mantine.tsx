@@ -48,12 +48,13 @@ function RunsEditor(props: RunsProps) {
   // `apply` and `reload`. The mark is for the drawing of the panel: see `panel-focus.ts`.
   const pressed = (button: "apply" | "reload", off: boolean) => {
     const loading = draft?.pending === button;
+    const keeps = !!draft?.pending || !!draft?.error;
     return {
-      ...(draft?.pending || draft?.error ? { "data-keeps-keyboard": true } : {}),
+      ...(keeps ? { "data-keeps-keyboard": true } : {}),
       ...(loading ? { "aria-busy": true } : {}),
       ...(draft?.pending || off ? { "aria-disabled": true, "data-disabled": true } : {}),
       // Mantine draws the wait, but it also disables the button.
-      loading, renderRoot: (root: ComponentProps<"button">) => <button {...root} disabled={button === "apply" && (props.disabled || !!draft && !runsChanged(draft))} />,
+      loading, renderRoot: (root: ComponentProps<"button">) => <button {...root} disabled={off && !keeps} />,
     };
   };
   const refresh = () => { for (const again of shown) again(); };
@@ -160,7 +161,7 @@ function RunsEditor(props: RunsProps) {
         {draft.error && <Text id="runs-error" role="alert" tabIndex={-1} size="xs" c="red">{draft.error}</Text>}
         {(draft.error || conflict) && <Button id="runs-reload" size="xs" variant="light" {...pressed("reload", false)} onClick={() => void reload()}>{t("runs.reload")}</Button>}
         <Group gap="xs">
-          <Button id="runs-apply" size="xs" disabled={props.disabled || !runsChanged(draft)} {...pressed("apply", !!draft.reconcile)} onClick={() => void apply()}>{t("runs.apply")}</Button>
+          <Button id="runs-apply" size="xs" {...pressed("apply", props.disabled || !!draft.reconcile || !runsChanged(draft))} onClick={() => void apply()}>{t("runs.apply")}</Button>
           <Button id="runs-cancel" size="xs" variant="default" disabled={!!draft.pending} onClick={() => { props.drafts.delete(key); refresh(); focus("#runs-edit"); }}>{t("runs.cancel")}</Button>
         </Group>
       </>}
