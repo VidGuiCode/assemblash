@@ -317,11 +317,9 @@ impl Backend {
         &self,
         project: Option<&str>,
     ) -> Result<assemblash_server::pages::PageList, ApiError> {
-        self.read_files(|| {
-            let opened = self.open(project)?;
-            let mut session = lock_project(&opened)?;
-            assemblash_server::pages::list(&mut session)
-        })
+        let opened = self.open(project)?;
+        let mut session = lock_project(&opened)?;
+        assemblash_server::pages::list(&mut session)
     }
 
     /// `change_pages`: one page list change, one undo step. The same code

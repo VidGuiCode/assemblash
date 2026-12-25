@@ -103,7 +103,12 @@ impl Agent {
                 _child: Process(child),
             }
         };
-        agent.send(&json!({
+        agent.begin();
+        agent
+    }
+
+    fn begin(&mut self) {
+        self.send(&json!({
             "jsonrpc": "2.0", "id": 1, "method": "initialize",
             "params": {
                 "protocolVersion": PROTOCOL,
@@ -111,8 +116,7 @@ impl Agent {
                 "clientInfo": { "name": "folder-test", "version": "0" }
             }
         }));
-        agent.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
-        agent
+        self.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
     }
 
     fn send(&mut self, message: &Value) -> Value {
@@ -273,6 +277,123 @@ fn a_project_list_never_mixes_two_workspaces() {
             }
         }
         assert_eq!(agent.call("list_projects", json!({})).unwrap(), whole);
+    }
+}
+
+/// Another workspace takes the path between two asset files of one picture. The
+/// pipe in the place of the first file says when. No picture shows a file of
+/// the other workspace, and "no such file" is not the answer either.
+#[cfg(unix)]
+#[test]
+fn a_picture_never_shows_an_asset_of_another_workspace() {
+    const WAYS: [&str; 7] = [
+        "http preview.svg",
+        "http preview.png",
+        "http thumbnail.png",
+        "http thumbnail.png?view=gallery",
+        "http thumbnail.png?view=tab",
+        "render_document",
+        "get_canvas_preview",
+    ];
+    for (way, there, editor) in WAYS.iter().flat_map(|way| {
+        let both = if way.starts_with("http") {
+            &[true][..]
+        } else {
+            &[true, false]
+        };
+        both.iter()
+            .flat_map(move |editor| [(*way, true, *editor), (*way, false, *editor)])
+    }) {
+        let case = format!("{way}, the file is there: {there}, editor {editor}");
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().join("workspace");
+        let (away, other) = (scratch.path().join("away"), scratch.path().join("other"));
+        let project = workspace(&root, "deck", "#ffffff");
+        if assemblash_core::folder::Folder::open(&root).id().is_none() {
+            return;
+        }
+        for colour in ["aa0000", "0000aa"] {
+            let picture = scratch.path().join(format!("{colour}.png"));
+            let source = workspace(&scratch.path().join(colour), "one", &format!("#{colour}"));
+            run(&["--no-forward", "export", text(&source), text(&picture)]);
+            run(&["--no-forward", "add-image", text(&project), text(&picture)]);
+        }
+        let document = std::fs::read_to_string(project.join("document.json")).unwrap();
+        let document: Value = serde_json::from_str(&document).unwrap();
+        let file = |number: usize| {
+            let path = document["assets"][number]["path"].as_str().unwrap();
+            project.join("assets").join(path)
+        };
+        let (first, second) = (file(0), file(1));
+        std::fs::create_dir_all(other.join("projects/deck/assets")).unwrap();
+        let theirs = b"THEIR SECOND FILE";
+        if there {
+            let name = second.strip_prefix(&root).unwrap();
+            std::fs::write(other.join(name), theirs).unwrap();
+        }
+        let mut agent = Agent::start(&root, editor);
+        let base = match &agent {
+            Agent::Editor { endpoint, .. } => endpoint.trim_end_matches("/mcp").to_owned(),
+            Agent::Alone { .. } => String::new(),
+        };
+        // The project opens with all its files.
+        agent.call("get_document_state", json!({ "project": "deck" })).unwrap();
+        let bytes = std::fs::read(&first).unwrap();
+        std::fs::remove_file(&first).unwrap();
+        assert!(Command::new("mkfifo")
+            .arg(&first)
+            .status()
+            .unwrap()
+            .success());
+        let answer = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                // This waits until the server opens the first file.
+                let mut pipe = std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&first)
+                    .unwrap();
+                std::fs::rename(&root, &away).unwrap();
+                std::fs::rename(&other, &root).unwrap();
+                pipe.write_all(&bytes).unwrap();
+            });
+            let answer = match way.strip_prefix("http ") {
+                Some(route) => {
+                    let agent = ureq::Agent::config_builder().http_status_as_error(false);
+                    let agent: ureq::Agent = agent.build().into();
+                    let url = format!("{base}/api/projects/deck/{route}");
+                    let answer = agent.get(&url).call().unwrap();
+                    (
+                        answer.status().as_u16(),
+                        answer.into_body().read_to_string(),
+                    )
+                }
+                None => {
+                    let answer = agent.call(way, json!({ "project": "deck" }));
+                    (
+                        if answer.is_ok() { 200 } else { 409 },
+                        Ok(format!("{answer:?}")),
+                    )
+                }
+            };
+            // An answer without a read of the file: the other thread can go on.
+            let _ = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&first);
+            answer
+        });
+        assert_eq!(
+            answer.0,
+            409,
+            "{case}: {:?}",
+            answer.1.as_ref().map(|text| text.len())
+        );
+        let said = answer.1.unwrap();
+        // The connection of a server alone says it without the code.
+        assert!(
+            said.contains("folderReplaced") || said.contains("the workspace folder was replaced"),
+            "{case}: {said}"
+        );
     }
 }
 

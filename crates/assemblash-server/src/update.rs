@@ -106,7 +106,6 @@ pub async fn get_update_status(
     studio: Option<axum::Extension<StudioUpdates>>,
 ) -> Result<Json<UpdateStatus>, ApiError> {
     let mut status = status_of(state.workspace().root(), env!("CARGO_PKG_VERSION"));
-    state.workspace().folder().check()?;
     status.studio = studio.map(|handle| handle.status());
     Ok(Json(status))
 }

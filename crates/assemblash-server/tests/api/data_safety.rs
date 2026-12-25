@@ -1197,3 +1197,82 @@ fn a_thumbnail_does_not_answer_from_another_workspace() {
     std::fs::rename(&away, &root).unwrap();
     read("put back", 200);
 }
+
+/// Each route that reads, also one that is added later: the routes come from
+/// the source of the router. Only a route without any content of the workspace
+/// answers when another folder has the path.
+#[test]
+fn every_answer_that_reads_belongs_to_the_folder_of_the_server() {
+    let harness = Harness::start();
+    let root = harness.root().to_path_buf();
+    if cfg!(windows) || assemblash_core::folder::Folder::open(&root).id().is_none() {
+        return;
+    }
+    create_project(&harness, "deck");
+    std::fs::create_dir_all(root.join("page-sets")).unwrap();
+    let set = r#"{"pages":[{"project":"deck"}]}"#;
+    std::fs::write(root.join("page-sets/mine.json"), set).unwrap();
+    let png = json!({ "format": "png", "name": "x" });
+    let exported = http::post_json(&harness.url("/api/projects/deck/export"), &png);
+    assert_eq!(exported.status, 200);
+
+    let source = include_str!("../../src/api.rs");
+    let routes: Vec<&str> = source
+        .split(".route(")
+        .skip(1)
+        .filter_map(|entry| {
+            let (route, handler) = entry.trim_start().strip_prefix('"')?.split_once("\",")?;
+            (route.starts_with("/api/") && handler.trim_start().starts_with("get("))
+                .then_some(route)
+        })
+        .collect();
+    assert!(routes.len() > 25, "{routes:?}");
+    let open = [
+        "/api/activity",
+        "/api/capabilities",
+        "/api/fonts/catalogue",
+        "/api/schema/document",
+        "/api/schema/event",
+        "/api/schema/operation",
+        "/api/version",
+    ];
+    let answers = |case: &str, replaced: bool| {
+        // The stream of events does not end.
+        for route in routes.iter().filter(|route| **route != "/api/events") {
+            let path = route
+                .replace("{id}", "deck")
+                .replace("{name}", "mine")
+                .replace("{file}", "x.png");
+            let answer = http::get(&harness.url(&path));
+            if replaced && !open.contains(route) {
+                assert_eq!(answer.status, 409, "{case}: {route}");
+                assert_eq!(error_code(&answer), "folderReplaced", "{case}: {route}");
+            } else {
+                // Two of them want fields that this test does not send.
+                let wants = ["/api/fonts/specimen.png", "/api/projects/{id}/text-layout"];
+                let wanted = if wants.contains(route) { 400 } else { 200 };
+                assert_eq!(answer.status, wanted, "{case}: {route}");
+            }
+        }
+        // The project is open, so its own refusal must not come first.
+        for body in [json!({}), json!({ "format": "pdf", "pages": "mine" })] {
+            let review = harness.url("/api/projects/deck/export-review");
+            let answer = http::post_json(&review, &body);
+            if replaced {
+                assert_eq!(error_code(&answer), "folderReplaced", "{case}: {body}");
+            } else {
+                assert_eq!(answer.status, 200, "{case}: {body}");
+            }
+        }
+    };
+    answers("at first", false);
+    let away = root.with_file_name("away");
+    std::fs::rename(&root, &away).unwrap();
+    answers("nothing at the path", true);
+    assert!(!root.exists());
+    std::fs::create_dir_all(root.join("projects")).unwrap();
+    answers("another folder", true);
+    std::fs::remove_dir_all(&root).unwrap();
+    std::fs::rename(&away, &root).unwrap();
+    answers("put back", false);
+}

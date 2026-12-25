@@ -199,6 +199,12 @@ pub fn router_with_limits(
         .route("/api/projects/{id}/slots", get(get_slots))
         .route("/api/projects/{id}/variants", post(render_variants))
         .route("/api/projects/{id}/variants/csv", post(read_variants_csv))
+        // Every answer that only reads passes here, so no handler has to think
+        // of the folder.
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            from_this_folder,
+        ))
         // Every refusal passes here, so no handler has to think of the paths.
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
@@ -221,6 +227,45 @@ pub fn router_with_limits(
         .layer(axum::Extension(access))
         .layer(axum::Extension(stop))
         .with_state(state)
+}
+
+/// The routes with `GET` that have nothing of the workspace in the answer.
+const WITHOUT_WORKSPACE: [&str; 8] = [
+    "/api/activity",
+    "/api/capabilities",
+    "/api/events",
+    "/api/fonts/catalogue",
+    "/api/schema/document",
+    "/api/schema/event",
+    "/api/schema/operation",
+    "/api/version",
+];
+
+/// Refuses an answer that only reads, when the workspace path leads to another
+/// folder now.
+///
+/// The one place for this rule, and it runs after the handler made its
+/// complete answer: each file of the answer was then read before the check.
+/// It goes before each other refusal, because "not found" would be about the
+/// other folder. An answer about a write is not one of these: a write has its
+/// own checks, and it happened or it did not.
+async fn from_this_folder(
+    State(state): State<AppState>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let path = request.uri().path();
+    let reads = match *request.method() {
+        axum::http::Method::GET | axum::http::Method::HEAD => {
+            path.starts_with("/api/") && !WITHOUT_WORKSPACE.contains(&path)
+        }
+        _ => path.starts_with("/api/projects/") && path.ends_with("/export-review"),
+    };
+    let answer = next.run(request).await;
+    match state.workspace().folder().check() {
+        Err(replaced) if reads => ApiError::from(replaced).into_response(),
+        _ => answer,
+    }
 }
 
 /// What `GET /api/agent-sessions` answers.
@@ -597,7 +642,7 @@ struct FontsResponse {
 /// `families` is what this route has always returned and is unchanged;
 /// `faces` is additive, so a client written against 1.4.0 keeps working.
 async fn fonts(State(state): State<AppState>) -> Result<Json<FontsResponse>, ApiError> {
-    let store = state.read_workspace(|_| state.font_store())?;
+    let store = state.font_store()?;
     Ok(Json(FontsResponse {
         families: store.families(),
         faces: faces_of(&store),
@@ -1203,9 +1248,7 @@ async fn list_projects(
     let limit = query.limit.unwrap_or(DEFAULT_LIMIT);
     let wanted = query.query.unwrap_or_default();
     tokio::task::spawn_blocking(move || {
-        state
-            .read_workspace(|_| project_cards(&state, &wanted, order, templates_only, limit))
-            .map(Json)
+        project_cards(&state, &wanted, order, templates_only, limit).map(Json)
     })
     .await
     .map_err(join_error)?
@@ -1327,26 +1370,24 @@ async fn project_thumbnail(
 ) -> Result<axum::response::Response, ApiError> {
     let source = state.clone();
     let job = tokio::task::spawn_blocking(move || {
-        source.read_workspace(|_| {
-            let generation = source.previews().generation(project.as_str());
-            let (document, directory) = source.current_document(&project)?;
-            let long_edge = document.canvas.width.max(document.canvas.height);
-            let scale = (max_edge / long_edge).min(1.0) as f32;
-            crate::preview::check_canvas(scale, &document)?;
-            let (fonts, fonts_generation) = source.fonts_for_keyed(&document)?;
-            let (hrefs, assets_generation) = source.asset_hrefs_keyed(&document, &directory)?;
-            Ok::<_, ApiError>(crate::preview::PreviewJob {
-                project: project.as_str().to_owned(),
-                document,
-                fonts,
-                fonts_generation,
-                hrefs,
-                assets_generation,
-                scale,
-                region: None,
-                encoding: crate::preview::PngEncoding::Fast,
-                generation,
-            })
+        let generation = source.previews().generation(project.as_str());
+        let (document, directory) = source.current_document(&project)?;
+        let long_edge = document.canvas.width.max(document.canvas.height);
+        let scale = (max_edge / long_edge).min(1.0) as f32;
+        crate::preview::check_canvas(scale, &document)?;
+        let (fonts, fonts_generation) = source.fonts_for_keyed(&document)?;
+        let (hrefs, assets_generation) = source.asset_hrefs_keyed(&document, &directory)?;
+        Ok::<_, ApiError>(crate::preview::PreviewJob {
+            project: project.as_str().to_owned(),
+            document,
+            fonts,
+            fonts_generation,
+            hrefs,
+            assets_generation,
+            scale,
+            region: None,
+            encoding: crate::preview::PngEncoding::Fast,
+            generation,
         })
     })
     .await
@@ -1394,6 +1435,8 @@ async fn thumbnail(
     // workers, behind every other request the page is making.
     let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, ApiError> {
         let rendered = render::png_for_loaded(&document, &fonts, &hrefs, scale)?;
+        // The stored picture stays: it is a write.
+        state.workspace().folder().check()?;
         state.with_index(|index| index.set_thumbnail(&project_id, version, &rendered.bytes));
         Ok(rendered.bytes)
     })
@@ -1590,21 +1633,19 @@ async fn get_document(
 ) -> Result<impl IntoResponse, ApiError> {
     let id = ProjectId::new(id)?;
     let page = parse_page_id(query.page_id)?;
-    state.read_workspace(|_| {
-        let project = state.project_to_read(&id, now_millis())?;
-        let mut session = lock_project(&project)?;
-        let Some(page) = page else {
-            let revision = session.revision();
-            return Ok(document_at_revision(session.document().clone(), revision));
-        };
-        let directory = session.project_dir().to_path_buf();
-        let pages = ProjectPages::attach(&mut *session, &directory, now_millis())?;
-        if !pages.pages().contains(&page) {
-            return Err(assemblash_core::pages::PagesError::UnknownPage(page).into());
-        }
-        let (document, revision) = pages.page_at_revision(&page)?;
-        Ok::<_, ApiError>(document_at_revision(document, revision))
-    })
+    let project = state.project_to_read(&id, now_millis())?;
+    let mut session = lock_project(&project)?;
+    let Some(page) = page else {
+        let revision = session.revision();
+        return Ok(document_at_revision(session.document().clone(), revision));
+    };
+    let directory = session.project_dir().to_path_buf();
+    let pages = ProjectPages::attach(&mut *session, &directory, now_millis())?;
+    if !pages.pages().contains(&page) {
+        return Err(assemblash_core::pages::PagesError::UnknownPage(page).into());
+    }
+    let (document, revision) = pages.page_at_revision(&page)?;
+    Ok(document_at_revision(document, revision))
 }
 
 /// A document, with its revision beside it.
@@ -2494,17 +2535,15 @@ async fn list_pages(
 ) -> Result<Json<crate::pages::PageList>, ApiError> {
     let id = ProjectId::new(id)?;
     let list = tokio::task::spawn_blocking(move || -> Result<_, ApiError> {
-        state.read_workspace(|_| {
-            let project = state.project_to_read(&id, now_millis())?;
-            let mut session = lock_project(&project)?;
-            let mut list = crate::pages::list(&mut session)?;
-            let steps = [&mut list.undo_step, &mut list.redo_step];
-            state.name_requests(id.as_str(), &find, steps.into_iter().flatten().flatten());
-            if query.all_steps {
-                list.all_steps = Some(crate::pages::all_steps(&mut session)?);
-            }
-            Ok::<_, ApiError>(list)
-        })
+        let project = state.project_to_read(&id, now_millis())?;
+        let mut session = lock_project(&project)?;
+        let mut list = crate::pages::list(&mut session)?;
+        let steps = [&mut list.undo_step, &mut list.redo_step];
+        state.name_requests(id.as_str(), &find, steps.into_iter().flatten().flatten());
+        if query.all_steps {
+            list.all_steps = Some(crate::pages::all_steps(&mut session)?);
+        }
+        Ok(list)
     })
     .await
     .map_err(join_error)??;
@@ -2975,13 +3014,11 @@ async fn preview(
     let generation = state.previews().generation(&id);
     let (document, revision, directory) = {
         let id = ProjectId::new(id.clone())?;
-        state.read_workspace(|_| {
-            let project = state.project(&id, now_millis())?;
-            let mut session = lock_project(&project)?;
-            let (document, revision) =
-                crate::pages::read_page_at_revision(&mut session, query.page_id.as_deref())?;
-            Ok::<_, ApiError>((document, revision, session.project_dir().to_path_buf()))
-        })?
+        let project = state.project(&id, now_millis())?;
+        let mut session = lock_project(&project)?;
+        let (document, revision) =
+            crate::pages::read_page_at_revision(&mut session, query.page_id.as_deref())?;
+        (document, revision, session.project_dir().to_path_buf())
     };
     let document = filtered_preview(document, query.only.as_deref(), query.exclude.as_deref())?;
     // The output limits, before the fonts, the assets, and the parse.
@@ -3451,7 +3488,7 @@ async fn review_export(
         // limit for all pages together.
         let limits = pages.is_some() || !plain || sources.len() > 1;
         let paths = state.client_paths();
-        let review = crate::review::review_pages(
+        crate::review::review_pages(
             &sources,
             |document| state.fonts_for(document),
             |document, directory| {
@@ -3463,10 +3500,7 @@ async fn review_export(
             settings,
             crate::review::Files { separate, limits },
             &|error| paths.refusal(error.message(), error.details()),
-        )?;
-        // The images and the fonts came from the folder too.
-        state.workspace().folder().check()?;
-        Ok(review)
+        )
     })
     .await
     .map_err(join_error)??;
@@ -3728,11 +3762,8 @@ async fn get_export(
     let stem = render::safe_stem(stem)?;
 
     let directory = project_directory(&state, id)?;
-    let bytes = state
-        .read_workspace(|_| {
-            crate::export_files::ExportFolder::of_folder(&directory)
-                .read(&format!("{stem}.{extension}"))
-        })?
+    let bytes = crate::export_files::ExportFolder::of_folder(&directory)
+        .read(&format!("{stem}.{extension}"))?
         .ok_or_else(|| {
             ApiError::new(
                 StatusCode::NOT_FOUND,
@@ -3951,12 +3982,10 @@ fn read_page_for_render(
         return read_for_render(state, id);
     }
     let id = ProjectId::new(id)?;
-    state.read_workspace(|_| {
-        let project = state.project(&id, now_millis())?;
-        let mut session = lock_project(&project)?;
-        let document = read(&mut session, page)?;
-        Ok::<_, ApiError>((document, session.project_dir().to_path_buf()))
-    })
+    let project = state.project(&id, now_millis())?;
+    let mut session = lock_project(&project)?;
+    let document = read(&mut session, page)?;
+    Ok((document, session.project_dir().to_path_buf()))
 }
 
 fn read_for_render(

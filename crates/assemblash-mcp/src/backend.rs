@@ -846,7 +846,8 @@ impl Backend {
     /// Every project this server can see.
     pub fn list_projects(&self) -> Result<ProjectList, ApiError> {
         match &self.root {
-            Root::Workspace(state) => state.read_workspace(|workspace| {
+            Root::Workspace(state) => {
+                let workspace = state.workspace();
                 let mut projects = Vec::new();
                 let mut unreadable = Vec::new();
                 for id in workspace.projects()? {
@@ -867,11 +868,11 @@ impl Backend {
                         }
                     }
                 }
-                Ok::<_, ApiError>(ProjectList {
+                Ok(ProjectList {
                     projects,
                     unreadable,
                 })
-            }),
+            }
             Root::SingleProject { directory, name } => {
                 let document = assemblash_core::storage::load(directory)?;
                 Ok(ProjectList {
@@ -1148,7 +1149,7 @@ impl Backend {
     /// draws — the families a text layer may name, and the faces behind
     /// them.
     pub fn list_fonts(&self) -> Result<FontStoreListing, ApiError> {
-        let store = self.read_files(|| self.fonts())?;
+        let store = self.fonts()?;
         Ok(FontStoreListing {
             families: store.families(),
             faces: store.records().to_vec(),
@@ -1437,30 +1438,25 @@ impl Backend {
         })
     }
 
-    /// What `read` takes from files. In a workspace this obeys
-    /// `AppState::read_workspace`.
-    pub(crate) fn read_files<T>(
-        &self,
-        read: impl FnOnce() -> Result<T, ApiError>,
-    ) -> Result<T, ApiError> {
+    /// Refuses when the path of the workspace leads to another folder now.
+    /// One project has no workspace.
+    pub(crate) fn check_workspace(&self) -> Result<(), ApiError> {
         match &self.root {
-            Root::Workspace(state) => state.read_workspace(|_| read()),
-            Root::SingleProject { .. } => read(),
+            Root::Workspace(state) => Ok(state.workspace().folder().check()?),
+            Root::SingleProject { .. } => Ok(()),
         }
     }
 
-    /// [`Backend::read_files`] for one project, without holding the lock any
-    /// longer than the read.
+    /// What `read` takes from one project, without holding the lock any longer
+    /// than the read.
     fn read_session<T>(
         &self,
         project: Option<&str>,
         read: impl FnOnce(&mut assemblash_core::session::Session) -> Result<T, ApiError>,
     ) -> Result<T, ApiError> {
-        self.read_files(|| {
-            let opened = self.open_to_read(project)?;
-            let mut session = lock_project(&opened)?;
-            read(&mut session)
-        })
+        let opened = self.open_to_read(project)?;
+        let mut session = lock_project(&opened)?;
+        read(&mut session)
     }
 
     /// Reads one page without holding the lock any longer than the read.

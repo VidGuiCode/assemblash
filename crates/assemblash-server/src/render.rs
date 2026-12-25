@@ -183,33 +183,22 @@ pub(crate) struct HrefCache {
 impl HrefCache {
     /// The hrefs a render needs, rebuilt only when an asset file changed.
     ///
-    /// Storage failures are the caller's shape: an unreadable asset refuses
-    /// the render, exactly as an uncached build would.
-    pub(crate) fn get(
-        &self,
-        document: &Document,
-        project_dir: &Path,
-    ) -> Result<
-        std::sync::Arc<assemblash_renderer::AssetHrefs>,
-        assemblash_core::storage::StorageError,
-    > {
-        Ok(self.get_keyed(document, project_dir)?.0)
-    }
-
-    /// [`HrefCache::get`], with the number of the build the hrefs came from.
+    /// An unreadable asset refuses the render, exactly as an uncached build
+    /// would. With the hrefs comes the number of the build they came from.
     ///
     /// The number changes when, and only when, the hrefs were built again: an
     /// asset file changed, the document names other assets, or the entry was
     /// evicted. A cache of something made from these hrefs puts the number in
     /// its key. A changed asset file then never serves an old render.
+    ///
+    /// `keep` says after the reading whether the strings can stay here: the
+    /// path can lead to another folder now, and the cache outlives that.
     pub(crate) fn get_keyed(
         &self,
         document: &Document,
         project_dir: &Path,
-    ) -> Result<
-        (std::sync::Arc<assemblash_renderer::AssetHrefs>, u64),
-        assemblash_core::storage::StorageError,
-    > {
+        keep: impl FnOnce() -> Result<(), ApiError>,
+    ) -> Result<(std::sync::Arc<assemblash_renderer::AssetHrefs>, u64), ApiError> {
         let mut fingerprint = Vec::with_capacity(document.assets.len());
         for asset in &document.assets {
             let file = assemblash_core::storage::asset_path(project_dir, asset);
@@ -243,7 +232,9 @@ impl HrefCache {
 
         // Built under the lock on purpose: three renders of one version then
         // read and encode the assets once, not three times.
-        let hrefs = std::sync::Arc::new(assemblash_renderer::data_uris(document, project_dir)?);
+        let hrefs = assemblash_renderer::data_uris(document, project_dir);
+        keep()?;
+        let hrefs = std::sync::Arc::new(hrefs?);
         if !entries.contains_key(project_dir) && entries.len() >= HREF_CACHE_PROJECTS {
             // Bounded, eviction arbitrary: a workspace edit is a small
             // working set, and no entry is ever wrong, only absent.
@@ -1997,6 +1988,28 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    /// The path of the workspace can lead to another folder during a read. The
+    /// cache lives longer than that, so it keeps nothing of this read.
+    #[test]
+    fn the_asset_cache_keeps_nothing_that_was_read_from_another_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut document = Document::new(&mut assemblash_core::UlidIdSource, 10.0, 10.0);
+        let file = folder.path().join("in.png");
+        std::fs::write(&file, b"theirs").unwrap();
+        let ids = &mut assemblash_core::UlidIdSource;
+        let asset = assemblash_core::storage::import_asset(folder.path(), &file, ids);
+        document.assets.push(asset.unwrap());
+        let cache = super::HrefCache::default();
+        let replaced = || Err(assemblash_core::folder::FolderReplaced.into());
+        let refused = cache.get_keyed(&document, folder.path(), replaced);
+        assert_eq!(refused.unwrap_err().code(), "folderReplaced");
+        assert!(cache.entries.lock().unwrap().is_empty());
+        cache
+            .get_keyed(&document, folder.path(), || Ok(()))
+            .unwrap();
+        assert_eq!(cache.entries.lock().unwrap().len(), 1);
+    }
 
     #[test]
     fn lenient_discovery_keeps_base_and_known_run_families_with_legacy_values() {

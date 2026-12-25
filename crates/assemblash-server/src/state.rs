@@ -564,7 +564,7 @@ impl AppState {
             return Ok((fonts.clone(), *generation));
         }
 
-        let fonts = store.load_available_families(&families)?;
+        let fonts = self.read_workspace(|_| store.load_available_families(&families))?;
         assemblash_renderer::check_text_fonts(document, fonts.font_set())?;
         let generation = self
             .inner
@@ -587,10 +587,7 @@ impl AppState {
         document: &Document,
         project_dir: &std::path::Path,
     ) -> Result<std::sync::Arc<assemblash_renderer::AssetHrefs>, ApiError> {
-        self.inner
-            .hrefs
-            .get(document, project_dir)
-            .map_err(ApiError::from)
+        Ok(self.asset_hrefs_keyed(document, project_dir)?.0)
     }
 
     /// [`AppState::asset_hrefs`], with the number of the build the strings
@@ -600,10 +597,9 @@ impl AppState {
         document: &Document,
         project_dir: &std::path::Path,
     ) -> Result<(std::sync::Arc<assemblash_renderer::AssetHrefs>, u64), ApiError> {
-        self.inner
-            .hrefs
-            .get_keyed(document, project_dir)
-            .map_err(ApiError::from)
+        self.inner.hrefs.get_keyed(document, project_dir, || {
+            Ok(self.workspace().folder().check()?)
+        })
     }
 
     /// The preview caches.
@@ -736,11 +732,12 @@ impl AppState {
     }
 
     /// What `read` takes from the workspace, when its folder is still the one
-    /// that this server opened. Each answer that is read from files of the
-    /// workspace or of a project comes through here. The check is after the
-    /// reading, and it goes first when both refuse: nothing from another
-    /// folder is an answer, also not that a page set is missing there.
-    pub fn read_workspace<T, E: Into<ApiError>>(
+    /// that this server opened. For what the server keeps or writes: an open
+    /// project, a page set that an export uses, a cache. The check is after the
+    /// reading, and it goes first when both refuse. An answer that only reads
+    /// has its check in one place for all of them: `from_this_folder` in the
+    /// API, and the call of a tool in the MCP server.
+    fn read_workspace<T, E: Into<ApiError>>(
         &self,
         read: impl FnOnce(&Workspace) -> Result<T, E>,
     ) -> Result<T, ApiError> {
@@ -751,7 +748,7 @@ impl AppState {
 
     /// The page sets of the workspace, by name.
     pub fn page_sets(&self) -> Result<Vec<assemblash_core::page_sets::PageSetName>, ApiError> {
-        self.read_workspace(Workspace::page_sets)
+        Ok(self.workspace().page_sets()?)
     }
 
     /// One page set of the workspace, with its flat, ordered page list.
