@@ -125,8 +125,10 @@ pub fn check_canvas_update(
 ///
 /// An entry that the canvas already has is always accepted. So a client can
 /// change one guide beside a guide that a smaller canvas left outside, or
-/// beside an entry of a later release. Each other entry must be a guide on
-/// the canvas, both edges included, at a position that no other guide has.
+/// beside an entry of a later release. This includes an entry that only went
+/// through JavaScript, which writes `45.0` as `45`. Each other entry must be a
+/// guide on the canvas, both edges included, at a position that no other guide
+/// has.
 ///
 /// [`validate`] does not make these checks, so a document never fails to load
 /// because of its guides.
@@ -156,10 +158,18 @@ pub(crate) fn check_guides_update(
         ]));
     }
     let mut unused: Vec<&GuideEntry> = present.iter().collect();
+    let mut take = |entry: &GuideEntry, is: fn(&GuideEntry, &GuideEntry) -> bool| {
+        let at = unused.iter().position(|kept| is(kept, entry));
+        at.map(|at| unused.remove(at)).is_some()
+    };
+    // The exact entries first, so that a near one does not take their place.
+    let exact: Vec<bool> = entries
+        .iter()
+        .map(|entry| take(entry, |a, b| a == b))
+        .collect();
     let mut errors = Vec::new();
     for (index, entry) in entries.iter().enumerate() {
-        if let Some(at) = unused.iter().position(|kept| *kept == entry) {
-            unused.remove(at);
+        if exact[index] || take(entry, same_entry) {
             continue;
         }
         let Some(guide) = entry.guide() else {
@@ -192,6 +202,43 @@ pub(crate) fn check_guides_update(
     } else {
         Err(ValidationErrors::new(errors))
     }
+}
+
+/// Whether two entries are the same for a client that has one kind of number.
+fn same_entry(kept: &GuideEntry, sent: &GuideEntry) -> bool {
+    match (serde_json::to_value(kept), serde_json::to_value(sent)) {
+        (Ok(kept), Ok(sent)) => same_json(&kept, &sent),
+        _ => false,
+    }
+}
+
+/// Equal JSON values, where a float and an integer can be the same number.
+/// Only an integer that JavaScript has exactly can be one: a larger one comes
+/// back from there as another number near it.
+fn same_json(left: &serde_json::Value, right: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match (left, right) {
+        (Value::Number(a), Value::Number(b)) => a == b || same_number(a, b) || same_number(b, a),
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_json(a, b))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(key, a)| b.get(key).is_some_and(|b| same_json(a, b)))
+        }
+        _ => left == right,
+    }
+}
+
+/// Whether an integer is exact in JavaScript and has the value of a float.
+fn same_number(integer: &serde_json::Number, float: &serde_json::Number) -> bool {
+    const EXACT: i64 = (1 << 53) - 1;
+    float.is_f64()
+        && integer
+            .as_i64()
+            .is_some_and(|value| (-EXACT..=EXACT).contains(&value))
+        && integer.as_f64() == float.as_f64()
 }
 
 fn check_canvas(document: &Document, errors: &mut Vec<ValidationError>) {

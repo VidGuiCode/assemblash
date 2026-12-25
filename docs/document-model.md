@@ -141,7 +141,7 @@ Set the list with the `updateCanvas` operation, the MCP tool `update_canvas`, or
 
 If a different program can edit the project at the same time, send `expectedRevision` with the list (HTTP and MCP). The engine refuses the change when the document is not the one that you read. Without it, your list replaces the guides that the other program added. `expectedVersion` alone is not sufficient: after an undo and a new edit, the same version number has other content. See [One operation layer](automation.md#one-operation-layer). `canvas set` has no such check. It reads and changes the project in one step, and it replaces the full list.
 
-Use a number that JavaScript can hold exactly for a value that your program adds to a guide. Studio sends the full list, and it rounds a larger integer, such as `9007199254740993`. A text keeps its value.
+Use a number that JavaScript can hold exactly for a value that your program adds to a guide. For a larger whole number, such as `9007199254740993`, use a text. Studio sends the full list, and it does not change the guides while such a number stays in the list. Studio 1.17.7 and earlier releases round the number.
 
 The engine refuses these requests, and nothing changes:
 
@@ -159,6 +159,49 @@ assemblash canvas set ./poster --no-guides
 ```
 
 `v` is a vertical guide and `h` is a horizontal guide.
+
+### Layout guides in Studio
+
+**Layout guides…** in the **Guides** section puts the guides of a layout on the page. The command search has the same command.
+
+1. Select a layout: **3 columns**, **12 columns**, or **3 × 3 grid**.
+2. Select an area: **Page** or **Safe area**. The safe area needs margins that are applied.
+3. Look at the preview. The dialog also says how many guides the layout replaces.
+4. Select **Add guides** or **Replace guides**.
+
+The layout replaces all guides of the page that Studio knows. An entry of a different program stays. The change is one `updateCanvas` operation, and one undo brings the old guides back. After it, the lines are usual guides: move, add, or remove each one. The document does not store the layout. If you change the page size, the guides stay in their position. Use the dialog again.
+
+If the size, the margins, the guides, the bleed, or the background of the page change while the dialog is open, Studio shows the new page and asks you to check the preview. A change from one whole number above 9007199254740991, or below -9007199254740991, to another one can give no new message, because a browser can read both as the same number. Studio does not replace the guides in this case. A change of a layer while the dialog is open does not stop the layout. If a different client changes the page after you confirm and before the layout is saved, Studio does not replace the guides, also when only a layer changed. Studio gives the reason.
+
+If an entry that stays in the list has a whole number above 9007199254740991 or below -9007199254740991, Studio does not change the guides, because a browser cannot keep each such number exactly. You can remove the guide that has the number, if no other entry in the list has such a number. **Layout guides** does nothing while any guide or entry of the page has such a number, also a guide that the layout replaces. Remove this guide first.
+
+For each axis, Studio divides the area into equal cells:
+
+```text
+line k = start margin + k × (page size − start margin − end margin) ÷ number of cells
+```
+
+- For **Page**, the two margins are 0, and the page edges get no guide. A layer snaps to a page edge without a guide.
+- For **Safe area**, there is also a guide on each margin line of the axis that has cells. A margin of 0 gets no guide.
+- A line between two cells is rounded to 0.001 px. A margin line has its exact position, so a layer that snaps to it is not outside the safe area.
+- A column layout has no horizontal guides.
+- The cells have no space between them.
+
+Example: 3 columns on a page with a width of 900 give guides at 300 and 600. With a left margin of 30 and a right margin of 90, the guides are at 30, 290, 550, and 810.
+
+A program can send the same list with `updateCanvas`, `update_canvas`, or `canvas set`:
+
+```sh
+assemblash canvas set ./poster --guides v:300,v:600
+```
+
+When the rulers show, a drag that starts on a guide moves the guide, not the layer below it. To move only layers, turn off **Show rulers**. The guides stay visible, and layers still snap to them.
+
+### Guides in copies and templates
+
+**Duplicate**, **Copy project**, and **Use template** copy the guides, the margins, and the bleed of each page. **Duplicate page** copies them for one page. The copy has no link to its source: a change to the copy never changes the source.
+
+A project is a template only when it has a slot. **Copy project** also copies a project that has only a layout. If Studio cannot confirm that an edit that waits before the copy was saved, it makes no copy and gives the reason.
 
 ## Pages of a project
 

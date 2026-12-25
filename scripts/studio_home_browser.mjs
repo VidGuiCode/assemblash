@@ -295,6 +295,7 @@ try {
   await opened("new-copy");
   const copy = read(source("new-copy"));
   assert.equal(copy.version, 0);
+  assert.equal(copy.name, "new-copy", "a copy has the name that the person typed");
   assert.notEqual(copy.id, read(source(ids[2])).id);
   assert.equal(copy.slots[0].layer, copy.layers[0].id);
   assert.notEqual(copy.slots[0].layer, read(source(ids[2])).slots[0].layer);

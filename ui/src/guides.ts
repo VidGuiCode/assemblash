@@ -9,11 +9,12 @@
  */
 
 import type { Document } from "./api.js";
+import { safeMargins, type Sides } from "./measure.js";
 
 export type GuideAxis = "horizontal" | "vertical";
 /** A guide, with any key that a later release adds. */
 export interface Guide { axis: GuideAxis; position: number; [key: string]: unknown }
-type Canvas = Pick<Document["canvas"], "width" | "height"> & { guides?: unknown };
+type Canvas = Pick<Document["canvas"], "width" | "height"> & { guides?: unknown; margins?: Partial<Sides> | null };
 
 /** The most guides that the engine accepts on one page. */
 export const MAX_GUIDES = 200;
@@ -23,12 +24,14 @@ export type GuideEdit =
   | { kind: "move"; guide: Guide; position: number }
   | { kind: "remove"; guide: Guide }
   /** Removes the guides that the person saw. */
-  | { kind: "clear"; guides: readonly Guide[] };
+  | { kind: "clear"; guides: readonly Guide[] }
+  /** Replaces the guides that Studio knows. `seen` is the key of the offers that the person saw. */
+  | { kind: "layout"; name: LayoutName; area: LayoutArea; seen: string };
 
-export type GuideFault = "duplicate" | "outside" | "tooMany" | "gone" | "unreadable";
+export type GuideFault = "duplicate" | "outside" | "tooMany" | "gone" | "unreadable" | "changed" | "noRoom" | "number" | "noArea" | "tooSmall" | "same";
 /** Why an edit cannot be made. Nothing was sent. */
 export class GuideProblem extends Error {
-  constructor(readonly fault: GuideFault, readonly axis: GuideAxis | null = null, readonly size = 0) {
+  constructor(readonly fault: GuideFault, readonly axis: GuideAxis | null = null, readonly size = 0, readonly count = 0) {
     super(fault);
     this.name = "GuideProblem";
   }
@@ -61,11 +64,139 @@ export function onPage(canvas: Canvas, guide: Guide): boolean {
   return guide.position >= 0 && guide.position <= guideSpace(canvas, guide.axis);
 }
 
-/** The complete new list for one edit, on top of `canvas`. */
+export interface GuideLine { axis: GuideAxis; position: number }
+export const LAYOUTS = { columns3: { x: 3, y: 1 }, columns12: { x: 12, y: 1 }, grid3: { x: 3, y: 3 } } as const;
+export type LayoutName = keyof typeof LAYOUTS;
+export type LayoutArea = "page" | "safe";
+export interface Layout {
+  /** Vertical lines, then horizontal lines, each from the page start. */
+  lines: GuideLine[];
+  /** The size of one cell, not rounded. */
+  cell: { width: number; height: number };
+}
+
+const round3 = (value: number): number => Math.round(value * 1000) / 1000;
+
+/** The lines of one axis with `cells` equal cells between two margins. `null` when a cell is smaller than one pixel. */
+function axisLayout(size: number, start: number, end: number, cells: number): number[] | null {
+  if (cells === 1) return [];
+  const to = size - end, space = to - start;
+  if (!(space >= cells - 1e-6)) return null;
+  const lines = Array.from({ length: cells - 1 }, (_, at) => round3(start + ((at + 1) * space) / cells));
+  if (start > 0) lines.unshift(start);
+  if (end > 0) lines.push(to);
+  // A margin can be too small to move the number of the page edge, which needs no line.
+  return lines.filter((line) => line > 0 && line < size);
+}
+
+/** The guides of a layout, or `null` when it does not fit, or when the page has no safe area. */
+export function layoutLines(canvas: Canvas, name: LayoutName, area: LayoutArea): Layout | null {
+  const margins = area === "safe" ? safeMargins(canvas) : { top: 0, right: 0, bottom: 0, left: 0 };
+  if (!margins) return null;
+  const { x, y } = LAYOUTS[name];
+  const vertical = axisLayout(canvas.width, margins.left, margins.right, x);
+  const horizontal = axisLayout(canvas.height, margins.top, margins.bottom, y);
+  if (!vertical || !horizontal) return null;
+  return {
+    lines: [
+      ...vertical.map((position): GuideLine => ({ axis: "vertical", position })),
+      ...horizontal.map((position): GuideLine => ({ axis: "horizontal", position })),
+    ],
+    cell: { width: (canvas.width - margins.left - margins.right) / x, height: (canvas.height - margins.top - margins.bottom) / y },
+  };
+}
+
+/** What one layout would do to a canvas: the finished operation, or why there is none. */
+export interface LayoutOffer {
+  layout: Layout | null;
+  result: { op: "updateCanvas"; guides: unknown[] } | GuideProblem;
+}
+/** The offers for a canvas. The button of the dialog takes its operation from here. */
+export interface LayoutOffers {
+  of(name: LayoutName, area: LayoutArea): LayoutOffer;
+  /**
+   * The text of the complete canvas, which the dialog draws, and of each
+   * operation or refusal. So it changes when the drawing or an offer changes,
+   * for any reason. It has all offers, and not only the selected one: a choice
+   * of the person does not change it.
+   */
+  key: string;
+}
+
+export function layoutOffers(canvas: Canvas): LayoutOffers {
+  const all = new Map<string, LayoutOffer>();
+  for (const name of Object.keys(LAYOUTS) as LayoutName[]) for (const area of ["page", "safe"] as const) all.set(`${name} ${area}`, layoutOffer(canvas, name, area));
+  const texts = [...all].map(([choice, { result }]) => [choice, result instanceof GuideProblem ? [result.fault, result.count] : result]);
+  // The server writes no empty list, and the page shows an own removal as one.
+  const { guides, ...rest } = canvas;
+  return { of: (name, area) => all.get(`${name} ${area}`)!, key: JSON.stringify([rest, guides ?? [], texts]) };
+}
+
+function layoutOffer(canvas: Canvas, name: LayoutName, area: LayoutArea): LayoutOffer {
+  if (unreadableGuides(canvas)) return { layout: null, result: new GuideProblem("unreadable") };
+  // Also in a guide that would go away: another client can change such a number,
+  // and this page reads the same one. So the person removes this guide first.
+  if (isRounded(canvas.guides)) return { layout: null, result: new GuideProblem("number") };
+  if (area === "safe" && !safeMargins(canvas)) return { layout: null, result: new GuideProblem("noArea") };
+  const layout = layoutLines(canvas, name, area);
+  if (!layout) return { layout, result: new GuideProblem("tooSmall") };
+  if (sameLayout(canvas, layout.lines)) return { layout, result: new GuideProblem("same") };
+  const others = guideList(canvas).filter((entry) => !isGuide(entry));
+  const guides = layoutList(canvas, others, layout.lines);
+  if (guides.length > Math.max(MAX_GUIDES, guideList(canvas).length)) return { layout, result: new GuideProblem("noRoom", null, 0, others.length) };
+  if (isRounded(guides)) return { layout, result: new GuideProblem("number") };
+  return { layout, result: { op: "updateCanvas", guides } };
+}
+
+const guideList = (canvas: Canvas): unknown[] => Array.isArray(canvas.guides) ? canvas.guides : [];
+
+/** Whether the guides of the page are these lines already, in any order. */
+export function sameLayout(canvas: Canvas, lines: readonly GuideLine[]): boolean {
+  const places = (list: readonly GuideLine[]): string => list.map(({ axis, position }) => `${axis}:${position}`).sort().join();
+  return places(guidesOf(canvas)) === places(lines);
+}
+
+function layoutList(canvas: Canvas, others: readonly unknown[], lines: readonly GuideLine[]): unknown[] {
+  const known = guidesOf(canvas);
+  // A guide that stays in its place keeps the keys that Studio does not know.
+  return [...others, ...lines.map(({ axis, position }) => {
+    const at = known.findIndex((guide) => guide.axis === axis && guide.position === position);
+    return at < 0 ? { axis, position } : known.splice(at, 1)[0]!;
+  })];
+}
+
+/**
+ * Whether a value has a whole number that this page cannot have exactly. A
+ * larger one was rounded when the document was read, and it is still too large
+ * after that. A number with decimals does not change.
+ */
+function isRounded(value: unknown): boolean {
+  if (typeof value === "number") return Number.isInteger(value) && !Number.isSafeInteger(value);
+  return typeof value === "object" && value !== null && Object.values(value).some(isRounded);
+}
+
+/**
+ * The complete new list for one edit, on top of `canvas`. An entry that stays
+ * goes back to the server as this page read it, so an entry with a number that
+ * the page changed stops the edit.
+ */
 export function editedGuides(edit: GuideEdit, canvas: Canvas): unknown[] {
+  const list = newList(edit, canvas);
+  if (isRounded(list)) throw new GuideProblem("number");
+  return list;
+}
+
+function newList(edit: GuideEdit, canvas: Canvas): unknown[] {
   if (edit.kind === "clear" && unreadableGuides(canvas)) return [];
   if (unreadableGuides(canvas)) throw new GuideProblem("unreadable");
   const list: unknown[] = Array.isArray(canvas.guides) ? [...canvas.guides] : [];
+  if (edit.kind === "layout") {
+    const offers = layoutOffers(canvas);
+    if (offers.key !== edit.seen) throw new GuideProblem("changed");
+    const { result } = offers.of(edit.name, edit.area);
+    if (result instanceof GuideProblem) throw result;
+    return result.guides;
+  }
   const take = (guide: Guide): number => list.findIndex((entry) => same(entry, guide));
   if (edit.kind === "clear") {
     for (const guide of edit.guides) {

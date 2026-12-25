@@ -272,7 +272,7 @@ try {
   // Quiet for a moment, so that a request that starts late is seen.
   const quiet = async () => {
     for (let count = 0; count < 5; count += 1) {
-      await page.waitFor(`!document.querySelector("#save-state").textContent.includes("Working")`, "the queue to finish");
+      await page.waitFor(`!/Working|Saving/.test(document.querySelector("#save-state").textContent)`, "the queue to finish");
       await pause(60);
     }
   };

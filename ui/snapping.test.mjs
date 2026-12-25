@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { modifierResizedBounds, rotatedRectBounds } from "./.test-dist/geometry.js";
+import { layoutLines } from "./.test-dist/guides.js";
 import { hasLine, resizeMarks, snapLines, snapMove, snapResize } from "./.test-dist/snapping.js";
 
 const layer = (id, x, y, width, height, more = {}) => ({ id, type: "shape", visible: true, transform: { x, y, width, height, rotation: 0 }, ...more });
@@ -146,4 +147,13 @@ test("a drag costs the same work on a full page", () => {
   }
   snapMove({ x: 0, y: 0, width: 50, height: 50 }, 333, 222, lines, 6);
   assert.ok(reads < 200, `${reads} reads`);
+});
+
+test("the edge guides of a layout and the margin lines are one line", () => {
+  const a4 = { width: 793.7007874, height: 1122.519685, margins: { top: 37.7952756, right: 37.7952756, bottom: 37.7952756, left: 37.7952756 } };
+  const { lines } = layoutLines(a4, "grid3", "safe");
+  const both = snapLines(page({ canvas: { ...a4, guides: lines } }));
+  const margins = snapLines(page({ canvas: a4 }));
+  // Two more lines on each axis, for the cells. The edges add none.
+  for (const axis of ["x", "y"]) assert.equal(both[axis].edges.length, margins[axis].edges.length + 2);
 });

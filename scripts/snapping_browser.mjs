@@ -122,7 +122,7 @@ try {
   const key = (type, name, code, modifiers = 0) => page.send("Input.dispatchKeyEvent", { type, key: name, code, modifiers, windowsVirtualKeyCode: { Escape: 27, Control: 17, Delete: 46 }[name] });
   const still = async (name) => {
     await pause(60);
-    await page.waitFor(`document.querySelector("#canvas").dataset.view === "settled" && document.querySelector("#canvas-image")?.naturalWidth > 0 && !document.querySelector("#save-state").textContent.includes("Working")`, name, 20000);
+    await page.waitFor(`document.querySelector("#canvas").dataset.view === "settled" && document.querySelector("#canvas-image")?.naturalWidth > 0 && !/Working|Saving/.test(document.querySelector("#save-state").textContent)`, name, 20000);
   };
   /** Waits until the page shows the stored state. */
   const follow = async (name) => {

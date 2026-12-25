@@ -587,6 +587,38 @@ fn variants_as_a_pdf_are_one_page_each_in_the_order_asked_for() {
         assert_eq!(images[index], decode_png(&png), "{name}");
     }
 
+    // Guides on the template change no variant.
+    let read = |name: &str| std::fs::read(project.join("exports").join(name)).unwrap();
+    let files = ["one.png", "two.png", "three.png", "batch.pdf"];
+    let without = files.map(read);
+    run(&[
+        "canvas",
+        "set",
+        text(&project),
+        "--guides",
+        "v:133.333,v:266.667,h:66.667,h:133.333",
+    ]);
+    for more in [&[][..], &["--format", "pdf", "--name", "batch"][..]] {
+        let mut args = vec![
+            "variants",
+            text(&project),
+            "--values",
+            text(&values),
+            "--font-store",
+            text(&store_dir),
+        ];
+        args.extend(more);
+        for name in &files {
+            let _ = std::fs::remove_file(project.join("exports").join(name));
+        }
+        run(&args);
+        for (name, wanted) in files.iter().zip(&without) {
+            if name.ends_with(".pdf") != more.is_empty() {
+                assert!(read(name) == *wanted, "guides changed {name}");
+            }
+        }
+    }
+
     // A name without pdf is refused before anything is written.
     let complaint = run_failing(&[
         "variants",

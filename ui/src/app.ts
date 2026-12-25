@@ -60,10 +60,11 @@ import { mountFontSelectorMantine as mountFontSelector } from "./font-selector-m
 import { mountFontsMantine } from "./fonts-mantine.js";
 import { formatCount, formatNumber, getLocale, setLocale, t as translate, type MessageKey } from "./i18n.js";
 import { ActionQueue } from "./queue.js";
-import type { QueueSettlement } from "./queue.js";
+import type { EditWatch, QueueSettlement } from "./queue.js";
 import { mountProjectCreate } from "./project-create-mantine.js";
 import { stepActor, stepLabel } from "./activity-view.js";
 import { mountNamePrompt } from "./name-prompt-mantine.js";
+import { mountLayoutGuides } from "./layout-guides-mantine.js";
 import { mountStepQuestion } from "./step-question-mantine.js";
 import { StepLedger, type Direction } from "./steps.js";
 import { dropdownOf, KEY_CONTROLS, KeyboardOwner, panelHome, placeOf } from "./panel-focus.js";
@@ -746,6 +747,21 @@ dom.projectMenu.addEventListener("focusout", (event) => {
 const namePrompt = mountNamePrompt();
 const stepQuestion = mountStepQuestion();
 const generatedDialog = mountGeneratedDialog();
+const layoutGuides = mountLayoutGuides<EditTarget>({
+  target() {
+    // One of the two is open: the question has the keyboard.
+    if (stepQuestion.isOpen()) return null;
+    const target = shownTarget();
+    return target && { target, page: guidePage(target) };
+  },
+  apply: editGuides,
+  waits(target) {
+    if (canvasForm?.form.isConnected) canvasForm.keep();
+    const texts = tabs.active?.record.canvasDrafts.get(target.document)?.texts ?? {};
+    return Object.keys(texts).some((field) => !field.startsWith("bleed."));
+  },
+  canvas: dom.canvas,
+});
 
 function requestName(
   titleKey: MessageKey,
@@ -789,12 +805,14 @@ let shapeControlErrorsSelection = "";
  * earlier ones. Busy chrome and error text are the queue's and `report`'s
  * business now, so nothing here decides whether "now" is a good moment.
  */
-async function guard(what: string, run: () => Promise<void>, kind: "write" | "read" | "background" = "write"): Promise<void> {
+/** `edits` is the project whose steps or pages it changes: see `watchEdits`. */
+async function guard(what: string, run: () => Promise<void>, kind: "write" | "read" | "background" = "write", edits?: string): Promise<void> {
   await queue.enqueue({
     label: what,
     coalesceKey: null,
     background: kind === "background",
     reads: kind !== "write",
+    edits,
     run: async () => {
       const target = shownTarget();
       try {
@@ -908,17 +926,19 @@ function connectionMessage(error: api.ConnectionError): string {
 function report(_what: string, error: unknown): void {
   noteRefusal();
   setSaveState("ph-warning-circle", "save.needsAttention");
-  if (error instanceof api.ApiError) {
-    say(apiErrorMessage(error), "error");
-  } else if (error instanceof NoFonts) {
-    say(translate("fonts.noneInstalled"), "error");
-  } else if (error instanceof GuideProblem) {
-    say(guideProblemMessage(error), "error");
-  } else if (error instanceof api.ConnectionError) {
-    say(connectionMessage(error), "error");
-  } else {
-    say(translate("errors.unexpected", { message: String(error) }), "error");
-  }
+  say(errorMessage(error), "error");
+}
+
+/** A refusal of Studio itself, with its text for the person. */
+class Refusal extends Error {}
+
+function errorMessage(error: unknown): string {
+  if (error instanceof Refusal) return error.message;
+  if (error instanceof api.ApiError) return apiErrorMessage(error);
+  if (error instanceof NoFonts) return translate("fonts.noneInstalled");
+  if (error instanceof GuideProblem) return guideProblemMessage(error);
+  if (error instanceof api.ConnectionError) return connectionMessage(error);
+  return translate("errors.unexpected", { message: String(error) });
 }
 
 /**
@@ -1483,6 +1503,7 @@ const waitingSteps = new Set<WaitingStep>();
 function drawUndoState(): void {
   if (!state.project) return;
   const list = pageLists.get(state.project);
+  const had = document.activeElement;
   // A step that waits for its answer makes the opposite step possible.
   const waits = (direction: Direction) => [...waitingSteps].some((step) => step.project === state.project && step.direction === direction);
   if (list) {
@@ -1491,6 +1512,14 @@ function drawUndoState(): void {
   } else if (historySnapshot) {
     enableStep(dom.undo, historySnapshot.position !== 0);
     enableStep(dom.redo, historySnapshot.position < historySnapshot.head);
+  }
+  // A button that goes off loses the keyboard. The other one must not get it: a
+  // person who presses Enter until the last undo would redo.
+  if (had && (had === dom.undo || had === dom.redo) && (had as HTMLButtonElement).disabled) {
+    const both = dom.undo.parentElement!;
+    both.tabIndex = -1;
+    both.addEventListener("blur", () => both.removeAttribute("tabindex"), { once: true });
+    both.focus({ preventScroll: true });
   }
 }
 
@@ -1742,7 +1771,7 @@ function editGuides(edit: GuideEdit, target: EditTarget): GuideProblem | null {
   }
   const echo = guideEcho;
   // A new guide that does not show would look like a fault.
-  if (edit.kind === "add" && !overlaySwitches().guides) toggleOverlay("guides");
+  if ((edit.kind === "add" || edit.kind === "layout") && !overlaySwitches().guides) toggleOverlay("guides");
   drawGuides();
   void send("edit guides", (doc) => guidesOperation(edit, doc.canvas) as Operation, undefined, target).finally(() => {
     if (guideEcho !== echo) return;
@@ -1750,6 +1779,11 @@ function editGuides(edit: GuideEdit, target: EditTarget): GuideProblem | null {
     drawGuides();
   });
   return null;
+}
+
+/** The name of a page in the store of `showGuides`. */
+function guidePage({ project, document }: EditTarget): string {
+  return `${project}:${document}`;
 }
 
 /** Draws the guide lines, the strips that take the pointer, and the list. */
@@ -1793,7 +1827,7 @@ function drawGuides(): void {
       dom.overlay.insertBefore(grip, handles);
     }
   }
-  showGuides({ page: `${target.project}:${target.document}`, canvas });
+  showGuides({ page: guidePage(target), canvas });
 }
 
 el("rulers").addEventListener("pointerdown", (event) => {
@@ -1802,13 +1836,13 @@ el("rulers").addEventListener("pointerdown", (event) => {
 });
 
 /** Queues an action that belongs to the project on the screen now. */
-async function guardProject(what: string, run: (project: string) => Promise<void>, writes = true): Promise<void> {
+async function guardProject(what: string, run: (project: string) => Promise<void>, writes = true, edits = false): Promise<void> {
   const project = state.project;
   if (!project) return;
   await guard(what, async () => {
     requireProject(project);
     await run(project);
-  }, writes ? "write" : "read");
+  }, writes ? "write" : "read", edits ? project : undefined);
 }
 
 /**
@@ -1866,7 +1900,7 @@ function editPages(what: string, plan: (pages: readonly string[], project: strin
       pagesBusy = false;
       drawPageControls();
     }
-  });
+  }, true, true);
 }
 
 /** Adds a blank page after another one, or at the start, and shows it. */
@@ -3431,7 +3465,7 @@ function drawInspectorContent(): void {
         mountedInspectorWidgets.push(mountGuidePanel(dockSection(dom.advancedInspector, "Guides"), (edit) => {
           const problem = editGuides(edit, target);
           return problem && guideProblemMessage(problem);
-        }, (message) => say(message, "error")));
+        }, (message) => say(message, "error"), layoutGuides.open));
       }
     }
     return;
@@ -5150,6 +5184,7 @@ async function queueEdit(what: string, edit: PendingEdit, attempt: EditAttempt, 
   await queue.enqueue({
     label: what,
     coalesceKey: key,
+    edits: edit.target.project,
     run: async () => {
       const result = await writeEdit(edit, attempt, needs);
       saved = true;
@@ -5197,7 +5232,7 @@ async function submitRuns(draft: RunsDraft): Promise<RunsSubmit> {
     takeOver(from, doc);
     applyDocument(doc);
     say(translate("status.editDone", { version: result.version }));
-  });
+  }, { edits: draft.capture.project });
   if (outcome.status === "applied") return { status: "applied" };
   report("apply runs", outcome.error);
   return { status: acknowledged ? "committed" : outcome.error instanceof api.ApiError && !api.isUncertain(outcome.error) ? "refused" : "unknown", error: acknowledged ? translate("runs.committed") : outcome.error instanceof api.ApiError ? apiErrorMessage(outcome.error) : `${translate("runs.failed")} ${String(outcome.error)}` };
@@ -6995,6 +7030,8 @@ function adoptTab(entry: TabEntry<TabRecord> | null): void {
   homeReturn = null;
   const record = entry?.record;
   state = record?.state ?? blankState(null);
+  // What shows the guides must not show the page before while this one loads.
+  showGuides(null);
   setPaintDocument(state.document);
   setProjectAssets(state.project, state.document);
   layerQuery = record?.layerQuery ?? "";
@@ -7671,7 +7708,7 @@ function startStep(direction: Direction): void {
     if (before?.failed || stepQuestion.count() !== questions || opposite && !opposite.done) return;
     await takeKnownStep(project, direction);
     own.done = stepQuestion.count() === questions;
-  }).finally(() => {
+  }, true, true).finally(() => {
     waitingSteps.delete(own);
     drawUndoState();
   });
@@ -7717,6 +7754,7 @@ function askStep(project: string, direction: Direction, list: api.PageList, chan
     return;
   }
   const index = list.pages.findIndex((page) => page.pageId === step.pageId);
+  layoutGuides.close();
   stepQuestion.ask({
     direction, project, changed, transaction: step.transaction,
     text: () => ({
@@ -7734,7 +7772,7 @@ function askStep(project: string, direction: Direction, list: api.PageList, chan
         if (!stepIsAnother(error)) throw error;
         askStep(project, direction, await readSteps(project), true);
       }
-    }),
+    }, true, true),
   });
   // The page can show what the other client made while the person decides.
   void guard("follow", () => refresh(), "background");
@@ -8322,6 +8360,7 @@ function showCommands(): void {
       field?.focus();
       field?.scrollIntoView({ block: "center" });
     }, undefined, guideWords);
+    action("layouts.open", "ph-columns", layoutGuides.open, undefined, `${guideWords} grid columns layout ${translate("layouts.words")}`);
     for (const { name, label, icon } of OVERLAYS) {
       action(label, icon, () => toggleOverlay(name), "view.menu", name === "guides" ? guideWords : undefined);
     }
@@ -8685,22 +8724,34 @@ function renameProjectFlow(id: string, currentName: string | null): void {
   });
 }
 
+/** Of the form of a copy that is open, or that was cancelled. */
+let formEdits: EditWatch | null = null;
+
 /**
  * Offers a copy of one project under a new name, then opens the copy.
  *
  * The engine copies the project with fresh ids and an empty history, so the
- * copy starts its own undo and the source is not changed.
+ * copy starts its own undo and the source is not changed. A copy without an
+ * edit that the page showed is not what the person asked for, so it is not made.
  */
 function duplicateProjectFlow(id: string, currentName: string | null): void {
+  // The person copies the project as the page shows it, with the edits that
+  // wait. One of them can be refused while the person types the name.
+  formEdits?.stop();
+  const edits = formEdits = queue.watchEdits(id);
   requestName("projects.duplicateTitle", "common.name", "projects.duplicate", (name) => {
+    // From here the watch belongs to this copy.
+    formEdits = null;
     void guard("copy project", async () => {
+      // With the reason: a later action can have replaced the message of the refusal.
+      if (edits.refused) throw new Refusal(translate("projects.notDuplicated", { reason: errorMessage(edits.refused.error) }));
       if (!roomForProject()) return;
       const copy = await api.duplicateProject(id, name);
       // Said after the copy opens: opening says "Opened …", and that line
       // would replace this one at once.
       if (!await openCreatedProject(copy.id)) return;
       say(translate("projects.duplicated", { name: currentName ?? id, newName: copy.id }));
-    });
+    }).finally(edits.stop);
   });
 }
 
@@ -8879,7 +8930,9 @@ configureActivity({
   },
   undo(entry) {
     void guard("undo agent step", async () => {
-      if (!entry.canUndo || !await activityTarget(entry)) return;
+      if (!entry.canUndo) return;
+      // What waits behind it must know that nothing was undone.
+      if (!await activityTarget(entry)) throw new Refusal(currentStatusKind() === "error" ? currentStatusMessage() : translate("activity.layerMissing"));
       try {
         const result = await api.undoAgentStep(entry.project, entry.transaction, entry.version);
         say(translate("status.undoDone", { version: result.version }));
@@ -8887,13 +8940,12 @@ configureActivity({
         if (error instanceof api.ApiError && (error.code === "agentStepChanged" || error.code === "versionConflict")) {
           await refresh();
           void readActivity();
-          say(translate("activity.agentStepChanged"), "error");
-          return;
+          throw new api.ApiError("agentStepChanged", "step not undone", null);
         }
         throw error;
       }
       await refresh();
-    });
+    }, "write", entry.project);
   },
 });
 

@@ -206,3 +206,61 @@ test("a background refresh preserves the refusal indicator until a user action s
     { active: false, background: false },
   ]);
 });
+
+// --- a copy, which must have each edit that the page showed ----------------------
+
+const failing = (edits, message = "refused") => ({ label: "edit", coalesceKey: null, edits, run: async () => { throw new Error(message); } });
+const passing = (edits) => ({ label: "edit", coalesceKey: null, edits, run: async () => {} });
+
+test("a watch has the first refusal of an edit of its project, from its start on", async () => {
+  const queue = new ActionQueue();
+  await queue.enqueue(failing("p", "before"));
+  const gate = deferred();
+  queue.enqueue({ label: "runs", coalesceKey: null, edits: "p", run: async () => { await gate.promise; throw new Error("first"); } });
+  queue.enqueue(failing("q"));
+  const watch = queue.watchEdits("p"), other = queue.watchEdits("r");
+  assert.equal(watch.refused, null, "the person saw the refusals from before");
+  gate.resolve();
+  await queue.enqueue(failing("p", "second"));
+  assert.equal(watch.refused.error.message, "first", "the first reason explains the ones behind it");
+  assert.equal(other.refused, null);
+  other.stop();
+  await queue.enqueue(failing("r"));
+  assert.equal(other.refused, null);
+});
+
+test("what is not an edit of the project does not stop a copy", async () => {
+  const queue = new ActionQueue();
+  const watch = queue.watchEdits("p");
+  queue.enqueue(passing("p"));
+  queue.enqueue(failing(undefined));
+  await queue.outcome("follow", async () => { throw new Error("read"); }, { background: true });
+  assert.equal(watch.refused, null);
+  await queue.outcome("runs", async () => { throw new Error("runs"); }, { edits: "p" });
+  assert.equal(watch.refused.error.message, "runs");
+});
+
+test("an edit that a newer one replaced counts with the end of the newer one", async () => {
+  const queue = new ActionQueue();
+  const gate = deferred();
+  queue.enqueue({ label: "gate", coalesceKey: null, reads: true, run: () => gate.promise });
+  const watch = queue.watchEdits("p");
+  queue.enqueue({ ...passing("p"), coalesceKey: "same" });
+  const last = queue.enqueue({ ...failing("p"), coalesceKey: "same" });
+  gate.resolve();
+  await last;
+  assert.equal(watch.refused.error.message, "refused");
+});
+
+test("an undo behind a copy that fails is for nothing, as behind each failed action", async () => {
+  // As `startStep` does it. Finding 1 of the review: the undo took the saved step before.
+  const queue = new ActionQueue();
+  const gate = deferred();
+  queue.enqueue({ label: "copy", coalesceKey: null, run: async () => { await gate.promise; throw new Error("projectExists"); } });
+  const before = queue.lastWrite;
+  let taken = 0;
+  const undo = queue.enqueue({ label: "undo", coalesceKey: null, edits: "p", run: async () => { if (!before?.failed) taken++; } });
+  gate.resolve();
+  await undo;
+  assert.equal(taken, 0);
+});

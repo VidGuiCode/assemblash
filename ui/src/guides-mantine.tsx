@@ -6,12 +6,13 @@ import { ActionIcon, Button, Group, SegmentedControl, Stack, Text, TextInput } f
 import { guidesOf, onPage, unreadableGuides, GuideProblem, MAX_GUIDES, type Guide, type GuideAxis, type GuideEdit } from "./guides.js";
 import { formatNumber, getLocale, numberText, readNumber, t } from "./i18n.js";
 import { mountMantinePortal, useLocaleRevision } from "./mantine-root.js";
+import type { Sides } from "./measure.js";
 import { overlaySwitches, subscribeOverlays, toggleOverlay } from "./page-overlays.js";
 
 export interface GuideView {
   /** The page. Typed text never goes from one page to another. */
   page: string;
-  canvas: { width: number; height: number; guides?: unknown };
+  canvas: { width: number; height: number; guides?: unknown; margins?: Partial<Sides> | null };
 }
 
 let view: GuideView | null = null;
@@ -26,6 +27,11 @@ function subscribe(listener: () => void): () => void {
   return () => { listeners.delete(listener); };
 }
 
+/** The guides of the page on the screen, or `null` while there is no page. */
+export function useGuideView(): GuideView | null {
+  return useSyncExternalStore(subscribe, () => view);
+}
+
 export function guideProblemMessage(problem: GuideProblem): string {
   switch (problem.fault) {
     case "duplicate": return t("guides.duplicate");
@@ -33,6 +39,12 @@ export function guideProblemMessage(problem: GuideProblem): string {
     case "tooMany": return t("guides.tooMany", { limit: formatNumber(MAX_GUIDES) });
     case "gone": return t("guides.gone");
     case "unreadable": return t("guides.unreadable");
+    case "number": return t("guides.number");
+    case "changed": return t("layouts.refused");
+    case "noArea": return t("layouts.marginsGone");
+    case "tooSmall": return t("layouts.tooSmall");
+    case "same": return t("layouts.same");
+    case "noRoom": return t("layouts.noRoom", { count: formatNumber(problem.count), limit: formatNumber(MAX_GUIDES) });
   }
 }
 
@@ -122,9 +134,9 @@ function AddGuide({ edit }: { edit: Edit }) {
   </form>;
 }
 
-function GuidePanel({ edit, refused }: { edit: Edit; refused: (message: string) => void }) {
+function GuidePanel({ edit, refused, layout }: { edit: Edit; refused: (message: string) => void; layout: () => void }) {
   useLocaleRevision();
-  const now = useSyncExternalStore(subscribe, () => view);
+  const now = useGuideView();
   const { rulers } = useSyncExternalStore(subscribeOverlays, overlaySwitches);
   const root = useRef<HTMLDivElement>(null);
   /** Where the focus goes after Enter or a removal: the row leaves the page then. */
@@ -157,17 +169,25 @@ function GuidePanel({ edit, refused }: { edit: Edit; refused: (message: string) 
       leftSection={<i className="ph ph-ruler" aria-hidden="true" />} onClick={() => toggleOverlay("rulers")}>{t("view.rulers")}</Button>}
     {unreadable
       ? <Text size="xs" role="status">{t("guides.unreadable")}</Text>
-      : <AddGuide key={getLocale()} edit={edit} />}
+      : <>
+        <AddGuide key={getLocale()} edit={edit} />
+        <Button id="guides-layout" data-once type="button" size="xs" variant="default" fullWidth aria-haspopup="dialog"
+          leftSection={<i className="ph ph-columns" aria-hidden="true" />} onClick={layout}>{t("layouts.open")}</Button>
+      </>}
     {rows.length > 0 && <div role="group" aria-label={t("guides.section")} className="guide-list">
       {rows.map(({ guide, name }, index) => <GuideRow key={`${getLocale()}:${name}`} name={name} guide={guide} outside={!onPage(canvas, guide)} edit={edit} refused={refused}
         after={(next) => { focus.current = next ? { row: `${next.axis}:${next.position}:0` } : { index }; }} />)}
     </div>}
     {(rows.length > 0 || unreadable) && <Button id="guides-clear" type="button" size="xs" variant="subtle"
-      onClick={() => { edit({ kind: "clear", guides }); focus.current = { index: 0 }; }}>{t("guides.clear")}</Button>}
+      onClick={() => {
+        const problem = edit({ kind: "clear", guides });
+        if (problem) refused(problem);
+        else focus.current = { index: 0 };
+      }}>{t("guides.clear")}</Button>}
   </Stack>;
 }
 
-/** `refused` gets the reason when a field lost the focus and its text did not become an edit. */
-export function mountGuidePanel(target: HTMLElement, edit: Edit, refused: (message: string) => void): () => void {
-  return mountMantinePortal("guide-panel", target, <GuidePanel edit={edit} refused={refused} />);
+/** `refused` gets the reason of a refusal that no field can show. */
+export function mountGuidePanel(target: HTMLElement, edit: Edit, refused: (message: string) => void, layout: () => void): () => void {
+  return mountMantinePortal("guide-panel", target, <GuidePanel edit={edit} refused={refused} layout={layout} />);
 }

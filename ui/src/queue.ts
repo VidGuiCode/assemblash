@@ -35,6 +35,8 @@ export interface QueuedAction {
    * delta would silently lose the distance it carried.
    */
   coalesceKey: string | null;
+  /** The project whose steps or pages this action changes: see `watchEdits`. */
+  edits?: string | undefined;
   /** Performs the action. Never called for an action that was superseded. */
   run: () => Promise<void>;
   /** Called when the action failed, with the error `run` rejected with. */
@@ -66,6 +68,13 @@ export type ActionOutcome<T> = { status: "applied"; value: T } | { status: "refu
 /** How the last writing action ended, for an action that builds on it. */
 export interface WriteFate { failed: boolean }
 
+/** Whether an edit of a project was refused since a moment. */
+export interface EditWatch {
+  /** The first refusal since then. */
+  readonly refused: { error: unknown } | null;
+  stop(): void;
+}
+
 /** An action waiting in the queue, with its settlement and its timestamp. */
 interface PendingEntry {
   action: QueuedAction;
@@ -82,6 +91,7 @@ export class ActionQueue {
   private readonly pending: PendingEntry[] = [];
   private running: QueuedAction | null = null;
   private runningFate: WriteFate = { failed: false };
+  private readonly watches = new Set<{ project: string; refused: { error: unknown } | null }>();
 
   /**
    * Observers for page chrome: busy indicators, instrumentation. Called on
@@ -109,16 +119,26 @@ export class ActionQueue {
     return waiting?.fate ?? (this.running && !this.running.reads ? this.runningFate : null);
   }
 
+  /**
+   * Watches the edits of a project from now on, also those that run or wait
+   * now. A copy uses it: without a refused edit, it is not what the page showed.
+   */
+  watchEdits(project: string): EditWatch {
+    const watch: { project: string; refused: { error: unknown } | null } = { project, refused: null };
+    this.watches.add(watch);
+    return { get refused() { return watch.refused; }, stop: () => { this.watches.delete(watch); } };
+  }
+
   /** How many actions are waiting. Exposed for diagnostics, not decisions. */
   get size(): number {
     return this.pending.length;
   }
 
   /** Use the same queue without coalescing or treating refusal as success. */
-  async outcome<T>(label: string, run: () => Promise<T>, options: { background?: boolean; reads?: boolean } = {}): Promise<ActionOutcome<T>> {
+  async outcome<T>(label: string, run: () => Promise<T>, options: { background?: boolean; reads?: boolean; edits?: string } = {}): Promise<ActionOutcome<T>> {
     let outcome: ActionOutcome<T> | undefined;
     await this.enqueue({
-      label, coalesceKey: null, background: options.background ?? false, reads: options.reads ?? options.background ?? false,
+      label, coalesceKey: null, background: options.background ?? false, reads: options.reads ?? options.background ?? false, edits: options.edits,
       run: async () => { outcome = { status: "applied", value: await run() }; },
       onError: (error) => { outcome = { status: "refused", error }; },
     });
@@ -181,6 +201,7 @@ export class ActionQueue {
           this.emitSettled(next.action.label, true, false, next.queuedAt, startedAt);
         } catch (error) {
           next.fate.failed = true;
+          for (const watch of this.watches) if (watch.project === next.action.edits) watch.refused ??= { error };
           // One refusal must not discard the actions behind it: they are
           // separate intents, each still owed a dispatch. Report and go on.
           try {
