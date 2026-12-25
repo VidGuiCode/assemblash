@@ -541,12 +541,14 @@ impl Session {
                 project_dir.join(crate::history::HISTORY_DIR),
                 FolderNotFree::Leftovers,
             ),
-            (page_index, FolderNotFree::Leftovers),
-            (page_journal, FolderNotFree::Leftovers),
         ] {
             if crate::copy::is_there(&path) {
                 return Err(crate::copy::not_free(project_dir, reason).into());
             }
+        }
+        // Through a link: one that leads nowhere holds no old pages.
+        if page_index.exists() || page_journal.exists() {
+            return Err(crate::copy::not_free(project_dir, FolderNotFree::Leftovers).into());
         }
 
         storage::save(&document, project_dir)?;

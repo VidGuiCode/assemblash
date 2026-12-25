@@ -1768,6 +1768,32 @@ fn a_new_project_refuses_the_page_data_of_another_one() {
     }
 }
 
+/// A link that leads nowhere has no old pages: the project starts, as before
+/// 1.17.10. A folder with the name, or a link to old pages, stops it.
+#[cfg(unix)]
+#[test]
+fn a_new_project_starts_beside_a_link_that_leads_nowhere() {
+    let source = tempfile::tempdir().unwrap();
+    three_page_project(source.path());
+    let journal = Path::new(PAGES_DIR).join(PAGE_JOURNAL_FILE);
+    for name in [PathBuf::from(PAGE_INDEX_FILE), journal] {
+        for (case, starts) in [("nowhere", true), ("old pages", false), ("folder", false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(&name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            match case {
+                "folder" => std::fs::create_dir(&path).unwrap(),
+                "nowhere" => std::os::unix::fs::symlink("unused", &path).unwrap(),
+                _ => std::os::unix::fs::symlink(source.path().join(&name), &path).unwrap(),
+            }
+            let document = Document::new(&mut UlidIdSource, 10.0, 10.0);
+            let created = Session::create(dir.path(), document, None);
+            assert_eq!(created.is_ok(), starts, "{name:?}, {case}: {created:?}");
+            assert_eq!(dir.path().join(DOCUMENT_FILE).exists(), starts);
+        }
+    }
+}
+
 /// A folder that a person prepared still takes a new project.
 #[test]
 fn a_new_project_starts_beside_files_of_a_person() {
