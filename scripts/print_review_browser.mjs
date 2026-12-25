@@ -11,7 +11,7 @@
 //   --part 1/4      run each fourth case, to run the parts side by side
 //   --only <text>   run only the cases with a name that matches
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startBrowser } from "../ui/browser-harness.mjs";
@@ -1058,6 +1058,25 @@ add("review: the layer is gone, and following is off", async (id) => {
   } finally { await following(true); }
 });
 
+/** The start of the file that the dialog offers. */
+const file = () => page.evaluate(`(async () => { const link = document.querySelector("#export-download"); return link.hidden ? null : (await (await fetch(link.href)).text()).slice(0, 300); })()`);
+
+add("choice: an SVG of the page on the screen, without the list of the pages", async (id) => {
+  const deck = await make(id, [[], [margins(10), rect("Outside", { x: 1, y: 40, width: 20, height: 20 })], []], { width: 100, height: 110 });
+  await deck.edit({ op: "updateCanvas", width: 222, height: 333 }, deck.ids[1]);
+  await open(id);
+  await goToPage(2, 3);
+  // The folder of another page is gone, so the editor cannot answer the list.
+  renameSync(join(workspace, "projects", id, "pages", deck.ids[2]), join(workspace, `${id}-away`));
+  await openExport();
+  await choose("format", "svg");
+  await press("#export-confirm");
+  await exportEnds();
+  assert.match(await file() ?? "", /width="222"[^>]*height="333"/);
+  assert.match(await text("#export-other-warnings") ?? "", /^The export has 1 more warning\./);
+  await shut();
+});
+
 add("choice: an SVG of the only page, and another client changes the pages", async (id) => {
   const small = { width: 100, height: 100 }, other = { width: 222, height: 333 };
   // The dialog does not know the change before the press on Export.
@@ -1075,7 +1094,6 @@ add("choice: an SVG of the only page, and another client changes the pages", asy
   // The page of the dialog is not there: nothing is downloaded.
   await change(`${id}-gone`, true);
   await wait(`document.querySelector("#export-error") || !document.querySelector("#export-download").hidden`, "an answer");
-  const file = () => page.evaluate(`(async () => { const link = document.querySelector("#export-download"); return link.hidden ? null : (await (await fetch(link.href)).text()).slice(0, 300); })()`);
   assert.equal(await file(), null, `a download of a page that nobody chose; the dialog says ${await text(".export-footer")}`);
   assert.equal(await page.evaluate(`document.querySelector("#export-error").dataset.errorCode`), "noSuchPage");
   await release();

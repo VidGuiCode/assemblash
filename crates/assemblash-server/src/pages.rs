@@ -467,12 +467,12 @@ fn check_position(at: usize, len: usize) -> Result<(), ApiError> {
 }
 
 fn require_page(pages: &ProjectPages<&mut Session>, page: &str) -> Result<DocumentId, ApiError> {
-    // An id that an old document has is good, whatever its form.
-    let listed = DocumentId::new(page);
-    if pages.pages().contains(&listed) {
-        return Ok(listed);
+    let page = page_id(page)?;
+    if pages.pages().contains(&page) {
+        Ok(page)
+    } else {
+        Err(PagesError::UnknownPage(page).into())
     }
-    Err(PagesError::UnknownPage(page_id(page)?).into())
 }
 
 /// The checks of a change, without the change. Answers the pages it
@@ -525,6 +525,20 @@ pub fn read_page(session: &mut Session, page: Option<&str>) -> Result<Document, 
     let pages = attach(session)?;
     let page = require_page(&pages, page)?;
     Ok(pages.page_document(&page)?)
+}
+
+/// [`read_page`] for a download that names the page of a list. An id that an
+/// old document has is good, whatever its form. Not for a change: a change
+/// refuses such an id.
+pub fn read_listed_page(session: &mut Session, page: Option<&str>) -> Result<Document, ApiError> {
+    if let Some(page) = page {
+        let pages = attach(session)?;
+        let listed = DocumentId::new(page);
+        if pages.pages().contains(&listed) {
+            return Ok(pages.page_document(&listed)?);
+        }
+    }
+    read_page(session, page)
 }
 
 /// [`read_page`] with the `revision` of [`PageSummary`], from one read.

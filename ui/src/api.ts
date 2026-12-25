@@ -1661,7 +1661,7 @@ export async function installFontPack(
  * to be able to take away.
  *
  * `page` is the page that the person chose. The server refuses it when the
- * project does not have it now. `null` is for a server without page lists.
+ * project does not have it now. `null` is the only page of a project.
  */
 export function svgUrl(project: string, version: number, page: string | null): string {
   return onPage(page, `/api/projects/${encodeURIComponent(project)}/preview.svg?v=${version}`);

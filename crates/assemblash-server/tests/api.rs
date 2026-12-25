@@ -5180,6 +5180,65 @@ fn a_listed_page_is_found_whatever_the_form_of_its_id() {
 }
 
 #[test]
+fn only_the_svg_preview_accepts_a_page_id_of_an_old_form() {
+    let harness = Harness::start();
+    paged_project(&harness, "deck");
+    let projects = harness.root().join("projects");
+    let text = std::fs::read_to_string(projects.join("deck/document.json")).unwrap();
+    let actor = json!({ "kind": "agent", "name": "test" });
+    for (project, page) in [("old-a", "doc_my-poster"), ("old-b", "doc_a/b")] {
+        let mut document: Value = serde_json::from_str(&text).unwrap();
+        document["id"] = json!(page);
+        std::fs::create_dir(projects.join(project)).unwrap();
+        let file = projects.join(project).join("document.json");
+        std::fs::write(&file, document.to_string()).unwrap();
+
+        let query = page.replace('/', "%2F");
+        let read = |route: &str| {
+            http::get(&harness.url(&format!("/api/projects/{project}/{route}pageId={query}")))
+        };
+        assert_eq!(read("preview.svg?").status, 200, "{page}");
+        for route in [
+            "preview.png?",
+            "overlaps?",
+            "text-layout?id=lyr_1&width=10&",
+        ] {
+            let answer = read(route);
+            assert_eq!(
+                (answer.status, error_code(&answer)),
+                (400, "invalidPageId".into()),
+                "{page} {route}"
+            );
+        }
+
+        let before = http::get(&harness.url(&format!("/api/projects/{project}/pages"))).json();
+        for change in [
+            json!({ "action": "duplicate", "pageId": page }),
+            json!({ "action": "move", "pageId": page, "to": 0 }),
+            json!({ "action": "remove", "pageId": page }),
+        ] {
+            // A dry run promises what the real change does.
+            for dry_run in [true, false] {
+                let mut body = change.clone();
+                body["actor"] = actor.clone();
+                body["dryRun"] = json!(dry_run);
+                let answer = http::post_json(
+                    &harness.url(&format!("/api/projects/{project}/pages")),
+                    &body,
+                );
+                assert_eq!(
+                    (answer.status, error_code(&answer)),
+                    (400, "invalidPageId".into()),
+                    "{body}"
+                );
+            }
+        }
+        let after = http::get(&harness.url(&format!("/api/projects/{project}/pages"))).json();
+        assert_eq!(after, before, "{page}");
+    }
+}
+
+#[test]
 fn a_page_revision_names_the_content_in_the_list_and_on_the_preview() {
     let harness = Harness::start();
     let pages = paged_project(&harness, "deck");

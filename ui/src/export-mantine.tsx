@@ -627,8 +627,10 @@ function ExportView({ host, controller }: { host: ExportHost; controller: Export
     // named page goes through the engine's export, which checks the list.
     const direct = format === "svg" && !list?.named;
     // Another client can put another page in its place, so the download names
-    // the page of the dialog. Only an older server has no list and no page ids.
-    const only = chosen?.[0]?.id ?? null;
+    // the page of the dialog. Without a list, this is the page on the screen:
+    // an older server has no list, and a missing folder of any page also gives
+    // the answer that a server has none.
+    const only = chosen?.[0]?.id ?? api.activePage(project);
     const target = downloadTargetFor(format, project, document, cleanName, !direct, only);
 
     choiceChanged();

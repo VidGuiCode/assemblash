@@ -3161,7 +3161,12 @@ async fn preview_svg(
     Path(id): Path<String>,
     Query(query): Query<PreviewSvgQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let (document, directory) = read_page_for_render(&state, id, query.page_id.as_deref())?;
+    let (document, directory) = read_page_for_render(
+        &state,
+        id,
+        query.page_id.as_deref(),
+        crate::pages::read_listed_page,
+    )?;
     let fonts = state.fonts_for(&document)?;
     let hrefs = state.asset_hrefs(&document, &directory)?;
     let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, ApiError> {
@@ -3220,7 +3225,12 @@ async fn text_layout(
             "text width must be a finite positive number",
         ));
     }
-    let (document, _) = read_page_for_render(&state, id, query.page_id.as_deref())?;
+    let (document, _) = read_page_for_render(
+        &state,
+        id,
+        query.page_id.as_deref(),
+        crate::pages::read_page,
+    )?;
     let layer_id = assemblash_core::LayerId::new(query.id.clone());
     let layer = document.find_layer(&layer_id).ok_or_else(|| {
         ApiError::new(
@@ -3270,7 +3280,7 @@ async fn overlaps(
         .iter()
         .find(|(key, _)| key == "pageId")
         .map(|(_, value)| value.as_str());
-    let (document, _) = read_page_for_render(&state, id, page)?;
+    let (document, _) = read_page_for_render(&state, id, page, crate::pages::read_page)?;
     let chosen = query
         .iter()
         .filter(|(key, _)| key == "layers")
@@ -3919,6 +3929,7 @@ fn read_page_for_render(
     state: &AppState,
     id: String,
     page: Option<&str>,
+    read: fn(&mut assemblash_core::Session, Option<&str>) -> Result<Document, ApiError>,
 ) -> Result<(Document, std::path::PathBuf), ApiError> {
     if page.is_none() {
         return read_for_render(state, id);
@@ -3926,7 +3937,7 @@ fn read_page_for_render(
     let id = ProjectId::new(id)?;
     let project = state.project(&id, now_millis())?;
     let mut session = lock_project(&project)?;
-    let document = crate::pages::read_page(&mut session, page)?;
+    let document = read(&mut session, page)?;
     Ok((document, session.project_dir().to_path_buf()))
 }
 
