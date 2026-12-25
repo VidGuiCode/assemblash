@@ -1153,7 +1153,7 @@ struct PageSetList {
 /// The directory scan runs on the blocking pool, not on the thread that
 /// serves the other connections.
 async fn list_page_sets(State(state): State<AppState>) -> Result<Json<PageSetList>, ApiError> {
-    let page_sets = tokio::task::spawn_blocking(move || state.workspace().page_sets())
+    let page_sets = tokio::task::spawn_blocking(move || state.page_sets())
         .await
         .map_err(join_error)??;
     Ok(Json(PageSetList { page_sets }))
@@ -1167,7 +1167,7 @@ async fn get_page_set(
     Path(name): Path<String>,
 ) -> Result<Json<assemblash_core::page_sets::ResolvedPageSet>, ApiError> {
     let name = assemblash_core::page_sets::PageSetName::new(name)?;
-    let resolved = tokio::task::spawn_blocking(move || state.workspace().resolve_page_set(&name))
+    let resolved = tokio::task::spawn_blocking(move || state.resolve_page_set(&name))
         .await
         .map_err(join_error)??;
     Ok(Json(resolved))
@@ -3441,7 +3441,7 @@ async fn review_export(
         // limit for all pages together.
         let limits = pages.is_some() || !plain || sources.len() > 1;
         let paths = state.client_paths();
-        crate::review::review_pages(
+        let review = crate::review::review_pages(
             &sources,
             |document| state.fonts_for(document),
             |document, directory| {
@@ -3453,7 +3453,10 @@ async fn review_export(
             settings,
             crate::review::Files { separate, limits },
             &|error| paths.refusal(error.message(), error.details()),
-        )
+        )?;
+        // The images and the fonts came from the folder too.
+        state.workspace().folder().check()?;
+        Ok(review)
     })
     .await
     .map_err(join_error)??;

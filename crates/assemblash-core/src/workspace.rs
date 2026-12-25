@@ -345,18 +345,13 @@ impl Workspace {
                 .map_err(|e| WorkspaceError::io("creating", &directory, e))?;
         }
 
-        let config_path = root.join(CONFIG_FILE);
-        let config = if config_path.is_file() {
-            let text = std::fs::read_to_string(&config_path)
-                .map_err(|e| WorkspaceError::io("reading", &config_path, e))?;
-            toml::from_str(&text).map_err(|source| WorkspaceError::MalformedConfig {
-                path: config_path.clone(),
-                source,
-            })?
-        } else {
-            let config = Config::default();
-            write_config(&config_path, &config)?;
-            config
+        let config = match read_config(&root)? {
+            Some(config) => config,
+            None => {
+                let config = Config::default();
+                write_config(&root.join(CONFIG_FILE), &config)?;
+                config
+            }
         };
 
         let folder = Folder::open(&root);
@@ -378,17 +373,7 @@ impl Workspace {
         if !root.join(PROJECTS_DIR).is_dir() {
             return Err(WorkspaceError::NoWorkspace { path: root });
         }
-        let config_path = root.join(CONFIG_FILE);
-        let config = if config_path.is_file() {
-            let text = std::fs::read_to_string(&config_path)
-                .map_err(|e| WorkspaceError::io("reading", &config_path, e))?;
-            toml::from_str(&text).map_err(|source| WorkspaceError::MalformedConfig {
-                path: config_path.clone(),
-                source,
-            })?
-        } else {
-            Config::default()
-        };
+        let config = read_config(&root)?.unwrap_or_default();
         let folder = Folder::open(&root);
         Ok(Self {
             root,
@@ -579,6 +564,20 @@ impl PageSetSource for Workspace {
             Err(source) => Err(PageSetError::Io { path, source }),
         }
     }
+}
+
+/// The settings of the workspace at a path, or `None` without a
+/// `config.toml`. Creates nothing, and asks nothing about the other folders.
+pub fn read_config(root: &Path) -> Result<Option<Config>, WorkspaceError> {
+    let path = root.join(CONFIG_FILE);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let text =
+        std::fs::read_to_string(&path).map_err(|e| WorkspaceError::io("reading", &path, e))?;
+    toml::from_str(&text)
+        .map(Some)
+        .map_err(|source| WorkspaceError::MalformedConfig { path, source })
 }
 
 fn write_config(path: &Path, config: &Config) -> Result<(), WorkspaceError> {

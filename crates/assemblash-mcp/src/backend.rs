@@ -888,7 +888,7 @@ impl Backend {
     /// sets: the list is empty.
     pub fn list_page_sets(&self) -> Result<PageSetList, ApiError> {
         let page_sets = match &self.root {
-            Root::Workspace(state) => state.workspace().page_sets()?,
+            Root::Workspace(state) => state.page_sets()?,
             Root::SingleProject { .. } => Vec::new(),
         };
         Ok(PageSetList { page_sets })
@@ -901,7 +901,7 @@ impl Backend {
     ) -> Result<assemblash_core::page_sets::ResolvedPageSet, ApiError> {
         let name = assemblash_core::page_sets::PageSetName::new(name)?;
         match &self.root {
-            Root::Workspace(state) => Ok(state.workspace().resolve_page_set(&name)?),
+            Root::Workspace(state) => state.resolve_page_set(&name),
             Root::SingleProject { .. } => {
                 Err(assemblash_core::page_sets::PageSetError::NotFound { name }.into())
             }

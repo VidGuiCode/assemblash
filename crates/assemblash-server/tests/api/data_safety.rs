@@ -988,3 +988,115 @@ fn a_page_list_keeps_an_absent_step_apart_from_no_step() {
     assert_eq!(again["undoStep"]["transaction"], "txn_a");
     assert_eq!(again.get("redoStep"), Some(&Value::Null));
 }
+
+/// Every file and folder below `root`. An absent folder has none.
+#[cfg(unix)]
+fn everything(root: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(root).into_iter().flatten() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.push((path.clone(), Vec::new()));
+            found.extend(everything(&path));
+        } else {
+            found.push((path.clone(), std::fs::read(&path).unwrap()));
+        }
+    }
+    found.sort();
+    found
+}
+
+/// A read answers for the folder that the server opened, or it refuses. It
+/// makes no folder at the old path, so the person can put the folder back.
+#[cfg(unix)]
+#[test]
+fn a_read_never_answers_for_another_workspace_and_makes_none() {
+    use assemblash_core::workspace::Workspace;
+
+    let harness = Harness::start();
+    let root = harness.root().to_path_buf();
+    if assemblash_core::folder::Folder::open(&root).id().is_none() {
+        return;
+    }
+    create_project(&harness, "deck");
+    super::write_page_set(&harness, "mine", r#"{"pages":[{"project":"deck"}]}"#);
+    let consent = json!({ "updateCheck": "off" });
+    let answered = http::post_json(&harness.url("/api/update-consent"), &consent);
+    assert_eq!(answered.status, 200);
+    let tabs = json!({ "projects": ["deck"], "active": "deck" });
+    let url = harness.url("/api/open-tabs");
+    let bytes = serde_json::to_vec(&tabs).unwrap();
+    let stored = http::request("PUT", &url, Some("application/json"), Some(&bytes));
+    assert_eq!(stored.status, 200);
+
+    let read = || {
+        let set = json!({ "format": "pdf", "pages": "mine", "name": "set" });
+        [
+            "/api/update-status",
+            "/api/open-tabs",
+            "/api/page-sets",
+            "/api/page-sets/mine",
+            "/api/page-sets/none",
+            "/api/projects",
+            "/api/fonts",
+        ]
+        .map(|route| (route, http::get(&harness.url(route))))
+        .into_iter()
+        .chain(["export", "export-review"].map(|route| {
+            let url = harness.url(&format!("/api/projects/deck/{route}"));
+            (route, http::post_json(&url, &set))
+        }))
+        .collect::<Vec<_>>()
+    };
+    let good = |case: &str| {
+        for (route, answer) in read() {
+            let wanted = if route.ends_with("none") { 404 } else { 200 };
+            assert_eq!(answer.status, wanted, "{case}: {route}: {}", answer.json());
+            match route {
+                "/api/update-status" => assert_eq!(answer.json()["consent"], "off"),
+                "/api/open-tabs" => assert_eq!(answer.json(), tabs),
+                "/api/page-sets" => assert_eq!(answer.json()["pageSets"], json!(["mine"])),
+                _ => {}
+            }
+        }
+    };
+    let refused = |case: &str| {
+        for (route, answer) in read() {
+            assert_eq!(answer.status, 409, "{case}: {route}: {}", answer.json());
+            assert_eq!(error_code(&answer), "folderReplaced", "{case}: {route}");
+        }
+    };
+    good("at first");
+
+    // The folder has a new name, and nothing has the old one.
+    let away = root.with_file_name("away");
+    std::fs::rename(&root, &away).unwrap();
+    let before = everything(&away);
+    refused("renamed");
+    assert!(!root.exists(), "a read made {root:?}");
+    assert_eq!(everything(&away), before);
+
+    // Another workspace has the old name, with a set and tabs of its own.
+    let other = root.with_file_name("other");
+    drop(Workspace::open_or_create(&other).unwrap());
+    std::fs::create_dir_all(other.join("page-sets")).unwrap();
+    std::fs::write(other.join("page-sets/theirs.json"), r#"{"pages":[]}"#).unwrap();
+    std::fs::write(other.join("page-sets/mine.json"), r#"{"pages":[]}"#).unwrap();
+    std::fs::write(other.join("open-tabs.json"), r#"{"projects":["theirs"]}"#).unwrap();
+    std::fs::rename(&other, &root).unwrap();
+    let theirs = everything(&root);
+    refused("another folder");
+    assert_eq!(everything(&root), theirs);
+    std::fs::rename(&root, &other).unwrap();
+
+    // The old name is a link to the folder of the server: it is that folder.
+    std::os::unix::fs::symlink(&away, &root).unwrap();
+    good("a link to the folder");
+    std::fs::remove_file(&root).unwrap();
+    std::os::unix::fs::symlink(&other, &root).unwrap();
+    refused("a link to another folder");
+    std::fs::remove_file(&root).unwrap();
+
+    std::fs::rename(&away, &root).unwrap();
+    good("put back");
+}

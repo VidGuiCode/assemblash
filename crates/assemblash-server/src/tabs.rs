@@ -158,13 +158,16 @@ fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// `GET /api/open-tabs`.
-pub async fn get_open_tabs(State(state): State<AppState>) -> Json<OpenTabs> {
+///
+/// Without the folder that this server opened, there is no list: an empty one
+/// would say that the person closed the tabs.
+pub async fn get_open_tabs(State(state): State<AppState>) -> Result<Json<OpenTabs>, ApiError> {
     let root = state.workspace().root().to_path_buf();
-    Json(
-        tokio::task::spawn_blocking(move || read_open_tabs(&root))
-            .await
-            .unwrap_or_default(),
-    )
+    let tabs = tokio::task::spawn_blocking(move || read_open_tabs(&root))
+        .await
+        .unwrap_or_default();
+    state.workspace().folder().check()?;
+    Ok(Json(tabs))
 }
 
 /// `PUT /api/open-tabs`. Answers the list as it was stored.

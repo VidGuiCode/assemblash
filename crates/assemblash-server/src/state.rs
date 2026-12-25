@@ -733,7 +733,34 @@ impl AppState {
         Ok((read(&session), directory))
     }
 
-    /// Every page of a page-set export: its project and current document.
+    /// What `read` takes from the workspace, when its folder is still the one
+    /// that this server opened. The check is after the reading, and it goes
+    /// first when both refuse: nothing from another folder is an answer, also
+    /// not that a page set is missing there.
+    fn read_workspace<T, E: Into<ApiError>>(
+        &self,
+        read: impl FnOnce(&Workspace) -> Result<T, E>,
+    ) -> Result<T, ApiError> {
+        let read = read(self.workspace());
+        self.workspace().folder().check()?;
+        read.map_err(Into::into)
+    }
+
+    /// The page sets of the workspace, by name.
+    pub fn page_sets(&self) -> Result<Vec<assemblash_core::page_sets::PageSetName>, ApiError> {
+        self.read_workspace(Workspace::page_sets)
+    }
+
+    /// One page set of the workspace, with its flat, ordered page list.
+    pub fn resolve_page_set(
+        &self,
+        name: &assemblash_core::page_sets::PageSetName,
+    ) -> Result<assemblash_core::page_sets::ResolvedPageSet, ApiError> {
+        self.read_workspace(|workspace| workspace.resolve_page_set(name))
+    }
+
+    /// Every page of a page-set export: its project, and the page that an
+    /// export of this project alone takes.
     ///
     /// The fonts and assets of each page are loaded later, by the thread
     /// that renders it, with [`AppState::page_assets`].
@@ -801,7 +828,7 @@ impl AppState {
         request: &crate::render::PageRequest,
         expected: Option<&[String]>,
     ) -> Result<assemblash_core::page_sets::ResolvedPageSet, ApiError> {
-        let resolved = self.inner.workspace.resolve_page_set(&request.set)?;
+        let resolved = self.resolve_page_set(&request.set)?;
         let Some(expected) = expected else {
             return Ok(resolved);
         };

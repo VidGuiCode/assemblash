@@ -1,0 +1,233 @@
+//! What an agent reads belongs to the workspace that the editor opened, and a
+//! page set holds the pages of now.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+
+use serde_json::{json, Value};
+
+const PROTOCOL: &str = "2025-06-18";
+
+/// A process that ends with the test.
+struct Process(Child);
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn run(arguments: &[&str]) {
+    let done = Command::new(support::binary())
+        .args(arguments)
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{arguments:?}: {done:?}");
+}
+
+fn text(path: &Path) -> &str {
+    path.to_str().unwrap()
+}
+
+/// A workspace with one project and one page set with this project.
+fn workspace(root: &Path, project: &str, colour: &str) -> PathBuf {
+    std::fs::create_dir_all(root.join("page-sets")).unwrap();
+    std::fs::write(root.join("config.toml"), "open-browser = false\n").unwrap();
+    let folder = root.join("projects").join(project);
+    run(&[
+        "--no-forward",
+        "new",
+        text(&folder),
+        "--width",
+        "40",
+        "--height",
+        "20",
+        "--background",
+        colour,
+    ]);
+    let set = json!({ "pages": [{ "project": project }] }).to_string();
+    std::fs::write(root.join(format!("page-sets/{project}.json")), set).unwrap();
+    folder
+}
+
+/// The two ways without a relay: the endpoint of the editor, and a server
+/// that has no editor.
+enum Agent {
+    Editor {
+        endpoint: String,
+        session: Option<String>,
+        _child: Process,
+    },
+    Alone {
+        stdin: ChildStdin,
+        stdout: BufReader<std::process::ChildStdout>,
+        _child: Process,
+    },
+}
+
+impl Agent {
+    fn start(root: &Path, editor: bool) -> Self {
+        let mut command = Command::new(support::binary());
+        if editor {
+            command.args(["serve", "--port", "0"]);
+        } else {
+            command.arg("mcp");
+        }
+        let mut child = command
+            .arg("--workspace")
+            .arg(root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut agent = if editor {
+            let mut line = String::new();
+            stdout.read_line(&mut line).unwrap();
+            Self::Editor {
+                endpoint: format!("{}/mcp", line.trim()),
+                session: None,
+                _child: Process(child),
+            }
+        } else {
+            Self::Alone {
+                stdin: child.stdin.take().unwrap(),
+                stdout,
+                _child: Process(child),
+            }
+        };
+        agent.send(&json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {
+                "protocolVersion": PROTOCOL,
+                "capabilities": {},
+                "clientInfo": { "name": "folder-test", "version": "0" }
+            }
+        }));
+        agent.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+        agent
+    }
+
+    fn send(&mut self, message: &Value) -> Value {
+        let is_answer = |line: &str| {
+            let line = line.strip_prefix("data:").unwrap_or(line).trim();
+            serde_json::from_str::<Value>(line)
+                .ok()
+                .filter(|answer| answer["id"] == message["id"])
+        };
+        let request = message.get("id").is_some();
+        match self {
+            Self::Alone { stdin, stdout, .. } => {
+                writeln!(stdin, "{message}").unwrap();
+                stdin.flush().unwrap();
+                if !request {
+                    return Value::Null;
+                }
+                stdout
+                    .lines()
+                    .find_map(|line| is_answer(&line.unwrap()))
+                    .expect("the server answers")
+            }
+            Self::Editor {
+                endpoint, session, ..
+            } => {
+                let mut post = ureq::post(endpoint.as_str())
+                    .header("Content-Type", "application/json")
+                    .header("Accept", "application/json, text/event-stream");
+                if let Some(session) = session {
+                    post = post
+                        .header("Mcp-Session-Id", session.as_str())
+                        .header("MCP-Protocol-Version", PROTOCOL);
+                }
+                let response = post.send(message.to_string()).unwrap();
+                if let Some(id) = response.headers().get("mcp-session-id") {
+                    *session = Some(id.to_str().unwrap().to_owned());
+                }
+                if !request {
+                    return Value::Null;
+                }
+                BufReader::new(response.into_body().into_reader())
+                    .lines()
+                    .find_map(|line| is_answer(&line.unwrap()))
+                    .expect("the stream has the answer")
+            }
+        }
+    }
+
+    /// The structured result, or the code of the refusal.
+    fn call(&mut self, tool: &str, arguments: Value) -> Result<Value, String> {
+        let answer = self.send(&json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": tool, "arguments": arguments }
+        }));
+        match answer.get("error") {
+            Some(error) => Err(error["data"]["code"]
+                .as_str()
+                .map_or_else(|| error.to_string(), str::to_owned)),
+            None => Ok(answer["result"]["structuredContent"].clone()),
+        }
+    }
+}
+
+/// The page sets of the editor are the sets of its folder, or a refusal.
+/// Before 1.17.10, the answer was an empty list, or the sets of the folder
+/// that had taken the path.
+#[cfg(unix)]
+#[test]
+fn page_sets_come_only_from_the_folder_that_the_editor_opened() {
+    for editor in [true, false] {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().join("workspace");
+        let away = scratch.path().join("away");
+        let other = scratch.path().join("other");
+        workspace(&root, "mine", "#ff0000");
+        workspace(&other, "theirs", "#00ff00");
+        if assemblash_core::folder::Folder::open(&root).id().is_none() {
+            return;
+        }
+        let mut agent = Agent::start(&root, editor);
+        let good = |agent: &mut Agent| {
+            let list = agent.call("list_page_sets", json!({})).unwrap();
+            assert_eq!(list["pageSets"], json!(["mine"]));
+            let set = agent.call("get_page_set", json!({ "name": "mine" }));
+            assert_eq!(set.unwrap()["pages"][0]["project"], "mine");
+            let missing = agent.call("get_page_set", json!({ "name": "none" }));
+            assert_eq!(missing.unwrap_err(), "pageSetNotFound");
+        };
+        let refused = |agent: &mut Agent, case: &str| {
+            let export = json!({ "project": "mine", "format": "pdf", "pages": "mine" });
+            for (tool, arguments) in [
+                ("list_page_sets", json!({})),
+                ("get_page_set", json!({ "name": "mine" })),
+                ("get_page_set", json!({ "name": "theirs" })),
+                ("export_document", export),
+            ] {
+                let answer = agent.call(tool, arguments.clone());
+                // The connection of a server alone says it without the code.
+                assert!(
+                    answer.as_ref().is_err_and(|error| {
+                        error == "folderReplaced"
+                            || (!editor && error.contains("the workspace folder was replaced"))
+                    }),
+                    "editor {editor}, {case}: {tool} {arguments}: {answer:?}"
+                );
+            }
+        };
+        good(&mut agent);
+        std::fs::rename(&root, &away).unwrap();
+        refused(&mut agent, "renamed");
+        assert!(!root.exists(), "a read made the folder again");
+        std::fs::rename(&other, &root).unwrap();
+        refused(&mut agent, "another folder");
+        std::fs::rename(&root, &other).unwrap();
+        std::fs::rename(&away, &root).unwrap();
+        good(&mut agent);
+    }
+}
