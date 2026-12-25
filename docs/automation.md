@@ -649,9 +649,10 @@ The relay obeys these rules:
 - From 1.17.7, the relay and the editor keep to the folder that they started in. When a link has a new target or another folder has the name now, the program that sees it refuses each request and says that the folder was replaced. The HTTP code is `folderReplaced`. Nothing changes. It continues when the path leads to its folder again. To work in the new folder, start the editor and the agent again. When only one of the two sees a different folder, the agent gets the refusal too.
 - An editor before 1.17.7 follows a link that has a new target. The relay asks such an editor for its workspace before each request. A link that changes after this question is not seen.
 - When the editor does not confirm its workspace, the relay asks again about once a second.
-- It sends the workspace access token when the workspace has one.
+- It sends the workspace access token when the workspace has one. It reads the token at its start. After you set or change the token, start the agent again too.
 - A server bound to a wider address is not recorded. Connect to its URL directly, with the token.
 - The editor ends an MCP session after five minutes without activity. The relay starts a new session. A client that connects to the URL directly must start a new session.
+- The project that `open_project` selects is kept in the session. The selection ends when the editor starts or stops, and when an idle session ends. Give `project` in each call.
 - It forwards requests and answers. It does not open the optional event stream for server-started messages. The Assemblash server sends no such messages today.
 
 Add `--project /path/to/project` to serve one project instead of the workspace. This mode does not look for a running editor.
@@ -675,13 +676,13 @@ From 1.17.11, the MCP server also refuses these calls and says that nothing was 
 
 - A call that has the same name two times in one object, also with equal values. Earlier, only the last one counted.
 - A guard that the tool does not check, for example `expectedVersion` for `export_document`, or `expectedRevision` for `move_layer`. The guards are `dryRun`, `expectedVersion`, `expectedRevision`, `expectedTransaction` and `expectedPages`. A guard in one of the `variants` of `render_variants` is refused too. The value `null` asks for nothing. The read tools ignore a guard.
-- A guard beside `arguments`, beside `params` or directly in `_meta`. Put it in `arguments`. The read tools ignore it.
+- A guard beside `arguments`, beside `params`, or directly in `_meta` or `task`. Put it in `arguments`. The read tools ignore it.
 - The target of the call beside `arguments` or beside `params`, for example `project`, `pageId` or `layerId`, when the tool knows this argument. This applies also to the tools that only read, for example `list_layers` with `project` beside `arguments`.
 - A guard or a target directly in an object that the tool does not know, for example `"options": {"dryRun": true}`. The rules are the same as beside `arguments`.
 
 A guard or a target in one of these places is permitted when `arguments` has the same value under the name that the tool knows. A target that the tool does not know is permitted too, because it has no meaning there.
 
-These places are not checked: an object in a list that the tool does not know, a text with JSON in it, a project name in `_meta`, and the objects that have your data, such as `value`, `values`, `properties` and `metadata`. A guard there has no effect.
+These places are not checked: an object in a list that the tool does not know, a text with JSON in it, a project name in `_meta` or `task`, `inputResponses` and `requestState` beside `arguments`, and the objects that have your data, such as `value`, `values`, `properties` and `metadata`. A guard there has no effect.
 
 An earlier version ignored most of these arguments and did the action. When the running editor is older, the relay refuses these calls.
 

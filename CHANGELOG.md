@@ -14,20 +14,27 @@ schema change is always noted explicitly.
 
 ### Fixed
 
-- MCP: `delete_project` with `dryRun` two times in one message, first `true` and then `false`, deleted the project. So did `dryRun` beside `arguments`. Now a call with two equal names in one object is refused, and a guard in a place where no tool reads it is refused too. The guards are `dryRun`, `expectedVersion`, `expectedRevision`, `expectedTransaction` and `expectedPages`. This applies to `assemblash mcp`, to `assemblash mcp --project` and to `/mcp`. The [automation guide](docs/automation.md) has the complete list.
+- MCP: `delete_project` with `dryRun` two times in one message, first `true` and then `false`, deleted the project. So did `dryRun` beside `arguments`. Now a call with two equal names in one object is refused, and a guard in a place where no tool reads it is refused too. The guards are `dryRun`, `expectedVersion`, `expectedRevision`, `expectedTransaction` and `expectedPages`, with the exceptions in the [automation guide](docs/automation.md). This applies to `assemblash mcp`, to `assemblash mcp --project` and to `/mcp`.
 - MCP: with `project`, `pageId`, `layerId` or another target beside `arguments`, a call could work on another project or page. Now it is refused, also for the tools that only read.
 - MCP: an agent that sends no `initialize` (protocol 2026-07-28) works through a running editor. Before, each call failed when the editor started after the agent. An agent that did nothing kept its projects locked for the editor.
 - MCP: when the answer to a change does not arrive, `assemblash mcp` says that it is not known if the change was made. Before, it said to send the request again, and the change could be made two times. A request that the agent cancelled gets no such message.
+- MCP: when an editor started while the agent did not read its answers, one request could get an error and then a success. Now it gets one answer.
+- Studio: after a button of the Properties panel, the page bar, the activity list or the project tabs, Backspace and Delete remove no layer. Before, the button lost the keyboard when the panel was drawn again, and the key deleted the selected layer. Select the layer again, or press on the page, to delete it.
+- Studio: Enter presses the button that you reached with Tab. Before, it opened the text of the selected layer. After a press with the mouse, Enter opens the text as before.
+- Studio: a held Enter presses a button one time. Before, it made many undo steps, or it changed the text of a layer into empty lines.
+- Studio: Enter on **Cancel** cancels in the form of a slot and in the dialog for a name. Before, it saved.
 
 ### Changed
 
-- MCP: a tool that writes refuses each guard that it does not check. For example, `export_document` refuses `expectedVersion`, and `move_layer` refuses `expectedRevision`. `open_project` refuses `dryRun` and `expectedVersion`. Before, these calls ignored the guard.
+- MCP: a tool that writes refuses each guard that it does not check, with the exceptions in the guide. For example, `export_document` refuses `expectedVersion`, and `move_layer` refuses `expectedRevision`. `open_project` refuses `dryRun` and `expectedVersion`. Before, these calls ignored the guard.
 
 ### Known limits
 
 - MCP: a guard is not found in a list or in a text with JSON that the tool does not know, or in the objects that have your data, such as `values` and `properties`. It has no effect there.
 - MCP: an `assemblash mcp` of an earlier version in front of the new editor sends only the last one of two equal names. Start the agent again.
-- MCP: a cancellation that arrives before its request has no effect.
+- MCP: a cancellation that arrives before its request has no effect. An answer can still arrive after a cancellation.
+- MCP: when an agent does not read its answers, `assemblash mcp` keeps the project locked until the agent reads them or stops.
+- Studio: after a button of the toolbar, zoom or undo, Backspace deletes the selected layer, as before.
 
 ## [1.17.10] — 2026-12-25
 
