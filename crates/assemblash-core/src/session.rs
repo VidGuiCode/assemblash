@@ -546,8 +546,14 @@ impl Session {
                 return Err(crate::copy::not_free(project_dir, reason).into());
             }
         }
-        // Through a link: one that leads nowhere holds no old pages.
-        if page_index.exists() || page_journal.exists() {
+        // Through a link: one that leads nowhere holds no old pages. What
+        // cannot be read can hold them. `NotADirectory`: a file of the person
+        // is named `pages`.
+        let can_hold = |path: &Path| match path.try_exists() {
+            Ok(there) => there,
+            Err(error) => error.kind() != std::io::ErrorKind::NotADirectory,
+        };
+        if can_hold(&page_index) || can_hold(&page_journal) {
             return Err(crate::copy::not_free(project_dir, FolderNotFree::Leftovers).into());
         }
 

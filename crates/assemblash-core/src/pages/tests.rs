@@ -1794,6 +1794,56 @@ fn a_new_project_starts_beside_a_link_that_leads_nowhere() {
     }
 }
 
+/// Old pages that cannot be read are not "no old pages".
+#[cfg(unix)]
+#[test]
+fn a_new_project_does_not_start_over_page_data_that_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = |path: &Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let source = tempfile::tempdir().unwrap();
+    three_page_project(source.path());
+    for list in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        let closed = if list {
+            // A list in a folder of its own, and a link to it.
+            let archive = dir.path().join("archive");
+            std::fs::create_dir_all(&project).unwrap();
+            std::fs::create_dir(&archive).unwrap();
+            std::fs::copy(source.path().join(PAGE_INDEX_FILE), archive.join("list")).unwrap();
+            std::os::unix::fs::symlink(archive.join("list"), project.join(PAGE_INDEX_FILE))
+                .unwrap();
+            archive
+        } else {
+            let pages = project.join(PAGES_DIR);
+            std::fs::create_dir_all(&pages).unwrap();
+            let journal = Path::new(PAGES_DIR).join(PAGE_JOURNAL_FILE);
+            std::fs::copy(source.path().join(&journal), project.join(&journal)).unwrap();
+            pages
+        };
+        mode(&closed, 0o600);
+        // The administrator can read each folder.
+        let everything = std::fs::metadata(closed.join("list")).is_ok()
+            || std::fs::metadata(closed.join(PAGE_JOURNAL_FILE)).is_ok();
+        let document = Document::new(&mut UlidIdSource, 10.0, 10.0);
+        let created = Session::create(&project, document, None);
+        mode(&closed, 0o700);
+        if everything {
+            return;
+        }
+        assert!(
+            matches!(
+                created,
+                Err(SessionError::Storage(StorageError::FolderNotFree { .. }))
+            ),
+            "{list}: {created:?}"
+        );
+        assert!(!project.join(DOCUMENT_FILE).exists());
+    }
+}
+
 /// A folder that a person prepared still takes a new project.
 #[test]
 fn a_new_project_starts_beside_files_of_a_person() {
