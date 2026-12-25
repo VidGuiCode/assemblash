@@ -202,8 +202,9 @@ impl Index {
             .unwrap_or_default()
     }
 
-    /// Update the cache in one transaction. If a read or a write fails,
-    /// return None so a listing can use the workspace directly.
+    /// Update the cache in one transaction. If a read or a write fails, or
+    /// another folder took the path of the workspace, the cache stays as it
+    /// was. Then return None so a listing can use the workspace directly.
     pub fn try_refresh_reporting(
         &self,
         workspace: &Workspace,
@@ -314,6 +315,9 @@ impl Index {
                     .ok()?;
             }
         }
+        // The documents were read through the path. When it leads to another
+        // folder now, some of them belong to that folder: nothing is kept.
+        workspace.folder().check().ok()?;
         tx.commit().ok()?;
         Some(indexed)
     }
@@ -442,6 +446,49 @@ mod tests {
             drop(crate::Session::create(&directory, document, None).unwrap());
         }
         (scratch, workspace)
+    }
+
+    /// The path of the workspace is a link, and it leads to another workspace
+    /// while the cache reads the documents. The cache keeps nothing of that
+    /// one, also when a file has the same size and the same time, so that no
+    /// later refresh would read it again.
+    #[cfg(unix)]
+    #[test]
+    fn a_refresh_keeps_nothing_of_another_folder() {
+        let (ours, _) = workspace_with(&[("alpha", None), ("beta", Some("Ours")), ("gamma", None)]);
+        let (theirs, _) =
+            workspace_with(&[("alpha", None), ("beta", Some("Them")), ("gamma", None)]);
+        let time =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        for scratch in [&ours, &theirs] {
+            let document = scratch.path().join("data/projects/beta/document.json");
+            let file = std::fs::File::options().write(true).open(document).unwrap();
+            file.set_modified(time).unwrap();
+        }
+        let alpha = ours.path().join("data/projects/alpha/document.json");
+        std::fs::write(alpha, "{ not json").unwrap();
+
+        let link = ours.path().join("link");
+        let leads_to = |scratch: &tempfile::TempDir| {
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(scratch.path().join("data"), &link).unwrap();
+        };
+        leads_to(&ours);
+        let workspace = Workspace::open_or_create(&link).unwrap();
+        if workspace.folder().id().is_none() {
+            return;
+        }
+        let index = Index::open(workspace.root()).unwrap();
+        // The report about the first project comes before the second one is read.
+        let done = index.try_refresh_reporting(&workspace, &mut |_, _| leads_to(&theirs));
+        assert_eq!(done, None);
+        assert!(index.recents(10).is_empty(), "{:?}", index.recents(10));
+
+        leads_to(&ours);
+        index.refresh(&workspace);
+        let names: Vec<_> = index.recents(10).into_iter().map(|one| one.name).collect();
+        assert!(names.contains(&Some("Ours".to_owned())), "{names:?}");
+        assert!(!names.contains(&Some("Them".to_owned())), "{names:?}");
     }
 
     #[test]
