@@ -8470,6 +8470,8 @@ function showCommands(): void {
 el("command-palette").addEventListener("click", showCommands);
 window.addEventListener("keydown", (event) => {
   if (palette.isOpen() || updates.busy() || event.isComposing || event.defaultPrevented) return;
+  // Each key belongs to the settings while they are open, also the one that closes them.
+  if (settings.ownedKey()) return;
   if (guideGesture.active) {
     // Escape ends the drag. No other key acts on a page with a drag in work.
     event.preventDefault();

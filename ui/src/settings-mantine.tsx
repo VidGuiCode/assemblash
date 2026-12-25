@@ -9,11 +9,15 @@ import { updates, checkForUpdates, installUpdate } from "./studio-update.js";
 
 export type SettingsGroup = "settings-agents" | "settings-document" | "settings-fonts" | "settings-application" | "settings-updates";
 export type SettingsLanguage = "en" | "fr" | "de";
+/** What the dialog itself gives. */
+type SettingsView = Omit<SettingsController, "ownedKey">;
 
 export interface SettingsController {
   open(group?: SettingsGroup, values?: { follow: boolean; language: SettingsLanguage }): void;
   close(): void;
   isOpen(): boolean;
+  /** Whether the settings were open when the key of this moment went down. */
+  ownedKey(): boolean;
 }
 
 function byId<T extends HTMLElement>(id: string): T {
@@ -22,7 +26,17 @@ function byId<T extends HTMLElement>(id: string): T {
   return node as T;
 }
 
-function SettingsModal({ controller }: { controller: { current: SettingsController | null } }) {
+// A key belongs to the settings when they are open as it goes down. The dialog
+// can close by this same key before the page asks. So this listener starts with
+// the module: the dialog adds its own later. A key that is held stays with the
+// settings until the next press.
+const view: { current: SettingsView | null } = { current: null };
+let owned = false;
+if (typeof window !== "undefined") window.addEventListener("keydown", (event) => {
+  owned = (event.repeat && owned) || (view.current?.isOpen() ?? false);
+}, true);
+
+function SettingsModal({ controller }: { controller: { current: SettingsView | null } }) {
   const { status, phase, error, note } = useSyncExternalStore(updates.subscribe, updates.snapshot);
   const studio = status?.studio;
   const busy = phase !== "idle";
@@ -205,11 +219,11 @@ function SettingsModal({ controller }: { controller: { current: SettingsControll
 /** Mount the settings modal and return its open and close controls. */
 export function mountSettings(): SettingsController {
   const container = byId<HTMLElement>("settings-dialog-mount");
-  const controller: { current: SettingsController | null } = { current: null };
-  mountMantinePortal("settings", container, <SettingsModal controller={controller} />);
+  mountMantinePortal("settings", container, <SettingsModal controller={view} />);
   return {
-    open: (group, values) => controller.current?.open(group, values),
-    close: () => controller.current?.close(),
-    isOpen: () => controller.current?.isOpen() ?? false,
+    open: (group, values) => view.current?.open(group, values),
+    close: () => view.current?.close(),
+    isOpen: () => view.current?.isOpen() ?? false,
+    ownedKey: () => owned,
   };
 }

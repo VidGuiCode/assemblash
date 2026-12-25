@@ -2639,6 +2639,69 @@ try {
     check(now === order && (await spoken()).length === 0, `the list is ${now}: ${await page.evaluate("gate.said.join()")}`);
   });
 
+  // Settings owns the keyboard while it is open.
+  const settingsOpen = `document.querySelector("#settings-dialog")?.dataset.state === "open"`;
+  const openSettings = async () => { await page.click("#settings"); await wait(settingsOpen, "the settings"); await quietFrames(); await run(`document.querySelector("#settings-close").focus();`); };
+  const chosenLayers = () => page.evaluate(`[...document.querySelectorAll(".layer.selected")].map((one) => one.dataset.id).join()`);
+  await testCase("Settings: a key of its button does nothing on the page", async (check) => {
+    await select("b");
+    const before = await read();
+    await openSettings();
+    for (const [key, code, extra] of [["z", 90, { code: "KeyZ", modifiers: 2 }], ["F10", 121, { modifiers: 8 }], ["Delete", 46], ["Backspace", 8], ["ArrowRight", 39], ["d", 68, { code: "KeyD", modifiers: 2 }]]) {
+      await run(`document.querySelector("#settings-close").focus();`);
+      await special(key, code, extra);
+      await quietFrames();
+      await quiet();
+      const now = await read();
+      check(content(now) === content(before), `${key} changed the page`);
+      check(!await page.evaluate(`Boolean(document.querySelector("#context-menu [role=menuitem]")?.getClientRects().length)`), `${key} opened the menu of the page`);
+      if (content(now) !== content(before)) break;
+    }
+    check(await page.evaluate(settingsOpen), "the settings are closed");
+    await run(`document.querySelector("#settings-close").click();`);
+    await wait(`!(${settingsOpen})`, "the closed settings");
+    // The page has its keys again.
+    await run(`document.querySelector("#canvas").focus();`);
+    await special("ArrowRight", 39);
+    await quiet();
+    check(layer(await read(), "b").transform.x === layer(before, "b").transform.x + 1, "after the settings, the arrow key does not move the layer");
+  }, true);
+  await testCase("Settings: Enter on its button presses the button", async (check) => {
+    await select("t");
+    await openSettings();
+    await run(`document.querySelector("#settings-close").focus();`);
+    await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13 });
+    await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+    await quietFrames();
+    await pause(150);
+    check(await editorText() === null, "the text editor of the page opened");
+    check(!await page.evaluate(settingsOpen), "the button did not work");
+    if (await page.evaluate(settingsOpen)) await run(`document.querySelector("#settings-close").click();`);
+  });
+  for (const held of [false, true]) await testCase(`Settings: ${held ? "a held Escape" : "Escape"} closes it and keeps the selection`, async (check) => {
+    let lost = 0, open = 0;
+    const times = held ? 3 : 24;
+    for (let turn = 0; turn < times; turn += 1) {
+      await select("b");
+      await openSettings();
+      await run(`document.activeElement.blur();`);
+      await page.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      for (let left = held ? 20 : 0; left > 0; left -= 1) { await pause(50); await page.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27, autoRepeat: true }); }
+      await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await pause(80);
+      if (await page.evaluate(settingsOpen)) { open += 1; await run(`document.querySelector("#settings-close").click();`); }
+      await wait(`!(${settingsOpen})`, "the closed settings");
+      if (await chosenLayers() !== id.b) lost += 1;
+    }
+    check(!lost && !open, `of ${times} times, the selection was lost ${lost} times, and the settings stayed open ${open} times`);
+    // The next Escape is for the page again. An open panel to add things closes first.
+    await select("b");
+    if (await page.evaluate(`!document.querySelector("#add-panel").classList.contains("collapsed")`)) await special("Escape", 27);
+    await special("Escape", 27);
+    await quietFrames();
+    check(await chosenLayers() === "", "Escape on the page does not clear the selection");
+  });
+
   // A tap selects a layer. Only a long press opens its menu.
   await testCase("a tap on a layer that is not selected opens no menu", async (check) => {
     await select("a");
