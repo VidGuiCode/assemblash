@@ -1,7 +1,7 @@
 //! Templates over MCP: filling slots, and rendering variants.
 //!
 //! Both go through the same places everything else does. Filling is a batch of
-//! ordinary `Update` operations applied through `Session::apply`, so a slot
+//! ordinary `Update` operations applied as one transaction, so a slot
 //! pointing at a protected layer refuses exactly where every other route to it
 //! refuses. Rendering variants never touches the project at all.
 
@@ -28,12 +28,12 @@ impl Backend {
         })
     }
 
-    /// Fills a template's slots in the project, as one change per slot.
+    /// Fills a template's slots in the project, as one change.
     ///
-    /// Every operation goes through the one choke point, so the whole
-    /// safeguard set applies: dry run, expected version, protected layers, and
-    /// a transaction id per change. The result reports the last one, which is
-    /// what undo steps back through.
+    /// The operations go through [`Backend::apply_batch`], so the whole
+    /// safeguard set applies: dry run, expected version and protected layers.
+    /// A refusal of one slot leaves the document as it was, and one undo takes
+    /// back all the slots. With no slot to fill, nothing is written.
     pub fn fill_template(
         &self,
         envelope: &WriteEnvelope,
@@ -56,27 +56,19 @@ impl Backend {
                 )
             })?;
 
-        let mut outcome = WriteOutcome {
-            version,
-            dry_run: envelope.dry_run,
-            transaction: None,
-            created: Vec::new(),
-            changed: Vec::new(),
-            removed: Vec::new(),
-            page_id: envelope.page_id.clone(),
-            warnings: Vec::new(),
-        };
-        for operation in operations {
-            // Each is applied on its own, so a refusal — a protected layer,
-            // say — stops the batch with everything before it already
-            // recorded and undoable, rather than half-applying invisibly.
-            let step = self.apply(envelope, operation)?;
-            outcome.version = step.version;
-            outcome.transaction = step.transaction.or(outcome.transaction);
-            outcome.changed.extend(step.changed);
-            outcome.page_id = step.page_id.or(outcome.page_id);
+        if operations.is_empty() {
+            return Ok(WriteOutcome {
+                version,
+                dry_run: envelope.dry_run,
+                transaction: None,
+                created: Vec::new(),
+                changed: Vec::new(),
+                removed: Vec::new(),
+                page_id: envelope.page_id.clone(),
+                warnings: Vec::new(),
+            });
         }
-        Ok(outcome)
+        self.apply_batch(envelope, "fill template", &operations)
     }
 
     /// Renders a template once per set of values, leaving it untouched.
