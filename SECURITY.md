@@ -2,7 +2,7 @@
 
 ## Project status
 
-This policy applies to **Assemblash 1.17.9**.
+This policy applies to **Assemblash 1.17.10**.
 By default, the local-first engine binds `127.0.0.1`.
 It needs no account, no network, and no cloud service.
 
