@@ -1,0 +1,290 @@
+{
+  "warnings": [
+    {
+      "page": 1,
+      "code": "assetBelowTargetResolution",
+      "layer": "Shared photo",
+      "details": {
+        "sourceWidth": "40",
+        "sourceHeight": "30",
+        "outputWidth": "200",
+        "outputHeight": "150",
+        "ratio": "5"
+      }
+    },
+    {
+      "page": 2,
+      "code": "textOverflowsBox",
+      "layer": "Caption",
+      "details": {
+        "needed": "61.488",
+        "height": "40"
+      }
+    },
+    {
+      "page": 2,
+      "code": "contentInsideBleed",
+      "layer": "Band",
+      "details": {
+        "sides": [
+          "left"
+        ]
+      }
+    },
+    {
+      "page": 2,
+      "code": "contentOutsideMargins",
+      "layer": "Caption",
+      "details": {
+        "sides": [
+          "left"
+        ]
+      }
+    },
+    {
+      "page": 3,
+      "code": "assetBelowTargetResolution",
+      "layer": "Shared photo",
+      "details": {
+        "sourceWidth": "40",
+        "sourceHeight": "30",
+        "outputWidth": "100",
+        "outputHeight": "75",
+        "ratio": "2.5"
+      }
+    },
+    {
+      "page": 3,
+      "code": "contentOutsideMargins",
+      "layer": "Rule",
+      "details": {
+        "sides": [
+          "bottom"
+        ]
+      }
+    },
+    {
+      "page": 3,
+      "code": "pdfVectorFallback",
+      "layer": "Shared photo",
+      "details": {
+        "effects": [
+          "dropShadow"
+        ]
+      }
+    }
+  ],
+  "pages1And3": {
+    "raster": {
+      "pageCount": 2,
+      "pages": [
+        {
+          "MediaBox": [
+            0.0,
+            0.0,
+            648.283,
+            894.898
+          ],
+          "TrimBox": [
+            26.504,
+            26.504,
+            621.779,
+            868.394
+          ],
+          "BleedBox": [
+            18.0,
+            18.0,
+            630.283,
+            876.898
+          ],
+          "pictures": [
+            [
+              794,
+              1123
+            ]
+          ]
+        },
+        {
+          "MediaBox": [
+            0.0,
+            0.0,
+            648.283,
+            894.898
+          ],
+          "TrimBox": [
+            26.504,
+            26.504,
+            621.779,
+            868.394
+          ],
+          "BleedBox": [
+            18.0,
+            18.0,
+            630.283,
+            876.898
+          ],
+          "pictures": [
+            [
+              794,
+              1123
+            ]
+          ]
+        }
+      ]
+    },
+    "vector": {
+      "pageCount": 2,
+      "pages": [
+        {
+          "MediaBox": [
+            0.0,
+            0.0,
+            648.283,
+            894.898
+          ],
+          "TrimBox": [
+            26.504,
+            26.504,
+            621.78,
+            868.394
+          ],
+          "BleedBox": [
+            18.0,
+            18.0,
+            630.283,
+            876.898
+          ],
+          "pictures": [
+            [
+              40,
+              30
+            ]
+          ],
+          "text": [
+            "Page one (A4): office by a person",
+            "Line by an agent"
+          ]
+        },
+        {
+          "MediaBox": [
+            0.0,
+            0.0,
+            648.283,
+            894.898
+          ],
+          "TrimBox": [
+            26.504,
+            26.504,
+            621.78,
+            868.394
+          ],
+          "BleedBox": [
+            18.0,
+            18.0,
+            630.283,
+            876.898
+          ],
+          "pictures": [
+            [
+              408,
+              308
+            ]
+          ],
+          "text": [
+            "Page three by a person"
+          ]
+        }
+      ]
+    }
+  },
+  "pages1To3": {
+    "pageCount": 3,
+    "pages": [
+      {
+        "MediaBox": [
+          0.0,
+          0.0,
+          648.283,
+          894.898
+        ],
+        "TrimBox": [
+          26.504,
+          26.504,
+          621.78,
+          868.394
+        ],
+        "BleedBox": [
+          18.0,
+          18.0,
+          630.283,
+          876.898
+        ],
+        "pictures": [
+          [
+            40,
+            30
+          ]
+        ],
+        "text": [
+          "Page one (A4): office by a person",
+          "Line by an agent"
+        ]
+      },
+      {
+        "MediaBox": [
+          0.0,
+          0.0,
+          648.283,
+          894.898
+        ],
+        "TrimBox": [
+          26.504,
+          26.504,
+          621.78,
+          868.394
+        ],
+        "BleedBox": [
+          18.0,
+          18.0,
+          630.283,
+          876.898
+        ],
+        "pictures": [],
+        "text": [
+          "Page two",
+          "Caption by an",
+          "agent"
+        ]
+      },
+      {
+        "MediaBox": [
+          0.0,
+          0.0,
+          648.283,
+          894.898
+        ],
+        "TrimBox": [
+          26.504,
+          26.504,
+          621.78,
+          868.394
+        ],
+        "BleedBox": [
+          18.0,
+          18.0,
+          630.283,
+          876.898
+        ],
+        "pictures": [
+          [
+            408,
+            308
+          ]
+        ],
+        "text": [
+          "Page three by a person"
+        ]
+      }
+    ]
+  }
+}
