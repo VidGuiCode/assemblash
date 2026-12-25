@@ -19,28 +19,28 @@
 class Assemblash < Formula
   desc "Structured document engine with a local browser-based editor"
   homepage "https://github.com/VidGuiCode/assemblash"
-  version "1.17.8"
+  version "1.17.9"
   license "Apache-2.0"
 
   on_macos do
     on_arm do
-      url "https://github.com/VidGuiCode/assemblash/releases/download/v1.17.8/assemblash-v1.17.8-macos-aarch64.tar.gz"
-      sha256 "71296606184f543ec2f20d07a30f9df86baaba08d3f159eaf96a7d33b8c6f2fd"
+      url "https://github.com/VidGuiCode/assemblash/releases/download/v1.17.9/assemblash-v1.17.9-macos-aarch64.tar.gz"
+      sha256 "a9ae7fac903822db1ef1a6e2acc74d445c2409da77abb7fa528d3bceeb47cd41"
     end
     on_intel do
-      url "https://github.com/VidGuiCode/assemblash/releases/download/v1.17.8/assemblash-v1.17.8-macos-x86_64.tar.gz"
-      sha256 "635ae35f46b293d09f3d631f8c46d91c6c9892c1c5030d06f4c3bbc04dd7d065"
+      url "https://github.com/VidGuiCode/assemblash/releases/download/v1.17.9/assemblash-v1.17.9-macos-x86_64.tar.gz"
+      sha256 "86d15273b4e4cbb0dc804786620fb83a613b92d2843d006c3b1a1900f7a64190"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/VidGuiCode/assemblash/releases/download/v1.17.8/assemblash-v1.17.8-linux-aarch64.tar.gz"
-      sha256 "7f4350012a2d9e0f9deab9537c489843417c3686a84167200a06e2c587aa5072"
+      url "https://github.com/VidGuiCode/assemblash/releases/download/v1.17.9/assemblash-v1.17.9-linux-aarch64.tar.gz"
+      sha256 "153dd3bb264630c36353711d8afcdd4285e82fcb9d98fa8bbc456571f76816cc"
     end
     on_intel do
-      url "https://github.com/VidGuiCode/assemblash/releases/download/v1.17.8/assemblash-v1.17.8-linux-x86_64.tar.gz"
-      sha256 "b18c806cd94477e6d4719001d5a939d600c81027ceb29567fc539fa02881e742"
+      url "https://github.com/VidGuiCode/assemblash/releases/download/v1.17.9/assemblash-v1.17.9-linux-x86_64.tar.gz"
+      sha256 "80661a90279a9dbd9298536f853b9b6dfda04f7ff3f3fa63accf5e297a98e95a"
     end
   end
 
