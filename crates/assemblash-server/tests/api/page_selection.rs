@@ -902,7 +902,8 @@ fn a_page_set_without_its_page_is_refused() {
             let answer = ask(route, "plain", set.clone());
             assert_eq!(answer.status, wanted.status, "{case}: {}", answer.json());
             assert_eq!(code(&answer), code(&wanted), "{case}: {route}");
-            let text = String::from_utf8_lossy(&answer.body).into_owned();
+            // JSON writes each separator of Windows two times.
+            let text = String::from_utf8_lossy(&answer.body).replace("\\\\", "\\");
             let root = harness.root().display().to_string();
             assert!(
                 !text.contains(&root),

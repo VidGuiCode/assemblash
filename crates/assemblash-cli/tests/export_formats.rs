@@ -1401,9 +1401,12 @@ fn a_page_set_of_the_command_line_holds_no_removed_page() {
         let mut all = vec!["--no-forward", "export"];
         all.extend(arguments);
         all.push(text(&file));
-        let said = run_failing(&all);
+        let output = assemblash().args(&all).output().unwrap();
         assert!(!file.exists(), "{all:?} wrote a file");
-        said
+        // A path in the message can have the two separators of Windows.
+        let said = String::from_utf8_lossy(&output.stderr).replace('\\', "/");
+        assert!(said.contains("noSuchProject"), "{all:?}: {said}");
+        (output.status.code(), said)
     };
     let set = ["--workspace", text(&root), "--pages", "deck:1"];
     assert_eq!(
