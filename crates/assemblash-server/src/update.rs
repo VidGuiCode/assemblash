@@ -166,14 +166,14 @@ mod tests {
 
     const LOCAL: &str = env!("CARGO_PKG_VERSION");
 
-    fn temp_root(tag: &str) -> std::path::PathBuf {
-        let root = std::env::temp_dir().join(format!(
-            "assemblash-server-update-{tag}-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        root
+    /// A folder for one test. It goes away with the first value.
+    fn temp_root(tag: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+        let folder = tempfile::Builder::new()
+            .prefix(&format!("assemblash-server-update-{tag}-"))
+            .tempdir()
+            .unwrap();
+        let root = folder.path().to_path_buf();
+        (folder, root)
     }
 
     fn atom(titles: &[&str]) -> String {
@@ -284,7 +284,7 @@ mod tests {
     fn a_gated_check_costs_zero_requests() {
         let server = CountingServer::start(atom(&["v9.9.9"]));
         let endpoint = format!("{}/releases.atom", server.base);
-        let root = temp_root("gated");
+        let (_folder, root) = temp_root("gated");
         for consent in [None, Some(UpdateCheck::Off)] {
             set_consent(&root, consent);
             let answered =
@@ -302,7 +302,7 @@ mod tests {
     /// with no retry — and `serve` continues, which is the caller's part.
     #[test]
     fn an_offline_check_fails_once_and_does_not_retry() {
-        let root = temp_root("offline");
+        let (_folder, root) = temp_root("offline");
         set_consent(&root, Some(UpdateCheck::Notify));
         // Port 1 on loopback is closed by construction.
         let endpoint = "http://127.0.0.1:1/releases.atom";
@@ -322,7 +322,7 @@ mod tests {
         let tag = next_tag();
         let server = CountingServer::start(atom(&[&tag]));
         let endpoint = format!("{}/releases.atom", server.base);
-        let root = temp_root("due");
+        let (_folder, root) = temp_root("due");
         set_consent(&root, Some(UpdateCheck::Notify));
 
         let answered = startup_check(&root, &endpoint, LOCAL, &HttpReleaseFetcher, now())
@@ -361,7 +361,7 @@ mod tests {
         let tag = next_tag();
         let server = CountingServer::start(atom(&[&tag]));
         let endpoint = format!("{}/releases.atom", server.base);
-        let root = temp_root("status");
+        let (_folder, root) = temp_root("status");
         set_consent(&root, Some(UpdateCheck::Notify));
         let none = status_of(&root, LOCAL);
         assert_eq!(none.consent, Some(UpdateCheck::Notify));
@@ -375,7 +375,7 @@ mod tests {
         assert_eq!(server.count(), 1, "reading the status must not fetch");
 
         // An unanswered consent reads as `null` on the wire.
-        let fresh = temp_root("status-fresh");
+        let (_folder, fresh) = temp_root("status-fresh");
         let unanswered = status_of(&fresh, LOCAL);
         assert_eq!(unanswered.consent, None);
     }
@@ -383,7 +383,7 @@ mod tests {
     /// The consent answer is recorded in `config.toml` and read back.
     #[test]
     fn a_recorded_consent_survives_a_reopen() {
-        let root = temp_root("consent");
+        let (_folder, root) = temp_root("consent");
         set_consent(&root, Some(UpdateCheck::Off));
         set_consent(&root, Some(UpdateCheck::Notify));
         let workspace = Workspace::open_or_create(&root).unwrap();
@@ -396,7 +396,7 @@ mod tests {
     /// The cache file shape the status route reads back (round trip).
     #[test]
     fn a_cache_round_trips_through_the_workspace() {
-        let root = temp_root("cache-shape");
+        let (_folder, root) = temp_root("cache-shape");
         let latest = next_patch_version();
         let notes_url = format!("https://example.com/tag/v{latest}");
         let cache = UpdateCache {
