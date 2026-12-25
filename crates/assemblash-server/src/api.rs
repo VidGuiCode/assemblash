@@ -259,7 +259,11 @@ async fn from_this_folder(
         axum::http::Method::GET | axum::http::Method::HEAD => {
             path.starts_with("/api/") && !WITHOUT_WORKSPACE.contains(&path)
         }
-        _ => path.starts_with("/api/projects/") && path.ends_with("/export-review"),
+        // These two only read, and they have a body.
+        _ => {
+            path.starts_with("/api/projects/")
+                && (path.ends_with("/export-review") || path.ends_with("/variants/csv"))
+        }
     };
     let answer = next.run(request).await;
     match state.workspace().folder().check() {

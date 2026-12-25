@@ -1160,6 +1160,76 @@ fn a_project_list_never_mixes_two_workspaces() {
     }
 }
 
+/// The folder of the workspace changes while the list for variants is read.
+/// The other folder has the project without its images, so a read from it is
+/// an error about an image.
+#[cfg(unix)]
+#[test]
+fn a_list_for_variants_is_never_read_with_another_workspace() {
+    let harness = Harness::start();
+    let root = harness.root().to_path_buf();
+    if assemblash_core::folder::Folder::open(&root).id().is_none() {
+        return;
+    }
+    let (away, other) = (root.with_file_name("away"), root.with_file_name("other"));
+    create_project(&harness, "deck");
+    let (project, name) = (root.join("projects/deck"), "document.json");
+    let mut document: Value =
+        serde_json::from_slice(&std::fs::read(project.join(name)).unwrap()).unwrap();
+    let assets = (0..3000).map(|number| {
+        json!({ "id": format!("asset_{number}"), "path": "one.png",
+                "hash": format!("sha256:{:064}", number), "mediaType": "image/png" })
+    });
+    document["assets"] = assets.collect();
+    let document = document.to_string();
+    std::fs::create_dir_all(project.join("assets")).unwrap();
+    std::fs::write(project.join("assets/one.png"), "x").unwrap();
+    std::fs::create_dir_all(other.join("projects/deck")).unwrap();
+    for root in [&root, &other] {
+        std::fs::write(root.join("projects/deck").join(name), &document).unwrap();
+    }
+    let close = harness.url("/api/projects/deck/close");
+    assert_eq!(http::post_json(&close, &json!({})).status, 200);
+
+    let url = harness.url("/api/projects/deck/variants/csv");
+    let mut time = std::time::SystemTime::now();
+    let mut read = |exchange_after: Option<std::time::Duration>| {
+        // A new time, so the server reads the document again.
+        time += std::time::Duration::from_secs(5);
+        let file = std::fs::File::options()
+            .write(true)
+            .open(project.join(name));
+        file.unwrap().set_modified(time).unwrap();
+        std::thread::scope(|scope| {
+            if let Some(wait) = exchange_after {
+                let (root, away, other) = (&root, &away, &other);
+                scope.spawn(move || {
+                    std::thread::sleep(wait);
+                    std::fs::rename(root, away).unwrap();
+                    std::fs::rename(other, root).unwrap();
+                });
+            }
+            http::post_json(&url, &json!({ "csv": "name\none\n" }))
+        })
+    };
+    assert_eq!(read(None).status, 200);
+    let start = std::time::Instant::now();
+    assert_eq!(read(None).status, 200);
+    let whole = start.elapsed();
+    let mut refused = 0;
+    for step in 0..40 {
+        let answer = read(Some(whole * step / 40));
+        std::fs::rename(&root, &other).unwrap();
+        std::fs::rename(&away, &root).unwrap();
+        if answer.status != 200 {
+            assert_eq!(error_code(&answer), "folderReplaced", "step {step}");
+            refused += 1;
+        }
+    }
+    assert!(refused > 0);
+    assert_eq!(read(None).status, 200);
+}
+
 /// The open project is in another workspace that has the path now. Its
 /// pictures refuse as its document does.
 #[cfg(unix)]
@@ -1262,6 +1332,16 @@ fn every_answer_that_reads_belongs_to_the_folder_of_the_server() {
                 assert_eq!(error_code(&answer), "folderReplaced", "{case}: {body}");
             } else {
                 assert_eq!(answer.status, 200, "{case}: {body}");
+            }
+        }
+        // A list for variants is read and not written, also a wrong one.
+        for (csv, wanted) in [("name\none\n", 200), ("name,nothing\none,x\n", 422)] {
+            let url = harness.url("/api/projects/deck/variants/csv");
+            let answer = http::post_json(&url, &json!({ "csv": csv }));
+            if replaced {
+                assert_eq!(error_code(&answer), "folderReplaced", "{case}: {csv}");
+            } else {
+                assert_eq!(answer.status, wanted, "{case}: {csv}");
             }
         }
     };
