@@ -231,3 +231,68 @@ fn page_sets_come_only_from_the_folder_that_the_editor_opened() {
         good(&mut agent);
     }
 }
+
+/// The root page is not in the page list, so the set holds the first page.
+#[test]
+fn a_page_set_export_of_an_agent_holds_no_removed_page() {
+    for editor in [true, false] {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().join("workspace");
+        let project = workspace(&root, "deck", "#ff0000");
+        let mut agent = Agent::start(&root, editor);
+        let page = json!({ "project": "deck", "change": { "action": "insert" } });
+        agent.call("change_pages", page).unwrap();
+        let list = agent
+            .call("list_pages", json!({ "project": "deck" }))
+            .unwrap();
+        let first = list["root"].clone();
+        let export = |agent: &mut Agent, name: &str, more: Value| {
+            let mut arguments = json!({ "project": "deck", "name": name });
+            arguments
+                .as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            agent.call("export_document", arguments).unwrap();
+            std::fs::read(project.join(format!("exports/{name}.png"))).unwrap()
+        };
+        let before = export(&mut agent, "before", json!({ "pages": "deck" }));
+        assert_eq!(
+            before,
+            export(&mut agent, "root", json!({ "pageId": first }))
+        );
+        let remove = json!({ "project": "deck",
+            "change": { "action": "remove", "pageId": first } });
+        agent.call("change_pages", remove).unwrap();
+        let alone = export(&mut agent, "alone", json!({}));
+        let set = export(&mut agent, "set", json!({ "pages": "deck" }));
+        assert!(
+            set == alone,
+            "editor {editor}: another page than the project alone"
+        );
+        assert!(set != before, "editor {editor}: the removed page");
+
+        // Without the folder of this page, the set is refused as the project
+        // alone, and no file is written.
+        let pages = agent
+            .call("list_pages", json!({ "project": "deck" }))
+            .unwrap();
+        let second = pages["pages"][0]["pageId"].as_str().unwrap().to_owned();
+        std::fs::rename(
+            project.join("pages").join(second),
+            scratch.path().join("away"),
+        )
+        .unwrap();
+        let mut refusal = |name: &str, more: Value| {
+            let mut arguments = json!({ "project": "deck", "name": name });
+            arguments
+                .as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            let answer = agent.call("export_document", arguments).unwrap_err();
+            assert!(!project.join(format!("exports/{name}.png")).exists());
+            answer
+        };
+        let alone = refusal("alone-2", json!({}));
+        assert_eq!(refusal("set-2", json!({ "pages": "deck" })), alone);
+    }
+}

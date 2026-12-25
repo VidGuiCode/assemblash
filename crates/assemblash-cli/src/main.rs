@@ -2438,7 +2438,8 @@ fn export_page_set(
     let mut sources = Vec::with_capacity(selected.len());
     for page in selected {
         let directory = workspace.existing_project_dir(&page.project)?;
-        let document = Session::open_read_only(&directory)?.document().clone();
+        let session = Session::open_read_only(&directory)?;
+        let (document, _) = assemblash_server::pages::page_of_set(&session).map_err(api_error)?;
         sources.push(render::PageSource {
             page: None,
             project: page.project.to_string(),

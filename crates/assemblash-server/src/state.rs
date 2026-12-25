@@ -771,7 +771,9 @@ impl AppState {
         pages
             .iter()
             .map(|page| {
-                let (document, directory) = self.current_document(&page.project)?;
+                let (read, directory) =
+                    self.read_current(&page.project, crate::pages::page_of_set)?;
+                let (document, _) = read?;
                 Ok(crate::render::PageSource {
                     page: None,
                     project: page.project.to_string(),
@@ -858,10 +860,9 @@ impl AppState {
         selected
             .iter()
             .map(|page| {
-                let ((document, revision), directory) = self
-                    .read_current(&page.project, |session| {
-                        (session.document().clone(), session.revision())
-                    })?;
+                let (read, directory) =
+                    self.read_current(&page.project, crate::pages::page_of_set)?;
+                let (document, revision) = read?;
                 Ok(crate::review::ReviewSource {
                     // A set has each project one time.
                     number: resolved
