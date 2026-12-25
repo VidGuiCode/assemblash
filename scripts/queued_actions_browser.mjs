@@ -3757,6 +3757,45 @@ try {
     check(!layer(await read(), "a").effects?.length, `an effect: ${JSON.stringify(layer(await read(), "a").effects)}`);
   });
 
+  // Cancel in a small form.
+  const slot = async () => {
+    await edit({ op: "defineSlot", slot: { name: "title", layer: id.t, kind: "text" } });
+    await properties();
+    for (let tries = 0; tries < 20 && !await page.evaluate(`Boolean(${visible(".slot-edit")})`); tries += 1) { await select("c"); await properties(); }
+  };
+  await testCase("a held Enter on Edit of a slot opens the form and does not send it", async (check) => {
+    await slot();
+    await tabTo(".slot-edit");
+    await holdEnter();
+    check(await page.evaluate(`Boolean(${visible(".slot-edit-name")})`), "the form is not open");
+    await special("Escape", 27);
+  });
+  await testCase("Enter on Cancel of a slot changes nothing", async (check) => {
+    await slot();
+    await clickAt(".slot-edit");
+    await wait(visible(".slot-edit-name"), "the form");
+    await run(`type(${visible(".slot-edit-name")}, "other");`);
+    await tabTo("[id^=slot-edit-cancel]");
+    await pressKey("Enter");
+    await settled();
+    check((await read()).slots.map((one) => one.name).join() === "title", `the slots are ${(await read()).slots.map((one) => one.name)}`);
+    check(!await page.evaluate(`Boolean(${visible(".slot-edit-name")})`) && !await editing(), "the form is open, or the text editor");
+  });
+  await testCase("Enter on Cancel of a name dialog saves nothing", async (check) => {
+    await styled();
+    const presets = (await read()).presets?.length;
+    await clickAt("[id^=preset-save]");
+    await wait(visible("#name-dialog-input"), "the dialog");
+    await pause(250);
+    await run(`type(document.querySelector("#name-dialog-input"), "three");`);
+    await tab();
+    check(await page.evaluate(`document.activeElement.textContent`) === "Cancel", "Tab came to another control");
+    await pressKey("Enter");
+    await settled();
+    check((await read()).presets?.length === presets, "a preset was saved");
+    check(!await page.evaluate(`Boolean(${visible("#name-dialog-input")})`), "the dialog is open");
+  });
+
   // A tap selects a layer. Only a long press opens its menu.
   await testCase("a tap on a layer that is not selected opens no menu", async (check) => {
     await select("a");

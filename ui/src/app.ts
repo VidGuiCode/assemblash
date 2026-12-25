@@ -4760,6 +4760,8 @@ function beginSlotEdit(row: HTMLElement, slot: api.Slot): void {
   }));
   row.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
+      // Cancel does what its label says. The browser presses it.
+      if (event.target instanceof Node && cancelHost.contains(event.target)) { event.stopPropagation(); return; }
       event.preventDefault();
       finish(true);
     }

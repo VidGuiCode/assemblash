@@ -36,6 +36,7 @@ function NamePromptView({ controller }: { controller: NamePromptController }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const submitButtonRef = useRef<HTMLButtonElement>(null);
+  const cancelButtonRef = useRef<HTMLButtonElement>(null);
 
   const close = useCallback(() => {
     setOpened(false);
@@ -95,7 +96,8 @@ function NamePromptView({ controller }: { controller: NamePromptController }) {
         ref={formRef}
         onSubmit={submit}
         onKeyDown={(event) => {
-          if (event.key !== "Enter") return;
+          // Cancel does what its label says. The browser presses it.
+          if (event.key !== "Enter" || cancelButtonRef.current?.contains(event.target as Node)) return;
           event.preventDefault();
           if (formRef.current && submitButtonRef.current) {
             formRef.current.requestSubmit(submitButtonRef.current);
@@ -114,7 +116,7 @@ function NamePromptView({ controller }: { controller: NamePromptController }) {
           autoFocus
         />
         <Flex justify="flex-end" gap="sm" mt="lg">
-          <Button type="button" variant="default" onClick={close}>
+          <Button ref={cancelButtonRef} type="button" variant="default" onClick={close}>
             {t("common.cancel")}
           </Button>
           <Button id="name-dialog-confirm" ref={submitButtonRef} type="submit">
