@@ -142,9 +142,10 @@ fn rounded(value: f64) -> f64 {
 }
 
 /// Two edges nearer than this, in pixels, are the same line. A box and a
-/// margin in millimetres reach the same line with different rounding: the
-/// difference is less than 0.000001. Below this limit there is no warning.
-/// From 0.00001 there is always one. Between the two, rounding decides.
+/// margin in millimetres reach the same line with different rounding. In the
+/// tests, that difference is less than 0.000001, and an edge that a person
+/// types is 0.00001 or more past the line. The limit is between the two. Near
+/// it, the rounding of the subtraction decides.
 const SAME_LINE: f64 = 0.000_005;
 
 /// The one comparison of two edges, each as a distance outward from the
