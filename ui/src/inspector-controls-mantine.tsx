@@ -30,6 +30,9 @@ export interface InspectorFieldProps {
   onCommit(value: string): void;
 }
 
+/** A field in one of these is a draft. The button of the form sends it. */
+const DRAFTS = "form, .slot-row";
+
 function InspectorField(props: InspectorFieldProps) {
   useLocaleRevision();
   const label = labelText(props.label);
@@ -49,16 +52,23 @@ function InspectorField(props: InspectorFieldProps) {
     shown.current = value;
     props.onCommit(value);
   };
-  const end = (value: string) => { if (typed.current) commit(value); };
+  /** A number field without a number, for example an empty one, has nothing to
+   * save: it shows its value again. In a form, empty can mean "none". */
+  const end = (input: HTMLInputElement | HTMLTextAreaElement) => {
+    if (!typed.current) return;
+    if (props.type !== "number" || input.value !== "" || input.closest(DRAFTS)) return commit(input.value);
+    typed.current = false;
+    input.value = shown.current;
+  };
   /** Escape takes back what the person typed. The button of a form has its own draft. */
   const back = (event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-    if (event.key !== "Escape" || !typed.current || event.nativeEvent.isComposing || event.currentTarget.closest("form, .slot-row")) return;
+    if (event.key !== "Escape" || !typed.current || event.nativeEvent.isComposing || event.currentTarget.closest(DRAFTS)) return;
     typed.current = false;
     event.currentTarget.value = shown.current;
   };
   const input = (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     typed.current = true;
-    if (event.nativeEvent.type === "change") end(event.currentTarget.value);
+    if (event.nativeEvent.type === "change") end(event.currentTarget);
   };
   if (props.options) {
     return <NativeSelect ref={(element) => { if (element) props.onMount?.(element); }} id={props.id} label={label} aria-label={label} title={title} size={props.size}
@@ -73,12 +83,12 @@ function InspectorField(props: InspectorFieldProps) {
       classNames={props.className ? { input: props.className } : undefined}
       onInput={noteInput}
       onChange={input}
-      onBlur={(event) => end(event.currentTarget.value)}
+      onBlur={(event) => end(event.currentTarget)}
       onKeyDown={(event) => {
         back(event);
         if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
         event.preventDefault();
-        end(event.currentTarget.value);
+        end(event.currentTarget);
       }} />;
   }
   const caption = props.scrub && !props.disabled ? <span className="scrub-label" data-scrub={props.id}
@@ -93,12 +103,12 @@ function InspectorField(props: InspectorFieldProps) {
     classNames={props.className ? { input: props.className } : undefined}
     onInput={noteInput}
     onChange={input}
-    onBlur={(event) => end(event.currentTarget.value)}
+    onBlur={(event) => end(event.currentTarget)}
     onKeyDown={(event) => {
       back(event);
       if (event.key !== "Enter") return;
       event.preventDefault();
-      end(event.currentTarget.value);
+      end(event.currentTarget);
     }} />;
 }
 

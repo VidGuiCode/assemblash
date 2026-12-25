@@ -2855,6 +2855,61 @@ try {
     await cancelRuns();
   });
 
+  // A number field without a number has nothing to save.
+  await testCase("a number field without a number saves nothing", async (check) => {
+    await edit({ op: "update", id: id.b, effects: [{ type: "blur", radius: 4 }], opacity: 0.5 });
+    const blur = "[data-effect=blur] input";
+    const FIELDS = [["#transform-x", "b"], ["#transform-width", "b"], ["#transform-opacity", "b"], [blur, "b"], ["#shape-corner-radius", "b"], ["#toolbar-font-size", "t"], ["#field-properties-fontSize", "t"], ["#position-x", "b"]];
+    for (const [field, name] of FIELDS) {
+      // A value of 0 would hide a wrong 0.
+      const { x } = layer(await read(), "b").transform;
+      if (x !== 300) await edit({ op: "move", id: id.b, dx: 300 - x, dy: 0 });
+      await wait(`document.querySelector('.layer-hitbox[data-id="${id.b}"]')`, "the layer");
+      const open = async () => {
+        await select(name);
+        await page.click("#properties-tab");
+        if (field === "#position-x" && !await page.evaluate(`Boolean(document.querySelector("#position-x")?.getClientRects().length)`)) await page.click(".position-button");
+        await wait(`document.querySelector("${field}")`, field);
+        if (field === blur) await run(`const section = document.querySelector("${blur}").closest(".dock-section").querySelector(".dock-section-control"); if (section.getAttribute("aria-expanded") !== "true") section.click();`);
+        await wait(`document.querySelector("${field}")?.getClientRects().length`, field);
+      };
+      await open();
+      await quiet();
+      const before = await read(), { position } = await call("/history");
+      const shown = await page.evaluate(`document.querySelector("${field}").value`);
+      for (const [how, act] of [["empty and Tab", async () => { await special("Delete", 46); await tab(); }], ["- and Enter", async () => { await keys("-"); await enterKey(); }]]) {
+        await open();
+        await into(field);
+        await act();
+        await quietFrames();
+        await quiet();
+        const now = await read();
+        check(content(now) === content(before) && (await call("/history")).position === position, `${field}, ${how}: a step`);
+        check(await page.evaluate(`document.querySelector("${field}")?.value`) === shown, `${field}, ${how}: it shows "${await page.evaluate(`document.querySelector("${field}")?.value`)}" and not "${shown}"`);
+      }
+    }
+  });
+  await testCase("a number field saves a typed 0", async (check) => {
+    await edit({ op: "update", id: id.b, opacity: 0.5 });
+    for (const [field, stored] of [["#transform-x", (doc) => layer(doc, "b").transform.x], ["#transform-opacity", (doc) => layer(doc, "b").opacity]]) {
+      await panel(field);
+      await into(field);
+      await keys("0");
+      await enterKey();
+      await quiet();
+      check(stored(await read()) === 0, `${field}: ${stored(await read())}`);
+    }
+  });
+  await testCase("empty margins in the page settings take the margins away", async (check) => {
+    await edit({ op: "updateCanvas", margins: { top: 10, right: 11, bottom: 12, left: 13 } });
+    await canvasField("#canvas-margins-top");
+    await wait(`document.querySelector("#canvas-margins-top").value === "10"`, "the margins");
+    for (const side of ["top", "right", "bottom", "left"]) { await into(`#canvas-margins-${side}`); await special("Delete", 46); }
+    await page.click("#canvas-apply");
+    await quiet();
+    check(!(await read()).canvas.margins, `the margins are ${JSON.stringify((await read()).canvas.margins)}`);
+  });
+
   // A tap selects a layer. Only a long press opens its menu.
   await testCase("a tap on a layer that is not selected opens no menu", async (check) => {
     await select("a");
