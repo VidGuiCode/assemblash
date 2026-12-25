@@ -15145,12 +15145,12 @@ function nT({ model: e, host: t, thumbnails: n, root: r }) {
     };
     return r.addEventListener("scroll", E), () => r.removeEventListener("scroll", E);
   }, [s, e, r, a, i, c]), !s) return null;
-  const C = d !== null && !d.projects.length && !d.unreadable.length && !h && !f, j = C && !a.trim() && !c, k = !!a.trim() || c;
-  return /* @__PURE__ */ l.jsxs("div", { className: "home-content", "data-first-use": j || void 0, children: [
+  const C = !!a.trim() || c, j = d !== null && !d.projects.length && !d.unreadable.length && !h && (C || !f), k = j && !C;
+  return /* @__PURE__ */ l.jsxs("div", { className: "home-content", "data-first-use": k || void 0, children: [
     /* @__PURE__ */ l.jsxs("header", { className: "home-heading", children: [
       /* @__PURE__ */ l.jsxs("div", { children: [
-        /* @__PURE__ */ l.jsx("h1", { children: j ? u("home.welcome") : u("home.title") }),
-        j && /* @__PURE__ */ l.jsx("p", { children: u("home.welcomeHelp") })
+        /* @__PURE__ */ l.jsx("h1", { children: k ? u("home.welcome") : u("home.title") }),
+        k && /* @__PURE__ */ l.jsx("p", { children: u("home.welcomeHelp") })
       ] }),
       /* @__PURE__ */ l.jsxs("div", { className: "home-heading-actions", children: [
         /* @__PURE__ */ l.jsx(eN, {}),
@@ -15211,17 +15211,17 @@ function nT({ model: e, host: t, thumbnails: n, root: r }) {
             )
           ] })
         ] }),
-        f && /* @__PURE__ */ l.jsx("p", { className: "home-loading", role: "status", children: u("home.loading") }),
+        f && !j && /* @__PURE__ */ l.jsx("p", { className: "home-loading", role: "status", children: u("home.loading") }),
         h && /* @__PURE__ */ l.jsxs("div", { role: "alert", className: "home-message home-error", children: [
           /* @__PURE__ */ l.jsx("p", { children: u("home.failed", { reason: h }) }),
           /* @__PURE__ */ l.jsx(te, { type: "button", variant: "default", onClick: () => {
             e.refresh();
           }, children: u("home.retry") })
         ] }),
-        C && /* @__PURE__ */ l.jsxs("div", { className: "home-message", children: [
-          ct(k ? "magnifying-glass" : "folder-open"),
-          /* @__PURE__ */ l.jsx("p", { children: k ? u("home.noResults") : u("home.empty") }),
-          k && /* @__PURE__ */ l.jsx(
+        j && /* @__PURE__ */ l.jsxs("div", { className: "home-message", children: [
+          ct(C ? "magnifying-glass" : "folder-open"),
+          /* @__PURE__ */ l.jsx("p", { children: C ? u("home.noResults") : u("home.empty") }),
+          C && /* @__PURE__ */ l.jsx(
             te,
             {
               id: "home-clear",
@@ -15263,7 +15263,7 @@ function nT({ model: e, host: t, thumbnails: n, root: r }) {
           }
         )
       ] }),
-      /* @__PURE__ */ l.jsx(QP, { host: t, first: j })
+      /* @__PURE__ */ l.jsx(QP, { host: t, first: k })
     ] })
   ] });
 }

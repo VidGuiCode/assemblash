@@ -211,9 +211,11 @@ function StudioHome({ model, host, thumbnails, root }: ViewProps) {
     return () => root.removeEventListener("scroll", remember);
   }, [visible, model, root, query, sort, templatesOnly]);
   if (!visible) return null;
-  const empty = list !== null && !list.projects.length && !list.unreadable.length && !error && !loading;
-  const first = empty && !query.trim() && !templatesOnly;
   const filtered = !!query.trim() || templatesOnly;
+  // The button to clear the search stays while the list loads again: a person
+  // can be on the way to it. The first-use page waits for the list.
+  const empty = list !== null && !list.projects.length && !list.unreadable.length && !error && (filtered || !loading);
+  const first = empty && !filtered;
   return <div className="home-content" data-first-use={first || undefined}>
     <header className="home-heading">
       <div>
@@ -243,7 +245,7 @@ function StudioHome({ model, host, thumbnails, root }: ViewProps) {
               onChange={(event) => model.setQuery({ sort: event.currentTarget.value === "name" ? "name" : "modified" })} />
           </>}
         </div>
-        {loading && <p className="home-loading" role="status">{t("home.loading")}</p>}
+        {loading && !empty && <p className="home-loading" role="status">{t("home.loading")}</p>}
         {error && <div role="alert" className="home-message home-error">
           <p>{t("home.failed", { reason: error })}</p>
           <Button type="button" variant="default" onClick={() => void model.refresh()}>{t("home.retry")}</Button>
