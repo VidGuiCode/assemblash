@@ -439,6 +439,7 @@ The four print-proofing warnings come only from a document that has `canvas.blee
 - The engine checks each visible layer that is not a group. It uses the box of the layer on the canvas, with its rotation.
 - A shape or an image that reaches the trim edge is art that runs to the edge. `contentOutsideMargins` does not report it on that side. `contentInsideBleed` checks it.
 - Text does not run to the edge on purpose. Thus `contentOutsideMargins` reports text that is past the margin line, also when it is past the trim edge.
+- A layer can be past a line by a very small distance, for example from the rounding of millimetres. Below 0.000005 pixel there is no warning. From 0.00001 pixel there is always one. Between the two, rounding decides.
 - `assetBelowTargetResolution` uses the crop and the fit of the image, and the export scale. The target is one source pixel for each output pixel. The engine does not check an asset with no recorded size.
 
 ### Colour space

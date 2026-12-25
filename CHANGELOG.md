@@ -24,16 +24,16 @@ Each of these faults was also in 1.17.9.
 - MCP: `fill_template` and `set_layer_box` change only the page that they read. If another folder has the place of the project, the call is refused with `projectReplaced`. If the first page was removed, `fill_template` needs a `pageId`. Before, these tools could change another project, or a layer with the same id on another page. `set_layer_box` could also give a wrong position when another client moved the layer in the same moment.
 - An export or a review of a page set takes the same page as an export of that project alone. When the first page of a project was removed, this is now the first page of its page list. Before, the page set exported the removed page. If Assemblash cannot read the page list or this page, it refuses the page set. This applies to HTTP, MCP and the command line.
 - When the folder of the workspace is renamed or replaced while the editor runs, Studio and agents no longer get an answer from the other folder. This includes the list of projects, and the pictures of the projects and pages with their images. Before, some requests answered with empty lists and made a new workspace at the old path. Then you could not put the folder back. Now these requests are refused with `folderReplaced`, and nothing is made.
-- A new project is refused in a folder that still has the page list of another project. Before, the project was made, and its pages could not be opened.
+- A new project is refused in a folder that still has the page list of another project, also when Assemblash cannot read this list. Before, the project was made, and its pages could not be opened.
 - In a copy of a project with a new name, each page with the name of the original gets the new name. Before, only the first page got it.
-- A layer exactly on the margin line, on the trim edge or on the bleed edge gives no false warning. Before, some usual margins in millimetres gave one. A layer that is less than 0.000005 pixel past a line is on this line. A layer that is 0.00001 pixel past it gives the warning.
-- While **Settings** is open, no key acts on the page behind it. **Enter** presses the button that has the keyboard. **Escape** closes **Settings** and keeps the selection. A key that you still hold when **Settings** closes does nothing on the page until you release it.
+- A layer exactly on the margin line, on the trim edge or on the bleed edge gives no false warning. Before, some usual margins in millimetres gave one. For a layer that is past a line by a very small distance: below 0.000005 pixel there is no warning. From 0.00001 pixel there is always one. Between the two, rounding decides.
+- While **Settings** is open, no key acts on the page behind it. **Enter** presses the button that has the keyboard. **Escape** closes **Settings** and keeps the selection. A key that you still hold when **Settings** closes does nothing on the page until you release it, also when you go to another window and come back.
 - Styled text: your own edits no longer make the open editor old. Before, **Apply** was refused after you moved a layer, and only **Discard** helped. A change of another client is still refused, and your text stays.
-- Styled text: from the press on **Apply** or on **Discard draft and load current runs**, the button keeps the keyboard until you do something else. This includes the wait, a refusal and a lost answer. Before, the next **Backspace** could delete the text layer.
+- Styled text: from the press on **Apply** or on **Discard draft and load current runs**, the button keeps the keyboard until you do something else. This includes the wait, a refusal, a lost answer, and a text layer that another client locks during the wait. Before, the next **Backspace** could delete the text layer.
 - Styled text: a quick second press on **Apply** sends nothing. When the page has another state than the open editor, Studio says it, also when the version number is the same.
 - A number field that is empty or not complete keeps its value when you leave it. Before, Studio saved 0. An empty margin in the canvas settings still means "no margin".
 - Layers panel: a second quick drag puts the layer where you drop it. Before, it could go to a wrong place. A drop at the same place makes no step and keeps the redo steps. If the layer of the drop place is not there anymore, or went into the group that you move, Studio says that the change was not saved.
-- MCP: `assemblash mcp --project` makes no default workspace when an agent reads the list of fonts.
+- MCP: `assemblash mcp --project` makes no default workspace when an agent reads the list of fonts. If this workspace is damaged or cannot be read, the error stays, and it does not show the path.
 - Home: the button that clears a search no longer goes away for a moment while Studio reads the list again.
 
 ### Changed
@@ -51,6 +51,8 @@ These limits are also in 1.17.9.
 - In number fields, use the decimal mark of your browser. In a dash pattern, a comma always separates numbers: write `8.5, 4`.
 - Studio can drop a typed value without a message when another client deletes the layer.
 - Apply the JSON of a gradient before you select another layer. Studio does not keep it.
+- Styled text: after **Apply** succeeds, a change of another client can draw the panel again. Then **Backspace** can delete the text layer. Use **Undo**.
+- When the folder of the workspace is replaced and put back during one request, the answer can still have data of the other folder.
 - Drop one file at a time on the canvas. Studio adds only the first one.
 - After you rename a project, Studio still shows the name in the document in some places.
 - If page folders are missing, Studio shows only the first page. Put the folders back. Do this also before you copy the project.
