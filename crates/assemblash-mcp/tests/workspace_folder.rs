@@ -397,6 +397,61 @@ fn a_picture_never_shows_an_asset_of_another_workspace() {
     }
 }
 
+/// A server for one project reads the fonts of the default workspace. It does
+/// not make this workspace. Before 1.17.10, `list_fonts` made three folders and
+/// a configuration.
+#[test]
+fn a_server_for_one_project_makes_no_default_workspace() {
+    let scratch = tempfile::tempdir().unwrap();
+    for there in [false, true] {
+        let mine = scratch.path().join(format!("mine-{there}"));
+        let project = workspace(&mine, "deck", "#ffffff");
+        let root = scratch.path().join(format!("default-{there}"));
+        let fonts = root.join("fonts");
+        if there {
+            let font = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../assemblash-renderer/tests/fonts/NotoSans-Subset.ttf");
+            run(&[
+                "font",
+                "add",
+                text(&font),
+                "--license",
+                "OFL-1.1",
+                "--font-store",
+                text(&fonts),
+            ]);
+        }
+        let mut child = Command::new(support::binary())
+            .args(["mcp", "--project", text(&project)])
+            .env("ASSEMBLASH_WORKSPACE", &root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut agent = Agent::Alone {
+            stdin: child.stdin.take().unwrap(),
+            stdout: BufReader::new(child.stdout.take().unwrap()),
+            _child: Process(child),
+        };
+        agent.begin();
+        let families = agent.call("list_fonts", json!({})).unwrap()["families"].clone();
+        let text = json!({ "text": "a", "fontFamily": "Noto Sans", "fontSize": 9,
+            "x": 0, "y": 0, "width": 30, "height": 15 });
+        let added = agent.call("add_text_layer", text);
+        let drawn = agent.call("render_document", json!({}));
+        if there {
+            assert_eq!(families, json!(["Noto Sans"]));
+            assert!(added.is_ok() && drawn.is_ok(), "{added:?}, {drawn:?}");
+            assert!(!root.join("projects").exists() && !root.join("config.toml").exists());
+        } else {
+            assert_eq!(families, json!([]));
+            assert_eq!(added.and(drawn).unwrap_err(), "missingFont");
+            assert!(!root.exists(), "a read made {root:?}");
+        }
+    }
+}
+
 /// The root page is not in the page list, so the set holds the first page.
 #[test]
 fn a_page_set_export_of_an_agent_holds_no_removed_page() {

@@ -12,7 +12,7 @@
 use std::path::PathBuf;
 
 use assemblash_core::ids::UlidIdSource;
-use assemblash_core::workspace::{ProjectId, Workspace};
+use assemblash_core::workspace::{ProjectId, Workspace, FONTS_DIR};
 use assemblash_core::{Color, Document, Layer, LayerId, LayerKind};
 use assemblash_renderer::raster::PngMetadata;
 use assemblash_renderer::{document_to_png, ExportWarning, LoadedFonts};
@@ -1274,11 +1274,12 @@ impl Backend {
         match &self.root {
             Root::Workspace(state) => state.font_store(),
             // A single project has no workspace to take fonts from, so it
-            // takes them from the one the machine would have used. Rendering
-            // still refuses a family that is not installed.
+            // takes them from the one the machine would have used. It does not
+            // make this workspace: without it, no font is installed, and
+            // rendering refuses the family.
             Root::SingleProject { .. } => {
-                let workspace = Workspace::open_default()?;
-                Ok(assemblash_renderer::FontStore::open(workspace.fonts_dir())?)
+                let fonts = Workspace::default_dir()?.join(FONTS_DIR);
+                Ok(assemblash_renderer::FontStore::open(fonts)?)
             }
         }
     }
