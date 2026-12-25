@@ -3603,6 +3603,23 @@ try {
     check((await pagesOf()).join() === pages.join(), "the pan added a page");
   });
 
+  await testCase("Activity, undo of an agent step: Backspace keeps the layer", async (check) => {
+    await edit({ op: "rename", id: id.c, name: "Theirs" });
+    await select("t");
+    await page.click("#activity-tab");
+    await wait(`${visible(".activity-undo")}?.disabled === false`, "an undo");
+    await clickAt(".activity-undo");
+    check(await keeps(), "the layer is deleted");
+  });
+  await testCase("Activity, the name of a layer: Backspace deletes the layer that it selects", async (check) => {
+    await edit({ op: "rename", id: id.c, name: "Theirs" });
+    await select("t");
+    await page.click("#activity-tab");
+    await wait(visible(".activity-focus"), "a layer");
+    await clickAt(".activity-focus");
+    check(!await keeps("c", ["Backspace"]), "the layer is there");
+  });
+
   // A tap selects a layer. Only a long press opens its menu.
   await testCase("a tap on a layer that is not selected opens no menu", async (check) => {
     await select("a");

@@ -10,7 +10,7 @@
  * There is one state, and the code that deletes asks it. No other key does.
  */
 
-const PLACES = ["#properties-panel", ".page-controls", "#page-stack"];
+const PLACES = ["#properties-panel", ".page-controls", "#page-stack", "#activity-view"];
 /** The page, the list of layers and the text editor on the page. */
 const LAYERS = "#canvas, #layers, .inline-text-editor";
 
