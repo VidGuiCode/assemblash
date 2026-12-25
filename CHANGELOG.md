@@ -46,6 +46,9 @@ Each of these faults was also in earlier releases.
 - A page that the export refuses shows only its first refusal. The other refusals come after you correct it. A page with a missing font also shows no warnings before you correct it.
 - **No warnings** is not a proof that the print is correct. For example, print proofing does not check a layer in a rotated group.
 - An entry of another project in a page set has no button. Open that project to correct it.
+- An export of a page set takes the root page of each project, also when this page was removed from the project. Earlier releases do the same.
+- An export knows a project by its name. When another program gives this name to a different project while the **Export** dialog is open, the export can take that project. Earlier releases do the same.
+- When you open **Export** again after the button of an entry, **All pages** and a page set have the pages of that time.
 - A change of another project in a page set gives a new check only when Studio gets the message about it. The list shows the time of its check.
 - An MCP tool still ignores other arguments that it does not know. For example, `export_document` ignores `expectedVersion`, and `update_layer` ignores `expectedRevision`.
 - MCP: a dry run counts only as one `dryRun` in `arguments`. A `dryRun` beside `arguments` is ignored. When a message has the same name two times, the last one counts.
