@@ -412,6 +412,10 @@ The workspace contains projects, fonts and settings.
 Each project has its own folder under `projects/`.
 Copy the complete project folder for a backup. Keep a copy of the required font files too.
 
+To restore a backup, stop Assemblash. Then put the complete project folder back.
+Do not replace only `document.json`: the pages and the undo history are in other files.
+To go to an earlier state, use **Undo**.
+
 ### Troubleshooting
 
 | Problem | What to do |

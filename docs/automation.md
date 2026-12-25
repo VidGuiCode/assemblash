@@ -406,6 +406,8 @@ From 1.17.7, the page list also has `undoStep` and `redoStep`: the step that und
 }
 ```
 
+HTTP ignores a field that it does not know. For example, a change with `dry_run` in place of `dryRun` is made. Read `dryRun` in the response.
+
 The response has `dryRun`, `transaction`, `pageIds`, and `pages`. `pageIds` lists the new pages, or the page that the change moved or removed. `pages` is the page list after the change. A dry run has no `transaction`. A dry run of an insert has no new page IDs. A change sends a `workspace` event. See [Page errors](document-model.md#page-errors) for the refusals.
 
 `GET .../exports/{file}` serves the `.png`, `.svg`, `.pdf`, `.jpg`, and `.webp` files of the `exports/` directory, with the media type of the format. A JPEG export is always `<name>.jpg`. From 1.17.3, the `x-assemblash-hash` header holds the hash of the bytes, in the form of `hash` in the export response. A later export with the same name replaces the file, so compare the two. See [Output files](paint-and-rendering.md#output-files).
@@ -655,6 +657,8 @@ Add `--project /path/to/project` to serve one project instead of the workspace. 
 
 The server has read tools for documents, layers, validation, history, and rendered previews. The tools that change a document have a dry run, a version check, a protection check, and an undo transaction ID. `change_pages` has a dry run and `expectedPages`, but no `expectedVersion`. `add_chart_layer`, `add_qr_layer`, `add_table_layer`, and `regenerate_layer` have no dry run. They have `dryRun` in the schema and refuse it.
 
+From 1.17.10, `fill_template` is one step for all slots. If one slot is refused, no slot changes. One undo takes back all of them. `expectedVersion` is compared one time, and the version increases by one. The earlier releases made one step for each slot, and a call with `expectedVersion` stopped after the first slot.
+
 These tools have no `dryRun`, no `expectedVersion`, and no undo: `create_project`, `delete_project`, `duplicate_project`, `export_document`, `import_asset`, `install_font_pack`, `remove_font_family`, `rename_project`, and `render_variants`. They do the action at once.
 
 From 1.17.9, the MCP server refuses these calls and says that nothing was changed:
@@ -668,7 +672,7 @@ Omit `dryRun` when you do not want a dry run. `duplicate_project`, `import_asset
 
 Send a dry run as one `dryRun` in `arguments`. A `dryRun` beside `arguments` does not count. When a message has the same name two times, the last one counts.
 
-An earlier version ignored most of these arguments and did the action. When the running editor is older, the relay of 1.17.9 refuses these calls.
+An earlier version ignored most of these arguments and did the action. When the running editor is older, the relay (1.17.9 and newer) refuses these calls. From 1.17.10, the relay also refuses a `fill_template` of more than one slot and an `export_document` with `pages` when the running editor is older than 1.17.10. Nothing is changed then. Start the editor again with the new version.
 
 | Tool family | Examples |
 | --- | --- |
