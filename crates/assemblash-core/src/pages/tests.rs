@@ -1733,6 +1733,56 @@ fn a_new_project_refuses_the_leftovers_of_a_copy() {
     }
 }
 
+/// The page data of another project is not a place for a new one: the new
+/// project then had pages that it could not read.
+#[test]
+fn a_new_project_refuses_the_page_data_of_another_one() {
+    let source = tempfile::tempdir().unwrap();
+    three_page_project(source.path());
+    let journal = Path::new(PAGES_DIR).join(PAGE_JOURNAL_FILE);
+    for names in [
+        vec![PathBuf::from(PAGE_INDEX_FILE)],
+        vec![journal.clone()],
+        vec![PathBuf::from(PAGE_INDEX_FILE), journal],
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(PAGES_DIR)).unwrap();
+        for name in &names {
+            std::fs::copy(source.path().join(name), dir.path().join(name)).unwrap();
+        }
+        let before = files_in(dir.path());
+        let document = Document::new(&mut UlidIdSource, 10.0, 10.0);
+        let error = Session::create(dir.path(), document, None).unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                SessionError::Storage(StorageError::FolderNotFree {
+                    reason: crate::storage::FolderNotFree::Leftovers,
+                    ..
+                })
+            ),
+            "{names:?}: {error:?}"
+        );
+        assert_eq!(files_in(dir.path()), before, "{names:?}");
+        assert!(!dir.path().join(crate::session::LOCK_FILE).exists());
+    }
+}
+
+/// A folder that a person prepared still takes a new project.
+#[test]
+fn a_new_project_starts_beside_files_of_a_person() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("assets")).unwrap();
+    std::fs::write(dir.path().join("assets/logo.svg"), "<svg/>").unwrap();
+    std::fs::write(dir.path().join(PAGES_DIR), "my list").unwrap();
+    std::fs::write(dir.path().join("notes.txt"), "mine").unwrap();
+    let document = Document::new(&mut UlidIdSource, 10.0, 10.0);
+    drop(Session::create(dir.path(), document, None).unwrap());
+    let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
+    assert_eq!(read(PAGES_DIR), "my list");
+    assert_eq!(read("assets/logo.svg"), "<svg/>");
+}
+
 // --- a page folder with the document of another page -------------------------
 
 /// Each file under `dir`, but not the lock, with its content.

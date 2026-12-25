@@ -780,11 +780,15 @@ fn committed_index(project_dir: &Path, root: &DocumentId) -> Result<Option<PageI
 
 /// Whether the project has a page index or a project journal.
 pub(crate) fn has_pages(project_dir: &Path) -> bool {
-    project_dir.join(PAGE_INDEX_FILE).is_file()
-        || project_dir
-            .join(PAGES_DIR)
-            .join(PAGE_JOURNAL_FILE)
-            .is_file()
+    list_files(project_dir).iter().any(|path| path.is_file())
+}
+
+/// The two files that say which pages a project has.
+pub(crate) fn list_files(project_dir: &Path) -> [PathBuf; 2] {
+    [
+        project_dir.join(PAGE_INDEX_FILE),
+        project_dir.join(PAGES_DIR).join(PAGE_JOURNAL_FILE),
+    ]
 }
 
 /// The project a folder is an additional page of, if it is one.
