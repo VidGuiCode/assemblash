@@ -3568,6 +3568,41 @@ try {
     check(await keeps("t", ["Backspace"]) === false, "the layer is there");
   });
 
+  const BESIDE = "#page-stack .page-add-after";
+  const PAGE_BAR = {
+    "the closed page menu": async () => { await clickAt(".page-controls button[aria-haspopup]"); await wait(visible("[role=menuitem]"), "the menu"); await special("Escape", 27); await pause(200); },
+    "Move page down": async () => { await clickAt(".page-controls button[aria-haspopup]"); await wait(visible("[role=menuitem]"), "the menu"); await pause(200); await run(`[...document.querySelectorAll("[role=menuitem]")].find((one) => /Move page down/.test(one.textContent)).dataset.probe = "down";`); await clickAt("[data-probe=down]"); },
+    "Add images with a closed window": async () => {
+      await page.send("Page.setInterceptFileChooserDialog", { enabled: true });
+      await clickAt(".page-controls button[aria-haspopup]"); await wait(visible("[role=menuitem]"), "the menu"); await pause(200);
+      await run(`document.querySelectorAll("[role=menuitem]")[1].dataset.probe = "images";`);
+      await clickAt("[data-probe=images]");
+      await page.send("Page.setInterceptFileChooserDialog", { enabled: false });
+    },
+    "a page that was not added": async () => { await run("gate.hold = true;"); await clickAt("#page-add"); await release("drop", false); },
+    "a page beside that was not added": async () => { await clickAt(`.layer-hitbox[data-id="${id.t}"]`); await run("gate.hold = true;"); await clickAt(BESIDE); await release("drop", false); },
+  };
+  for (const [name, go] of Object.entries(PAGE_BAR)) await testCase(`Pages, ${name}: Backspace keeps the layer`, async (check) => {
+    await select("t");
+    await settled();
+    await go();
+    check(await keeps(), "the layer is deleted");
+    await edit({ op: "rename", id: id.c, name: "Theirs" });
+    await pause(150);
+    check(await keeps(), "after the change of another client, the layer is deleted");
+  });
+  // The press moves the page, and the button was not used.
+  for (const how of ["the middle button", "Space"]) await testCase(`Pages, a pan with ${how} from a button beside the page: Backspace deletes the layer`, async (check) => {
+    await clickAt(`.layer-hitbox[data-id="${id.t}"]`);
+    await settled();
+    const pages = await pagesOf();
+    if (how === "Space") await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: " ", code: "Space", text: " ", windowsVirtualKeyCode: 32 });
+    await clickAt(BESIDE, how === "Space" ? "left" : "middle", 8);
+    if (how === "Space") await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: " ", code: "Space", windowsVirtualKeyCode: 32 });
+    check(!await keeps("t", ["Backspace"]), "the layer is there");
+    check((await pagesOf()).join() === pages.join(), "the pan added a page");
+  });
+
   // A tap selects a layer. Only a long press opens its menu.
   await testCase("a tap on a layer that is not selected opens no menu", async (check) => {
     await select("a");

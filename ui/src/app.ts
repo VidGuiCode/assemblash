@@ -68,7 +68,7 @@ import { mountLayoutGuides } from "./layout-guides-mantine.js";
 import { mountStepQuestion } from "./step-question-mantine.js";
 import { StepLedger, type Direction } from "./steps.js";
 import { dropdownOf, KEY_CONTROLS, KeyboardOwner, panelHome, placeOf } from "./panel-focus.js";
-import { buttonHasKeys, buttonUse, clickFor, giveKeyboard, leaveButton } from "./used-button.js";
+import { buttonHasKeys, buttonUse, clickFor, giveKeyboard, leaveButton, studioActs } from "./used-button.js";
 import { pressHold } from "./press-hold.js";
 import { CHART_TYPE_LABELS, mountGeneratedDialog } from "./generated-mantine.js";
 import { mountSettings, type SettingsGroup } from "./settings-mantine.js";
@@ -2024,7 +2024,7 @@ setPageActions({
     if (content) heldBases.add(content);
   },
   duplicate: () => { if (openedPages) duplicatePageOf(openedPages.page, openedPages.basis); },
-  addImages: () => { imagesFor = openedPages; pageImagesInput.click(); },
+  addImages: () => { imagesFor = openedPages; clickFor(pageImagesInput); },
   moveUp: () => movePage(-1),
   moveDown: () => movePage(1),
   remove: () => { if (openedPages) removePage(openedPages); },
@@ -8319,6 +8319,8 @@ dom.stageViewport.addEventListener("pointerdown", (event) => {
   event.preventDefault();
   event.stopPropagation();
   finishActivePan?.();
+  // The press is for the page, also when it starts on a button beside a page.
+  leaveButton();
   let last = { x: event.clientX, y: event.clientY };
   dom.stageViewport.classList.add("panning");
   const move = (next: PointerEvent): void => {
@@ -8350,8 +8352,9 @@ dom.stageViewport.addEventListener("pointerdown", (event) => {
       click.preventDefault();
       click.stopPropagation();
     };
+    const end = studioActs();
     window.addEventListener("click", swallow, { capture: true, once: true });
-    window.setTimeout(() => window.removeEventListener("click", swallow, { capture: true }), 0);
+    window.setTimeout(() => { window.removeEventListener("click", swallow, { capture: true }); end(); }, 0);
   };
   finishActivePan = finish;
   window.addEventListener("pointermove", move);

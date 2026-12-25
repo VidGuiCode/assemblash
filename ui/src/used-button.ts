@@ -10,7 +10,7 @@
  * There is one state, and the code that deletes asks it. No other key does.
  */
 
-const PLACES = ["#properties-panel"];
+const PLACES = ["#properties-panel", ".page-controls", "#page-stack"];
 /** The page, the list of layers and the text editor on the page. */
 const LAYERS = "#canvas, #layers, .inline-text-editor";
 
@@ -24,6 +24,8 @@ let tabbed = false;
 
 /** The place around an element. An open list or menu belongs to the place of its button. */
 function placeOf(element: Element): string | null {
+  // The picture of another page is the page, and no button for it.
+  if (element.closest(".page-ghost")) return null;
   for (let at: Element | null = element; at; at = at.parentElement) {
     const place = PLACES.find((one) => at!.matches(one));
     if (place) return place;
