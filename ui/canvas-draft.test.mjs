@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  canvasOperation, changeBackground, changeField, draftIsEmpty, emptyDraft, fieldProblem, fieldText, mergeDrafts, namesItsChanges, noSafeArea,
+  canvasOperation, canvasWithSent, changeBackground, changeField, draftIsEmpty, emptyDraft, fieldProblem, fieldText, mergeDrafts, namesItsChanges, noSafeArea,
   overtakenFields, pruneDraft, readDraft, sidesLinked,
 } from "./.test-dist/canvas-draft.js";
 
@@ -111,4 +111,19 @@ test("a refused draft joins later changes, and a draft with all values is not us
   assert.equal(namesItsChanges(merged), true);
   for (const wrong of [null, undefined, "x", { texts: null }]) assert.equal(namesItsChanges(wrong), false);
   assert.equal(draftIsEmpty({ texts: {}, badColor: "#12" }), false, "text that is no colour must block Apply");
+});
+
+test("the form compares with the values that Studio already sent", () => {
+  const sent = typed(CANVAS, { width: "500", ...four("margins", "10") });
+  changeBackground(sent, CANVAS, "#000000", false);
+  const now = canvasWithSent(CANVAS, [sent, typed(CANVAS, { "margins.top": "20" })]);
+  assert.deepEqual([now.width, now.height, now.background], [500, 800, "#000000"]);
+  assert.equal(fieldText(emptyDraft(), now, "margins.top"), "20");
+  assert.equal(fieldText(emptyDraft(), now, "margins.left"), "10");
+  // The stored width again is a change now. The sent width is none.
+  assert.equal(draftIsEmpty(typed(now, { width: "1000" })), false);
+  const same = typed(now, { width: "500" });
+  pruneDraft(same, now);
+  assert.ok(draftIsEmpty(same));
+  assert.equal(canvasWithSent(CANVAS, []), CANVAS);
 });

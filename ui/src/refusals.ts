@@ -35,6 +35,7 @@ const PLAIN: Readonly<Record<string, MessageKey>> = {
   separateFilesNeedImage: "refusals.separateFilesNeedImage",
   pageListChanged: "refusals.pageListChanged",
   noSuchPage: "refusals.noSuchPage",
+  noSuchProject: "errors.noSuchProject",
   exportReplaced: "refusals.exportReplaced",
   exportOutsideProject: "refusals.exportOutsideProject",
   exportOverProjectFile: "refusals.exportOverProjectFile",
@@ -55,6 +56,30 @@ function text(value: unknown, fallback = "?"): string {
 
 function count(value: unknown): string {
   return typeof value === "number" ? formatNumber(value) : "?";
+}
+
+/** Codes of a text layer that the engine cannot draw. */
+const TEXT_FAILURES: ReadonlySet<string> = new Set([
+  "unsupportedTextRuns", "textFontDataUnavailable", "invalidTextFontData", "incompatibleTextCluster",
+  "invalidTextSpacing", "invalidTextGeometry", "textLayoutFailed", "textFilterBounds",
+]);
+
+/**
+ * Why an export refuses one page. `engine` is the text of the engine, for a
+ * sentence that does not say all.
+ */
+export function pageRefusal(refusal: Refusal & { message: string }): { text: string; engine: string | null } {
+  const details = record(refusal.details);
+  if (refusal.code === "missingFont") {
+    const weight = typeof details["weight"] === "number" ? ` ${details["weight"]}` : "";
+    const italic = details["style"] === "italic" ? ` ${t("runs.italic")}` : "";
+    return { text: t("review.missingFont", { font: `${text(details["family"])}${weight}${italic}` }), engine: null };
+  }
+  if (refusal.code === "missingTextGlyph") return { text: t("review.missingGlyph"), engine: refusal.message };
+  if (TEXT_FAILURES.has(refusal.code)) return { text: t("review.textFails"), engine: refusal.message };
+  if (refusal.code === "assetChanged") return { text: t("review.pictureFails"), engine: refusal.message };
+  const known = refusalMessage(refusal);
+  return known ? { text: known, engine: null } : { text: t("review.pageFails"), engine: refusal.message };
 }
 
 /** A translated message for a refusal this module knows, else `null`. */

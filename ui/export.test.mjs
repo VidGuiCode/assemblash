@@ -186,6 +186,11 @@ test("choosing SVG downloads the vector render, not a rasterized export", () => 
     url: "/api/projects/poster%20shop/preview.svg?v=7",
     filename: "spring-sale.svg",
   });
+  // The page of the dialog, and not the page that the project has now.
+  assert.equal(downloadTargetFor("svg", "poster shop", document, "spring-sale", false, "doc_a b").url,
+    "/api/projects/poster%20shop/preview.svg?v=7&pageId=doc_a%20b");
+  assert.equal(downloadTargetFor("svg", "poster shop", document, "spring-sale", true, "doc_a").url,
+    "/api/projects/poster%20shop/exports/spring-sale.svg");
   assert.deepEqual(downloadTargetFor("png", "poster shop", document, "spring-sale"), {
     url: "/api/projects/poster%20shop/exports/spring-sale.png",
     filename: "spring-sale.png",

@@ -22,7 +22,7 @@ import { activityBox, configureActivity, markAgentEdit, setActivity, setActivity
 import { mergeActivity, prependActivity, projectActivity, workspaceActivity } from "./activity-feed.js";
 import { listenToEvents } from "./live-events.js";
 import { mountAgents } from "./agents.js";
-import { mountExport } from "./export-mantine.js";
+import { mountExport, type ReviewTarget } from "./export-mantine.js";
 import {
   placedAssetSize,
   modifierResizedBounds,
@@ -74,7 +74,7 @@ import { mountSettings, type SettingsGroup } from "./settings-mantine.js";
 import { updates } from "./studio-update.js";
 import { saveView, returnedView, forgetView, canSaveView, type SavedView } from "./update-view.js";
 import {
-  CANVAS_FIELDS, INSET_NAMES, canvasOperation, changeBackground, changeField, draftIsEmpty, draftResizes, emptyDraft,
+  CANVAS_FIELDS, INSET_NAMES, canvasOperation, canvasWithSent, changeBackground, changeField, draftIsEmpty, draftResizes, emptyDraft,
   fieldProblem, fieldText, mergeDrafts, noSafeArea, overtakenFields, pruneDraft, readDraft, sidesLinked, storedText,
   type CanvasDraft, type CanvasField, type InsetName,
 } from "./canvas-draft.js";
@@ -83,6 +83,7 @@ import { mountTemplates, type TemplateDraft } from "./templates-mantine.js";
 import { MAX_TABS, TabList, parseOpenTabs, type TabEntry } from "./tabs.js";
 import { planPageSetOpen } from "./page-sets.js";
 import { refusalMessage } from "./refusals.js";
+import { tellWaitingEdits } from "./waiting-edits.js";
 import { mountProjectTabs } from "./project-tabs-mantine.js";
 import { SHORTCUTS, shortcutHint, shortcutScopes, type ShortcutId } from "./shortcuts.js";
 import { pagePreference, savePagePreference, panelPreference, savePanelPreference } from "./preferences.js";
@@ -292,6 +293,7 @@ const tabs = new TabList<TabRecord>();
 // property of the same layer may replace one that has not run yet.
 
 const queue = new ActionQueue();
+tellWaitingEdits(() => queue.writing);
 // Drafts survive inspector remounts and remain tied to their original document.
 const runsDrafts = new Map<string, RunsDraft>();
 
@@ -1003,6 +1005,10 @@ const exporter = mountExport({
   say,
   // An export writes a file and does not change the project.
   guard: (what, run) => guard(what, run, "read"),
+  async settled() {
+    await queue.outcome("review", async () => undefined, { background: true, reads: true });
+  },
+  show: showReviewed,
 });
 
 const projectCreator = mountProjectCreate({
@@ -1398,6 +1404,7 @@ async function syncPages(project: string, wanted: string | null = null): Promise
   }
   const shown = project === state.project ? state.document?.id ?? null : null;
   const before = stackKey(pageLists.get(project), shown);
+  const listed = stackKey(pageLists.get(project), null);
   if (ended(true)) {
     pageLists.set(project, answer);
     // The first list is read before the document, so the page shows these steps.
@@ -1416,6 +1423,8 @@ async function syncPages(project: string, wanted: string | null = null): Promise
     // Another page can have changed size or content. The canvas shows the
     // active page, so the stack around it can be laid out again now.
     if (shown && !dom.canvas.hidden && !cameraGesture && stackKey(list, shown) !== before) applyZoom();
+    // Without events, this read is the only sign of a change.
+    if (stackKey(list, null) !== listed) exporter.changed(project);
   }
   return page;
 }
@@ -1464,6 +1473,7 @@ function recheckPages(): void {
  * that is on its way does not bring the list back.
  */
 function releasePages(project: string): void {
+  exporter.close(project);
   pageStack.forget(project);
   pageLists.delete(project);
   stepLedgers.delete(project);
@@ -2856,6 +2866,12 @@ let canvasForm: {
   /** Stores the unapplied changes with the page. */
   keep(): void;
 } | null = null;
+/** The canvas edits of the form that are not saved yet, in their order. */
+const sentCanvas = new Map<CanvasDraft, string>();
+/** The canvas of a page as it is after the own edits that wait. */
+function canvasNow(doc: Document): Document["canvas"] {
+  return canvasWithSent(doc.canvas, [...sentCanvas].filter(([, page]) => page === doc.id).map(([draft]) => draft));
+}
 /** Why the engine refused the canvas settings of a page. The next draw of its form shows it. */
 let canvasRefusal: { document: string; message: string } | null = null;
 
@@ -2876,7 +2892,7 @@ function drawCanvasInspector(target: HTMLElement): void {
   // dialog answers after the page changed.
   const pageTarget = shownTarget();
   if (!state.document || !pageTarget) return;
-  let canvas = state.document.canvas;
+  let canvas = canvasNow(state.document);
   let assets = state.document.assets ?? [];
   const drafts = tabs.active?.record.canvasDrafts;
   let draft = readDraft(drafts?.get(pageTarget.document), canvas);
@@ -3127,9 +3143,12 @@ function drawCanvasInspector(target: HTMLElement): void {
     const sent = draft;
     const measures = Object.keys(sent.texts).length > 0;
     draft = emptyDraft();
+    sentCanvas.set(sent, pageTarget.document);
+    canvas = canvasWithSent(canvas, [sent]);
     edited();
     keep();
     void send("update canvas", (doc) => canvasOperation(sent, doc.canvas) as Operation, (error) => {
+      sentCanvas.delete(sent);
       const shown = targetIsShown(pageTarget);
       const live = shown && canvasForm?.target.document === pageTarget.document;
       // What the person typed comes back, together with later changes.
@@ -3143,7 +3162,11 @@ function drawCanvasInspector(target: HTMLElement): void {
       }
       canvasForm = null;
       drawInspector();
-    }, pageTarget);
+    }, pageTarget).finally(() => {
+      // The page has the edit now, or it was refused. The form follows the page again.
+      if (!sentCanvas.delete(sent)) return;
+      if (state.document?.id === pageTarget.document && canvasForm?.form.isConnected && canvasForm.target.document === pageTarget.document) canvasForm.follow(state.document);
+    });
   });
 
   function keep(): void {
@@ -3153,7 +3176,7 @@ function drawCanvasInspector(target: HTMLElement): void {
   function follow(doc: Document): void {
     const before = { color, transparent };
     const old = canvas;
-    canvas = doc.canvas;
+    canvas = canvasNow(doc);
     pruneDraft(draft, canvas);
     for (const [field, input] of inputs) {
       const stored = storedText(canvas, field);
@@ -5240,6 +5263,7 @@ async function submitRuns(draft: RunsDraft): Promise<RunsSubmit> {
 
 /** Whether the page has each value of an edit already, so that it changes nothing. */
 function isThere(doc: Document, operation: Operation): boolean {
+  if (operation.op === "rename") return (layersById(doc).get(operation.id)?.name ?? "") === (operation.name ?? "");
   if (operation.op !== "update" && operation.op !== "rotate") return false;
   const layer = layersById(doc).get(operation.id) as Record<string, unknown> | undefined;
   if (!layer) return false;
@@ -6453,6 +6477,10 @@ function beginInlineTextEdit(id: string): void {
   textarea.focus();
   textarea.select();
   let finished = false;
+  // Also an input that leaves the text the same: a waiting edit can hold another
+  // text. Without an input, nothing goes out, except text that came back.
+  let typed = draft !== undefined;
+  textarea.addEventListener("input", () => { typed = true; });
   const finish = (action: "save" | "leave" | "discard"): void => {
     if (finished) return;
     finished = true;
@@ -6469,7 +6497,7 @@ function beginInlineTextEdit(id: string): void {
       return;
     }
     textDrafts.delete(key);
-    if (action === "discard" || next === layer.text) return drawOverlay();
+    if (action === "discard" || !typed) return drawOverlay();
     void send("edit text", { op: "update", id: layer.id, text: next } as Operation, (error) => {
       const shown = state.document && targetIsShown(target) ? state.document : null;
       const now = shown && api.flatten(api.layersOf(shown)).find((one) => one.layer.id === layer.id)?.layer;
@@ -6979,6 +7007,7 @@ function saveOpenTabs(): void {
  * because from here they would land in another tab's state.
  */
 function stashVisibleTab(): void {
+  exporter.close();
   cancelStageSelection();
   closeTextEditor?.();
   const entry = tabs.active;
@@ -8291,6 +8320,18 @@ const SPACE_CONTROLS = 'button, a[href], summary, [role="button"], [role="link"]
 const KEYBOARD_OWNERS = 'dialog, [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
 
 /**
+ * Whether the page has the keyboard while an open dialog covers it. A key then
+ * is not for the layers behind the dialog. This looks only at the present: a
+ * control that has the focus keeps all its keys. A closed dialog can stay in
+ * the document, so only a dialog that shows counts.
+ */
+function dialogOverPage(): boolean {
+  if (document.activeElement && document.activeElement !== document.body) return false;
+  return [...document.querySelectorAll('[role="dialog"][aria-modal="true"], #project-menu')]
+    .some((dialog) => dialog.getClientRects().length > 0);
+}
+
+/**
  * Whether Space is the pan key now.
  *
  * It is while a person works on the canvas and does not type. A document is
@@ -8439,6 +8480,8 @@ window.addEventListener("keydown", (event) => {
     if (!dragKeyEvent(event)) event.preventDefault();
     return;
   }
+  // Escape goes on: it closes the dialog.
+  if (event.key !== "Escape" && dialogOverPage()) return;
   const matches = (id: ShortcutId) => shortcutScopes(id, event).length > 0;
   const inDialog = event.target instanceof Element && event.target.closest(KEYBOARD_OWNERS);
   if (!inDialog && !settings.isOpen() && !state.editingText && !state.drag && !pendingResize &&
@@ -8911,6 +8954,37 @@ function focusLayer(id: string): void {
   dom.canvas.focus({ preventScroll: true });
 }
 
+/**
+ * Shows the layer, the page or the canvas settings of an entry of a review.
+ * Another client can have changed the page after the review, and the screen
+ * can show the state of the review. So the page is always read again, also
+ * while following is off.
+ */
+function showReviewed(entry: ReviewTarget): void {
+  void guardProject("show page", async (project) => {
+    await showPage(entry.pageId);
+    // Another project or page is on the screen when the page is gone.
+    if (project !== entry.project || state.project !== entry.project || state.document?.id !== entry.pageId
+      || (entry.layerId !== null && !activityBox(state.document, entry.layerId))) {
+      say(translate("activity.layerMissing"), "error");
+      return;
+    }
+    if (entry.layerId !== null) focusLayer(entry.layerId);
+    else if (entry.canvas) {
+      dom.editCanvas.click();
+      // The panel shows the new form a moment later. Before that, the field
+      // takes no focus.
+      const field = () => document.querySelector<HTMLInputElement>("#canvas-margins-top");
+      for (let tries = 0; tries < 60 && !field()?.getClientRects().length; tries += 1) {
+        await new Promise((done) => requestAnimationFrame(done));
+      }
+      field()?.focus();
+      field()?.scrollIntoView({ block: "center" });
+    } else dom.canvas.focus({ preventScroll: true });
+    say(translate("export.reviewReturn"));
+  }, false);
+}
+
 configureActivity({
   open() {
     if (!state.project) {
@@ -8988,12 +9062,16 @@ function receiveEvent(event: ServerEvent): void {
       // A stale cursor or a new server requires a fresh read, even when
       // undo followed by an edit has left the version number unchanged.
       requestFollow(hasSnapshot);
-      if (hasSnapshot) recheckPages();
+      if (hasSnapshot) {
+        recheckPages();
+        exporter.changed(null);
+      }
       hasSnapshot = true;
       break;
     case "project": {
       const edit = event.activity;
       recentActivity = prependActivity(recentActivity, edit);
+      exporter.changed(edit.project);
       const updatingCanvas = state.project === edit.project && followIsQuiet();
       requestFollow(false, { project: edit.project, documentId: edit.documentId, edit });
       // The event names the root page. When another page is the canvas, the
@@ -9009,10 +9087,13 @@ function receiveEvent(event: ServerEvent): void {
     }
     case "assets":
       requestFollow(false, event);
+      // A picture can be on a page whose revision stays the same.
+      exporter.changed(event.project, true);
       break;
     case "workspace":
       // Another client may have added, moved or removed a page.
       recheckPages();
+      exporter.changed(null);
       void readActivity();
       // This also covers a project whose IDs exceed the event size limit.
       requestFollow(true);
@@ -9283,6 +9364,7 @@ const stopEvents = listenToEvents({
     drawActivity();
     // Between the two ways to follow, an edit can have no event.
     recheckPages();
+    exporter.changed(null);
   },
   poll() {
     if (document.visibilityState !== "visible") return;

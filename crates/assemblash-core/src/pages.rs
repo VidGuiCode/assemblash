@@ -519,10 +519,20 @@ pub fn read_listed_page(
     if page == &root.id {
         return Ok(root.clone());
     }
+    read_listed_page_at_revision(project_dir, page).map(|(document, _)| document)
+}
+
+/// [`read_listed_page`] for a page that is not the root page, with the
+/// revision of the same read. [`Session::revision`] has the one of the root
+/// page.
+pub fn read_listed_page_at_revision(
+    project_dir: &Path,
+    page: &DocumentId,
+) -> Result<(Document, String), PagesError> {
     if !is_valid_page_id(page) {
         return Err(PagesError::InvalidPageId(page.as_str().to_owned()));
     }
-    load_page(project_dir, page).map(|(document, _)| document)
+    load_page(project_dir, page)
 }
 
 /// Reads `pages.json`, if the project has one.

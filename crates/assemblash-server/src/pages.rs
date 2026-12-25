@@ -527,6 +527,20 @@ pub fn read_page(session: &mut Session, page: Option<&str>) -> Result<Document, 
     Ok(pages.page_document(&page)?)
 }
 
+/// [`read_page`] for a download that names the page of a list. An id that an
+/// old document has is good, whatever its form. Not for a change: a change
+/// refuses such an id.
+pub fn read_listed_page(session: &mut Session, page: Option<&str>) -> Result<Document, ApiError> {
+    if let Some(page) = page {
+        let pages = attach(session)?;
+        let listed = DocumentId::new(page);
+        if pages.pages().contains(&listed) {
+            return Ok(pages.page_document(&listed)?);
+        }
+    }
+    read_page(session, page)
+}
+
 /// [`read_page`] with the `revision` of [`PageSummary`], from one read.
 pub fn read_page_at_revision(
     session: &mut Session,

@@ -12,7 +12,9 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use assemblash_core::pages::{read_listed_page, read_page_list, PagesError};
+use assemblash_core::pages::{
+    read_listed_page, read_listed_page_at_revision, read_page_list, PagesError,
+};
 use assemblash_core::{Document, DocumentId, Session};
 use axum::http::StatusCode;
 
@@ -154,10 +156,18 @@ impl PageSelection {
         {
             return Ok(None);
         }
+        Self::from_fields(fields, settings).map(Some)
+    }
+
+    /// [`PageSelection::from_request`] that also takes a request without a
+    /// field of 1.17.3. It selects the pages that the export of that request
+    /// holds.
+    pub fn from_fields(fields: PageFields<'_>, settings: ExportSettings) -> Result<Self, ApiError> {
         if fields.page_set {
             return Err(ApiError::bad_request(
-                "pages names a page set; pageNumbers, pageIds, expectedPages and separateFiles \
-                 are for the pages of one project, so they cannot be used with it",
+                "pages names a page set; pageNumbers, pageIds and separateFiles are for the pages \
+                 of one project, so they cannot be used with it; expectedPages with pages works \
+                 over HTTP only",
             ));
         }
         let named = [
@@ -197,12 +207,12 @@ impl PageSelection {
         } else {
             Which::Default
         };
-        Ok(Some(Self {
+        Ok(Self {
             which,
             expected: fields.expected_pages.map(page_ids),
             separate: fields.separate_files,
             settings,
-        }))
+        })
     }
 
     /// Whether each page becomes a file of its own.
@@ -299,6 +309,37 @@ impl PageSelection {
     /// project.
     pub fn read(&self, session: &Session, project: &str) -> Result<Vec<PageSource>, ApiError> {
         self.read_from(session.project_dir(), session.document(), project)
+    }
+
+    /// [`PageSelection::read`] for a review: each page with the revision of
+    /// the same read.
+    pub fn read_for_review(
+        &self,
+        session: &Session,
+        project: &str,
+    ) -> Result<Vec<crate::review::ReviewSource>, ApiError> {
+        let (directory, root) = (session.project_dir(), session.document());
+        let list = read_page_list(directory, root)?;
+        self.resolve(&list, &root.id)?
+            .into_iter()
+            .map(|page| {
+                let (document, revision) = if page.id == root.id {
+                    (root.clone(), session.revision())
+                } else {
+                    read_listed_page_at_revision(directory, &page.id)?
+                };
+                Ok(crate::review::ReviewSource {
+                    number: page.number,
+                    revision,
+                    source: PageSource {
+                        project: project.to_owned(),
+                        document,
+                        directory: directory.to_path_buf(),
+                        page: Some(page),
+                    },
+                })
+            })
+            .collect()
     }
 
     /// [`PageSelection::read`] for the CLI, which exports without the lock.

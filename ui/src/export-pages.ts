@@ -21,6 +21,8 @@ export interface ExportPage {
   width: number;
   height: number;
   version: number;
+  /** Names the content of the page. `null` from an older server. */
+  revision: string | null;
   bleed: boolean;
 }
 
@@ -62,9 +64,15 @@ export function exportPagesFrom(list: PageList | null): ExportPages | null {
       width: page.width,
       height: page.height,
       version: page.version,
+      revision: page.revision ?? null,
       bleed: page.bleed === true,
     })),
   };
+}
+
+/** Whether two lists have the same pages in the same order. */
+export function samePages(a: readonly ExportPage[], b: readonly ExportPage[]): boolean {
+  return a.length === b.length && a.every((page, index) => page.id === b[index]!.id);
 }
 
 /** Reads page numbers and ranges, such as `1,3-5`, for a list of `count` pages. */
@@ -129,6 +137,60 @@ export function chosenPages(
 /** The selection after the page list changed: the pages that are still there. */
 export function keepSelection(pages: readonly ExportPage[], selected: ReadonlySet<string>): Set<string> {
   return new Set(pages.filter((page) => selected.has(page.id)).map((page) => page.id));
+}
+
+/** The page of "Current page", and the pages of "Selected pages". */
+export interface ChosenPages {
+  current: string | null;
+  selected: ReadonlySet<string>;
+}
+
+/**
+ * Why the dialog reads the page list. `person`: the person asked for the new
+ * pages, or tried a failed reading again. `quiet`: a hint about a change.
+ */
+export type PageRead = "opening" | "person" | "refusal" | "quiet";
+
+/**
+ * The choice after a reading of the page list, or `ask`: the dialog keeps its
+ * list, and the person decides about the new one.
+ *
+ * Only the page on the screen at the opening and an act of the person choose
+ * pages. A reading, also the first one, can take pages away from the choice,
+ * but it never adds one or puts another one in its place. An empty choice
+ * stays empty: the dialog says that the page was removed.
+ */
+export function choiceAfterRead(
+  reason: PageRead,
+  scope: Exclude<PageScope, "auto">,
+  /** The list that the dialog showed last. */
+  shown: readonly ExportPage[] | null,
+  choice: ChosenPages,
+  next: readonly ExportPage[],
+): ChosenPages | "ask" {
+  if (shown && reason === "quiet" && !samePages(shown, next)) return "ask";
+  if (shown && reason === "refusal" && scope === "all" && next.some((page) => !shown.some((old) => old.id === page.id))) return "ask";
+  const there = next.some((page) => page.id === choice.current);
+  return { current: there ? choice.current : null, selected: keepSelection(next, choice.selected) };
+}
+
+/**
+ * The pages that the dialog starts with, and why. After the way to an entry of
+ * a review, `back` has the choice of that time. Its page stays only when the
+ * choice was "Current page". Any other choice names its pages itself, so the
+ * current page is the page on the canvas, as at each opening.
+ */
+export function choiceAtOpening(
+  onCanvas: string,
+  back: ChosenPages & { where: Exclude<PageScope, "auto"> } | null,
+): { choice: ChosenPages; reason: PageRead } {
+  if (back?.where === "this") return { choice: { current: back.current, selected: back.selected }, reason: "person" };
+  return { choice: { current: onCanvas, selected: back?.selected ?? new Set() }, reason: "opening" };
+}
+
+/** Whether two lists of the projects of a page set are the same. */
+export function sameProjects(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((project, index) => project === b[index]);
 }
 
 /** The scale of a named resolution. The largest page gets the long edge. */

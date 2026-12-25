@@ -230,7 +230,7 @@ try {
       ...doc.layers.flatMap((one) => [...(one.locked ? [{ op: "setLocked", id: one.id, locked: false }] : []), { op: "delete", id: one.id }]),
       shape("a", 100), shape("b", 300), shape("c", 500),
       { op: "create", type: "text", name: "t", position: { at: "root" }, transform: { x: 100, y: 500, width: 300, height: 80 }, text: "Start", fontFamily: "Noto Sans", fontSize: 32, color: "#101820" },
-      { op: "updateCanvas", width: 800, height: 800, guides: [], clearBackgroundImage: true },
+      { op: "updateCanvas", width: 800, height: 800, margins: null, guides: [], clearBackgroundImage: true },
     ] });
     id = Object.fromEntries(["a", "b", "c", "t"].map((name, index) => [name, created[index]]));
     await wait(`document.querySelector('.layer-hitbox[data-id="${id.t}"]') && !document.querySelector("#undo").disabled`, "the layers");
@@ -1781,6 +1781,193 @@ try {
     await pause(600);
     await quiet();
     check(part(layer(await read(), "b")) === Number(values.at(-1)) && (await spoken()).length === 0, `the value is ${part(layer(await read(), "b"))}`);
+  });
+  // The page shows a value that a waiting edit will replace. The person gives
+  // this value again, so it is the last word, also when the text is the same.
+  // It comes as one input, as with a paste: key by key, a longer text is
+  // another one for a moment.
+  const put = (value) => page.send("Input.insertText", { text: value });
+  const colourOf = (value) => String(value).toLowerCase().slice(0, 7);
+  const panel = async (selector) => { await select("b"); await page.click("#properties-tab"); await wait(`document.querySelector("${selector}")`, "the field"); };
+  const enterKey = () => special("Enter", 13);
+  /** How the person gives a value, the last key, the stored value, and two values. `each` runs before each value. */
+  const AGAIN = {
+    "a number of the panel": { open: () => panel("#shape-corner-radius"), each: () => into("#shape-corner-radius"), stored: (doc) => layer(doc, "b").cornerRadius ?? layer(doc, "b").shape.cornerRadius, values: ["5", "11"] },
+    "a place of the panel": { open: () => panel("#transform-x"), each: () => into("#transform-x"), stored: (doc) => layer(doc, "b").transform.x, values: ["250", "270"] },
+    "a place in the toolbar": { open: async () => { await select("b"); await page.click(".position-button"); await wait(`document.querySelector("#position-x")?.getClientRects().length`, "the position panel"); }, each: () => into("#position-x"), stored: (doc) => layer(doc, "b").transform.x, values: ["250", "270"] },
+    "a dash pattern": { open: async () => { await edit({ op: "update", id: id.b, stroke: { color: "#112233", width: 4 } }); await panel("#shape-dash"); }, each: () => into("#shape-dash"), stored: (doc) => layer(doc, "b").stroke.dashArray?.join(), values: ["5", "11"] },
+    "a path of the panel": { open: () => panel("#shape-path-d"), each: () => into("#shape-path-d"), done: () => special("Enter", 13, { modifiers: 2 }), stored: (doc) => layer(doc, "b").shape.d, values: ["M0 0 L9 9 L0 9 Z", "M0 0 L7 7 L0 7 Z"] },
+    "a colour of the panel": { open: () => panel("[data-paint-solid=shape-fill]"), each: () => into("[data-paint-solid=shape-fill]"), stored: (doc) => colourOf(layer(doc, "b").fill), values: ["#00ff00", "#0000ff"] },
+    "a colour of the toolbar": { open: async () => { await select("t"); await run(`document.querySelector("[data-paint-trigger=text-color]").click();`); await wait(`document.querySelector("[data-paint-popover] input[data-paint-solid]")?.getClientRects().length`, "the colour"); }, each: () => into("[data-paint-popover] input[data-paint-solid]"), stored: (doc) => colourOf(layer(doc, "t").color), values: ["#00ff00", "#0000ff"] },
+    "the size of the page": { open: () => canvasField("#canvas-width"), each: () => into("#canvas-width"), done: () => page.click("#canvas-apply"), stored: (doc) => doc.canvas.width, values: ["810", "820"] },
+    "a margin": { open: () => canvasField("#canvas-margins-top"), each: () => into("#canvas-margins-top"), done: () => page.click("#canvas-apply"), stored: (doc) => doc.canvas.margins?.top, values: ["10", "20"] },
+    "the place of a guide": { open: async () => { await edit({ op: "updateCanvas", guides: [{ axis: "vertical", position: 100 }] }); await canvasField(".guide-position input"); }, each: () => into(".guide-position input"), stored: (doc) => doc.canvas.guides?.map((one) => one.position).join(), values: ["250", "270"] },
+    "the name of a layer": { open: async () => { await select("b"); await page.click("#layers-tab"); }, each: nameField, stored: (doc) => layer(doc, "b").name, values: ["B", "C"] },
+    "the text on the canvas": { open: () => select("t"), each: async () => { await openEditor(); await wait(`document.querySelector(".inline-text-editor")`, "the editor"); }, done: () => special("Enter", 13, { modifiers: 2 }), stored: (doc) => layer(doc, "t").text, values: ["B", "C"] },
+  };
+  for (const [name, { open, each, done = enterKey, stored, values: [first, second] }] of Object.entries(AGAIN)) {
+    const give = async (value) => { await each(); await put(value); await done(); await quietFrames(); };
+    const last = async (check) => {
+      await run(`gate.hold = false; for (const go of gate.held.splice(0)) go("pass");`);
+      await pause(300);
+      await quiet();
+      check(String(stored(await read())) === first, `the stored value is ${stored(await read())}, the person gave ${first} last`);
+      check((await spoken()).length === 0, "a refusal without a reason");
+    };
+    await testCase(`the shown value again, behind a waiting one: ${name}`, async (check) => {
+      await open();
+      await give(first);
+      await quiet();
+      await run("gate.hold = true;");
+      await give(second);
+      await wait("gate.held.length", "the second value waits");
+      await give(first);
+      await last(check);
+    });
+    await testCase(`the shown value again, after a new drawing: ${name}`, async (check) => {
+      await open();
+      await run("gate.hold = true;");
+      await give(first);
+      await wait("gate.held.length", "the first value waits");
+      await give(second);
+      await release("pass", true);
+      await wait("gate.held.length", "the second value waits");
+      await quietFrames();
+      await give(first);
+      await last(check);
+    });
+  }
+  // Each way to give a value to a field, for a value that the field shows already.
+  const ctrlKey = async (key) => { for (const type of ["keyDown", "keyUp"]) await page.send("Input.dispatchKeyEvent", { type, key, code: `Key${key.toUpperCase()}`, windowsVirtualKeyCode: key.toUpperCase().charCodeAt(0), modifiers: 2, ...(type === "keyDown" ? { commands: [{ a: "selectAll", c: "copy", v: "paste", z: "undo" }[key]] } : {}) }); };
+  const WAYS = {
+    "one key": () => keys("5"),
+    paste: async () => { await ctrlKey("c"); await ctrlKey("v"); },
+    "Delete, then the key": async () => { await special("Delete", 46); await keys("5"); },
+    "the arrow keys": async () => { await special("ArrowUp", 38); await special("ArrowDown", 40); },
+    "another number, then Ctrl+Z": async () => { await keys("7"); await ctrlKey("z"); },
+    composition: async () => { await page.send("Input.imeSetComposition", { text: "5", selectionStart: 1, selectionEnd: 1 }); await put("5"); },
+    // The browser gives these events for a value that it fills in.
+    autofill: (field) => run(`const field = document.querySelector("${field}"); type(field, "5"); field.dispatchEvent(new Event("change", { bubbles: true }));`),
+  };
+  for (const [way, act] of Object.entries(WAYS)) for (const saved of ["later", "during the input"]) await testCase(`the shown number again with ${way}, the save arrives ${saved}`, async (check) => {
+    const field = "#shape-corner-radius";
+    await panel(field);
+    await run("gate.hold = true;");
+    for (const value of ["5", "11"]) { await into(field); await put(value); await enterKey(); await quietFrames(); }
+    await release("pass", true);
+    await wait("gate.held.length", "the second value waits");
+    await quietFrames();
+    check(await page.evaluate(`document.querySelector("${field}").value`) === "5", "this case needs a field that shows 5");
+    await into(field);
+    await act(field);
+    if (saved === "during the input") { await release("pass", false); await pause(400); }
+    await quietFrames();
+    const shown = await page.evaluate(`document.querySelector("${field}").value`);
+    await enterKey();
+    await run(`gate.hold = false; for (const go of gate.held.splice(0)) go("pass");`);
+    await pause(300);
+    await quiet();
+    const corner = layer(await read(), "b").cornerRadius ?? layer(await read(), "b").shape.cornerRadius;
+    check(shown === "5" && corner === 5, `the field showed ${shown}, the stored value is ${corner}`);
+    check((await spoken()).length === 0, "a refusal without a reason");
+  });
+  await testCase("a name that the person only opens and leaves, while the new name is not saved", async (check) => {
+    await select("b");
+    await page.click("#layers-tab");
+    await run("gate.hold = true;");
+    await nameField();
+    await put("New");
+    await enterKey();
+    await wait("gate.held.length", "the new name waits");
+    // The field shows the old name, and the page gets the new one below it.
+    await nameField();
+    await run(`gate.hold = false; for (const go of gate.held.splice(0)) go("pass");`);
+    await pause(400);
+    await tab();
+    await quietFrames();
+    await quiet();
+    check(layer(await read(), "b").name === "New", `the name is ${layer(await read(), "b").name}`);
+    // A layer without a name shows its kind.
+    const { created } = await edit({ op: "create", type: "shape", position: { at: "root" }, transform: { x: 10, y: 10, width: 40, height: 40 }, shape: { kind: "rect" }, fill: "#b5482f" });
+    await wait(`document.querySelector('.layer[data-id="${created[0]}"] .name')`, "the layer without a name");
+    await quiet();
+    const { position } = await call("/history");
+    await run(`document.querySelector('.layer[data-id="${created[0]}"] .name').dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));`);
+    await wait(`document.querySelector(".layer-rename")`, "the name field");
+    await quietFrames();
+    await tab();
+    await quietFrames();
+    await quiet();
+    const now = (await read()).layers.find((one) => one.id === created[0]).name;
+    check((await call("/history")).position === position && now === undefined, `the layer without a name is now "${now}"`);
+  });
+  await testCase("Escape takes back the text of a field", async (check) => {
+    const radius = (doc) => layer(doc, "b").cornerRadius ?? layer(doc, "b").shape.cornerRadius ?? 0;
+    for (const [field, stored, typed] of [["#transform-x", (doc) => layer(doc, "b").transform.x, "52"], ["#shape-corner-radius", radius, "7"], ["#shape-path-d", (doc) => layer(doc, "b").shape.d ?? "", "M0 0 L9 9 L0 9 Z"]]) {
+      await panel(field);
+      const shows = () => page.evaluate(`document.querySelector("${field}").value`);
+      const [before, old, { position }] = [stored(await read()), await shows(), await call("/history")];
+      await into(field);
+      await put(typed);
+      await special("Escape", 27);
+      check(await shows() === old, `${field} shows ${await shows()} after Escape, before ${old}`);
+      check(await page.evaluate(`document.activeElement === document.querySelector("${field}")`), `${field}: Escape took the keyboard away`);
+      await tab();
+      await quietFrames();
+      await quiet();
+      check(stored(await read()) === before && (await call("/history")).position === position, `${field}: Escape, then Tab saved ${stored(await read())}`);
+    }
+    // New typing after Escape is an input, also the text of before.
+    await panel("#transform-x");
+    for (const [first, then] of [["52", "61"], ["61", "52"], ["70", "70"]]) {
+      await into("#transform-x");
+      await put(first);
+      await special("Escape", 27);
+      await into("#transform-x");
+      await put(then);
+      await enterKey();
+      await quietFrames();
+      await quiet();
+      check(layer(await read(), "b").transform.x === Number(then), `${first}, Escape, ${then}: X is ${layer(await read(), "b").transform.x}`);
+    }
+    // After a value that waits, Escape goes back to this value.
+    await run("gate.hold = true;");
+    await into("#transform-x"); await put("80"); await enterKey();
+    await wait("gate.held.length", "the value waits");
+    await into("#transform-x"); await put("90"); await special("Escape", 27); await tab();
+    await run(`gate.hold = false; for (const go of gate.held.splice(0)) go("pass");`);
+    await pause(300);
+    await quiet();
+    check(layer(await read(), "b").transform.x === 80, `80 waits, 90 and Escape: X is ${layer(await read(), "b").transform.x}`);
+  });
+  await testCase("a field that the person only opens and leaves makes no step", async (check) => {
+    const each = [["#shape-corner-radius", () => panel("#shape-corner-radius")], ["[data-paint-solid=shape-fill]", () => panel("[data-paint-solid=shape-fill]")]];
+    const same = async (what, act) => {
+      const { position } = await call("/history");
+      await act();
+      await quietFrames();
+      await quiet();
+      check((await call("/history")).position === position, `${what}: a step without a change`);
+    };
+    for (const [field, open] of each) {
+      await open();
+      for (const [how, leave] of [["Enter", enterKey], ["Escape", () => special("Escape", 27)], ["Tab", tab]]) await same(`${field} with ${how}`, async () => { await open(); await into(field); await leave(); });
+      const value = await page.evaluate(`document.querySelector("${field}").value`);
+      await same(`${field} with its own value`, async () => { await into(field); await put(value); await enterKey(); });
+    }
+    await select("b");
+    await page.click("#layers-tab");
+    for (const [how, leave] of [["Enter", enterKey], ["Escape", () => special("Escape", 27)]]) await same(`the name with ${how}`, async () => { await nameField(); await leave(); });
+    await same("the name again", async () => { await nameField(); await put("b"); await enterKey(); });
+    await select("t");
+    for (const [how, keysOf] of [["Ctrl+Enter", {}], ["the same text", { text: "Start" }]]) await same(`the text on the canvas with ${how}`, async () => {
+      await openEditor();
+      await wait(`document.querySelector(".inline-text-editor")`, "the editor");
+      if (keysOf.text) await put(keysOf.text);
+      await special("Enter", 13, { modifiers: 2 });
+    });
+    await canvasField("#canvas-width");
+    await same("the size of the page", async () => { await into("#canvas-width"); await put("800"); check(await page.evaluate(`document.querySelector("#canvas-apply").disabled`), "Apply is on for the size that the page has"); });
   });
   // A refused value was not sent. The person can type the same one again.
   await testCase("a number that another client's change stopped, and the same number again", async (check) => {

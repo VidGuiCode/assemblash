@@ -266,6 +266,7 @@ The main routes:
 | `GET /api/projects/{id}/preview.png`, `.../preview.svg`, `.../thumbnail.png` | Render a preview or thumbnail. See [Preview parameters](#preview-parameters). |
 | `GET /api/projects/{id}/text-layout`, `.../overlaps` | Measure one text layer and list overlapping layer pairs. |
 | `POST /api/projects/{id}/export` | Write an export. |
+| `POST /api/projects/{id}/export-review` | Find the warnings and refusals of an export. It writes no file. |
 | `GET /api/projects/{id}/exports/{file}` | Read a written export. |
 | `GET /api/projects/{id}/presets`, `.../slots` | List presets and slots. |
 | `POST /api/projects/{id}/variants` | Render variant batches. |
@@ -318,6 +319,7 @@ An export request has this shape. Every field is optional:
 - `pages` selects pages of a page set. The file goes to the `exports/` directory of the project in the URL.
 - `pageId` selects one page of the project, in every format (1.17.1). Without it, a PDF holds all pages of the project in order, and the other formats hold the root page. Do not use `pageId` with `pages`.
 - `pageNumbers`, for example `"1,3-5"`, or `pageIds`, a list of page IDs, selects some pages of the project (1.17.3). `expectedPages` refuses a page list that changed. `separateFiles` writes one image file for each page. See [Selected pages](paint-and-rendering.md#selected-pages).
+- `expectedPages` with `pages` (1.17.9) has all project IDs of the page set, in order, also when `pages` selects some of them. If the page set changed, the export is refused with `pageListChanged`. The server checks the set again before it writes the file. The CLI and MCP do not have this.
 - `print` adds trim and bleed boxes and crop marks. PDF only.
 - `pdfMode` is `raster` (the default) or `vector`. PDF only. A vector PDF reports each rasterized layer as a `pdfVectorFallback` warning. See [Vector PDF](paint-and-rendering.md#vector-pdf).
 - `pageSize` is `canvas` (the default), `a4`, `a3`, or `letter`. PDF only. See [PDF page size](paint-and-rendering.md#pdf-page-size).
@@ -325,7 +327,7 @@ An export request has this shape. Every field is optional:
 
 The response has `path`, `bytes`, `hash` (1.17.3), `width`, `height`, and `warnings`. `hash` is `sha256:` and the SHA-256 of the file. A page-set export also has `pages`, the number of pages. `width` and `height` are the pixel size of the first page.
 
-A request with `pageNumbers`, `pageIds`, `expectedPages`, or `separateFiles` also gets `pages` and `pageIds`, the IDs of the exported pages in order. With `separateFiles`, `files` has one entry for each file: `page`, `pageId`, `path`, `bytes`, `hash`, `width`, and `height`. Then `path`, `hash`, `width`, and `height` are of the first file, and `bytes` is the sum. Each warning has the `pageId` of its page.
+A request with `pageNumbers`, `pageIds`, `expectedPages`, or `separateFiles` also gets `pages` and `pageIds`, the IDs of the exported pages in order. An export of a page set has `pages` only. With `separateFiles`, `files` has one entry for each file: `page`, `pageId`, `path`, `bytes`, `hash`, `width`, and `height`. Then `path`, `hash`, `width`, and `height` are of the first file, and `bytes` is the sum. Each warning has the `pageId` of its page.
 
 ```sh
 curl -X POST -H 'Content-Type: application/json' \
@@ -333,6 +335,42 @@ curl -X POST -H 'Content-Type: application/json' \
   http://127.0.0.1:8787/api/projects/cover/export
 curl -o deck.pdf http://127.0.0.1:8787/api/projects/cover/exports/deck.pdf
 ```
+
+### Review an export
+
+`POST /api/projects/{id}/export-review` (1.17.9) takes the same body as the export. It answers what the export would report, and it writes nothing.
+
+```json
+{
+  "pages": [
+    {
+      "project": "deck",
+      "pageId": "doc_01M8HD41MVVXZGC24NRV1NVJS1",
+      "number": 1,
+      "revision": "2-f7ab3ec3c3d71dae",
+      "warnings": [
+        {
+          "code": "contentOutsideMargins",
+          "message": "...",
+          "layerId": "layer_01M8HD41N6X9RZW6R2D0Y5S1TD",
+          "layerName": "Title",
+          "details": { "sides": ["left"] }
+        }
+      ]
+    }
+  ]
+}
+```
+
+- `pages` has one entry for each page of the export, in its order. `number` is the number of the page in the project or in the page set. `revision` names the content that was checked.
+- `warnings` has the warnings of the export for this page. `layerName` is the name of the layer, or the start of the text of a text layer. `details` has the values of the message. The numbers in `details` are texts.
+- `refusal` on a page says why the export refuses this page. It has `code`, `message` and `details`, and `layerId` and `layerName` when one layer applies. The other pages still have their entries.
+- `refusal` beside `pages` says why the export refuses all pages together, for example because of the pixel limit of a PDF.
+- A request that the export refuses before it reads a page, for example with an unknown page, gets the same error from the review.
+- A review does not have the `lockReclaimed` warning. It is about the export itself, and a review does not lock the project.
+- With `pageId` alone, `number` is the number of the page in the project. The export counts only its own pages, so its message for the same page says page 1.
+
+For what a review does not find, see [Review an export before you write it](paint-and-rendering.md#review-an-export-before-you-write-it). The CLI and MCP have no review.
 
 ### Pages
 
@@ -615,7 +653,22 @@ The relay obeys these rules:
 
 Add `--project /path/to/project` to serve one project instead of the workspace. This mode does not look for a running editor.
 
-The server has read tools for documents, layers, validation, history, and rendered previews. It has change tools with a dry run, a version check, a protection check, and an undo transaction ID.
+The server has read tools for documents, layers, validation, history, and rendered previews. The tools that change a document have a dry run, a version check, a protection check, and an undo transaction ID. `change_pages` has a dry run and `expectedPages`, but no `expectedVersion`. `add_chart_layer`, `add_qr_layer`, `add_table_layer`, and `regenerate_layer` have no dry run. They have `dryRun` in the schema and refuse it.
+
+These tools have no `dryRun`, no `expectedVersion`, and no undo: `create_project`, `delete_project`, `duplicate_project`, `export_document`, `import_asset`, `install_font_pack`, `remove_font_family`, `rename_project`, and `render_variants`. They do the action at once.
+
+From 1.17.9, the MCP server refuses these calls and says that nothing was changed:
+
+- A call with `dryRun` to a tool in this list, or to one of the four tools for generated layers. The values `false` and `null` do not ask for a dry run. The read tools ignore `dryRun`.
+- `change_pages` with `dryRun` in `change`. Put it beside `change`.
+- `delete_project` and `rename_project` with `expectedVersion`. These tools do not check a version.
+- Another spelling of `dryRun`, `expectedVersion`, `expectedRevision`, or `expectedTransaction`, for example `dry_run`, when the tool knows the correct name. The refusal gives the correct name. Another spelling has other letter case, or other characters that are not letters or digits, for example `dry-run`.
+
+Omit `dryRun` when you do not want a dry run. `duplicate_project`, `import_asset`, and `change_pages` refuse each argument that they do not know, also with the value `false` or `null`. A tool that has `dryRun` in its schema refuses `null` for it.
+
+Send a dry run as one `dryRun` in `arguments`. A `dryRun` beside `arguments` does not count. When a message has the same name two times, the last one counts.
+
+An earlier version ignored most of these arguments and did the action. When the running editor is older, the relay of 1.17.9 refuses these calls.
 
 | Tool family | Examples |
 | --- | --- |
@@ -662,7 +715,7 @@ A change to a text layer reports the same warnings immediately, in the `warnings
 The top bar shows the connected agents and the active tool.
 Select the agent indicator to open **Activity**.
 The editor uses the MCP client name when a hosted write has no explicit actor label.
-`get_document_state` answers with the `revision` of the page from 1.17.5. `update_canvas` and `apply_operations` take it as `expectedRevision`. From 1.17.7, `add_chart_layer`, `add_table_layer`, `add_qr_layer` and `regenerate_layer` take it too. The other tools ignore this argument. When the running editor is too old for a check, the MCP server refuses the call and names the version, and nothing changes.
+`get_document_state` answers with the `revision` of the page from 1.17.5. `update_canvas` and `apply_operations` take it as `expectedRevision`. From 1.17.7, `add_chart_layer`, `add_table_layer`, `add_qr_layer` and `regenerate_layer` take it too. The other tools ignore `expectedRevision`. `create_project`, `export_document`, `render_variants`, and the font tools ignore `expectedVersion`. When the running editor is too old for a check, the MCP server refuses the call and names the version, and nothing changes.
 
 MCP undo and redo check `expectedVersion` when you supply it. From 1.17.7, they also take `expectedTransaction`: the `transaction` of the step in `undoStep` or `redoStep` of `list_pages`. When another step is next, the tool refuses, and nothing changes. Both checks also apply to a dry run.
 The MCP server provides 65 tools.

@@ -25,17 +25,54 @@ use assemblash_core::storage::hash_bytes;
 use assemblash_core::{Color, Document, Session};
 use assemblash_export::generate::{Face, GeneratedSpec};
 use assemblash_export::vector_pdf::{
-    write_vector_pdf, FallbackReason, StyledGlyph, StyledGlyphRun, StyledTextOverlay,
-    VectorGradientStop, VectorLineJoin, VectorPaint, VectorPdfFallback, VectorPdfOptions,
-    VectorPdfOutput, VectorPdfPage, VectorStroke,
+    check_fallback_pixels, check_vector_page, write_vector_pdf as write_only, FallbackReason,
+    StyledGlyph, StyledGlyphRun, StyledTextOverlay, VectorGradientStop, VectorLineJoin,
+    VectorPaint, VectorPdfFallback, VectorPdfOptions, VectorPdfOutput, VectorPdfPage, VectorStroke,
 };
-use assemblash_export::{encode_jpeg, encode_webp_lossless};
+use assemblash_export::{encode_jpeg, encode_webp_lossless, EncodeError};
 use assemblash_renderer::raster::{font_files_in, LoadedFonts};
 use assemblash_renderer::warnings::{pdf_vector_fallback, PDF_VECTOR_FALLBACK};
 use assemblash_renderer::{
     doc_to_svg, doc_to_vector_pdf_svg, svg_to_tree, AssetHrefs, RenderError, StyledTextLayerData,
     StyledTextPaint, StyledTextStroke,
 };
+
+/// Writes the PDF, and compares it with the check that writes nothing. So the
+/// check has a test with each fixture of this file.
+fn write_vector_pdf(
+    pages: &[VectorPdfPage<'_>],
+    options: VectorPdfOptions,
+) -> Result<VectorPdfOutput, EncodeError> {
+    let written = write_only(pages, options);
+    let checked = pages
+        .iter()
+        .enumerate()
+        .map(|(index, page)| check_vector_page(page, index, options))
+        .collect::<Result<Vec<_>, _>>();
+    match (&written, checked) {
+        (Err(EncodeError::FallbackPixelLimit { .. }) | Ok(_), Ok(checked)) => {
+            let pixels = checked
+                .iter()
+                .flat_map(|page| page.fallback_pixels.iter().copied());
+            assert_eq!(
+                check_fallback_pixels(pixels, options).err(),
+                written.as_ref().err().cloned()
+            );
+            let found: Vec<_> = checked
+                .into_iter()
+                .flat_map(|page| page.fallbacks)
+                .collect();
+            if let Ok(written) = &written {
+                assert_eq!(found, written.fallbacks, "the check and the writer differ");
+            } else {
+                assert!(!found.is_empty(), "the entries stay above the limit");
+            }
+        }
+        (Err(written), checked) => assert_eq!(checked.err().as_ref(), Some(written)),
+        (Ok(_), Err(error)) => panic!("the check refuses a page that can be written: {error}"),
+    }
+    written
+}
 
 fn test_fonts_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fonts")
@@ -1504,7 +1541,9 @@ fn failure_path_leaves_no_partial_file() {
         let tree = svg_to_tree(&prepared.svg, &fonts).map_err(|e| e.to_string())?;
         let overlays = convert_overlays(&prepared.styled_text);
         let page = VectorPdfPage::from_tree(tree.usvg_tree(), &overlays);
-        let pdf = write_vector_pdf(&[page], options).map_err(|e| e.to_string())?;
+        // The check reads no pixels of a PNG, so damaged image data is the one
+        // refusal that only the writer finds.
+        let pdf = write_only(&[page], options).map_err(|e| e.to_string())?;
         std::fs::write(dest, &pdf.bytes).map_err(|e| e.to_string())?;
         Ok(())
     };
@@ -1640,8 +1679,6 @@ fn prepare_page_data(
 
 #[test]
 fn fallback_pixels_are_limited_across_the_whole_export_before_any_write() {
-    use assemblash_export::EncodeError;
-
     let fonts = loaded_test_fonts();
     let mut doc = make_doc(300.0, 200.0);
     let mut blurred = rect_layer("layer_blur", 20.0, 20.0, 100.0, 60.0, "#ef4444", 0.0);
@@ -1794,5 +1831,179 @@ fn imported_svg_asset_ids_cannot_rename_the_layer_in_a_fallback_warning() {
             }],
             "the warning must name the layer that owns the asset"
         );
+    }
+}
+
+/// The fallbacks of a document, by layer. `render_doc_to_vector_pdf` also
+/// compares them with the check.
+fn fallback_layers(doc: &Document, hrefs: &AssetHrefs) -> Vec<Option<String>> {
+    render_doc_to_vector_pdf(doc, &loaded_test_fonts(), hrefs)
+        .unwrap()
+        .fallbacks
+        .into_iter()
+        .map(|fallback| fallback.layer_id)
+        .collect()
+}
+
+fn blur(radius: f64) -> Effect {
+    Effect::Blur {
+        radius,
+        extra: Extras::new(),
+    }
+}
+
+#[test]
+fn check_and_writer_agree_on_layers_that_draw_little_or_nothing() {
+    // A layer without opacity, an empty text, and an empty group.
+    let mut doc = make_doc(400.0, 300.0);
+    let mut clear = rect_layer("layer_clear", 20.0, 20.0, 60.0, 60.0, "#ef4444", 0.0);
+    clear.opacity = 0.0;
+    clear.effects.push(blur(3.0));
+    let mut empty = text_layer(
+        "layer_empty",
+        20.0,
+        100.0,
+        200.0,
+        40.0,
+        "",
+        "Noto Sans",
+        18.0,
+    );
+    empty.effects.push(blur(3.0));
+    let group = |id: &str, children: Vec<Layer>| {
+        Layer::new(
+            LayerId::new(id),
+            Transform::new(100.0, 20.0, 200.0, 200.0),
+            LayerKind::Group(GroupLayer {
+                children,
+                extra: Extras::new(),
+            }),
+        )
+    };
+    let mut nothing = group("layer_nothing", Vec::new());
+    nothing.effects.push(blur(3.0));
+    doc.layers.extend([clear, empty, nothing]);
+    fallback_layers(&doc, &AssetHrefs::new());
+
+    // An effect on a group takes the group as one picture, with the effect of
+    // the child in it.
+    let mut child = rect_layer("layer_child", 10.0, 10.0, 60.0, 60.0, "#3b82f6", 0.0);
+    child.effects.push(blur(2.0));
+    let mut outer = group("layer_outer", vec![child]);
+    outer.effects.push(blur(3.0));
+    doc.layers.push(outer);
+    assert_eq!(
+        fallback_layers(&doc, &AssetHrefs::new()).last(),
+        Some(&Some("layer_outer".to_owned()))
+    );
+}
+
+#[test]
+fn check_and_writer_agree_on_a_filter_inside_a_mask_or_a_pattern() {
+    for (what, svg) in [
+        ("mask", br##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+        <defs><filter id="soft"><feGaussianBlur stdDeviation="3"/></filter>
+        <mask id="hole"><rect x="15" y="15" width="70" height="70" fill="#ffffff" filter="url(#soft)"/></mask></defs>
+        <rect width="100" height="100" fill="#2563eb" mask="url(#hole)"/>
+    </svg>"##.as_slice()),
+        ("pattern", br##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+        <defs><filter id="soft"><feGaussianBlur stdDeviation="1"/></filter>
+        <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="10" cy="10" r="6" fill="#f00" filter="url(#soft)"/></pattern></defs>
+        <rect width="100" height="100" fill="url(#dots)" stroke="url(#dots)"/>
+    </svg>"##.as_slice()),
+    ] {
+        let (doc, hrefs) = doc_with_title_and_svg_asset(svg);
+        let found = fallback_layers(&doc, &hrefs);
+        assert!(!found.is_empty(), "{what}");
+        assert!(found.iter().all(|id| id.as_deref() == Some("layer_imported_svg")), "{what}: {found:?}");
+    }
+}
+
+/// The review of a page must not cost what its export costs.
+#[test]
+fn check_draws_no_bitmap_and_reads_no_photo() {
+    let fonts = loaded_test_fonts();
+    let (width, height) = (4000u32, 3000u32);
+    let mut photo = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut photo, width, height);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_compression(png::Compression::Fast);
+        let mut writer = encoder.write_header().unwrap();
+        writer
+            .write_image_data(&vec![90; (width * height * 3) as usize])
+            .unwrap();
+    }
+    // The header is correct, and the pixels are not there: a check that read
+    // them would refuse the page.
+    let end = photo.len().min(80);
+    let mut hrefs = AssetHrefs::new();
+    let mut doc = make_doc(30000.0, 30000.0);
+    let aid = AssetId::new("asset_photo");
+    doc.assets.push(Asset {
+        id: aid.clone(),
+        path: "photo.png".into(),
+        hash: hash_bytes(&photo[..end]),
+        media_type: "image/png".into(),
+        width: Some(width),
+        height: Some(height),
+        extra: Extras::new(),
+    });
+    hrefs.insert(
+        aid.clone(),
+        format!(
+            "data:image/png;base64,{}",
+            assemblash_renderer::base64(&photo[..end])
+        ),
+    );
+    doc.layers.push(Layer::new(
+        LayerId::new("layer_photo"),
+        Transform::new(0.0, 0.0, 4000.0, 3000.0),
+        LayerKind::Image(ImageLayer {
+            asset: aid,
+            fit: ImageFit::Fill,
+            crop: None,
+            extra: Extras::new(),
+        }),
+    ));
+    for index in 0..20 {
+        let mut shadow = rect_layer(
+            &format!("layer_shadow_{index}"),
+            0.0,
+            0.0,
+            30000.0,
+            30000.0,
+            "#3b82f6",
+            0.0,
+        );
+        shadow.effects.push(Effect::DropShadow {
+            dx: 4.0,
+            dy: 6.0,
+            blur: 50.0,
+            color: Color::new("#00000080"),
+            extra: Extras::new(),
+        });
+        doc.layers.push(shadow);
+    }
+    let (tree, overlays) = prepare_page_data(&doc, &fonts, &hrefs);
+    let page = VectorPdfPage::from_tree(tree.usvg_tree(), &overlays);
+    let options = VectorPdfOptions::default();
+
+    let started = std::time::Instant::now();
+    let checked = check_vector_page(&page, 1, options).unwrap();
+    let took = started.elapsed();
+    assert_eq!(checked.fallbacks.len(), 20);
+    assert_eq!(checked.fallbacks[0].page_index, 1);
+    // One bitmap has at most 25 million pixels. Twenty of them take minutes.
+    assert!(took.as_secs() < 1, "the check took {took:?}");
+
+    // One page alone is above the limit, and it keeps its entries.
+    match check_fallback_pixels(checked.fallback_pixels, options) {
+        Err(EncodeError::FallbackPixelLimit { pixels, limit }) => {
+            assert_eq!(limit, options.max_fallback_pixels);
+            assert!(pixels > limit);
+        }
+        other => panic!("one page can be above the limit, got {other:?}"),
     }
 }

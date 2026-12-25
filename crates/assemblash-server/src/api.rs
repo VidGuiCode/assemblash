@@ -193,6 +193,7 @@ pub fn router_with_limits(
         .route("/api/projects/{id}/text-layout", get(text_layout))
         .route("/api/projects/{id}/overlaps", get(overlaps))
         .route("/api/projects/{id}/export", post(export_document))
+        .route("/api/projects/{id}/export-review", post(review_export))
         .route("/api/projects/{id}/exports/{file}", get(get_export))
         .route("/api/projects/{id}/presets", get(get_presets))
         .route("/api/projects/{id}/slots", get(get_slots))
@@ -3160,7 +3161,12 @@ async fn preview_svg(
     Path(id): Path<String>,
     Query(query): Query<PreviewSvgQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let (document, directory) = read_page_for_render(&state, id, query.page_id.as_deref())?;
+    let (document, directory) = read_page_for_render(
+        &state,
+        id,
+        query.page_id.as_deref(),
+        crate::pages::read_listed_page,
+    )?;
     let fonts = state.fonts_for(&document)?;
     let hrefs = state.asset_hrefs(&document, &directory)?;
     let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, ApiError> {
@@ -3219,7 +3225,12 @@ async fn text_layout(
             "text width must be a finite positive number",
         ));
     }
-    let (document, _) = read_page_for_render(&state, id, query.page_id.as_deref())?;
+    let (document, _) = read_page_for_render(
+        &state,
+        id,
+        query.page_id.as_deref(),
+        crate::pages::read_page,
+    )?;
     let layer_id = assemblash_core::LayerId::new(query.id.clone());
     let layer = document.find_layer(&layer_id).ok_or_else(|| {
         ApiError::new(
@@ -3269,7 +3280,7 @@ async fn overlaps(
         .iter()
         .find(|(key, _)| key == "pageId")
         .map(|(_, value)| value.as_str());
-    let (document, _) = read_page_for_render(&state, id, page)?;
+    let (document, _) = read_page_for_render(&state, id, page, crate::pages::read_page)?;
     let chosen = query
         .iter()
         .filter(|(key, _)| key == "layers")
@@ -3287,6 +3298,8 @@ async fn overlaps(
         .map_err(SessionError::from)?;
     Ok(Json(OverlapsResponse { pairs }))
 }
+
+const PAGE_SET_WITH_PAGE_ID: &str = "pages (a page set) and pageId cannot be used together";
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -3336,12 +3349,115 @@ struct ExportRequest {
     #[serde(default)]
     page_ids: Option<Vec<String>>,
     /// The page ids, in order, as the caller read them. If the page list is
-    /// another one now, the export is refused with `pageListChanged`.
+    /// another one now, the export is refused with `pageListChanged`. With
+    /// `pages`, these are the project ids of the page set (1.17.9).
     #[serde(default)]
     expected_pages: Option<Vec<String>>,
     /// Write one numbered file for each page. Image formats only.
     #[serde(default)]
     separate_files: bool,
+}
+
+impl ExportRequest {
+    /// The checked format fields, and the page set if the request names one.
+    fn settings(&self) -> Result<(render::ExportSettings, Option<render::PageRequest>), ApiError> {
+        assemblash_core::color_space::ColorSpace::from_request(self.color_space.as_deref())?;
+        let settings = render::ExportSettings::from_request_with_pdf(
+            self.format.as_deref(),
+            self.quality,
+            self.print,
+            self.pdf_mode.as_deref(),
+            self.page_size.as_deref(),
+        )?;
+        let pages = self
+            .pages
+            .as_deref()
+            .map(render::PageRequest::parse)
+            .transpose()?;
+        Ok((settings, pages))
+    }
+
+    fn page_fields(&self) -> PageFields<'_> {
+        PageFields {
+            page_id: self.page_id.as_deref(),
+            page_numbers: self.page_numbers.as_deref(),
+            page_ids: self.page_ids.as_deref(),
+            // For a page set, the set has its own check.
+            expected_pages: self
+                .expected_pages
+                .as_deref()
+                .filter(|_| self.pages.is_none()),
+            separate_files: self.separate_files,
+            page_set: self.pages.is_some(),
+        }
+    }
+}
+
+/// Finds the warnings and the refusals of an export, and writes nothing
+/// (1.17.9).
+///
+/// The body is the body of the export, with the same checks. The answer has
+/// one entry for each page. A page that the export would refuse is an entry
+/// with a refusal, so the other pages still have their warnings.
+async fn review_export(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    ApiJson(request): ApiJson<ExportRequest>,
+) -> Result<Json<crate::review::ExportReview>, ApiError> {
+    let (settings, pages) = request.settings()?;
+    let fields = request.page_fields();
+    let plain = PageSelection::from_request(fields, settings)?.is_none();
+    if pages.is_some() && request.page_id.is_some() {
+        return Err(ApiError::bad_request(PAGE_SET_WITH_PAGE_ID));
+    }
+    let selection = match pages {
+        Some(_) => None,
+        None => Some(PageSelection::from_fields(fields, settings)?),
+    };
+    render::export_stem(request.name.as_deref())?;
+    let expected = request.expected_pages;
+    let project_id = ProjectId::new(id)?;
+    // The blocking pool, as for the export. The project is locked only while
+    // its pages are read.
+    let review = tokio::task::spawn_blocking(move || {
+        let (separate, sources) = match (&selection, &pages) {
+            (Some(selection), _) => {
+                // Without a writable session: the first opening of a project
+                // can repair files after an interrupted save.
+                let (sources, _) = state.read_current(&project_id, |session| {
+                    selection.read_for_review(session, project_id.as_str())
+                })?;
+                (selection.separate(), sources?)
+            }
+            (None, Some(pages)) => {
+                let sources = state.review_pages(pages, settings, expected.as_deref())?;
+                // The project that would get the file must be there.
+                state.read_current(&project_id, |_| ())?;
+                (false, sources)
+            }
+            (None, None) => return Err(render::no_pages()),
+        };
+        // An export without a page field that holds one page has no pixel
+        // limit for all pages together.
+        let limits = pages.is_some() || !plain || sources.len() > 1;
+        let paths = state.client_paths();
+        crate::review::review_pages(
+            &sources,
+            |document| state.fonts_for(document),
+            |document, directory| {
+                assemblash_renderer::header_uris(document, directory)
+                    .map(std::sync::Arc::new)
+                    .map_err(ApiError::from)
+            },
+            request.scale,
+            settings,
+            crate::review::Files { separate, limits },
+            &|error| paths.refusal(error.message(), error.details()),
+        )
+    })
+    .await
+    .map_err(join_error)??;
+    Ok(Json(review))
 }
 
 /// Writes an export into the project's own `exports/` directory.
@@ -3351,41 +3467,19 @@ async fn export_document(
     ApiJson(request): ApiJson<ExportRequest>,
 ) -> Result<Json<render::Exported>, ApiError> {
     // Refused before anything is read or written.
-    assemblash_core::color_space::ColorSpace::from_request(request.color_space.as_deref())?;
-    let settings = render::ExportSettings::from_request_with_pdf(
-        request.format.as_deref(),
-        request.quality,
-        request.print,
-        request.pdf_mode.as_deref(),
-        request.page_size.as_deref(),
-    )?;
-    let pages = request
-        .pages
-        .as_deref()
-        .map(render::PageRequest::parse)
-        .transpose()?;
-    let selection = PageSelection::from_request(
-        PageFields {
-            page_id: request.page_id.as_deref(),
-            page_numbers: request.page_numbers.as_deref(),
-            page_ids: request.page_ids.as_deref(),
-            expected_pages: request.expected_pages.as_deref(),
-            separate_files: request.separate_files,
-            page_set: pages.is_some(),
-        },
-        settings,
-    )?;
+    let (settings, pages) = request.settings()?;
+    let selection = PageSelection::from_request(request.page_fields(), settings)?;
     if let Some(selection) = selection {
         return export_selection(&state, id, selection, settings, request.scale, request.name)
             .await;
     }
     if let Some(pages) = pages {
         if request.page_id.is_some() {
-            return Err(ApiError::bad_request(
-                "pages (a page set) and pageId cannot be used together",
-            ));
+            return Err(ApiError::bad_request(PAGE_SET_WITH_PAGE_ID));
         }
-        return export_page_set(&state, id, &pages, settings, request.scale, request.name).await;
+        let expected = request.expected_pages;
+        let (scale, name) = (request.scale, request.name);
+        return export_page_set(&state, id, pages, expected, settings, scale, name).await;
     }
     let project = id.clone();
     let (mut documents, directory) = {
@@ -3521,6 +3615,7 @@ async fn export_project_pages(
                 scale,
                 name.as_deref(),
                 settings,
+                || Ok(()),
             )
         })
         .await
@@ -3540,7 +3635,8 @@ async fn export_project_pages(
 async fn export_page_set(
     state: &AppState,
     id: String,
-    pages: &render::PageRequest,
+    pages: render::PageRequest,
+    expected: Option<Vec<String>>,
     settings: render::ExportSettings,
     scale: f32,
     name: Option<String>,
@@ -3549,13 +3645,13 @@ async fn export_page_set(
     render::export_stem(name.as_deref())?;
     let project = id.clone();
     let loader = state.clone();
-    let pages = pages.clone();
     // Everything after the checks reads files, locks projects, or loads
     // fonts, so all of it runs on the blocking pool, not on the thread that
     // serves the other connections.
     let mut exported =
         tokio::task::spawn_blocking(move || -> Result<render::Exported, ApiError> {
-            let sources = loader.export_pages(&pages, settings)?;
+            let expected = expected.as_deref();
+            let sources = loader.expected_export_pages(&pages, settings, expected)?;
             let target = project_directory(&loader, id)?;
             render::export_pages_into_project(
                 &target,
@@ -3564,6 +3660,10 @@ async fn export_page_set(
                 scale,
                 name.as_deref(),
                 settings,
+                || match expected {
+                    Some(_) => loader.expected_page_set(&pages, expected).map(drop),
+                    None => Ok(()),
+                },
             )
         })
         .await
@@ -3829,6 +3929,7 @@ fn read_page_for_render(
     state: &AppState,
     id: String,
     page: Option<&str>,
+    read: fn(&mut assemblash_core::Session, Option<&str>) -> Result<Document, ApiError>,
 ) -> Result<(Document, std::path::PathBuf), ApiError> {
     if page.is_none() {
         return read_for_render(state, id);
@@ -3836,7 +3937,7 @@ fn read_page_for_render(
     let id = ProjectId::new(id)?;
     let project = state.project(&id, now_millis())?;
     let mut session = lock_project(&project)?;
-    let document = crate::pages::read_page(&mut session, page)?;
+    let document = read(&mut session, page)?;
     Ok((document, session.project_dir().to_path_buf()))
 }
 

@@ -286,10 +286,12 @@ export function downloadTargetFor(
   name: string,
   /** Whether an SVG was written into the project, as every other format is. */
   written = false,
+  /** The page of an SVG that is not written. */
+  page: string | null = null,
 ): { url: string; filename: string } {
   if (format === "svg" && !written) {
     return {
-      url: api.svgUrl(project, api.versionOf(document)),
+      url: api.svgUrl(project, api.versionOf(document), page),
       filename: `${name}.svg`,
     };
   }

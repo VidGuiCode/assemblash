@@ -124,11 +124,21 @@ try {
     await pause(60);
     await page.waitFor(`document.querySelector("#canvas").dataset.view === "settled" && document.querySelector("#canvas-image")?.naturalWidth > 0 && !/Working|Saving/.test(document.querySelector("#save-state").textContent)`, name, 20000);
   };
-  /** Waits until the page shows the stored state. */
+  /**
+   * Waits until the page shows the stored state. A save can still be on its way
+   * at the first look, so each look reads the stored version again.
+   */
   const follow = async (name) => {
-    const { version } = await read();
-    await page.waitFor(`document.querySelector("#version")?.textContent.replace(/\\D/g, "") === "${version}"`, `${name}: version ${version}`, 10000);
-    await still(name);
+    const shown = () => page.evaluate(`Number(document.querySelector("#version")?.textContent.replace(/\\D/g, ""))`);
+    for (const end = Date.now() + 10000; ;) {
+      const { version } = await read();
+      if (await shown() === version) {
+        await still(name);
+        if (await shown() === version && (await read()).version === version) return;
+      }
+      if (Date.now() > end) throw new Error(`${name}: the page shows version ${await shown()}, stored is ${version}`);
+      await pause(50);
+    }
   };
   /** Waits for `count` more saved steps, then a little longer for one too many. The check itself compares the number. */
   const arrive = async (start, count, name) => {

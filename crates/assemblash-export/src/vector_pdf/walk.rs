@@ -185,38 +185,62 @@ impl KrillaFontCache {
     }
 }
 
-/// Running total of raster fallback pixels across all pages of one PDF.
-pub(super) struct FallbackBudget {
-    used: u64,
-    limit: u64,
+/// What the walk does with the bitmap of a fallback.
+pub(super) enum FallbackRaster {
+    /// Draws it, while all pages of the PDF together stay below `limit`.
+    Draw { used: u64, limit: u64 },
+    /// Draws no bitmap, reads no photo, and only collects the sizes.
+    Check { pixels: Vec<u64> },
 }
 
-impl FallbackBudget {
-    pub(super) fn new(limit: u64) -> Self {
-        Self { used: 0, limit }
+impl FallbackRaster {
+    pub(super) fn draw(limit: u64) -> Self {
+        Self::Draw { used: 0, limit }
     }
 
-    /// Counts one fallback of `width` x `height` pixels. Fails before the
-    /// caller allocates the image when the total is above the limit.
-    fn charge(&mut self, width: u32, height: u32) -> Result<(), EncodeError> {
-        let total = self
-            .used
-            .saturating_add(u64::from(width) * u64::from(height));
-        if total > self.limit {
-            return Err(EncodeError::FallbackPixelLimit {
-                pixels: total,
-                limit: self.limit,
-            });
+    pub(super) fn check() -> Self {
+        Self::Check { pixels: Vec::new() }
+    }
+
+    fn is_check(&self) -> bool {
+        matches!(self, Self::Check { .. })
+    }
+
+    /// The sizes that a check collected, in paint order.
+    pub(super) fn into_pixels(self) -> Vec<u64> {
+        match self {
+            Self::Draw { .. } => Vec::new(),
+            Self::Check { pixels } => pixels,
         }
-        self.used = total;
-        Ok(())
+    }
+
+    /// Counts one fallback, and answers whether to draw it. Fails before the
+    /// caller allocates the image when the total is above the limit.
+    pub(super) fn start(&mut self, size: u64) -> Result<bool, EncodeError> {
+        match self {
+            Self::Check { pixels } => {
+                pixels.push(size);
+                Ok(false)
+            }
+            Self::Draw { used, limit } => {
+                let total = used.saturating_add(size);
+                if total > *limit {
+                    return Err(EncodeError::FallbackPixelLimit {
+                        pixels: total,
+                        limit: *limit,
+                    });
+                }
+                *used = total;
+                Ok(true)
+            }
+        }
     }
 }
 
 pub(super) struct WalkContext<'a> {
     pub(super) db: &'a fontdb::Database,
     pub(super) font_cache: &'a mut KrillaFontCache,
-    pub(super) budget: &'a mut FallbackBudget,
+    pub(super) raster: &'a mut FallbackRaster,
     pub(super) page_faces: BTreeMap<fontdb::ID, Option<FaceKey>>,
     pub(super) styled_overlays: &'a BTreeMap<String, StyledTextOverlay>,
     pub(super) fallback_scale: f32,
@@ -236,12 +260,12 @@ pub(super) fn draw_usvg_tree(
     styled_overlays: &BTreeMap<String, StyledTextOverlay>,
     surface: &mut Surface<'_>,
     font_cache: &mut KrillaFontCache,
-    budget: &mut FallbackBudget,
+    raster: &mut FallbackRaster,
 ) -> Result<Vec<VectorPdfFallback>, EncodeError> {
     let mut ctx = WalkContext {
         db: tree.fontdb(),
         font_cache,
-        budget,
+        raster,
         page_faces: BTreeMap::new(),
         styled_overlays,
         fallback_scale,
@@ -460,7 +484,9 @@ fn render_filtered_group(
     let width = (layer_bbox.width() * raster_scale).round().max(1.0) as u32;
     let height = (layer_bbox.height() * raster_scale).round().max(1.0) as u32;
 
-    ctx.budget.charge(width, height)?;
+    if !ctx.raster.start(u64::from(width) * u64::from(height))? {
+        return Ok(());
+    }
 
     let mut pixmap = tiny_skia::Pixmap::new(width, height).ok_or_else(|| EncodeError::Encoder {
         format: "pdf",
@@ -584,6 +610,9 @@ fn render_image(
         return Ok(());
     };
     match image.kind() {
+        // These three read all pixels here, and the check needs none of them.
+        // A JPEG reads its headers only.
+        ImageKind::PNG(_) | ImageKind::GIF(_) | ImageKind::WEBP(_) if ctx.raster.is_check() => {}
         ImageKind::JPEG(d) => {
             let img =
                 Image::from_jpeg(d.clone().into(), false).map_err(|msg| EncodeError::Encoder {
@@ -625,7 +654,7 @@ fn render_image(
             let mut sub_ctx = WalkContext {
                 db: sub_tree.fontdb(),
                 font_cache: ctx.font_cache,
-                budget: ctx.budget,
+                raster: ctx.raster,
                 page_faces: BTreeMap::new(),
                 styled_overlays: ctx.styled_overlays,
                 fallback_scale: ctx.fallback_scale,

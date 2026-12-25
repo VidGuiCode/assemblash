@@ -74,6 +74,11 @@ export function formatNumber(value: number): string {
   return formatters().numbers.format(value);
 }
 
+/** The time of day, with seconds. */
+export function formatTime(value: Date): string {
+  return new Intl.DateTimeFormat(locale === "pseudo" ? "en" : locale, { timeStyle: "medium" }).format(value);
+}
+
 /** A stored number as the text of a field: every digit, no groups, and the decimal mark of the language. */
 export function numberText(value: number): string {
   const text = String(value);

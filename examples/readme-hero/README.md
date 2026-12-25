@@ -20,7 +20,7 @@ See [the CLI example](../../README.md#try-the-poster-from-the-command-line) to h
 
 ## Export the illustration
 
-Run this command from the repository root with Assemblash 1.17.8.
+Run this command from the repository root with Assemblash 1.17.9.
 
 ```sh
 assemblash export ./examples/readme-hero hero.png --scale 2 --font-dir ./examples/fonts

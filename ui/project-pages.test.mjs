@@ -441,7 +441,7 @@ test("the page on the screen, the page controls and the target of an edit agree"
     const release = await startPageTwo();
     await page.evaluate(`document.querySelector('.layer-hitbox[data-id="layer_one"]').dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))`);
     await page.waitFor(`document.querySelector(".inline-text-editor")`, "the inline editor");
-    await page.evaluate(`document.querySelector(".inline-text-editor").value = "Typed on page 1"`);
+    await page.evaluate(`{ const editor = document.querySelector(".inline-text-editor"); editor.value = "Typed on page 1"; editor.dispatchEvent(new Event("input", { bubbles: true })); }`);
     release();
     await page.waitFor(`document.querySelector("#page-indicator").textContent.trim() === "2 / 2"`, "page 2");
     await settled();

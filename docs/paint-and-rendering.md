@@ -261,7 +261,7 @@ From 1.17.3, an export can hold some of the pages of a project.
 | `expectedPages` | `--expect-pages` | All page IDs of the project, in order, as you read them. |
 | `separateFiles` | `--separate-files` | Write one image file for each page. |
 
-- Use only one of `pageId`, `pageNumbers`, and `pageIds`. Do not use the fields of this table with `pages`, which is for page sets.
+- Use only one of `pageId`, `pageNumbers`, and `pageIds`. Do not use the fields of this table with `pages`, which is for page sets. In HTTP, `expectedPages` with `pages` is permitted from 1.17.9. It has the projects of the set, see the [automation guide](automation.md#http-api).
 - The output is in page order. A page that you name two times is exported one time.
 - A page number is a position. It selects the page that has this position when the export starts. A page ID selects the same page after the order changes.
 - Send `expectedPages` when a person or a program chose the pages from a list. If the list changed, the export is refused with `pageListChanged`. The engine checks the list again before it writes a file.
@@ -398,16 +398,39 @@ An export reports problems that did not stop it:
 | `marginsLeaveNoSafeArea` | Print proofing. The margins of one axis add up to the canvas size or more. The export gives this warning one time and no `contentOutsideMargins` warning. |
 | `contentInsideBleed` | Print proofing. Content touches or crosses a trim edge and stops before the bleed edge. |
 | `assetBelowTargetResolution` | Print proofing. An image has fewer source pixels than the output pixels that it covers. |
+| `pdfVectorFallback` | A vector PDF holds a layer as an image, because PDF cannot draw its effect. See [Vector PDF](#vector-pdf). |
 
 Each warning has a `code`, a `message`, and a `layerId` when a layer applies. A warning changes no pixel and no exit status.
 
-A page-set export reports the warnings of each page, in page order. Each of these warnings has an extra `project` field that names the project of the page. The CLI prints the project as a fourth column. Other exports do not have the `project` field.
+An export of more than one page reports the warnings of each page, in page order. These warnings have more fields:
 
-An SVG export measures its warnings at scale 1. The other formats measure them at the export scale.
+- `project` is the project of the page. An export of a page set, an export of selected pages, and a PDF of a project with more than one page have it.
+- `pageId` is the page. Only an export of selected pages has it.
+
+For a page set, the CLI prints the project as a fourth column.
+
+An SVG export and a vector PDF measure their warnings at scale 1. The other formats measure them at the export scale.
 
 - The CLI prints one line for each warning on standard error.
 - With `--warnings-json`, the CLI prints the array as JSON on standard output.
 - The HTTP export response and the MCP `export_document` result contain a `warnings` array.
+
+### Review an export before you write it
+
+From 1.17.9, you can get the warnings and the refusals of an export without a file.
+
+- In Studio, select **Check for problems** in the **Export** dialog. The list has one entry for each warning and each refusal, in the order of the pages. The button of an entry shows the layer, the page or the canvas settings. Open **Export** again to return to the check with the same choice.
+- For a program, use [`POST /api/projects/{id}/export-review`](automation.md#review-an-export).
+
+A review uses the same checks as the export of the same request. It writes no file, no history step and no event. It has these limits:
+
+- It does not decode the data of an image. It does not find an image with a correct start and damaged data.
+- It draws nothing. It does not find a computer without sufficient memory or disk space for the export.
+- A page that the export refuses has the entry of its first refusal only. The other refusals come after you correct it. A page with a missing font also has no warnings before you correct it.
+- An export can also refuse to write its file, for example because the target is a folder. A review does not check the target. In Studio, it also does not check the file name. The HTTP route checks a `name` that you send.
+- A review does not lock the project. When another program holds the project, the export can be refused with `projectLocked` after a review without an entry.
+- `lockReclaimed` is not in a review. It is a warning about the export itself.
+- **No warnings** is not a proof that the print is correct. For example, print proofing does not check a layer in a rotated group.
 
 ### Print proofing
 

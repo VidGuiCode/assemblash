@@ -1,4 +1,4 @@
-const o = {
+const s = {
   "updates.title": "Updates",
   "updates.installed": "Installed",
   "updates.available": "Latest stable",
@@ -818,6 +818,7 @@ const o = {
   "export.pageSetSummary": "{count} pages of {set} in one PDF",
   "export.imageSummary": "{format} image",
   "export.pagesCurrent": "Current page ({page})",
+  "export.pagesNotOnScreen": "Page {page} is still chosen. Page {shown} is on the screen.",
   "export.pagesSelected": "Selected pages",
   "export.pagesAll.one": "All pages ({count})",
   "export.pagesAll.other": "All pages ({count})",
@@ -1092,7 +1093,60 @@ const o = {
   "layouts.tooSmall": "This layout does not fit in this area.",
   "layouts.noRoom": "Another program stored {count} entries with the guides of this page. With them, the layout is above the limit of {limit}.",
   "layouts.add": "Add guides",
-  "layouts.replace": "Replace guides"
+  "layouts.replace": "Replace guides",
+  "export.review": "Check for problems",
+  "export.reviewAgain": "Check again",
+  "export.reviewTitle": "Problems",
+  "export.reviewChecking": "Checking…",
+  "export.reviewOld": "Not up to date",
+  "export.reviewOldBecause": "{reason} Not up to date.",
+  "export.reviewAt": "Checked at {time}",
+  "export.reviewNone.one": "No warnings on {count} page.",
+  "export.reviewNone.other": "No warnings on {count} pages.",
+  "export.reviewCount.one": "{count} entry",
+  "export.reviewCount.other": "{count} entries",
+  "export.reviewRefused": "Stops the export",
+  "export.reviewMore": "Show more ({count})",
+  "export.reviewAllPages": "All pages",
+  "export.reviewPageOf": "Page {page} · {project}",
+  "export.reviewOther": "Open project {project} to correct this.",
+  "export.reviewShowLayer": "Show layer",
+  "export.reviewShowPage": "Show page",
+  "export.reviewCanvas": "Canvas settings",
+  "export.reviewReturn": "Open Export to return to the check.",
+  "export.reviewUnavailable": "This editor cannot check. Reload the page.",
+  "export.reviewNoConnection": "There is no connection to the editor.",
+  "export.pagesChanged": "The pages changed.",
+  "export.pagesShowNew": "Show the new pages",
+  "export.pageRemoved": "This page was removed. Choose other pages.",
+  "export.pagesCurrentRemoved": "Current page (removed)",
+  "export.otherWarnings.one": "The export has {count} more warning. Use “Check for problems” to see it.",
+  "export.otherWarnings.other": "The export has {count} more warnings. Use “Check for problems” to see them.",
+  "review.layer": "“{name}”",
+  "review.layerWithoutName": "A layer without a name",
+  "review.refusedLayer": "{layer}: {text}",
+  "review.top": "top",
+  "review.right": "right",
+  "review.bottom": "bottom",
+  "review.left": "left",
+  "review.svgFilter": "SVG filter",
+  "review.contentOutsideMargins": "{layer} goes over the margins: {sides}.",
+  "review.contentInsideBleed": "{layer} ends too near the edge of the page: {sides}. Extend it into the bleed, or move it inside the margins.",
+  "review.marginsLeaveNoSafeArea": "The margins leave no room on the page, so nothing is compared with them.",
+  "review.marginsAcross": "Left and right together: {margins} px of {canvas} px.",
+  "review.marginsDown": "Top and bottom together: {margins} px of {canvas} px.",
+  "review.textMissingGlyph": "{layer}: the font {family} does not have the character {character} ({code}).",
+  "review.wordBrokenMidWord": "{layer}: a word is wider than the text box ({width} px), so it breaks in the middle.",
+  "review.textOverflowsBox": "{layer}: the text needs a height of {needed} px. The box has {height} px.",
+  "review.textCoveredByLayer": "{layer}: another layer covers {percent}% of the text: {above}.",
+  "review.assetBelowTargetResolution": "{layer}: the image has {source} px, but the export shows it at {output} px. It can look soft.",
+  "review.pdfVectorFallback": "{layer} becomes an image in the vector PDF because of: {effects}.",
+  "review.cannotMeasureText": "{layer}: the text could not be measured, so it was not checked.",
+  "review.missingFont": "The font {font} is not installed.",
+  "review.missingGlyph": "The font does not have a character of the text.",
+  "review.textFails": "The text cannot be drawn.",
+  "review.pictureFails": "An image changed or is damaged.",
+  "review.pageFails": "This page cannot be exported."
 }, y = {
   "updates.title": "Mises à jour",
   "updates.installed": "Version installée",
@@ -1913,6 +1967,7 @@ const o = {
   "export.pageSetSummary": "{count} pages de {set} dans un seul PDF",
   "export.imageSummary": "Image {format}",
   "export.pagesCurrent": "Page actuelle ({page})",
+  "export.pagesNotOnScreen": "La page {page} reste choisie. La page {shown} est à l’écran.",
   "export.pagesSelected": "Pages choisies",
   "export.pagesAll.one": "Toutes les pages ({count})",
   "export.pagesAll.other": "Toutes les pages ({count})",
@@ -2187,7 +2242,60 @@ const o = {
   "layouts.tooSmall": "Cette mise en page n’a pas assez de place dans cette zone.",
   "layouts.noRoom": "Un autre programme a enregistré {count} entrées avec les repères de cette page. Avec elles, la mise en page dépasse la limite de {limit}.",
   "layouts.add": "Ajouter les repères",
-  "layouts.replace": "Remplacer les repères"
+  "layouts.replace": "Remplacer les repères",
+  "export.review": "Vérifier",
+  "export.reviewAgain": "Vérifier à nouveau",
+  "export.reviewTitle": "Problèmes",
+  "export.reviewChecking": "Vérification…",
+  "export.reviewOld": "Pas à jour",
+  "export.reviewOldBecause": "{reason} Pas à jour.",
+  "export.reviewAt": "Vérifié à {time}",
+  "export.reviewNone.one": "Aucun avertissement sur {count} page.",
+  "export.reviewNone.other": "Aucun avertissement sur {count} pages.",
+  "export.reviewCount.one": "{count} entrée",
+  "export.reviewCount.other": "{count} entrées",
+  "export.reviewRefused": "Bloque l’export",
+  "export.reviewMore": "Afficher plus ({count})",
+  "export.reviewAllPages": "Toutes les pages",
+  "export.reviewPageOf": "Page {page} · {project}",
+  "export.reviewOther": "Ouvrez le projet {project} pour corriger cela.",
+  "export.reviewShowLayer": "Afficher le calque",
+  "export.reviewShowPage": "Afficher la page",
+  "export.reviewCanvas": "Réglages du canevas",
+  "export.reviewReturn": "Ouvrez Exporter pour revenir à la vérification.",
+  "export.reviewUnavailable": "Cet éditeur ne peut pas vérifier. Rechargez la page.",
+  "export.reviewNoConnection": "Il n’y a pas de connexion à l’éditeur.",
+  "export.pagesChanged": "Les pages ont changé.",
+  "export.pagesShowNew": "Afficher les nouvelles pages",
+  "export.pageRemoved": "Cette page a été supprimée. Choisissez d’autres pages.",
+  "export.pagesCurrentRemoved": "Page actuelle (supprimée)",
+  "export.otherWarnings.one": "L’export a {count} autre avertissement. Utilisez « Vérifier » pour le voir.",
+  "export.otherWarnings.other": "L’export a {count} autres avertissements. Utilisez « Vérifier » pour les voir.",
+  "review.layer": "« {name} »",
+  "review.layerWithoutName": "Un calque sans nom",
+  "review.refusedLayer": "{layer} : {text}",
+  "review.top": "haut",
+  "review.right": "droite",
+  "review.bottom": "bas",
+  "review.left": "gauche",
+  "review.svgFilter": "Filtre SVG",
+  "review.contentOutsideMargins": "{layer} dépasse les marges : {sides}.",
+  "review.contentInsideBleed": "{layer} s’arrête trop près du bord de la page : {sides}. Prolongez-le dans le fond perdu, ou déplacez-le à l’intérieur des marges.",
+  "review.marginsLeaveNoSafeArea": "Les marges ne laissent aucune place sur la page. Rien n’est donc comparé avec elles.",
+  "review.marginsAcross": "Gauche et droite ensemble : {margins} px sur {canvas} px.",
+  "review.marginsDown": "Haut et bas ensemble : {margins} px sur {canvas} px.",
+  "review.textMissingGlyph": "{layer} : la police {family} n’a pas le caractère {character} ({code}).",
+  "review.wordBrokenMidWord": "{layer} : un mot est plus large que la zone de texte ({width} px). Il est donc coupé au milieu.",
+  "review.textOverflowsBox": "{layer} : le texte demande une hauteur de {needed} px. La zone a {height} px.",
+  "review.textCoveredByLayer": "{layer} : un autre calque couvre {percent} % du texte : {above}.",
+  "review.assetBelowTargetResolution": "{layer} : l’image a {source} px, mais l’export l’affiche en {output} px. Elle peut paraître floue.",
+  "review.pdfVectorFallback": "{layer} devient une image dans le PDF vectoriel à cause de : {effects}.",
+  "review.cannotMeasureText": "{layer} : le texte n’a pas pu être mesuré. Il n’a donc pas été vérifié.",
+  "review.missingFont": "La police {font} n’est pas installée.",
+  "review.missingGlyph": "La police n’a pas un des caractères du texte.",
+  "review.textFails": "Le texte ne peut pas être dessiné.",
+  "review.pictureFails": "Une image a changé ou est endommagée.",
+  "review.pageFails": "Cette page ne peut pas être exportée."
 }, S = {
   "updates.title": "Updates",
   "updates.installed": "Installiert",
@@ -3008,6 +3116,7 @@ const o = {
   "export.pageSetSummary": "{count} Seiten von {set} in einem PDF",
   "export.imageSummary": "{format}-Bild",
   "export.pagesCurrent": "Aktuelle Seite ({page})",
+  "export.pagesNotOnScreen": "Seite {page} ist weiterhin ausgewählt. Seite {shown} ist auf dem Bildschirm.",
   "export.pagesSelected": "Ausgewählte Seiten",
   "export.pagesAll.one": "Alle Seiten ({count})",
   "export.pagesAll.other": "Alle Seiten ({count})",
@@ -3282,108 +3391,165 @@ const o = {
   "layouts.tooSmall": "Dieses Layout passt nicht in diesen Bereich.",
   "layouts.noRoom": "Ein anderes Programm hat {count} Einträge bei den Hilfslinien dieser Seite gespeichert. Mit ihnen liegt das Layout über der Grenze von {limit}.",
   "layouts.add": "Hilfslinien hinzufügen",
-  "layouts.replace": "Hilfslinien ersetzen"
+  "layouts.replace": "Hilfslinien ersetzen",
+  "export.review": "Auf Probleme prüfen",
+  "export.reviewAgain": "Erneut prüfen",
+  "export.reviewTitle": "Probleme",
+  "export.reviewChecking": "Wird geprüft…",
+  "export.reviewOld": "Nicht aktuell",
+  "export.reviewOldBecause": "{reason} Nicht aktuell.",
+  "export.reviewAt": "Geprüft um {time}",
+  "export.reviewNone.one": "Keine Warnungen auf {count} Seite.",
+  "export.reviewNone.other": "Keine Warnungen auf {count} Seiten.",
+  "export.reviewCount.one": "{count} Eintrag",
+  "export.reviewCount.other": "{count} Einträge",
+  "export.reviewRefused": "Verhindert den Export",
+  "export.reviewMore": "Mehr anzeigen ({count})",
+  "export.reviewAllPages": "Alle Seiten",
+  "export.reviewPageOf": "Seite {page} · {project}",
+  "export.reviewOther": "Öffnen Sie das Projekt {project}, um dies zu korrigieren.",
+  "export.reviewShowLayer": "Ebene anzeigen",
+  "export.reviewShowPage": "Seite anzeigen",
+  "export.reviewCanvas": "Leinwandeinstellungen",
+  "export.reviewReturn": "Öffnen Sie Exportieren, um zur Prüfung zurückzukehren.",
+  "export.reviewUnavailable": "Dieser Editor kann nicht prüfen. Laden Sie die Seite neu.",
+  "export.reviewNoConnection": "Es besteht keine Verbindung zum Editor.",
+  "export.pagesChanged": "Die Seiten haben sich geändert.",
+  "export.pagesShowNew": "Neue Seiten anzeigen",
+  "export.pageRemoved": "Diese Seite wurde entfernt. Wählen Sie andere Seiten.",
+  "export.pagesCurrentRemoved": "Aktuelle Seite (entfernt)",
+  "export.otherWarnings.one": "Der Export hat {count} weitere Warnung. Mit „Auf Probleme prüfen“ sehen Sie sie.",
+  "export.otherWarnings.other": "Der Export hat {count} weitere Warnungen. Mit „Auf Probleme prüfen“ sehen Sie sie.",
+  "review.layer": "„{name}“",
+  "review.layerWithoutName": "Eine Ebene ohne Namen",
+  "review.refusedLayer": "{layer}: {text}",
+  "review.top": "oben",
+  "review.right": "rechts",
+  "review.bottom": "unten",
+  "review.left": "links",
+  "review.svgFilter": "SVG-Filter",
+  "review.contentOutsideMargins": "{layer} ragt über die Ränder: {sides}.",
+  "review.contentInsideBleed": "{layer} endet zu nah am Seitenrand: {sides}. Ziehen Sie die Ebene in den Anschnitt, oder verschieben Sie sie in den Bereich innerhalb der Ränder.",
+  "review.marginsLeaveNoSafeArea": "Die Ränder lassen auf der Seite keinen Platz. Deshalb wird nichts mit ihnen verglichen.",
+  "review.marginsAcross": "Links und rechts zusammen: {margins} px von {canvas} px.",
+  "review.marginsDown": "Oben und unten zusammen: {margins} px von {canvas} px.",
+  "review.textMissingGlyph": "{layer}: Die Schrift {family} hat das Zeichen {character} ({code}) nicht.",
+  "review.wordBrokenMidWord": "{layer}: Ein Wort ist breiter als das Textfeld ({width} px) und wird deshalb in der Mitte getrennt.",
+  "review.textOverflowsBox": "{layer}: Der Text braucht eine Höhe von {needed} px. Das Feld hat {height} px.",
+  "review.textCoveredByLayer": "{layer}: Eine andere Ebene verdeckt {percent} % des Textes: {above}.",
+  "review.assetBelowTargetResolution": "{layer}: Das Bild hat {source} px, der Export zeigt es aber mit {output} px. Es kann unscharf aussehen.",
+  "review.pdfVectorFallback": "{layer} wird im Vektor-PDF zu einem Bild. Grund: {effects}.",
+  "review.cannotMeasureText": "{layer}: Der Text konnte nicht gemessen werden und wurde deshalb nicht geprüft.",
+  "review.missingFont": "Die Schrift {font} ist nicht installiert.",
+  "review.missingGlyph": "Der Schrift fehlt ein Zeichen des Textes.",
+  "review.textFails": "Der Text kann nicht gezeichnet werden.",
+  "review.pictureFails": "Ein Bild wurde geändert oder ist beschädigt.",
+  "review.pageFails": "Diese Seite kann nicht exportiert werden."
 }, v = "assemblash.language", x = {
-  en: o,
+  en: s,
   fr: y,
   de: S
 };
 function b(e) {
   return e === "fr" || e === "de" || e === "pseudo" ? e : "en";
 }
-function k() {
+function w() {
   try {
     return b(window.localStorage.getItem(v));
   } catch {
     return "en";
   }
 }
-let s = typeof window > "u" ? "en" : k();
+let a = typeof window > "u" ? "en" : w();
 function z() {
-  return s;
+  return a;
 }
 function A(e) {
-  s = b(e);
+  a = b(e);
   try {
-    window.localStorage.setItem(v, s);
+    window.localStorage.setItem(v, a);
   } catch {
   }
-  document.documentElement.lang = s === "pseudo" ? "en" : s, h(), window.dispatchEvent(new Event("assemblash:localechange"));
+  document.documentElement.lang = a === "pseudo" ? "en" : a, h(), window.dispatchEvent(new Event("assemblash:localechange"));
 }
-function w(e) {
+function k(e) {
   return `⟦${e.replace(
     /\{[a-zA-Z][a-zA-Z0-9]*\}|[A-Za-z]/g,
     (t) => t.startsWith("{") ? t : `${t}${"aeiouAEIOU".includes(t) ? t : ""}`
   )}⟧`;
 }
 function g(e, t = {}) {
-  const a = (s === "pseudo" ? o[e] : x[s][e]) ?? o[e] ?? `[${e}]`;
-  return (s === "pseudo" ? w(a) : a).replace(
+  const r = (a === "pseudo" ? s[e] : x[a][e]) ?? s[e] ?? `[${e}]`;
+  return (a === "pseudo" ? k(r) : r).replace(
     /\{([a-zA-Z][a-zA-Z0-9]*)\}/g,
-    (r, i) => Object.hasOwn(t, i) ? String(t[i]) : r
+    (i, o) => Object.hasOwn(t, o) ? String(t[o]) : i
   );
 }
 let u;
-function p() {
-  const e = s === "pseudo" ? "en" : s;
+function c() {
+  const e = a === "pseudo" ? "en" : a;
   if (u?.language !== e) {
-    const t = new Intl.NumberFormat(e), n = t.formatToParts(12345675e-1), a = (r) => n.find((i) => i.type === r).value;
-    u = { language: e, numbers: t, plurals: new Intl.PluralRules(e), group: a("group"), decimal: a("decimal") };
+    const t = new Intl.NumberFormat(e), n = t.formatToParts(12345675e-1), r = (i) => n.find((o) => o.type === i).value;
+    u = { language: e, numbers: t, plurals: new Intl.PluralRules(e), group: r("group"), decimal: r("decimal") };
   }
   return u;
 }
 function P(e) {
-  return p().numbers.format(e);
+  return c().numbers.format(e);
 }
 function D(e) {
-  const t = String(e);
-  return (t.includes("e") ? e.toLocaleString("en-US", { useGrouping: !1, maximumFractionDigits: 20 }) : t).replace(".", p().decimal);
+  return new Intl.DateTimeFormat(a === "pseudo" ? "en" : a, { timeStyle: "medium" }).format(e);
 }
 function L(e) {
-  const { group: t, decimal: n } = p(), r = (/\s/.test(t) ? e.trim().replace(/[ \u00a0\u2009\u202f]/g, t) : e.trim()).replace("−", "-"), i = (d) => d.replace(/[.\s]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`), l = `(?:\\d+|[1-9]\\d{0,2}(?:${i(t)}\\d{3})+)`;
-  return new RegExp(`^[+-]?(?:${l}(?:${i(n)}\\d*)?|${i(n)}\\d+)$`).test(r) ? Number(r.replaceAll(t, "").replace(n, ".")) + 0 : null;
+  const t = String(e);
+  return (t.includes("e") ? e.toLocaleString("en-US", { useGrouping: !1, maximumFractionDigits: 20 }) : t).replace(".", c().decimal);
 }
-function j(e, t, n = {}) {
-  const a = p().plurals.select(t), r = `${e}.${a}`, i = `${e}.other`, l = Object.hasOwn(o, r) ? r : i;
+function T(e) {
+  const { group: t, decimal: n } = c(), i = (/\s/.test(t) ? e.trim().replace(/[ \u00a0\u2009\u202f]/g, t) : e.trim()).replace("−", "-"), o = (d) => d.replace(/[.\s]/g, (p) => `\\u${p.charCodeAt(0).toString(16).padStart(4, "0")}`), l = `(?:\\d+|[1-9]\\d{0,2}(?:${o(t)}\\d{3})+)`;
+  return new RegExp(`^[+-]?(?:${l}(?:${o(n)}\\d*)?|${o(n)}\\d+)$`).test(i) ? Number(i.replaceAll(t, "").replace(n, ".")) + 0 : null;
+}
+function C(e, t, n = {}) {
+  const r = c().plurals.select(t), i = `${e}.${r}`, o = `${e}.other`, l = Object.hasOwn(s, i) ? i : o;
   return g(l, { ...n, count: P(t) });
 }
-const C = /* @__PURE__ */ new Set(["title", "placeholder", "aria-label", "aria-description", "alt"]);
+const j = /* @__PURE__ */ new Set(["title", "placeholder", "aria-label", "aria-description", "alt"]);
 function h(e = document) {
   const t = [];
   e instanceof Element && t.push(e), t.push(...e.querySelectorAll("[data-i18n], [data-i18n-attr], [data-i18n-count]"));
   for (const n of t) {
-    const a = n.getAttribute("data-i18n");
-    a && Object.hasOwn(o, a) && (n.textContent = g(a));
-    const r = n.getAttribute("data-i18n-count"), i = Number(n.getAttribute("data-count"));
-    r && Number.isFinite(i) && Object.hasOwn(o, `${r}.other`) && (n.textContent = j(r, i));
+    const r = n.getAttribute("data-i18n");
+    r && Object.hasOwn(s, r) && (n.textContent = g(r));
+    const i = n.getAttribute("data-i18n-count"), o = Number(n.getAttribute("data-count"));
+    i && Number.isFinite(o) && Object.hasOwn(s, `${i}.other`) && (n.textContent = C(i, o));
     const l = n.getAttribute("data-i18n-attr");
     if (l)
       for (const d of l.split(";")) {
-        const c = d.indexOf(":");
-        if (c < 0) continue;
-        const m = d.slice(0, c).trim(), f = d.slice(c + 1).trim();
-        C.has(m) && Object.hasOwn(o, f) && n.setAttribute(m, g(f));
+        const p = d.indexOf(":");
+        if (p < 0) continue;
+        const m = d.slice(0, p).trim(), f = d.slice(p + 1).trim();
+        j.has(m) && Object.hasOwn(s, f) && n.setAttribute(m, g(f));
       }
   }
 }
 if (typeof document < "u") {
-  document.documentElement.lang = s === "pseudo" ? "en" : s;
+  document.documentElement.lang = a === "pseudo" ? "en" : a;
   const e = () => {
     h(), new MutationObserver((t) => {
       for (const n of t)
-        for (const a of n.addedNodes)
-          a instanceof Element && h(a);
+        for (const r of n.addedNodes)
+          r instanceof Element && h(r);
     }).observe(document.body, { childList: !0, subtree: !0 });
   };
   document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", e, { once: !0 }) : e();
 }
 export {
   h as bindTranslations,
-  j as formatCount,
+  C as formatCount,
   P as formatNumber,
+  D as formatTime,
   z as getLocale,
-  D as numberText,
-  L as readNumber,
+  L as numberText,
+  T as readNumber,
   A as setLocale,
   g as t
 };

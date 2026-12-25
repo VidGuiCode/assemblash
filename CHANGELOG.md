@@ -8,6 +8,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 The document schema version is tracked separately from the release version; a
 schema change is always noted explicitly.
 
+## [1.17.9] — 2026-12-25
+
+**Print review before export**
+
+`schemaVersion` stays 1. The document format, the operations and the exported files do not change.
+
+The checks ran in a headless browser, on Linux. They did not run on a real screen, on Windows or on macOS.
+
+### Added
+
+- Studio: **Check for problems** in the **Export** dialog. It lists what the export would report or refuse, for all pages of your choice, and it writes no file. The list follows the choice and the changes of other clients until you close the dialog.
+- The button of an entry shows its layer, its page or the canvas settings. Then open **Export** to return to the check with the same choice. This works one time.
+- HTTP: `POST /api/projects/{id}/export-review` answers the same list for a program. See the [automation guide](docs/automation.md#review-an-export).
+- HTTP: `expectedPages` also works for the export of a page set. It has the projects of the set, in order. If the set changed, the export is refused with `pageListChanged`. Studio sends it.
+- After an export, Studio gives the number of the warnings that it did not show before, for example about margins, bleed or text. Before, Studio showed only the effects that a vector PDF holds as images.
+
+### Fixed
+
+Each of these faults was also in earlier releases.
+
+- An AI agent that asked for a dry run of a delete, a rename, an export, a new project or template variants got the real action. For example, `delete_project` with `dryRun` deleted the project, and there is no undo for this. Now these tools refuse the call and change nothing. The same is true for `dryRun` in the `change` of `change_pages`, for another spelling such as `dry_run`, `dry-run` or `expected_version`, and for `expectedVersion` on a delete or a rename. The refusal says how to go on. This applies to MCP. See the [automation guide](docs/automation.md#mcp).
+- After an export, **Backspace**, **Delete** and other keys no longer change the layer behind the **Export** dialog. The same is true for **Settings** and for the project picker after a click on its empty border.
+- The **Export** dialog closes when another project comes on the screen. Before, it could stay open and export the project before.
+- The open **Export** dialog shows a new page size of another client. When another client adds, moves or removes a page, the dialog says so. You then select **Show the new pages**.
+- **Escape** in a number or text field of the panel that saves its value by itself takes back what you typed. Before, the value was saved when you left the field. A form with a button, for example the page size, keeps your text as before.
+- When you open the name of a layer and leave it without an input, the name stays. Before, Studio could write an older name again, or the kind of the layer as its name.
+- When another client removes a page of your choice, Studio no longer chooses another page for the export. You choose it. This is also true when one page is left, when Studio could not read the pages the first time, or when the page on the screen was removed just before you opened the dialog.
+- An SVG export of a project with one page takes only the page that the dialog showed. Before, when another client put another page in its place, Studio could download the new page with the size of the old one. Now Studio refuses the export, and you choose the page.
+- When another client adds a page during an export of all pages, or changes the projects of a page set, Studio asks you before it exports the new pages.
+- A value that you put back in a field while Studio saves your edit before it is saved too. Before, Studio could lose it without a message, for example when you pasted the old number. This applies to the numbers, texts and colours of the panel, the size and the margins of the page, the name of a layer, and the text on the canvas.
+
+### Known limits
+
+- The review does not decode the data of an image, so it does not find an image with a correct start and damaged data. It does not check the target of the file, and it does not find that another program holds the project. In Studio, it does not check the file name. The HTTP route checks a name that a program sends.
+- After **Escape**, a field can show an old value until you leave it. This occurs when Studio could not save an edit of this field, or when another client changed the value while you typed. This value is not saved.
+- A page that the export refuses shows only its first refusal. The other refusals come after you correct it. A page with a missing font also shows no warnings before you correct it.
+- **No warnings** is not a proof that the print is correct. For example, print proofing does not check a layer in a rotated group.
+- An entry of another project in a page set has no button. Open that project to correct it.
+- An export of a page set takes the root page of each project, also when this page was removed from the project. Earlier releases do the same.
+- An export knows a project by its name. When another program gives this name to a different project while the **Export** dialog is open, the export can take that project. Earlier releases do the same.
+- When you open **Export** again after the button of an entry, **All pages** and a page set have the pages of that time.
+- A change of another project in a page set gives a new check only when Studio gets the message about it. The list shows the time of its check.
+- An MCP tool still ignores other arguments that it does not know. For example, `export_document` ignores `expectedVersion`, and `update_layer` ignores `expectedRevision`.
+- MCP: a dry run counts only as one `dryRun` in `arguments`. A `dryRun` beside `arguments` is ignored. When a message has the same name two times, the last one counts.
+- The other cases of 1.17.8 in which a key can change the page when you do not expect it are still there.
+
 ## [1.17.8] — 2026-12-25
 
 **Layout guides and template reuse**
