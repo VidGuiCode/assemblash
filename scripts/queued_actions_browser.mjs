@@ -3620,6 +3620,56 @@ try {
     check(!await keeps("c", ["Backspace"]), "the layer is there");
   });
 
+  const DECK = "#project-tab-deck", OTHER = "#project-tab-other";
+  const TABS = {
+    "the own tab": () => clickAt(DECK),
+    "the own tab, and an arrow key on it": async () => { await clickAt(DECK); await special("ArrowRight", 39); },
+    "the closed tab of another project": () => clickAt('[data-tab-close="other"]'),
+    "the closed tab, and an arrow key": async () => { await clickAt('[data-tab-close="other"]'); await settled(); await special("ArrowRight", 39); },
+    "the next tab closed with Delete, and an arrow key": async () => {
+      await clickAt(DECK);
+      await special("ArrowRight", 39); await special("Delete", 46);
+      await wait(`!document.querySelector("${OTHER}")`, "the closed tab");
+      await settled();
+      await special("ArrowRight", 39);
+    },
+    "a tab with another place": () => clickAt(OTHER, "left", -200),
+  };
+  const bothTabs = async () => {
+    if (await page.evaluate(`Boolean(document.querySelector("${OTHER}"))`)) return;
+    await page.click("#project-add");
+    await wait(`document.querySelector('#project-options [data-project-id="other"]')`, "the project in the picker");
+    await page.click('#project-options [data-project-id="other"]');
+    await wait(`document.querySelector("${OTHER}[aria-selected=true]")`, "the other project");
+    await settled();
+    await run(`document.querySelector("${DECK}").click();`);
+    await wait(`document.querySelector("${DECK}[aria-selected=true]")`, "the project");
+    await settled();
+  };
+  for (const [name, go] of Object.entries(TABS)) await testCase(`Tabs, ${name}: Backspace keeps the layer`, async (check) => {
+    try {
+      await select("t");
+      await settled();
+      await go();
+      // Delete on a tab closes the tab.
+      const onTab = await page.evaluate(`Boolean(document.activeElement.closest(".project-tabs"))`);
+      check(await keeps("t", onTab ? ["Backspace"] : undefined), "the layer is deleted");
+    } finally { await bothTabs(); }
+  });
+  for (const how of ["Delete", "the middle button"]) await testCase(`Tabs, a tab closed with ${how}: the next Backspace keeps the layer of the project that shows`, async (check) => {
+    try {
+      await select("t");
+      await settled();
+      await clickAt(OTHER);
+      await wait(`document.querySelector("${OTHER}[aria-selected=true]")`, "the other project");
+      await settled();
+      if (how === "Delete") await special("Delete", 46); else await clickAt(OTHER, "middle");
+      await wait(`document.querySelector("${DECK}[aria-selected=true]")`, "the project");
+      await settled();
+      check(await keeps("t", ["Backspace"]), "the layer is deleted");
+    } finally { await bothTabs(); }
+  });
+
   // A tap selects a layer. Only a long press opens its menu.
   await testCase("a tap on a layer that is not selected opens no menu", async (check) => {
     await select("a");

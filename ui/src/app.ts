@@ -68,7 +68,7 @@ import { mountLayoutGuides } from "./layout-guides-mantine.js";
 import { mountStepQuestion } from "./step-question-mantine.js";
 import { StepLedger, type Direction } from "./steps.js";
 import { dropdownOf, KEY_CONTROLS, KeyboardOwner, panelHome, placeOf } from "./panel-focus.js";
-import { buttonHasKeys, buttonUse, clickFor, giveKeyboard, leaveButton, studioActs } from "./used-button.js";
+import { buttonHasKeys, buttonUse, clickFor, giveKeyboard, layerMoved, leaveButton, studioActs } from "./used-button.js";
 import { pressHold } from "./press-hold.js";
 import { CHART_TYPE_LABELS, mountGeneratedDialog } from "./generated-mantine.js";
 import { mountSettings, type SettingsGroup } from "./settings-mantine.js";
@@ -8727,7 +8727,7 @@ window.addEventListener("keydown", (event) => {
     event.preventDefault();
     const ids = outermost(layers.map((one) => one.id));
     const target = shownTarget();
-    leaveButton();
+    layerMoved();
     void sendBatch("nudge selection", ids.map((id) => ({ op: "move", id, dx: nudge[0], dy: nudge[1] } as Operation)), target, basisOf(target, ids));
   }
 });

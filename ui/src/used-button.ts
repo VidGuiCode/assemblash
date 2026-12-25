@@ -10,7 +10,7 @@
  * There is one state, and the code that deletes asks it. No other key does.
  */
 
-const PLACES = ["#properties-panel", ".page-controls", "#page-stack", "#activity-view"];
+const PLACES = ["#properties-panel", ".page-controls", "#page-stack", "#activity-view", ".project-tabs"];
 /** The page, the list of layers and the text editor on the page. */
 const LAYERS = "#canvas, #layers, .inline-text-editor";
 
@@ -67,6 +67,11 @@ export const buttonUse = (): number => last?.use ?? 0;
 /** The person went to the page: a command selected a layer or moved it. */
 export function leaveButton(use = buttonUse()): void {
   if (last?.use === use) last = null;
+}
+
+/** An arrow key moved the selected layer. In the tabs, an arrow is for the tabs. */
+export function layerMoved(): void {
+  if (last?.place !== ".project-tabs") last = null;
 }
 
 /** Studio itself clicks or gives the keyboard from now on. Answers how to end this. */
