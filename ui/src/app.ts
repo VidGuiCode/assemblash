@@ -68,6 +68,7 @@ import { mountLayoutGuides } from "./layout-guides-mantine.js";
 import { mountStepQuestion } from "./step-question-mantine.js";
 import { StepLedger, type Direction } from "./steps.js";
 import { dropdownOf, KEY_CONTROLS, KeyboardOwner, panelHome, placeOf } from "./panel-focus.js";
+import { buttonHasKeys, buttonUse, clickFor, giveKeyboard, leaveButton } from "./used-button.js";
 import { pressHold } from "./press-hold.js";
 import { CHART_TYPE_LABELS, mountGeneratedDialog } from "./generated-mantine.js";
 import { mountSettings, type SettingsGroup } from "./settings-mantine.js";
@@ -4859,7 +4860,7 @@ interface Basis {
   /** The document that was compared last, with the same state. */
   checked: Document | null;
 }
-interface PendingEdit { target: EditTarget; operations: api.OperationBatchCommand[]; layers: string[]; basis: Basis | null; dropped: boolean; started: number; selection: readonly string[]; opened: Basis | null }
+interface PendingEdit { target: EditTarget; operations: api.OperationBatchCommand[]; layers: string[]; basis: Basis | null; dropped: boolean; started: number; selection: readonly string[]; opened: Basis | null; button: number }
 /** The edits on their way, in the order of the person. */
 const pendingEdits = new Set<PendingEdit>();
 /** The bases of what is open: the text editor, a menu, a dialog. */
@@ -5123,7 +5124,7 @@ function showEdits(doc: Document): boolean {
 
 /** Puts an edit on its way and shows it, when its page is on the screen. */
 function startEdit(target: EditTarget, operations: api.OperationBatchCommand[], basis = basisNow(target, operations)): PendingEdit {
-  const edit: PendingEdit = { target, operations, layers: layersOfEdit(operations), basis, dropped: false, started: ++editsStarted, selection: state.selection, opened: actingFor };
+  const edit: PendingEdit = { target, operations, layers: layersOfEdit(operations), basis, dropped: false, started: ++editsStarted, selection: state.selection, opened: actingFor, button: buttonUse() };
   pendingEdits.add(edit);
   if (state.document && targetIsShown(target) && hasGeometry(edit) && showEdits(state.document)) {
     // Geometry changes the canvas handles immediately. Rebuild the inspector
@@ -5219,7 +5220,10 @@ async function writeEdit(
     throw error;
   }
   pendingEdits.delete(edit);
-  if (result.created?.length && targetIsShown(target) && selectionIsFree(edit)) state.selection = lastCreated = result.created;
+  if (result.created?.length && targetIsShown(target) && selectionIsFree(edit)) {
+    state.selection = lastCreated = result.created;
+    leaveButton(edit.button);
+  }
   // The response carries the document when the server offers it: the
   // read-after-write round trip disappears, and the version the next
   // queued action sends is the one this write produced.
@@ -6778,6 +6782,8 @@ function moveLayerOrder(where: "front" | "forward" | "backward" | "back"): void 
 }
 
 function openContextMenu(x: number, y: number): void {
+  // The menu is for the layers, so the person is there now.
+  leaveButton();
   contextMenuController.open(selectionCommands(selectedLayers(), openFor("menu")), x, y);
 }
 
@@ -7479,6 +7485,8 @@ function setPanelsHidden(hidden: boolean, announce = true): void {
   // With no project on the page, the button that shows the panels again is
   // not there. The panels stay.
   if (hidden && dom.canvas.hidden) return;
+  // The person sees the page now, or goes on in another place.
+  leaveButton();
   // A hidden panel cannot keep the keyboard.
   const focused = document.activeElement;
   const templateTools = dom.templatesPanel;
@@ -7495,7 +7503,9 @@ function setPanelsHidden(hidden: boolean, announce = true): void {
       templates.setOpen(false);
       dom.openTemplates.hidden = false;
     }
-    if (inPanel) {
+    // A saved edit can take the button with the keyboard away. The person who
+    // hides the panels then works on the page too.
+    if (inPanel || (announce && focused === document.body)) {
       const target = !dom.canvas.hidden ? dom.canvas
         : dom.panelsToggle.getClientRects().length > 0 ? dom.panelsToggle : dom.home;
       target.focus();
@@ -7555,7 +7565,7 @@ function closeAddPanelFromKeyboard(): void {
   closeAddPanel();
   drawerOpener = null;
   if (opener && opener.isConnected && opener.getClientRects().length > 0) opener.focus();
-  else if (!dom.canvas.hidden) dom.canvas.focus();
+  else if (!dom.canvas.hidden) giveKeyboard(dom.canvas);
 }
 
 dom.addPanelClose.addEventListener("click", closeAddPanel);
@@ -8429,24 +8439,24 @@ function showCommands(): void {
     commands.push({ id: key, label: translate(key), group: translate(group), icon, run, keywords,
       hint: shortcut ? shortcutHint(shortcut.id) : undefined });
   };
-  action("projects.newButton", "ph-plus", () => dom.newProject.click());
-  action("settings.openButton", "ph-gear-six", () => dom.settings.click());
+  action("projects.newButton", "ph-plus", () => clickFor(dom.newProject));
+  action("settings.openButton", "ph-gear-six", () => clickFor(dom.settings));
   action("shortcuts.title", "ph-keyboard", palette.shortcuts);
-  action("agents.dialogTitle", "ph-plugs-connected", () => dom.agents.click());
+  action("agents.dialogTitle", "ph-plugs-connected", () => clickFor(dom.agents));
   action("fonts.openTools", "ph-text-aa", () => { void guard("fonts", () => openFontManager(), "read"); });
   const doc = state.document;
   if (doc) {
     action("home.button", "ph-house", requestHome);
-    action("export.openButton", "ph-export", () => dom.exportButton.click());
-    action("projects.reloadButton", "ph-arrows-clockwise", () => dom.reload.click());
-    if (!dom.undo.disabled) action("history.undo", "ph-arrow-counter-clockwise", () => dom.undo.click());
-    if (!dom.redo.disabled) action("history.redo", "ph-arrow-clockwise", () => dom.redo.click());
-    action("shortcuts.panelsToggle", "ph-sidebar", () => dom.panelsToggle.click());
+    action("export.openButton", "ph-export", () => clickFor(dom.exportButton));
+    action("projects.reloadButton", "ph-arrows-clockwise", () => clickFor(dom.reload));
+    if (!dom.undo.disabled) action("history.undo", "ph-arrow-counter-clockwise", () => clickFor(dom.undo));
+    if (!dom.redo.disabled) action("history.redo", "ph-arrow-clockwise", () => clickFor(dom.redo));
+    action("shortcuts.panelsToggle", "ph-sidebar", () => clickFor(dom.panelsToggle));
     // The English word too: many programs use it in each language.
     const guideWords = `guide ${translate("guides.section")}`;
-    action("editor.canvasSizeBackground", "ph-frame-corners", () => dom.editCanvas.click(), undefined, guideWords);
+    action("editor.canvasSizeBackground", "ph-frame-corners", () => clickFor(dom.editCanvas), undefined, guideWords);
     action("guides.add", "ph-line-segments", () => {
-      dom.editCanvas.click();
+      clickFor(dom.editCanvas);
       const field = document.querySelector<HTMLInputElement>("#guide-new-position");
       field?.focus();
       field?.scrollIntoView({ block: "center" });
@@ -8464,12 +8474,12 @@ function showCommands(): void {
       });
     }
     for (const [, key, button] of addSections) {
-      if (button !== dom.addFonts) action(key, "ph-plus", () => button.click());
+      if (button !== dom.addFonts) action(key, "ph-plus", () => clickFor(button));
     }
     for (const item of selectionCommands(selectedLayers(), openFor("palette"))) {
       if (item.kind === "item" && !item.disabled) action(item.key, item.icon, item.run, "editor.selectionTools");
     }
-    action("canvas.zoomFitButton", "ph-corners-out", () => dom.zoomFit.click(), "canvas.zoomLabel");
+    action("canvas.zoomFitButton", "ph-corners-out", () => clickFor(dom.zoomFit), "canvas.zoomLabel");
     for (const percent of [25, 50, 100, 200, 400, 800]) {
       commands.push({ id: `zoom-${percent}`, group: translate("canvas.zoomLabel"), label: `${percent}%`,
         icon: "ph-magnifying-glass", run: () => setZoom(percent / 100) });
@@ -8614,7 +8624,7 @@ window.addEventListener("keydown", (event) => {
   }
   if (matches("undo") || matches("redo")) {
     event.preventDefault();
-    (event.shiftKey ? dom.redo : dom.undo).click();
+    clickFor(event.shiftKey ? dom.redo : dom.undo);
     return;
   }
 
@@ -8695,6 +8705,7 @@ window.addEventListener("keydown", (event) => {
 
   if (matches("delete")) {
     event.preventDefault();
+    if (buttonHasKeys()) return;
     deleteSelection();
     return;
   }
@@ -8713,6 +8724,7 @@ window.addEventListener("keydown", (event) => {
     event.preventDefault();
     const ids = outermost(layers.map((one) => one.id));
     const target = shownTarget();
+    leaveButton();
     void sendBatch("nudge selection", ids.map((id) => ({ op: "move", id, dx: nudge[0], dy: nudge[1] } as Operation)), target, basisOf(target, ids));
   }
 });
@@ -9023,7 +9035,7 @@ function showReviewed(entry: ReviewTarget): void {
     }
     if (entry.layerId !== null) focusLayer(entry.layerId);
     else if (entry.canvas) {
-      dom.editCanvas.click();
+      clickFor(dom.editCanvas);
       // The panel shows the new form a moment later. Before that, the field
       // takes no focus.
       const field = () => document.querySelector<HTMLInputElement>("#canvas-margins-top");

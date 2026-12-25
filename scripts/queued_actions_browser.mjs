@@ -3386,6 +3386,188 @@ try {
     check(!(await read()).canvas.margins, `the margins are ${JSON.stringify((await read()).canvas.margins)}`);
   });
 
+  // After the use of a button of a panel, Backspace and Delete remove no layer
+  // until the person goes to the page, to a layer or to another place.
+  const visible = (selector) => `[...document.querySelectorAll(${JSON.stringify(selector)})].find((one) => one.getClientRects().length)`;
+  const clickAt = async (selector, button = "left", to = null) => {
+    await wait(visible(selector), selector);
+    await run(`${visible(selector)}.scrollIntoView({ block: "center" });`);
+    await quietFrames();
+    const { x, y } = await page.evaluate(`(() => { const box = ${visible(selector)}.getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()`);
+    await page.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button, clickCount: 1 });
+    if (to) for (const part of [0.3, 0.6, 1]) await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: x + to * part, y, button });
+    await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: x + (to ?? 0), y, button, clickCount: 1 });
+    await quietFrames();
+  };
+  const pressKey = async (key) => {
+    const which = key === " " ? { key, code: "Space", windowsVirtualKeyCode: 32 } : { key, code: key, windowsVirtualKeyCode: 13 };
+    await page.send("Input.dispatchKeyEvent", { type: "keyDown", ...which, text: key === " " ? " " : "\r" });
+    await page.send("Input.dispatchKeyEvent", { type: "keyUp", ...which });
+    await quietFrames();
+  };
+  const ctrl = async (key) => { await special(key, key.toUpperCase().charCodeAt(0), { code: `Key${key.toUpperCase()}`, modifiers: 2 }); await quietFrames(); };
+  const settled = async () => { await quiet(); await pause(60); await quiet(); };
+  /** Presses Backspace and Delete, and answers whether the layer is there. */
+  const keeps = async (name = "t", names = ["Backspace", "Delete"]) => {
+    for (const key of names) {
+      await settled();
+      assert.ok(await page.evaluate(`document.querySelectorAll(".layer.selected").length > 0`), `no selected layer before ${key}`);
+      await special(key, key === "Delete" ? 46 : 8);
+      await settled();
+      if (at(await read(), name) === -1) return false;
+    }
+    return true;
+  };
+  const properties = async (name = "t") => {
+    await page.click("#layers-tab");
+    await select(name);
+    await page.click("#properties-tab");
+    const closed = `[...document.querySelectorAll("#advanced-inspector .dock-section-control[aria-expanded=false]")]`;
+    for (let tries = 0; tries < 5 && await page.evaluate(`${closed}.length > 0`); tries += 1) { await run(`for (const one of ${closed}) one.click();`); await settled(); }
+    // The person has just selected the layer, and used no button.
+    await run(`document.querySelector("#canvas").focus();`);
+    await settled();
+  };
+  const styled = async () => {
+    await edit({ op: "definePreset", preset: { name: "one", properties: { opacity: 0.8 } } }).catch(() => {});
+    await edit({ op: "update", id: id.t, effects: [{ type: "blur", radius: 1 }, { type: "brightness", amount: 1.1 }] });
+    // The list of presets is read by itself, and the panel shows it at its next drawing.
+    for (let tries = 0; tries < 20; tries += 1) {
+      await properties();
+      if (await page.evaluate(`Boolean(${visible(PRESET)})`)) return;
+      await select("c");
+      await pause(100);
+    }
+  };
+  const PRESET = ".preset-row [id^=preset-apply]", UP = ".effect-row:nth-of-type(2) .effect-up";
+  const HEADING = "#advanced-inspector .dock-section-control";
+  const PROPERTIES = {
+    "a preset": [PRESET], "an effect up": [UP], "an effect removed": [".effect-row .effect-remove"], "no text stroke": [".text-stroke-none"], "a heading": [HEADING],
+    "a blend mode": ["[data-picker=blend]", async () => { await wait(`document.activeElement.closest(".inspector-picker-options, [role=dialog], [role=listbox], [role=menu]")`, "the list"); await special("Escape", 27); await pause(200); }],
+    "a new preset": ["[id^=preset-save]", async () => {
+      await wait(visible("#name-dialog-input"), "the dialog"); await pause(250);
+      await run(`type(document.querySelector("#name-dialog-input"), "two");`);
+      await clickAt("#name-dialog-confirm");
+      await wait(`!${visible("#name-dialog-input")}`, "the closed dialog");
+    }],
+  };
+  for (const [name, [button, then]] of Object.entries(PROPERTIES)) for (const how of ["mouse", " "]) {
+    await testCase(`Properties, ${name}, ${how === " " ? "Space" : how}: Backspace keeps the layer`, async (check) => {
+      await styled();
+      if (name === "no text stroke") { await edit({ op: "update", id: id.t, stroke: { color: "#ff0000", width: 1 } }); await settled(); }
+      if (how === "mouse") await clickAt(button);
+      else { await run(`${visible(button)}.focus();`); await pressKey(how); }
+      await then?.();
+      check(await keeps(), "the layer is deleted");
+      await edit({ op: "rename", id: id.c, name: "Theirs" });
+      await pause(150);
+      check(await keeps(), "after the change of another client, the layer is deleted");
+    });
+  }
+  for (const end of ["wait", "lose", "locked"]) await testCase(`Properties, a preset with the answer "${end}": Backspace keeps the layer`, async (check) => {
+    await styled();
+    await run("gate.hold = true;");
+    await clickAt(PRESET);
+    await wait("gate.held.length", "the preset");
+    if (end === "locked") for (const locked of [true, false]) { await edit({ op: "setLocked", id: id.t, locked }); await pause(150); }
+    if (end === "wait") { await special("Backspace", 8); await special("Delete", 46); await quietFrames(); }
+    await release(end === "lose" ? "lose" : "pass", false);
+    check(await keeps(), "the layer is deleted");
+  });
+  // The person goes on: the keys are for the layer again.
+  const GOES_ON = {
+    "the row of the layer": async () => { await page.click("#layers-tab"); await clickAt(`.layer[data-id="${id.t}"]`); },
+    "the layer on the page": () => clickAt(`.layer-hitbox[data-id="${id.t}"]`),
+    "an arrow key": () => special("ArrowRight", 39),
+    "zoom": () => clickAt("#zoom-in"),
+    "the hidden panels": async () => { await special(".", 190, { code: "Period", modifiers: 2 }); await quietFrames(); },
+    "the menu of the layer": async () => { await special("F10", 121, { modifiers: 8 }); await wait(visible("#context-menu [role=menuitem]"), "the menu"); await special("Escape", 27); await pause(200); },
+    "a field, then Escape": async () => { await clickAt("#transform-x"); await special("Escape", 27); },
+  };
+  for (const [name, go] of Object.entries(GOES_ON)) await testCase(`Properties, a preset, then ${name}: Backspace deletes the layer`, async (check) => {
+    await styled();
+    await clickAt(PRESET);
+    await settled();
+    await go();
+    check(!await keeps("t", ["Backspace"]), "the layer is there");
+    if (name === "the hidden panels") await special(".", 190, { code: "Period", modifiers: 2 });
+  });
+  await testCase("Properties, a preset, then a copy with Ctrl+D: Backspace deletes the copy", async (check) => {
+    await styled();
+    await clickAt(PRESET);
+    await settled();
+    await ctrl("d");
+    await settled();
+    const { length } = (await read()).layers;
+    await special("Backspace", 8);
+    await settled();
+    check(length === 5 && (await read()).layers.length === 4, `${length} layers, then ${(await read()).layers.length}`);
+  });
+  // These are no step to another place.
+  const STAYS = {
+    "Ctrl+C": () => ctrl("c"),
+    "Ctrl+Z": async () => { await ctrl("z"); await settled(); },
+    "Undo in the command search": async () => { await ctrl("k"); await wait(`document.activeElement.matches("input")`, "the search"); await page.send("Input.insertText", { text: "Undo" }); await pause(150); await pressKey("Enter"); await pause(200); },
+    "a question that the person cancels": async () => {
+      await settled();
+      await edit({ op: "rename", id: id.c, name: "Theirs" });
+      await pause(200);
+      await run(`document.activeElement.blur();`);
+      await ctrl("z");
+      await wait(visible("[data-step-cancel]"), "the question");
+      await special("Escape", 27);
+      await wait(`!${visible("[data-step-cancel]")}`, "the closed question");
+    },
+    "the free part of the panel": async () => {
+      const { x, y } = await page.evaluate(`(() => { const box = document.querySelector("#properties-panel").getBoundingClientRect(); return { x: box.x + 2, y: box.y + box.height / 2 }; })()`);
+      assert.ok(await page.evaluate(`Boolean(document.elementFromPoint(${x}, ${y})?.closest("#properties-panel") && !document.elementFromPoint(${x}, ${y}).closest("button, input"))`), "a control is there");
+      for (const type of ["mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+    },
+  };
+  for (const [name, go] of Object.entries(STAYS)) await testCase(`Properties, a preset, then ${name}: Backspace keeps the layer`, async (check) => {
+    await styled();
+    await clickAt(PRESET);
+    await settled();
+    await go();
+    check(await keeps(), "the layer is deleted");
+  });
+  await testCase("Properties, a preset during the wait for a copy: Backspace keeps the copy", async (check) => {
+    await styled();
+    // The first use ended with the copy. The second use of the same place is new.
+    await clickAt(UP);
+    await settled();
+    await run("gate.hold = true;");
+    await ctrl("d");
+    await wait("gate.held.length", "the copy");
+    await clickAt(PRESET);
+    await run("gate.hold = false;");
+    await release("pass", false);
+    await settled();
+    const { length } = (await read()).layers;
+    await special("Backspace", 8);
+    await settled();
+    check(length === 5 && (await read()).layers.length === 5, `${length} layers, then ${(await read()).layers.length}`);
+  });
+  await testCase("Properties, Tab to a button, then a change of another client: Backspace keeps the layer", async (check) => {
+    await styled();
+    await run(`${visible(UP)}.focus();`);
+    await special("Tab", 9, { modifiers: 8 });
+    await tab();
+    check(await page.evaluate(`document.activeElement.matches(${JSON.stringify(UP)})`), `Tab came to ${await holder()}`);
+    await edit({ op: "rename", id: id.c, name: "Theirs" });
+    await pause(150);
+    check(await keeps(), "the layer is deleted");
+  });
+
+  await testCase("Properties, a preset, then Tab to another place: Backspace deletes the layer", async (check) => {
+    await styled();
+    await clickAt(PRESET);
+    await settled();
+    await run(`document.querySelector("#zoom-out").focus();`);
+    await tab();
+    check(await keeps("t", ["Backspace"]) === false, "the layer is there");
+  });
+
   // A tap selects a layer. Only a long press opens its menu.
   await testCase("a tap on a layer that is not selected opens no menu", async (check) => {
     await select("a");

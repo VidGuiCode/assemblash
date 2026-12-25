@@ -4,6 +4,7 @@ import { t } from "./i18n.js";
 import { mountMantinePortal, useLocaleRevision } from "./mantine-root.js";
 import { guardPresses, closeOnce, useOffer } from "./offers.js";
 import type { Direction } from "./steps.js";
+import { giveKeyboard } from "./used-button.js";
 
 /** One step, in words. A function, so a new language draws it again. */
 export interface StepText { change: string; page: string; by: string }
@@ -41,7 +42,7 @@ function StepQuestionView({ controller }: { controller: Controller }) {
       if (now && now !== document.body && !now.closest("#step-question")) return;
       for (const to of [before.current, document.getElementById("canvas")]) {
         if (!(to instanceof HTMLElement) || to === document.body) continue;
-        to.focus({ preventScroll: true });
+        giveKeyboard(to, { preventScroll: true });
         if (document.activeElement === to) return;
       }
     };
