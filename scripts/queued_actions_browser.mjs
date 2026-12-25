@@ -3723,6 +3723,40 @@ try {
     check(await editing(), "the text editor is not open");
   });
 
+  // A key that is still down is no second press.
+  const holdEnter = async () => {
+    const down = (more) => page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13, ...more });
+    await down();
+    for (let left = 6; left > 0; left -= 1) { await pause(50); await down({ autoRepeat: true }); }
+    await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+    await settled();
+  };
+  await testCase("a held Enter on undo makes one step", async (check) => {
+    for (let left = 3; left > 0; left -= 1) { await moveB(); await settled(); }
+    await tabTo("#undo");
+    await holdEnter();
+    check(layer(await read(), "b").transform.x === 302, `b is at ${layer(await read(), "b").transform.x}`);
+  });
+  await testCase("a held Enter on a shape of the Add panel adds one shape", async (check) => {
+    await clickAt("#add-shape");
+    await tabTo('[data-shape="rect"]');
+    await holdEnter();
+    check((await read()).layers.length === 5, `${(await read()).layers.length} layers`);
+  });
+  await testCase("a held Enter on the page opens the text and does not change it", async (check) => {
+    await clickAt(`.layer-hitbox[data-id="${id.t}"]`);
+    await holdEnter();
+    check(await editorText() === "Start", `the editor has ${JSON.stringify(await editorText())}`);
+  });
+  await testCase("a held Enter on a list opens it and chooses nothing", async (check) => {
+    await styled();
+    await select("a");
+    await settled();
+    await tabTo("[data-picker=effects]");
+    await holdEnter();
+    check(!layer(await read(), "a").effects?.length, `an effect: ${JSON.stringify(layer(await read(), "a").effects)}`);
+  });
+
   // A tap selects a layer. Only a long press opens its menu.
   await testCase("a tap on a layer that is not selected opens no menu", async (check) => {
     await select("a");

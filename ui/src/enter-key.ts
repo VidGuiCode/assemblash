@@ -21,3 +21,19 @@ export function enterPresses(target: EventTarget | null): boolean {
   if (target.closest("#context-menu button")) return true;
   return withTab && target.closest("button, a[href]") !== null && !target.closest("[data-resize-handle], .rotation-handle");
 }
+
+/** Where the Enter key that is down now went down. */
+let pressedOn: EventTarget | null = null;
+
+// A key that is still down is no second press. The first press can open a field
+// or a list, and the next one of the same key was then for the new control.
+window.addEventListener("keydown", (event) => {
+  if (event.key !== "Enter" || event.isComposing) return;
+  if (!event.repeat) { pressedOn = event.target; return; }
+  const button = event.target instanceof Element && event.target.closest("button, a[href]");
+  // A dialog has its own rule for this.
+  if (event.target === pressedOn && !(button && !button.closest('[role="dialog"][aria-modal="true"]'))) return;
+  event.preventDefault();
+  event.stopPropagation();
+}, true);
+window.addEventListener("keyup", (event) => { if (event.key === "Enter") pressedOn = null; }, true);
