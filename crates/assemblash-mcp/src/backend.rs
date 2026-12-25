@@ -12,7 +12,7 @@
 use std::path::PathBuf;
 
 use assemblash_core::ids::UlidIdSource;
-use assemblash_core::workspace::{ProjectId, Workspace, FONTS_DIR};
+use assemblash_core::workspace::{ProjectId, Workspace};
 use assemblash_core::{Color, Document, Layer, LayerId, LayerKind};
 use assemblash_renderer::raster::PngMetadata;
 use assemblash_renderer::{document_to_png, ExportWarning, LoadedFonts};
@@ -1278,7 +1278,7 @@ impl Backend {
             // make this workspace: without it, no font is installed, and
             // rendering refuses the family.
             Root::SingleProject { .. } => {
-                let fonts = Workspace::default_dir()?.join(FONTS_DIR);
+                let fonts = Workspace::default_fonts_dir()?;
                 Ok(assemblash_renderer::FontStore::open(fonts)?)
             }
         }

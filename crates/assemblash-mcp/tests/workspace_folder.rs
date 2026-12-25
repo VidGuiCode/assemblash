@@ -107,6 +107,25 @@ impl Agent {
         agent
     }
 
+    /// A server for one project, with this default workspace.
+    fn one_project(project: &Path, root: &Path) -> Self {
+        let mut child = Command::new(support::binary())
+            .args(["mcp", "--project", text(project)])
+            .env("ASSEMBLASH_WORKSPACE", root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut agent = Self::Alone {
+            stdin: child.stdin.take().unwrap(),
+            stdout: BufReader::new(child.stdout.take().unwrap()),
+            _child: Process(child),
+        };
+        agent.begin();
+        agent
+    }
+
     fn begin(&mut self) {
         self.send(&json!({
             "jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -423,20 +442,7 @@ fn a_server_for_one_project_makes_no_default_workspace() {
                 text(&fonts),
             ]);
         }
-        let mut child = Command::new(support::binary())
-            .args(["mcp", "--project", text(&project)])
-            .env("ASSEMBLASH_WORKSPACE", &root)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut agent = Agent::Alone {
-            stdin: child.stdin.take().unwrap(),
-            stdout: BufReader::new(child.stdout.take().unwrap()),
-            _child: Process(child),
-        };
-        agent.begin();
+        let mut agent = Agent::one_project(&project, &root);
         let families = agent.call("list_fonts", json!({})).unwrap()["families"].clone();
         let text = json!({ "text": "a", "fontFamily": "Noto Sans", "fontSize": 9,
             "x": 0, "y": 0, "width": 30, "height": 15 });
@@ -450,6 +456,104 @@ fn a_server_for_one_project_makes_no_default_workspace() {
             assert_eq!(families, json!([]));
             assert_eq!(added.and(drawn).unwrap_err(), "missingFont");
             assert!(!root.exists(), "a read made {root:?}");
+        }
+    }
+}
+
+/// A default workspace that is broken is not an empty one: the list of fonts
+/// says so, as an opened workspace does. What is only not complete gives its
+/// fonts. In each case the server makes nothing and shows no path.
+#[test]
+fn a_server_for_one_project_reads_the_default_workspace_as_it_is() {
+    const HEALTHY: [&str; 4] = ["nothing", "without fonts", "without projects", "empty"];
+    const BROKEN: [&str; 7] = [
+        "a file",
+        "a dead link",
+        "no permission",
+        "fonts",
+        "projects",
+        "config.toml",
+        "config.toml is a folder",
+    ];
+    let font = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../assemblash-renderer/tests/fonts/NotoSans-Subset.ttf");
+    let scratch = tempfile::tempdir().unwrap();
+    let whole = scratch.path().join("whole");
+    workspace(&whole, "deck", "#ffffff");
+    let add = [
+        "font",
+        "add",
+        text(&font),
+        "--license",
+        "OFL-1.1",
+        "--font-store",
+    ];
+    run(&[&add[..], &[text(&whole.join("fonts"))]].concat());
+    for case in HEALTHY.into_iter().chain(BROKEN) {
+        let folder = scratch.path().join(case.replace(' ', "-"));
+        let project = workspace(&folder.join("mine"), "deck", "#ffffff");
+        let root = folder.join("private");
+        if !["nothing", "a file", "a dead link"].contains(&case) {
+            std::fs::create_dir(&root).unwrap();
+        }
+        if !["nothing", "a file", "a dead link", "empty"].contains(&case) {
+            std::fs::write(root.join("config.toml"), "open-browser = false\n").unwrap();
+            for name in ["fonts", "projects"] {
+                std::fs::create_dir(root.join(name)).unwrap();
+            }
+            for entry in std::fs::read_dir(whole.join("fonts")).unwrap() {
+                let entry = entry.unwrap();
+                std::fs::copy(entry.path(), root.join("fonts").join(entry.file_name())).unwrap();
+            }
+        }
+        match case {
+            "a file" => std::fs::write(&root, "= a file").unwrap(),
+            "without fonts" | "fonts" => std::fs::remove_dir_all(root.join("fonts")).unwrap(),
+            "without projects" | "projects" => std::fs::remove_dir(root.join("projects")).unwrap(),
+            "config.toml is a folder" => {
+                std::fs::remove_file(root.join("config.toml")).unwrap();
+                std::fs::create_dir(root.join("config.toml")).unwrap();
+            }
+            #[cfg(unix)]
+            "a dead link" => {
+                std::os::unix::fs::symlink(folder.join("nowhere"), &root).unwrap();
+            }
+            #[cfg(unix)]
+            "no permission" => {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o0)).unwrap();
+                // The administrator can read each folder.
+                if std::fs::read_dir(&root).is_ok() {
+                    continue;
+                }
+            }
+            #[cfg(not(unix))]
+            "a dead link" | "no permission" => continue,
+            _ => {}
+        }
+        if ["fonts", "projects", "config.toml"].contains(&case) {
+            std::fs::write(root.join(case), "= a file").unwrap();
+        }
+        let names = || std::fs::read_dir(&root).map_or(0, |entries| entries.count());
+        let before = names();
+        let mut agent = Agent::one_project(&project, &root);
+        let answer = agent.call("list_fonts", json!({}));
+        assert_eq!(names(), before, "{case}: a read made something");
+        #[cfg(unix)]
+        if case == "no permission" {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        assert!(
+            !format!("{answer:?}").contains("private"),
+            "{case}: {answer:?}"
+        );
+        if BROKEN.contains(&case) {
+            assert!(answer.is_err(), "{case}: {answer:?}");
+        } else {
+            let fonts = if case == "without projects" { 1 } else { 0 };
+            let families = answer.unwrap()["families"].as_array().unwrap().len();
+            assert_eq!(families, fonts, "{case}");
         }
     }
 }

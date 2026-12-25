@@ -387,6 +387,30 @@ impl Workspace {
         Self::open_or_create(Self::default_dir()?)
     }
 
+    /// The font directory of the workspace this machine uses by default, for a
+    /// program that only reads. It creates nothing.
+    ///
+    /// Without a workspace, this directory does not exist, and no font is
+    /// installed. What [`Workspace::open_default`] refuses is refused here
+    /// too: something else in the place of a directory, or a configuration
+    /// that cannot be read. So a broken workspace is not an empty one.
+    pub fn default_fonts_dir() -> Result<PathBuf, WorkspaceError> {
+        let root = Self::default_dir()?;
+        let fonts = root.join(FONTS_DIR);
+        if is_missing(&root)? {
+            return Ok(fonts);
+        }
+        for directory in [root.join(PROJECTS_DIR), fonts.clone()] {
+            is_missing(&directory)?;
+        }
+        let config = root.join(CONFIG_FILE);
+        if read_config(&root)?.is_none() && config.is_dir() {
+            let error = std::io::ErrorKind::IsADirectory.into();
+            return Err(WorkspaceError::io("reading", &config, error));
+        }
+        Ok(fonts)
+    }
+
     /// The workspace directory.
     pub fn root(&self) -> &Path {
         &self.root
@@ -564,6 +588,20 @@ impl PageSetSource for Workspace {
             Err(source) => Err(PageSetError::Io { path, source }),
         }
     }
+}
+
+/// Whether nothing is at this path. Something other than a directory there,
+/// also a link that leads nowhere, is an error.
+fn is_missing(directory: &Path) -> Result<bool, WorkspaceError> {
+    if directory.is_dir() {
+        return Ok(false);
+    }
+    let error = match std::fs::symlink_metadata(directory) {
+        Ok(_) => std::io::ErrorKind::NotADirectory.into(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        Err(error) => error,
+    };
+    Err(WorkspaceError::io("reading", directory, error))
 }
 
 /// The settings of the workspace at a path, or `None` without a
