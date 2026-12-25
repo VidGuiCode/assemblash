@@ -25,9 +25,15 @@
 //! `allowed-hosts` is accepted here as there.
 
 use assemblash_server::AppState;
+use axum::extract::Request;
+use axum::http::{header, Method, StatusCode};
+use axum::middleware::{from_fn, Next};
+use axum::response::{IntoResponse as _, Response};
+use axum::routing::{any_service, MethodRouter};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::{StreamableHttpServerConfig, StreamableHttpService};
 
+use crate::messages::{self, Holds, Text};
 use crate::{AssemblashMcp, Backend};
 
 /// The path the hosted endpoint is mounted at.
@@ -57,14 +63,6 @@ pub struct Hosting {
     pub session_idle: Option<std::time::Duration>,
 }
 
-/// The MCP endpoint as an HTTP service, over an editor's state.
-///
-/// One [`AssemblashMcp`] per MCP session, so the project `open_project`
-/// selects stays per conversation. Every session shares one
-/// [`Backend::from_state`], which never closes the editor's projects.
-///
-/// Call this inside the runtime that serves: it starts a task that watches
-/// the stop signal.
 /// How many MCP sessions the hosted endpoint holds.
 ///
 /// The editor shows this, so a person can see that an agent is connected.
@@ -94,10 +92,7 @@ impl AgentSessions {
 pub fn http_service_with_sessions(
     state: AppState,
     hosting: Hosting,
-) -> (
-    StreamableHttpService<AssemblashMcp, LocalSessionManager>,
-    AgentSessions,
-) {
+) -> (MethodRouter, AgentSessions) {
     let (service, sessions) = build_service(state, hosting);
     let counter = AgentSessions {
         sessions,
@@ -106,20 +101,22 @@ pub fn http_service_with_sessions(
     (service, counter)
 }
 
-pub fn http_service(
-    state: AppState,
-    hosting: Hosting,
-) -> StreamableHttpService<AssemblashMcp, LocalSessionManager> {
+/// The MCP endpoint as an HTTP service, over an editor's state.
+///
+/// One [`AssemblashMcp`] per MCP session, so the project `open_project`
+/// selects stays per conversation. Every session shares one
+/// [`Backend::from_state`], which never closes the editor's projects.
+///
+/// Call this inside the runtime that serves: it starts a task that watches
+/// the stop signal.
+pub fn http_service(state: AppState, hosting: Hosting) -> MethodRouter {
     build_service(state, hosting).0
 }
 
 fn build_service(
     state: AppState,
     hosting: Hosting,
-) -> (
-    StreamableHttpService<AssemblashMcp, LocalSessionManager>,
-    std::sync::Arc<LocalSessionManager>,
-) {
+) -> (MethodRouter, std::sync::Arc<LocalSessionManager>) {
     let backend = Backend::from_state(state);
     let config = config_for(&hosting);
 
@@ -142,14 +139,56 @@ fn build_service(
     }
     let sessions = std::sync::Arc::new(sessions);
 
-    (
-        StreamableHttpService::new(
-            move || Ok(AssemblashMcp::new(backend.clone())),
-            sessions.clone(),
-            config,
-        ),
-        sessions,
-    )
+    let limit = config.max_request_body_bytes;
+    let service = StreamableHttpService::new(
+        move || Ok(AssemblashMcp::new(backend.clone())),
+        sessions.clone(),
+        config,
+    );
+    let checked = any_service(service).layer(from_fn(move |request, next| {
+        check_message(request, next, limit)
+    }));
+    (checked, sessions)
+}
+
+/// Reads the message before `rmcp` does, and answers it when no tool may get
+/// it; see [`messages`]. The server has checked the access before this.
+async fn check_message(request: Request, next: Next, limit: usize) -> Response {
+    let length = request
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|length| length.to_str().ok()?.parse::<usize>().ok());
+    // The service refuses a body that is too large before it reads it.
+    if request.method() != Method::POST || length.is_some_and(|length| length > limit) {
+        return next.run(request).await;
+    }
+    let (head, body) = request.into_parts();
+    let Ok(text) = axum::body::to_bytes(body, limit).await else {
+        let reason = format!("Payload Too Large: request body exceeds {limit} bytes");
+        return (StatusCode::PAYLOAD_TOO_LARGE, reason).into_response();
+    };
+    let refusal = match messages::read(&text) {
+        Text::Message(message) => messages::misplaced(&message, Holds::Workspace),
+        Text::Refused(refusal) => Some(refusal),
+        Text::Unreadable(error) => {
+            // The answer of `rmcp` to such a body.
+            let reason = format!("fail to deserialize request body {error}");
+            return (StatusCode::UNSUPPORTED_MEDIA_TYPE, reason).into_response();
+        }
+    };
+    match refusal {
+        None => next.run(Request::from_parts(head, text.into())).await,
+        Some(refusal) => match refusal.answer() {
+            Some(answer) => {
+                let kind = [(header::CONTENT_TYPE, "application/json")];
+                (kind, answer.to_string()).into_response()
+            }
+            None => {
+                eprintln!("assemblash mcp: {}", refusal.reason);
+                StatusCode::ACCEPTED.into_response()
+            }
+        },
+    }
 }
 
 /// The rmcp configuration a bind calls for. Separate so it can be tested

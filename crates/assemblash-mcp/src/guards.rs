@@ -2,7 +2,8 @@
 //!
 //! Most tools ignore an argument that they do not know. For a guard, that is
 //! dangerous: `delete_project` with `dryRun: true` deleted the project, and
-//! `update_layer` with `expected_version` checked no version.
+//! `update_layer` with `expected_version` checked no version. A guard in
+//! another place than `arguments` is the matter of [`crate::messages`].
 
 use rmcp::model::Tool;
 use serde_json::{Map, Value};
@@ -11,6 +12,8 @@ const DRY_RUN: &str = "dryRun";
 const VERSION: &str = "expectedVersion";
 const REVISION: &str = "expectedRevision";
 const TRANSACTION: &str = "expectedTransaction";
+const PAGES: &str = "expectedPages";
+const GUARDS: [&str; 5] = [DRY_RUN, VERSION, REVISION, TRANSACTION, PAGES];
 
 /// The tools that only read. They have nothing to protect, so an argument
 /// that they do not know stays without effect.
@@ -41,6 +44,18 @@ pub(crate) fn reads_workspace(tool: &str) -> bool {
     READ_ONLY.contains(&tool) && tool != "list_capabilities"
 }
 
+/// Whether a tool has nothing that a guard could protect. `open_project`
+/// writes no file, but it decides which project the next calls change.
+pub(crate) fn only_reads(tool: &str) -> bool {
+    READ_ONLY.contains(&tool) && tool != "open_project"
+}
+
+/// Whether a call can have changed something, so that it must not run two
+/// times. A tool that this program does not know can do that.
+pub(crate) fn can_change(tool: &str) -> bool {
+    !READ_ONLY.contains(&tool)
+}
+
 /// The tools that do something and have no `dryRun` and no
 /// `expectedVersion`, for the instructions of the server. A test compares
 /// this list with the schemas.
@@ -67,7 +82,7 @@ pub(crate) const NO_DRY_RUN: [&str; 4] = [
 
 /// Whether two names are equal without letter case and without each character
 /// that is not a letter or a digit: `dry-run` is `dryRun`.
-fn same_name(sent: &str, known: &str) -> bool {
+pub(crate) fn same_name(sent: &str, known: &str) -> bool {
     let plain = |name: &str| -> String {
         name.chars()
             .filter(|character| character.is_alphanumeric())
@@ -75,6 +90,42 @@ fn same_name(sent: &str, known: &str) -> bool {
             .collect()
     };
     plain(sent) == plain(known)
+}
+
+/// The guard that a name with this value asks for, in each spelling. `null`
+/// asks for nothing, and `dryRun: false` neither.
+pub(crate) fn guard(name: &str, value: &Value) -> Option<&'static str> {
+    GUARDS.into_iter().find(|known| {
+        same_name(name, known)
+            && !value.is_null()
+            && !(*known == DRY_RUN && *value == Value::Bool(false))
+    })
+}
+
+/// Whether the tool obeys this guard in its `arguments`.
+pub(crate) fn checks(tool: &Tool, guard: &str) -> bool {
+    let known = tool.input_schema.get("properties");
+    known.is_some_and(|known| known.get(guard).is_some())
+        && !(guard == DRY_RUN && NO_DRY_RUN.contains(&tool.name.as_ref()))
+}
+
+/// The refusal of a guard that the tool does not check.
+pub(crate) fn not_checked(tool: &str, guard: &str, sent: &str) -> String {
+    match guard {
+        DRY_RUN => format!(
+            "{tool} has no dry run, so `{sent}` cannot protect anything. Nothing was changed. \
+             Send the call without `{sent}` only when the tool must really do it"
+        ),
+        VERSION if matches!(tool, "delete_project" | "rename_project") => format!(
+            "{tool} does not check a version, so `{sent}` cannot protect anything. Nothing \
+             was changed. Read the project with get_document_state, then send the call \
+             without `{sent}` when it must really be done"
+        ),
+        _ => format!(
+            "{tool} does not check `{sent}`, so it cannot protect anything. Nothing was \
+             changed. Send the call without `{sent}` only when the tool must really do it"
+        ),
+    }
 }
 
 /// The name in `arguments` that asks for a dry run and is not `except`.
@@ -103,11 +154,9 @@ fn misspelled<'a>(arguments: &'a Map<String, Value>, known: &str) -> Option<&'a 
 /// when the call can run.
 pub(crate) fn refusal(tool: &Tool, arguments: &Map<String, Value>) -> Option<String> {
     let name = tool.name.as_ref();
-    if READ_ONLY.contains(&name) {
+    if only_reads(name) {
         return None;
     }
-    let properties = tool.input_schema.get("properties");
-    let takes = |argument: &str| properties.is_some_and(|known| known.get(argument).is_some());
     let spelling = |sent: &str, known: &str| {
         format!(
             "{name} does not know the argument `{sent}`; its name is `{known}`. Nothing was \
@@ -115,15 +164,12 @@ pub(crate) fn refusal(tool: &Tool, arguments: &Map<String, Value>) -> Option<Str
         )
     };
 
-    if takes(DRY_RUN) && !NO_DRY_RUN.contains(&name) {
+    if checks(tool, DRY_RUN) {
         if let Some(sent) = asks_for_dry_run(arguments, DRY_RUN) {
             return Some(spelling(sent, DRY_RUN));
         }
     } else if let Some(sent) = asks_for_dry_run(arguments, "") {
-        return Some(format!(
-            "{name} has no dry run, so `{sent}` cannot protect anything. Nothing was changed. \
-             Send the call without `{sent}` only when the tool must really do it"
-        ));
+        return Some(not_checked(name, DRY_RUN, sent));
     }
 
     if let Some(change) = arguments.get("change").and_then(Value::as_object) {
@@ -141,27 +187,49 @@ pub(crate) fn refusal(tool: &Tool, arguments: &Map<String, Value>) -> Option<Str
                      `{REVISION}`"
                 ));
             }
+            let other = change.iter().find_map(|(sent, value)| {
+                let known = guard(sent, value).filter(|known| *known != REVISION)?;
+                Some((sent, known))
+            });
+            if let Some((sent, known)) = other {
+                let next = if checks(tool, known) {
+                    format!("Put `{known}` beside `change`, not in it")
+                } else {
+                    format!("{name} does not check `{known}`")
+                };
+                return Some(format!(
+                    "`{sent}` is not a part of a page change. Nothing was changed. {next}"
+                ));
+            }
         }
     }
-
-    if matches!(name, "delete_project" | "rename_project") {
-        let correct = arguments
-            .get(VERSION)
-            .filter(|value| !value.is_null())
-            .map(|_| VERSION);
-        if let Some(sent) = correct.or_else(|| misspelled(arguments, VERSION)) {
+    if name == "render_variants" {
+        let variants = arguments.get("variants").and_then(Value::as_array);
+        let sent = variants
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_object)
+            .flatten()
+            .find(|(sent, value)| guard(sent, value).is_some());
+        if let Some((sent, _)) = sent {
             return Some(format!(
-                "{name} does not check a version, so `{sent}` cannot protect anything. Nothing \
-                 was changed. Read the project with get_document_state, then send the call \
-                 without `{sent}` when it must really be done"
+                "`{sent}` is not a part of a variant, and {name} does not check it. Nothing was \
+                 changed. Send the call without `{sent}` only when the tool must really do it"
             ));
         }
     }
 
-    [VERSION, REVISION, TRANSACTION]
+    [VERSION, REVISION, TRANSACTION, PAGES]
         .into_iter()
-        .filter(|known| takes(known))
-        .find_map(|known| misspelled(arguments, known).map(|sent| spelling(sent, known)))
+        .find_map(|known| {
+            if checks(tool, known) {
+                return misspelled(arguments, known).map(|sent| spelling(sent, known));
+            }
+            let (sent, _) = arguments
+                .iter()
+                .find(|(sent, value)| guard(sent, value) == Some(known))?;
+            Some(not_checked(name, known, sent))
+        })
 }
 
 #[cfg(test)]
@@ -203,7 +271,9 @@ mod tests {
             let asked = json!({ "dryRun": true });
             assert_eq!(
                 refusal(tool, asked.as_object().unwrap()).is_some(),
-                WITHOUT_GUARDS.contains(&name) || NO_DRY_RUN.contains(&name),
+                WITHOUT_GUARDS.contains(&name)
+                    || NO_DRY_RUN.contains(&name)
+                    || name == "open_project",
                 "{name}"
             );
         }
@@ -213,6 +283,41 @@ mod tests {
         }
         for name in READ_ONLY.iter().chain(&WITHOUT_GUARDS) {
             assert!(tools.iter().any(|tool| tool.name == *name), "{name}");
+        }
+    }
+
+    /// Each tool that does something, and each guard: the tool has it in its
+    /// schema, or the call is refused.
+    #[test]
+    fn a_guard_that_a_tool_does_not_check_is_refused_for_each_tool() {
+        let router = AssemblashMcp::all_tools();
+        for tool in router.list_all() {
+            let name = tool.name.as_ref();
+            let reads = READ_ONLY.contains(&name) && name != "open_project";
+            for (guard, value) in [
+                (DRY_RUN, json!(true)),
+                (VERSION, json!(1)),
+                (REVISION, json!("1-a")),
+                (TRANSACTION, json!("txn_x")),
+                ("expectedPages", json!(["x"])),
+            ] {
+                let has = tool.input_schema["properties"].get(guard).is_some()
+                    && !(guard == DRY_RUN && NO_DRY_RUN.contains(&name));
+                let refused = |sent: &Value| refusal(&tool, sent.as_object().unwrap());
+                let answer = refused(&json!({ guard: value }));
+                assert_eq!(answer.is_none(), has || reads, "{name} {guard}: {answer:?}");
+                if let Some(text) = answer {
+                    assert!(text.contains(name) && text.contains(guard), "{text}");
+                    assert!(text.contains("Nothing was changed"), "{text}");
+                }
+                // No value asks for nothing.
+                assert_eq!(refused(&json!({ guard: null })), None, "{name} {guard}");
+            }
+            assert_eq!(
+                refusal(&tool, json!({ "dryRun": false }).as_object().unwrap()),
+                None,
+                "{name}"
+            );
         }
     }
 

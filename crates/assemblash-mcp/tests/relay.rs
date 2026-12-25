@@ -267,15 +267,26 @@ impl Relay {
     /// be protocol.
     fn request(&mut self, method: &str, params: Value) -> Value {
         let id = self.next_id;
+        self.request_text(
+            &json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string(),
+        )
+    }
+
+    /// [`Relay::request`] with the text of the message. Its id is
+    /// [`Relay::next_id`].
+    fn request_text(&mut self, text: &str) -> Value {
+        let id = self.next_id;
         self.next_id += 1;
-        self.write(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        let stdin = self.stdin.as_mut().unwrap();
+        writeln!(stdin, "{text}").unwrap();
+        stdin.flush().unwrap();
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             let line = self
                 .lines
                 .recv_timeout(remaining)
-                .unwrap_or_else(|_| panic!("no answer to {method}"));
+                .unwrap_or_else(|_| panic!("no answer to {text}"));
             let message: Value = serde_json::from_str(&line).unwrap_or_else(|error| {
                 panic!("stdout carried a non-protocol line {line:?}: {error}")
             });
@@ -1599,4 +1610,343 @@ fn an_editor_that_requires_the_token_is_found() {
         editor.api("GET", "/api/activity", None).1["agents"] == json!([])
     });
     drop(editor);
+}
+
+/// A message with two equal names, as text: `json!` cannot write it.
+fn double_delete(id: u64) -> String {
+    format!(
+        r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"delete_project","arguments":{{"project":"kept","dryRun":true,"dryRun":false}}}}}}"#
+    )
+}
+
+/// The refusal is the same before the editor starts, while it runs and after
+/// it stops. The project stays in each case.
+#[test]
+fn equal_names_are_refused_while_editors_come_and_go() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = workspace(scratch.path());
+    let mut relay = Relay::start(&root);
+    relay
+        .call(
+            "create_project",
+            json!({ "project": "kept", "width": 10.0, "height": 10.0 }),
+        )
+        .unwrap();
+    let refused = |relay: &mut Relay, when: &str| {
+        let id = relay.next_id;
+        let answer = relay.request_text(&double_delete(id));
+        assert_eq!(answer["error"]["code"], json!(-32600), "{when}: {answer}");
+        let text = answer["error"]["message"].as_str().unwrap();
+        assert!(text.contains("othing was changed"), "{when}: {text}");
+        assert!(root.join("projects/kept/document.json").is_file(), "{when}");
+    };
+    refused(&mut relay, "no editor");
+    let editor = Editor::start(&root, true);
+    wait_until("the relay to give the project to the editor", || {
+        let (status, _) = editor.api("GET", "/api/projects/kept/document", None);
+        status == 200
+    });
+    relay
+        .call("get_document_state", json!({ "project": "kept" }))
+        .unwrap();
+    assert_eq!(lock_pid(&root, "kept"), Some(u64::from(editor.child.id())));
+    refused(&mut relay, "the editor runs");
+    editor.stop();
+    refused(&mut relay, "the editor stopped");
+    relay
+        .call("get_document_state", json!({ "project": "kept" }))
+        .unwrap();
+    relay.finish();
+}
+
+/// What a [`LossyWay`] does with the answer to the next tool call.
+const PASS: u8 = 0;
+const CUT: u8 = 1;
+const LOST: u8 = 2;
+
+/// Stands between the relay and its editor. The editor gets each request and
+/// does it. The answer to one tool call does not arrive.
+struct LossyWay {
+    next: std::sync::Arc<std::sync::atomic::AtomicU8>,
+}
+
+impl LossyWay {
+    /// Puts itself in the record of the editor.
+    fn before(editor: &Editor, root: &Path) -> Self {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let to = editor.base.trim_start_matches("http://").to_owned();
+        let next = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(PASS));
+        let mode = next.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let (to, mode) = (to.clone(), mode.clone());
+                std::thread::spawn(move || Self::carry(stream.unwrap(), &to, &mode));
+            }
+        });
+        let path = root.join("running.json");
+        let mut record: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        record["url"] = json!(base);
+        std::fs::write(&path, record.to_string()).unwrap();
+        Self { next }
+    }
+
+    /// One request and one answer for each connection.
+    fn carry(mut client: std::net::TcpStream, to: &str, mode: &std::sync::atomic::AtomicU8) {
+        use std::io::Read as _;
+        let mut reader = BufReader::new(client.try_clone().unwrap());
+        let (mut head, mut length) = (String::new(), 0);
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                break;
+            }
+            let lower = line.to_lowercase();
+            if let Some(value) = lower.strip_prefix("content-length:") {
+                length = value.trim().parse().unwrap();
+            }
+            if lower.starts_with("host:") {
+                // The editor answers only to its own address.
+                line = format!("Host: {to}\r\n");
+            }
+            if !lower.starts_with("connection:") {
+                head.push_str(&line);
+            }
+        }
+        let mut body = vec![0; length];
+        if head.is_empty() || reader.read_exact(&mut body).is_err() {
+            return;
+        }
+        let mut editor = std::net::TcpStream::connect(to).unwrap();
+        write!(editor, "{head}Connection: close\r\n\r\n").unwrap();
+        editor.write_all(&body).unwrap();
+        let mut answer = Vec::new();
+        let _ = editor.read_to_end(&mut answer);
+        let call = String::from_utf8_lossy(&body).contains("\"tools/call\"");
+        let now = if call {
+            mode.swap(PASS, std::sync::atomic::Ordering::AcqRel)
+        } else {
+            PASS
+        };
+        let answer: &[u8] = match now {
+            CUT => {
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
+            }
+            LOST => b"",
+            _ => &answer,
+        };
+        let _ = client.write_all(answer);
+    }
+
+    fn lose_the_next_answer(&self, how: u8) {
+        self.next.store(how, std::sync::atomic::Ordering::Release);
+    }
+
+    fn was_used(&self) -> bool {
+        self.next.load(std::sync::atomic::Ordering::Acquire) == PASS
+    }
+}
+
+/// The editor did the work, and its answer did not arrive. "Send the request
+/// again" would do the work two times. Before 1.17.11, the relay said that.
+#[test]
+fn a_lost_answer_to_a_change_does_not_tell_the_agent_to_do_it_again() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = workspace(scratch.path());
+    let editor = Editor::start(&root, false);
+    let way = LossyWay::before(&editor, &root);
+    let mut relay = Relay::start(&root);
+    relay
+        .call(
+            "create_project",
+            json!({ "project": "p", "width": 40.0, "height": 30.0 }),
+        )
+        .unwrap();
+    let layer = relay
+        .call(
+            "add_shape_layer",
+            json!({ "project": "p", "shape": "rect", "x": 0.0, "y": 0.0,
+                    "width": 9.0, "height": 9.0 }),
+        )
+        .unwrap()["created"][0]
+        .clone();
+    let place = || {
+        let (status, state) = editor.api("GET", "/api/projects/p/document", None);
+        assert_eq!(status, 200);
+        let found = state.pointer("/document/layers/0/transform/x");
+        let found = found.or_else(|| state.pointer("/layers/0/transform/x"));
+        found.and_then(Value::as_f64).unwrap()
+    };
+    let mut expected = 0.0;
+    for (name, how) in [("cut", CUT), ("lost", LOST)] {
+        way.lose_the_next_answer(how);
+        let error = relay
+            .call(
+                "move_layer",
+                json!({ "project": "p", "layerId": layer, "dx": 10.0, "dy": 0.0 }),
+            )
+            .unwrap_err();
+        assert!(way.was_used(), "{name}: the way lost no answer");
+        expected += 10.0;
+        assert!((place() - expected).abs() < 1e-9, "{name}: {}", place());
+        let text = error["message"].as_str().unwrap();
+        assert!(
+            text.contains("It is not known if the change was made")
+                && text.contains("Read the project or the list of projects or fonts before"),
+            "{name}: {text}"
+        );
+
+        // A picture on the disk is a change too.
+        way.lose_the_next_answer(how);
+        let error = relay
+            .call(
+                "export_document",
+                json!({ "project": "p", "name": format!("picture-{name}") }),
+            )
+            .unwrap_err();
+        let text = error["message"].as_str().unwrap();
+        assert!(text.contains("It is not known"), "{name}: {text}");
+        assert!(root
+            .join(format!("projects/p/exports/picture-{name}.png"))
+            .is_file());
+
+        // A read changes nothing, so the agent can send it again.
+        way.lose_the_next_answer(how);
+        let error = relay
+            .call("get_document_state", json!({ "project": "p" }))
+            .unwrap_err();
+        assert!(way.was_used(), "{name}: the way lost no answer");
+        let text = error["message"].as_str().unwrap();
+        assert!(!text.contains("It is not known"), "{name}: {text}");
+        if how == CUT {
+            assert!(text.contains("send the request again"), "{text}");
+        }
+        // The relay works after it.
+        relay
+            .call("get_document_state", json!({ "project": "p" }))
+            .unwrap();
+    }
+    relay.finish();
+    drop(editor);
+}
+
+/// An editor of another version that does each call. Gives the calls
+/// that arrived, complete.
+fn pretend_editor(
+    root: &Path,
+    version: &'static str,
+) -> std::sync::Arc<std::sync::Mutex<Vec<Value>>> {
+    use std::io::Read as _;
+    let id = assemblash_core::folder::Folder::open(root).id();
+    let named = json!({ "workspace": root, "workspaceId": id });
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let calls = asked.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let (mut head, mut length) = (String::new(), 0);
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                    break;
+                }
+                if let Some(value) = line.to_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+                head.push_str(&line);
+            }
+            let mut body = vec![0; length];
+            let _ = reader.read_exact(&mut body);
+            let message: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            let answer = if head.starts_with("GET /api/version") {
+                json!({ "name": "assemblash", "version": version })
+            } else if head.starts_with("GET /api/agent-access") {
+                named.clone()
+            } else if message["method"] == "tools/call" {
+                calls.lock().unwrap().push(message.clone());
+                json!({ "jsonrpc": "2.0", "id": message["id"],
+                        "result": { "content": [], "structuredContent": {} } })
+            } else {
+                json!({ "jsonrpc": "2.0", "id": message["id"], "result": {
+                    "protocolVersion": "2025-06-18", "capabilities": {},
+                    "serverInfo": { "name": "assemblash", "version": version } } })
+            }
+            .to_string();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: one\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                answer.len()
+            );
+        }
+    });
+    let record = json!({ "pid": 1, "url": base, "version": version });
+    std::fs::write(root.join("running.json"), record.to_string()).unwrap();
+    asked
+}
+
+/// An older editor would do these calls without the guard, so the relay does
+/// not send them. A newer editor checks a call itself, and it can know more
+/// tools and guards. It gets each name in the place where the client put it.
+/// The relay refuses only two equal names, because it would lose the first.
+#[test]
+fn the_relay_checks_for_an_older_editor_and_does_not_judge_a_newer_one() {
+    for (version, newer) in [("1.17.9", false), ("9.0.0", true)] {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = workspace(scratch.path());
+        let asked = pretend_editor(&root, version);
+        let mut relay = Relay::start(&root);
+        // Beside `arguments`, and beside `params`.
+        let mut send = |tool: &str, arguments: &str, beside: &str, after: &str| {
+            let id = relay.next_id;
+            let text = format!(
+                r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"{tool}","arguments":{{{arguments}}}{beside}}}{after}}}"#
+            );
+            let answer = relay.request_text(&text);
+            let arrived = std::mem::take(&mut *asked.lock().unwrap());
+            (
+                serde_json::from_str::<Value>(&text).unwrap(),
+                arrived,
+                answer,
+            )
+        };
+        let (sent, arrived, answer) = send("move_layer", r#""project":"p""#, "", "");
+        assert_eq!(arrived, [sent], "{version}: {answer}");
+        for tool in ["move_layer", "future_tool"] {
+            let double = r#""dryRun":true,"dryRun":false"#;
+            let (_, arrived, answer) = send(tool, double, "", "");
+            assert!(arrived.is_empty(), "{version}, {tool}: sent");
+            assert_eq!(answer["error"]["code"], json!(-32600), "{answer}");
+        }
+        for (tool, arguments, beside, after) in [
+            ("open_project", r#""dryRun":true"#, "", ""),
+            ("export_document", r#""expectedVersion":1"#, "", ""),
+            ("move_layer", r#""expectedRevision":"1-a""#, "", ""),
+            ("move_layer", r#""options":{"dryRun":true}"#, "", ""),
+            ("move_layer", "", r#","dryRun":true"#, ""),
+            ("move_layer", "", "", r#","expectedVersion":9"#),
+            ("move_layer", "", r#","_meta":{"dryRun":true}"#, ""),
+            ("move_layer", "", "", r#","_meta":{"dryRun":true}"#),
+            ("move_layer", "", r#","project":"p""#, r#","pageId":"x""#),
+            ("move_layer", "", "", r#","arguments":{"dryRun":true}"#),
+        ] {
+            let case = format!("{version}: {tool} {arguments} | {beside} | {after}");
+            let (sent, arrived, answer) = send(tool, arguments, beside, after);
+            if newer {
+                assert_eq!(arrived, [sent], "{case}: {answer}");
+                // This relay does not know the tool.
+                let (sent, arrived, answer) = send("future_tool", arguments, beside, after);
+                assert_eq!(arrived, [sent], "{case}: {answer}");
+                continue;
+            }
+            assert!(arrived.is_empty(), "{case}: sent");
+            let text = answer["error"]["message"].as_str().unwrap();
+            assert!(text.contains("othing was changed"), "{case}: {text}");
+        }
+        drop(relay);
+    }
 }

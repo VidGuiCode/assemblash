@@ -638,7 +638,7 @@ args = ['mcp']
 
 Use the full path of the executable. A downloaded binary is not on your `PATH`. Use the bare name `assemblash` only when a package or `cargo install` put the executable on your `PATH`. On macOS or Linux, the full path has the form `/Users/you/Downloads/assemblash`. Add `"--workspace", "<path>"` to `args` when the editor uses another workspace.
 
-`assemblash mcp` finds the editor on the same workspace and sends the agent's requests to it. It opens no project itself while the editor runs, so it cannot lock you out of a project. When no editor runs, it serves the workspace itself. It checks about once a second. If the agent starts first, it releases its projects when the editor starts. It moves back when the editor stops. A request in progress at the move can fail. Send it again.
+`assemblash mcp` finds the editor on the same workspace and sends the agent's requests to it. It opens no project itself while the editor runs, so it cannot lock you out of a project. When no editor runs, it serves the workspace itself. It checks about once a second. If the agent starts first, it releases its projects when the editor starts. It moves back when the editor stops. A request in progress at the move can fail. When the answer to a change does not arrive, the relay says that it is not known if the change was made. Then read the project, or the list of projects or fonts, before you send the request again.
 
 Clients that take a URL can connect to `http://127.0.0.1:8787/mcp` (Streamable HTTP). Use the command form when the client supports it. The editor uses another port when 8787 is in use, and the command finds the editor on any port.
 
@@ -664,16 +664,26 @@ These tools have no `dryRun`, no `expectedVersion`, and no undo: `create_project
 
 From 1.17.9, the MCP server refuses these calls and says that nothing was changed:
 
-- A call with `dryRun` to a tool in this list, or to one of the four tools for generated layers. The values `false` and `null` do not ask for a dry run. The read tools ignore `dryRun`.
+- A call with `dryRun` to a tool in this list, or to one of the four tools for generated layers. The values `false` and `null` do not ask for a dry run. The read tools ignore `dryRun`. From 1.17.11, `open_project` refuses it, because it selects the project for the next calls.
 - `change_pages` with `dryRun` in `change`. Put it beside `change`.
 - `delete_project` and `rename_project` with `expectedVersion`. These tools do not check a version.
 - Another spelling of `dryRun`, `expectedVersion`, `expectedRevision`, or `expectedTransaction`, for example `dry_run`, when the tool knows the correct name. The refusal gives the correct name. Another spelling has other letter case, or other characters that are not letters or digits, for example `dry-run`.
 
 Omit `dryRun` when you do not want a dry run. `duplicate_project`, `import_asset`, and `change_pages` refuse each argument that they do not know, also with the value `false` or `null`. A tool that has `dryRun` in its schema refuses `null` for it.
 
-Send a dry run as one `dryRun` in `arguments`. A `dryRun` beside `arguments` does not count. When a message has the same name two times, the last one counts.
+From 1.17.11, the MCP server also refuses these calls and says that nothing was changed:
 
-An earlier version ignored most of these arguments and did the action. When the running editor is older, the relay (1.17.9 and newer) refuses these calls. From 1.17.10, the relay also refuses a `fill_template` of more than one slot and an `export_document` with `pages` when the running editor is older than 1.17.10. Nothing is changed then. Start the editor again with the new version.
+- A call that has the same name two times in one object, also with equal values. Earlier, only the last one counted.
+- A guard that the tool does not check, for example `expectedVersion` for `export_document`, or `expectedRevision` for `move_layer`. The guards are `dryRun`, `expectedVersion`, `expectedRevision`, `expectedTransaction` and `expectedPages`. A guard in one of the `variants` of `render_variants` is refused too. The value `null` asks for nothing. The read tools ignore a guard.
+- A guard beside `arguments`, beside `params` or directly in `_meta`. Put it in `arguments`. The read tools ignore it.
+- The target of the call beside `arguments` or beside `params`, for example `project`, `pageId` or `layerId`, when the tool knows this argument. This applies also to the read tools.
+- An object that the tool does not know, when a guard, `project`, `pageId` or `layerId` is directly in it. For example, `"options": {"dryRun": true}`.
+
+A name beside `arguments` with the same value as in `arguments` is permitted.
+
+These places are not checked: an object in a list that the tool does not know, a text with JSON in it, a project name in `_meta`, and the objects that have your data, such as `value`, `values`, `properties` and `metadata`. A guard there has no effect.
+
+An earlier version ignored most of these arguments and did the action. When the running editor is older, the relay refuses these calls. An earlier relay in front of a newer editor sends only the last one of two equal names, so start your agents again after an update. From 1.17.10, the relay also refuses a `fill_template` of more than one slot and an `export_document` with `pages` when the running editor is older than 1.17.10. Nothing is changed then. Start the editor again with the new version.
 
 | Tool family | Examples |
 | --- | --- |
@@ -720,7 +730,7 @@ A change to a text layer reports the same warnings immediately, in the `warnings
 The top bar shows the connected agents and the active tool.
 Select the agent indicator to open **Activity**.
 The editor uses the MCP client name when a hosted write has no explicit actor label.
-`get_document_state` answers with the `revision` of the page from 1.17.5. `update_canvas` and `apply_operations` take it as `expectedRevision`. From 1.17.7, `add_chart_layer`, `add_table_layer`, `add_qr_layer` and `regenerate_layer` take it too. The other tools ignore `expectedRevision`. `create_project`, `export_document`, `render_variants`, and the font tools ignore `expectedVersion`. When the running editor is too old for a check, the MCP server refuses the call and names the version, and nothing changes.
+`get_document_state` answers with the `revision` of the page from 1.17.5. `update_canvas` and `apply_operations` take it as `expectedRevision`. From 1.17.7, `add_chart_layer`, `add_table_layer`, `add_qr_layer` and `regenerate_layer` take it too. From 1.17.11, each other tool that writes refuses `expectedRevision`. `create_project`, `export_document`, `render_variants`, and the font tools refuse `expectedVersion`. Earlier, these tools ignored it. When the running editor is too old for a check, the MCP server refuses the call and names the version, and nothing changes.
 
 MCP undo and redo check `expectedVersion` when you supply it. From 1.17.7, they also take `expectedTransaction`: the `transaction` of the step in `undoStep` or `redoStep` of `list_pages`. When another step is next, the tool refuses, and nothing changes. Both checks also apply to a dry run.
 The MCP server provides 65 tools.

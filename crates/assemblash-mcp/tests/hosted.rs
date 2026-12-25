@@ -155,6 +155,17 @@ impl Client {
     }
 
     fn post(&self, message: &Value) -> ureq::http::Response<ureq::Body> {
+        self.send(&message.to_string())
+    }
+
+    /// Posts the text as it is. The status, and the complete body.
+    fn post_text(&self, text: &str) -> (u16, String) {
+        let mut response = self.send(text);
+        let status = response.status().as_u16();
+        (status, response.body_mut().read_to_string().unwrap())
+    }
+
+    fn send(&self, text: &str) -> ureq::http::Response<ureq::Body> {
         let mut request = agent()
             .post(&self.endpoint)
             .header("Content-Type", "application/json")
@@ -170,7 +181,7 @@ impl Client {
         if let Some(token) = &self.token {
             request = request.header("Authorization", format!("Bearer {token}"));
         }
-        request.send(message.to_string()).unwrap()
+        request.send(text).unwrap()
     }
 
     /// Sends a request and returns its JSON-RPC response.
@@ -269,10 +280,12 @@ fn raw_status(port: u16, host: &str, origin: Option<&str>) -> u16 {
         }
     })
     .to_string();
-    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-    stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .unwrap();
+    raw_answer(port, host, origin, &body).0
+}
+
+/// The status and the complete answer to one raw request with this body.
+fn raw_answer(port: u16, host: &str, origin: Option<&str>, body: &str) -> (u16, String) {
+    let mut stream = connect(port);
     let origin = origin
         .map(|origin| format!("Origin: {origin}\r\n"))
         .unwrap_or_default();
@@ -284,13 +297,45 @@ fn raw_status(port: u16, host: &str, origin: Option<&str>) -> u16 {
         body.len()
     )
     .unwrap();
+    read_answer(stream)
+}
+
+/// The same with a body in parts: the head gives no length.
+fn raw_chunks(port: u16, host: &str, parts: &[&str]) -> (u16, String) {
+    let mut stream = connect(port);
+    write!(
+        stream,
+        "POST {MCP_PATH} HTTP/1.1\r\nHost: {host}\r\n\
+         Content-Type: application/json\r\nAccept: application/json, text/event-stream\r\n\
+         Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    for part in parts {
+        write!(stream, "{:x}\r\n{part}\r\n", part.len()).unwrap();
+        stream.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    write!(stream, "0\r\n\r\n").unwrap();
+    read_answer(stream)
+}
+
+fn connect(port: u16) -> std::net::TcpStream {
+    let stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    stream
+}
+
+fn read_answer(stream: std::net::TcpStream) -> (u16, String) {
     let response = read_all(stream);
     let status_line = response.lines().next().unwrap_or_default().to_owned();
-    status_line
+    let status = status_line
         .split_whitespace()
         .nth(1)
         .and_then(|code| code.parse().ok())
-        .unwrap_or_else(|| panic!("no status line: {status_line:?}"))
+        .unwrap_or_else(|| panic!("no status line: {status_line:?}"));
+    (status, response)
 }
 
 #[test]
@@ -982,4 +1027,129 @@ fn a_batch_and_history_steps_report_only_committed_changes() {
     assert_eq!(activity[2]["operation"], "undo");
     assert_eq!(activity[3]["operation"], "redo");
     client.end();
+}
+
+/// Two equal names, as text: `json!` cannot write them.
+const DOUBLE: &str = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"delete_project","arguments":{"project":"kept","dryRun":true,"dryRun":false}}}"#;
+
+/// The text of a message is checked after the access and before the session.
+#[test]
+fn the_text_of_a_message_is_checked_between_the_access_and_the_session() {
+    let editor = Editor::start(None, Shutdown::Refused);
+    let port = editor.port();
+    let kept = json!({ "id": "kept", "width": 10.0, "height": 10.0 });
+    assert_eq!(api("POST", &editor.url("/api/projects"), Some(kept)).0, 201);
+
+    // A page of another site learns nothing about the check.
+    let own = format!("127.0.0.1:{port}");
+    let site = Some("http://evil.example");
+    assert_eq!(raw_answer(port, "attacker.example", None, DOUBLE).0, 403);
+    assert_eq!(raw_answer(port, &own, site, DOUBLE).0, 403);
+
+    // No session, a session that ended, and an open one: the same answer.
+    let mut open = Client::new(&editor);
+    open.initialize();
+    let mut ended = Client::new(&editor);
+    ended.initialize();
+    let session = ended.session.clone();
+    ended.end();
+    ended.session = session;
+    for (name, client) in [
+        ("no session", &Client::new(&editor)),
+        ("ended", &ended),
+        ("open", &open),
+    ] {
+        let (status, text) = client.post_text(DOUBLE);
+        assert_eq!(status, 200, "{name}: {text}");
+        let answer = answer_in(&text);
+        assert_eq!(answer["id"], json!(7), "{name}: {text}");
+        assert_eq!(answer["error"]["code"], json!(-32600), "{name}: {text}");
+        // A notification has no answer, so it gives the status of today.
+        let silent = DOUBLE.replace(r#""id":7,"#, "");
+        let (status, text) = client.post_text(&silent);
+        if name == "open" {
+            assert_eq!((status, text.as_str()), (202, ""), "{name}");
+        }
+    }
+    // The refusal ends no session.
+    open.call("get_document_state", json!({ "project": "kept" }))
+        .unwrap();
+
+    // The body comes in two parts, and the second equal name is in the last.
+    let (first, last) = DOUBLE.split_at(DOUBLE.rfind("\"dryRun\"").unwrap());
+    let (status, text) = raw_chunks(port, &own, &[first, last]);
+    assert_eq!(status, 200, "{text}");
+    assert!(text.contains("-32600"), "{text}");
+
+    // The limit for the size comes first, as before.
+    let mut large = Client::new(&editor);
+    large.expect_continue = true;
+    let long = "a".repeat(5 * 1024 * 1024);
+    let text = DOUBLE.replace(
+        r#""dryRun":true,"#,
+        &format!(r#""dryRun":true,"z":"{long}","#),
+    );
+    assert_eq!(large.post_text(&text).0, 413);
+    assert!(editor.root.join("projects/kept/document.json").is_file());
+}
+
+#[test]
+fn a_message_without_the_token_is_not_read() {
+    let token = "hosted-test-token";
+    let editor = Editor::start(Some(token), Shutdown::Refused);
+    let mut client = Client::new(&editor);
+    client.expect_continue = true;
+    for wrong in [None, Some("wrong")] {
+        client.token = wrong.map(ToOwned::to_owned);
+        let (status, text) = client.post_text(DOUBLE);
+        assert_eq!(status, 401, "{text}");
+        assert!(text.contains("unauthorized"), "{text}");
+        assert!(!text.contains("dryRun"), "{text}");
+    }
+    client.token = Some(token.to_owned());
+    assert_eq!(client.post_text(DOUBLE).0, 200);
+}
+
+/// Equal names in other messages are not a danger. The client needs these
+/// messages, so they get the answer of today.
+#[test]
+fn equal_names_in_other_messages_stay_at_the_endpoint() {
+    let editor = Editor::start(None, Shutdown::Refused);
+    let mut client = Client::new(&editor);
+    client.initialize();
+    for (status, message) in [
+        (
+            202,
+            r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":99,"requestId":98}}"#,
+        ),
+        // An answer of the client has no `method`.
+        (202, r#"{"jsonrpc":"2.0","id":9,"result":{"a":1,"a":2}}"#),
+        (
+            200,
+            r#"{"jsonrpc":"2.0","id":7,"method":"ping","params":{"a":1,"a":2}}"#,
+        ),
+        (
+            200,
+            r#"{"jsonrpc":"2.0","id":7,"method":"tools/list","params":{"a":1,"a":2}}"#,
+        ),
+    ] {
+        let (answered, text) = client.post_text(message);
+        assert_eq!(answered, status, "{message}: {text}");
+        assert!(!text.contains("-32600"), "{message}: {text}");
+    }
+    let hello = format!(
+        r#"{{"jsonrpc":"2.0","id":7,"method":"initialize","params":{{"protocolVersion":"{PROTOCOL}","capabilities":{{"x":1,"x":1}},"clientInfo":{{"name":"a","version":"0"}}}}}}"#
+    );
+    let (status, text) = Client::new(&editor).post_text(&hello);
+    assert_eq!(status, 200, "{text}");
+    assert!(answer_in(&text).get("result").is_some(), "{text}");
+}
+
+/// The answer in a body that is JSON or an event stream.
+fn answer_in(text: &str) -> Value {
+    text.lines()
+        .map(|line| line.strip_prefix("data:").unwrap_or(line).trim())
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|message| message.get("id").is_some())
+        .unwrap_or_else(|| panic!("no answer in {text:?}"))
 }

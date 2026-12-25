@@ -164,6 +164,7 @@ dependencies = [
  "assemblash-export",
  "assemblash-renderer",
  "assemblash-server",
+ "axum",
  "png",
  "rmcp",
  "schemars",

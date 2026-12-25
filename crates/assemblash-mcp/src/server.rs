@@ -651,7 +651,8 @@ impl ServerHandler for AssemblashMcp {
              `change_pages` takes `dryRun`, and `expectedPages` instead of \
              `expectedVersion`. {no_dry_run} have no dry run and refuse `dryRun`.\n\n\
              These tools have no `dryRun`, no `expectedVersion` and no undo: {without_guards}. \
-             They do the action at once, and they refuse a call that asks for a dry run.\n\n\
+             They do the action at once, and they refuse a call that asks for a dry run or \
+             names a version.\n\n\
              Layers marked `protected` or `readOnly` are refused for every change, and no \
              tool can clear those flags. `locked` layers refuse ordinary changes; \
              `set_layer_locked` is the way to unlock one. `list_layers` reports all three \
