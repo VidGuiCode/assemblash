@@ -2691,6 +2691,56 @@ try {
     await quiet();
   });
 
+  // The place of a drop is not there anymore when the edit is sent.
+  const treeOf = async (more) => { const names = { ...Object.fromEntries(Object.entries(id).map(([name, one]) => [one, name])), ...more }; const list = (layers) => layers.map((one) => (names[one.id] ?? "?") + (one.children ? `(${list(one.children)})` : "")).join(""); return list((await read()).layers); };
+  const NOT_THERE = {
+    "went into the moved group": ["g", async (g) => { await dragRow("t"); await dropOn("g"); return () => ["g(abt)c", { [g]: "g" }]; }],
+    "is deleted": ["a", async (g) => { await select("t"); await press("Delete"); return () => ["g(ab)c", { [g]: "g" }]; }],
+  };
+  for (const [what, [moved, first]] of Object.entries(NOT_THERE)) await testCase(`Layers panel, a drop waits and its place ${what}`, async (check) => {
+    await page.click("#layers-tab");
+    const { created: [g] } = await edit({ op: "group", ids: [id.a, id.b] });
+    id.g = g;
+    await wait(`document.querySelector('.layer[data-id="${g}"]')`, "the group");
+    await quiet();
+    if (moved === "a" && !await page.evaluate(`Boolean(document.querySelector('.layer[data-id="${id.a}"]')?.getClientRects().length)`)) { await run(`document.querySelector('[data-layer-toggle="${g}"]').click();`); await quietFrames(); }
+    await quiet();
+    const before = (await call("/history")).position;
+    // The drag of the second drop starts before the first edit is saved.
+    await run("gate.hold = true;");
+    await run(`document.querySelector('.layer[data-id="${id.t}"]').scrollIntoView();`);
+    const result = await first(g);
+    await wait("gate.held.length", "the first edit");
+    if (!await page.evaluate(`Boolean(document.querySelector('.layer[data-id="${id.t}"]'))`)) throw new Error("the row of the target is gone before the answer");
+    await run("gate.said.length = 0;");
+    await dragRow(moved); await dropOn("t");
+    await release("pass", false);
+    await quiet();
+    const [order, more] = result();
+    check(await treeOf(more) === order, `the layers are ${await treeOf(more)} and not ${order}`);
+    check((await call("/history")).position === before + 1, "a second step");
+    check((await spoken()).length > 0, `no refusal: ${JSON.stringify(await page.evaluate("gate.said"))}`);
+  });
+  await testCase("Layers panel, another client puts a layer in the group while a drop into it waits", async (check) => {
+    await page.click("#layers-tab");
+    const { created: [g] } = await edit({ op: "group", ids: [id.a, id.b] });
+    id.g = g;
+    await wait(`document.querySelector('.layer[data-id="${g}"]')`, "the group");
+    await quiet();
+    await run("gate.hold = true;");
+    await dragRow("c"); await dropOn("g");
+    await wait("gate.held.length", "the drop");
+    await edit({ op: "reorder", id: id.t, to: { at: "in", parent: g } });
+    await release("pass", false);
+    await quiet();
+    const now = await treeOf({ [g]: "g" });
+    check(now === "g(abt)c" && (await spoken()).length > 0, `the layers are ${now} and not g(abt)c`);
+    // Studio shows the other layer now. The dropped layer goes on top of it.
+    await run("gate.said.length = 0;");
+    await dragRow("c"); await dropOn("g"); await quiet();
+    check(await treeOf({ [g]: "g" }) === "g(abtc)" && (await spoken()).length === 0, `the second drop: ${await treeOf({ [g]: "g" })}`);
+  });
+
   // Settings owns the keyboard while it is open.
   const settingsOpen = `document.querySelector("#settings-dialog")?.dataset.state === "open"`;
   const openSettings = async () => { await page.click("#settings"); await wait(settingsOpen, "the settings"); await quietFrames(); await run(`document.querySelector("#settings-close").focus();`); };

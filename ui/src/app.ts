@@ -590,23 +590,42 @@ const structurePanel = mountStructurePanel(el<HTMLElement>("structure-panel"), {
     // The place is above the target, or on top in a group, in the page that the
     // edit goes to: an own edit before it can change the list.
     const into = position.at === "in" && position.parent === targetId;
-    const step = (doc: Document): Operation | null => {
+    const asDropped = { op: "reorder", id: draggedId, to: position } as Operation;
+    const placeIn = (doc: Document) => {
       const flat = api.flatten(api.layersOf(doc));
-      const place = (id: string) => flat.find(({ layer }) => layer.id === id);
-      const moved = place(draggedId), target = place(targetId);
-      const inside = (id: string | null | undefined): boolean => Boolean(id) && (id === draggedId || inside(place(id!)?.parent));
-      // The server refuses these, with its reason.
-      if (!moved || !target || inside(targetId)) return { op: "reorder", id: draggedId, to: position } as Operation;
-      const parent = into ? targetId : target.parent ?? null;
+      return (id: string | null | undefined) => flat.find(({ layer }) => layer.id === id);
+    };
+    /** A layer went away, or the target is in the layer that is dropped on it. */
+    const isGone = (doc: Document): boolean => {
+      const place = placeIn(doc);
+      let at = place(targetId);
+      if (!at || !place(draggedId)) return true;
+      while (at && at.layer.id !== draggedId) at = place(at.parent);
+      return Boolean(at);
+    };
+    let refused = false;
+    const step = (doc: Document): Operation | null => {
+      if (isGone(doc)) {
+        // The server refuses a drop of a group on a layer in it, with its reason.
+        if (refused) return asDropped;
+        // The place that the person saw is gone. Another place would be a guess.
+        throw new api.ApiError("versionConflict", "edit not made", null);
+      }
+      const place = placeIn(doc);
+      const parent = into ? targetId : place(targetId)?.parent ?? null;
       const group = parent === null ? null : place(parent)?.layer;
       const list = group ? (group.type === "group" ? group.children ?? [] : []) : api.layersOf(doc);
       const others = list.filter(({ id }) => id !== draggedId);
       const index = into ? others.length : others.findIndex(({ id }) => id === targetId) + 1;
       if (list[index]?.id === draggedId) return null;
+      // Without a number, the server puts it on top, also above a layer that
+      // another client adds before this edit.
+      if (into) return asDropped;
       return { op: "reorder", id: draggedId, to: parent === null ? { at: "root", index } : { at: "in", parent, index } } as Operation;
     };
     actOn(opened, () => {
       // A drop at the same place is no step.
+      refused = state.document !== null && isGone(state.document);
       if (!pendingEdits.size && state.document && !step(state.document)) return;
       void send("reorder layer", step);
     });
