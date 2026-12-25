@@ -332,10 +332,10 @@ fn a_box_exactly_on_the_trim_and_on_the_bleed_edge_counts_as_there() {
     }
 }
 
-/// One limit for all lines and sides: a real distance below 0.00001 px is the
-/// same line, and a distance from 0.00001 px is not.
+/// One limit for all lines and sides, between the largest difference of the
+/// rounding (below 0.000001 px) and the smallest one of a person (0.00001 px).
 #[test]
-fn the_same_line_ends_at_a_hundred_thousandth_of_a_pixel() {
+fn the_same_line_ends_before_a_hundred_thousandth_of_a_pixel() {
     // A box that is `gap` from a line on one side of a 200 x 100 page.
     // `line` is the distance of this line outward from the trim edge.
     let near = |side: usize, line: f64, gap: f64| {
@@ -351,9 +351,10 @@ fn the_same_line_ends_at_a_hundred_thousandth_of_a_pixel() {
     for (side, name) in ["top", "right", "bottom", "left"].iter().enumerate() {
         for (gap, same) in [
             (0.000_010_4, false),
-            (0.000_010_1, false),
-            (0.000_009_85, true),
+            (0.000_01, false),
+            (0.000_006, false),
             (0.000_004, true),
+            (0.000_000_9, true),
             (0.0, true),
         ] {
             let case = format!("{name}, {gap}");
@@ -374,18 +375,45 @@ fn the_same_line_ends_at_a_hundred_thousandth_of_a_pixel() {
             assert_eq!(codes(&bleed, 1.0), wanted, "bleed edge, {case}");
         }
     }
-    // Numbers that a person can type: the box is 0.00001 before the trim
-    // edge, and 0.00000985 past the margin line.
-    let typed = |x: f64, margin: f64| {
-        with_margins(
-            document(serde_json::json!([rect(1, x, 20.0, 15.0, 10.0)])),
-            margin,
-        )
-    };
-    assert_eq!(
-        codes(&typed(0.000_01, 10.0), 1.0),
-        [CONTENT_OUTSIDE_MARGINS]
-    );
-    assert_eq!(codes(&typed(0.000_009_9, 10.0), 1.0), [""; 0]);
-    assert_eq!(codes(&typed(9.999_990_45, 10.000_000_3), 1.0), [""; 0]);
+}
+
+/// Numbers that a person can type, 0.00001 px past each line on each side. The
+/// rounding of a coordinate can make this distance a little smaller.
+#[test]
+fn a_typed_distance_past_a_line_always_warns() {
+    let step = 0.000_01;
+    for size in [11.0, 16.0, 24.0, 64.0, 100.0, 133.3] {
+        let last = 190.0 - size;
+        // The page is 200 x 100. Each box is inside the other lines.
+        for (name, x, y, width, height) in [
+            ("left", 10.0 - step, 30.0, 40.0, 10.0),
+            ("right", size + step, 30.0, last, 10.0),
+            ("top", 50.0, 10.0 - step, 10.0, 40.0),
+            ("bottom", 50.0, 30.0 + step, 10.0, 60.0),
+        ] {
+            let page = document(serde_json::json!([rect(1, x, y, width, height)]));
+            let found = codes(&with_margins(page, 10.0), 1.0);
+            assert_eq!(found, [CONTENT_OUTSIDE_MARGINS], "margin, {name}, {size}");
+        }
+        for (name, x, y, width, height) in [
+            ("left", step, 30.0, 40.0, 10.0),
+            ("right", size, 30.0, 200.0 - size - step, 10.0),
+            ("top", 50.0, step, 10.0, 40.0),
+            ("bottom", 50.0, 30.0, 10.0, 70.0 - step),
+        ] {
+            let page = document(serde_json::json!([rect(1, x, y, width, height)]));
+            let found = codes(&with_margins(page, 10.0), 1.0);
+            assert_eq!(found, [CONTENT_OUTSIDE_MARGINS], "trim, {name}, {size}");
+        }
+        for (name, x, y, width, height) in [
+            ("left", step - 9.0, 30.0, 40.0, 10.0),
+            ("right", size, 30.0, 209.0 - size - step, 10.0),
+            ("top", 50.0, step - 9.0, 10.0, 40.0),
+            ("bottom", 50.0, 30.0, 10.0, 79.0 - step),
+        ] {
+            let page = document(serde_json::json!([rect(1, x, y, width, height)]));
+            let found = codes(&with_bleed(page, 9.0), 1.0);
+            assert_eq!(found, [CONTENT_INSIDE_BLEED], "bleed, {name}, {size}");
+        }
+    }
 }

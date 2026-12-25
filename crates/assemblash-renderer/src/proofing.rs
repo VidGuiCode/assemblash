@@ -142,8 +142,11 @@ fn rounded(value: f64) -> f64 {
 }
 
 /// Two edges nearer than this, in pixels, are the same line. A box and a
-/// margin in millimetres reach the same line with different rounding.
-const SAME_LINE: f64 = 0.000_01;
+/// margin in millimetres reach the same line with different rounding: the
+/// difference is less than 0.000001. The smallest difference that a person
+/// sets is 0.00001. This limit is between the two, so the rounding of a
+/// coordinate does not decide.
+const SAME_LINE: f64 = 0.000_005;
 
 /// The one comparison of two edges, each as a distance outward from the
 /// trim edge: `edge` is past `line`, and is not the same line. The distances
