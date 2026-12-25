@@ -622,3 +622,132 @@ fn a_page_set_export_of_an_agent_holds_no_removed_page() {
         assert_eq!(refusal("set-2", json!({ "pages": "deck" })), alone);
     }
 }
+
+/// The configuration of the default workspace is a link. The list of fonts
+/// refuses what [`assemblash_core::workspace::Workspace::open_default`]
+/// refuses, and reads what it opens: the command `workspace` opens the same
+/// folder after it. Before 1.17.11, each link to nothing was "no
+/// configuration".
+#[cfg(unix)]
+#[test]
+fn a_linked_configuration_is_read_as_an_opened_workspace_reads_it() {
+    use std::os::unix::fs::{symlink, PermissionsExt as _};
+    let font = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../assemblash-renderer/tests/fonts/NotoSans-Subset.ttf");
+    let scratch = tempfile::tempdir().unwrap();
+    let mut wrong = Vec::new();
+    for (case, opens) in [
+        ("no file", true),
+        ("a file", true),
+        ("a file that nobody can read", false),
+        ("a folder", false),
+        ("a link to a file", true),
+        ("a link to a broken file", false),
+        ("a link to a folder", false),
+        // The folder is there, so the configuration can be made there.
+        ("a link to nothing", true),
+        ("a relative link to nothing", true),
+        ("a chain of links to nothing", true),
+        ("a link to nothing in no folder", false),
+        ("a chain of links to no folder", false),
+        ("a link into a locked folder", false),
+        ("a link to itself", false),
+    ] {
+        let folder = scratch.path().join(case.replace(' ', "-"));
+        let project = workspace(&folder.join("mine"), "deck", "#ffffff");
+        let root = folder.join("private");
+        let away = folder.join("away");
+        std::fs::create_dir_all(root.join("projects")).unwrap();
+        std::fs::create_dir(&away).unwrap();
+        run(&[
+            "font",
+            "add",
+            text(&font),
+            "--license",
+            "OFL-1.1",
+            "--font-store",
+            text(&root.join("fonts")),
+        ]);
+        let config = root.join("config.toml");
+        let target = away.join("config.toml");
+        let mode = |path: &Path, mode: u32| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        match case {
+            "no file" => {}
+            "a file" | "a file that nobody can read" => {
+                std::fs::write(&config, "open-browser = false\n").unwrap();
+            }
+            "a folder" => std::fs::create_dir(&config).unwrap(),
+            "a relative link to nothing" => {
+                symlink("../away/config.toml", &config).unwrap();
+            }
+            "a chain of links to nothing" => {
+                symlink(&target, folder.join("second")).unwrap();
+                symlink("../second", &config).unwrap();
+            }
+            "a link to nothing in no folder" => {
+                symlink(folder.join("nowhere/config.toml"), &config).unwrap();
+            }
+            "a chain of links to no folder" => {
+                symlink(folder.join("nowhere/config.toml"), folder.join("second")).unwrap();
+                symlink("../second", &config).unwrap();
+            }
+            "a link to itself" => symlink(&config, &config).unwrap(),
+            _ => symlink(&target, &config).unwrap(),
+        }
+        match case {
+            "a link to a file" | "a link into a locked folder" => {
+                std::fs::write(&target, "open-browser = false\n").unwrap();
+            }
+            "a link to a broken file" => std::fs::write(&target, "= a file").unwrap(),
+            "a link to a folder" => std::fs::create_dir(&target).unwrap(),
+            _ => {}
+        }
+        let locked = match case {
+            "a file that nobody can read" => Some(&config),
+            "a link into a locked folder" => Some(&away),
+            _ => None,
+        };
+        if let Some(locked) = locked {
+            mode(locked, 0o0);
+            // The administrator can read each file.
+            if std::fs::read(&config).is_ok() {
+                mode(locked, 0o700);
+                continue;
+            }
+        }
+
+        let mut agent = Agent::one_project(&project, &root);
+        let answer = agent.call("list_fonts", json!({}));
+        let made = std::fs::read_dir(&root).unwrap().count();
+        let kept = if case == "no file" { 2 } else { 3 };
+        let there = target.symlink_metadata().is_ok();
+        let opened = Command::new(support::binary())
+            .arg("workspace")
+            .env("ASSEMBLASH_WORKSPACE", &root)
+            .output()
+            .unwrap();
+        if let Some(locked) = locked {
+            mode(locked, 0o700);
+        }
+        let told = format!("{answer:?}");
+        let right = match &answer {
+            Ok(list) => opens && list["families"] == json!(["Noto Sans"]),
+            Err(_) => !opens && !told.contains("private") && !told.contains("away"),
+        };
+        if !right || opened.status.success() != opens || made != kept {
+            wrong.push(format!(
+                "{case}: {told}, {made} entries, workspace: {}",
+                opened.status
+            ));
+        }
+        // Only the command makes the file at the end of the link.
+        let linked_file = ["a link to a file", "a link to a broken file"];
+        let linked = linked_file.contains(&case) || case == "a link to a folder";
+        if locked.is_none() && there != linked {
+            wrong.push(format!("{case}: the read made {target:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

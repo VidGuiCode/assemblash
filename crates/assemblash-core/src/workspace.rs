@@ -391,9 +391,11 @@ impl Workspace {
     /// program that only reads. It creates nothing.
     ///
     /// Without a workspace, this directory does not exist, and no font is
-    /// installed. What [`Workspace::open_default`] refuses is refused here
-    /// too: something else in the place of a directory, or a configuration
-    /// that cannot be read. So a broken workspace is not an empty one.
+    /// installed. Something else in the place of a directory is refused, as
+    /// [`Workspace::open_default`] refuses it, and so is a configuration that
+    /// cannot be read, also at the end of a link. A link to a file that is not
+    /// there is "no configuration" when the folder of this file is there:
+    /// `open_default` makes the file then.
     pub fn default_fonts_dir() -> Result<PathBuf, WorkspaceError> {
         let root = Self::default_dir()?;
         let fonts = root.join(FONTS_DIR);
@@ -403,10 +405,9 @@ impl Workspace {
         for directory in [root.join(PROJECTS_DIR), fonts.clone()] {
             is_missing(&directory)?;
         }
-        let config = root.join(CONFIG_FILE);
-        if read_config(&root)?.is_none() && config.is_dir() {
-            let error = std::io::ErrorKind::IsADirectory.into();
-            return Err(WorkspaceError::io("reading", &config, error));
+        if read_config(&root)?.is_none() {
+            let config = root.join(CONFIG_FILE);
+            can_be_made(&config).map_err(|error| WorkspaceError::io("reading", &config, error))?;
         }
         Ok(fonts)
     }
@@ -602,6 +603,24 @@ fn is_missing(directory: &Path) -> Result<bool, WorkspaceError> {
         Err(error) => error,
     };
     Err(WorkspaceError::io("reading", directory, error))
+}
+
+/// Refuses a path that has something else than a file, and a link to a place
+/// where no file can be made. Makes nothing.
+fn can_be_made(file: &Path) -> std::io::Result<()> {
+    match std::fs::metadata(file) {
+        Ok(found) if found.is_dir() => return Err(std::io::ErrorKind::IsADirectory.into()),
+        Ok(_) => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let mut end = file.to_path_buf();
+    // A chain of links has an end here: a circle is another error above.
+    while let Ok(next) = std::fs::read_link(&end) {
+        end = end.parent().unwrap_or(Path::new("")).join(next);
+    }
+    // The error of the system for a folder that is not there.
+    std::fs::metadata(end.parent().unwrap_or(Path::new(""))).map(|_| ())
 }
 
 /// The settings of the workspace at a path, or `None` without a
