@@ -60,14 +60,13 @@ import { mountFontSelectorMantine as mountFontSelector } from "./font-selector-m
 import { mountFontsMantine } from "./fonts-mantine.js";
 import { formatCount, formatNumber, getLocale, setLocale, t as translate, type MessageKey } from "./i18n.js";
 import { ActionQueue } from "./queue.js";
-import type { EditWatch, QueueSettlement, StepKind } from "./queue.js";
+import type { EditWatch, QueueSettlement } from "./queue.js";
 import { mountProjectCreate } from "./project-create-mantine.js";
 import { stepActor, stepLabel } from "./activity-view.js";
 import { mountNamePrompt } from "./name-prompt-mantine.js";
 import { mountLayoutGuides } from "./layout-guides-mantine.js";
 import { mountStepQuestion } from "./step-question-mantine.js";
 import { StepLedger, type Direction } from "./steps.js";
-import { goesOn, newPress, type Press } from "./undo-trail.js";
 import { dropdownOf, KEY_CONTROLS, KeyboardOwner, panelHome, placeOf } from "./panel-focus.js";
 import { buttonHasKeys, buttonUse, clickFor, layerMoved, leaveButton, studioActs, tabUsed } from "./used-button.js";
 import { enterPresses } from "./enter-key.js";
@@ -358,16 +357,9 @@ let oldRefusal: string | null = null;
  * action that starts in an empty queue ends this.
  */
 let typedText: string | null = null;
-/** Counts the series: from the first action until the queue is empty. */
-let series = 0;
-/** The reason of a refusal that the status shows: its series, and whether it is on the second line. */
-let reason: { series: number; second: boolean } | null = null;
-/** The last undo or redo that changed nothing while a reason stood. */
-let nothingDone: { series: number; message: string; refused: boolean } | null = null;
 
 queue.onActiveChange = (active: boolean, background: boolean): void => {
   if (active && !queueBusy) {
-    series += 1;
     refusalStands = false;
     if (!background) {
       oldRefusal = currentStatusKind() === "error" ? currentStatusMessage() : null;
@@ -379,17 +371,11 @@ queue.onActiveChange = (active: boolean, background: boolean): void => {
   if (active) {
     if (!refusalStands && typedText === null) setStatusKind("info");
     setSaveState("ph-circle-notch", "save.working");
-  } else {
-    if (currentStatusKind() !== "error") {
-      if (oldRefusal !== null && currentStatusMessage() === oldRefusal) {
-        const press = nothingDone;
-        say("");
-        if (press?.series === series) showNothingDone(press.message, press.refused);
-      }
-      oldRefusal = null;
-    }
-    if (currentStatusKind() !== "error") setSaveState("ph-check-circle", "save.allChangesSaved");
-    else if (refusalStands || typedText !== null) setSaveState("ph-warning-circle", "save.needsAttention");
+  } else if (typedText !== null) setSaveState("ph-warning-circle", "save.needsAttention");
+  else if (currentStatusKind() !== "error") {
+    if (oldRefusal !== null && currentStatusMessage() === oldRefusal) say("");
+    oldRefusal = null;
+    setSaveState("ph-check-circle", "save.allChangesSaved");
   }
 };
 
@@ -844,17 +830,6 @@ function requestName(
 function say(message: string, kind: "info" | "error" = "info"): void {
   if (typedText === null) setStatusMessage(message, kind);
   else setStatusSecond(message, kind);
-  reason = null;
-}
-
-/**
- * Says why a change of the person was refused. Only this reason stays beside
- * the result of an undo. A notice with the colour of an error does not:
- * nothing was refused.
- */
-function sayRefusal(message: string): void {
-  say(message, "error");
-  reason = { series, second: typedText !== null };
 }
 
 /**
@@ -864,35 +839,6 @@ function sayRefusal(message: string): void {
 function sayTyped(message: string): void {
   typedText = typedText === null ? message : `${message} ${typedText}`;
   setStatusMessage(typedText, "error");
-  reason = null;
-}
-
-/**
- * Says what an undo or a redo did. The reason of a refusal before it in the
- * same series stays, and the result gets the second line, when that is free.
- */
-function sayResult(message: string): void {
-  if (reason?.series !== series || !refusalStands) say(message);
-  else if (!reason.second) setStatusSecond(message);
-}
-
-/**
- * Says that an undo or a redo did nothing. This never replaces the reason of a
- * refusal, also when that one is old. `refused` is false after a question.
- */
-function sayNothingDone(direction: Direction, refused: boolean): void {
-  const message = translate(direction === "undo" ? "steps.notUndone" : "steps.notRedone");
-  if (!reason) return showNothingDone(message, refused);
-  if (!reason.second) setStatusSecond(message);
-  nothingDone = { series, message, refused };
-}
-function showNothingDone(message: string, refused: boolean): void {
-  // This is no reason of a refusal: the next result can replace it.
-  say(message, refused ? "error" : "info");
-  oldRefusal = null;
-  if (!refused) return;
-  refusalStands = true;
-  setSaveState("ph-warning-circle", "save.needsAttention");
 }
 
 /**
@@ -925,14 +871,13 @@ let shapeControlErrorsSelection = "";
  * business now, so nothing here decides whether "now" is a good moment.
  */
 /** `edits` is the project whose steps or pages it changes: see `watchEdits`. */
-async function guard(what: string, run: () => Promise<void>, kind: "write" | "read" | "background" = "write", edits?: string, step?: StepKind): Promise<void> {
+async function guard(what: string, run: () => Promise<void>, kind: "write" | "read" | "background" = "write", edits?: string): Promise<void> {
   await queue.enqueue({
     label: what,
     coalesceKey: null,
     background: kind === "background",
     reads: kind !== "write",
     edits,
-    step,
     run: async () => {
       const target = shownTarget();
       try {
@@ -946,7 +891,7 @@ async function guard(what: string, run: () => Promise<void>, kind: "write" | "re
         throw error;
       }
     },
-    onError: (error) => report(what, error, kind !== "background"),
+    onError: (error) => report(what, error),
   });
 }
 
@@ -1043,12 +988,10 @@ function connectionMessage(error: api.ConnectionError): string {
 }
 
 /** Shows a translated known refusal or the unchanged diagnostic for an unknown code. */
-function report(_what: string, error: unknown, refused = true): void {
+function report(_what: string, error: unknown): void {
   noteRefusal();
   setSaveState("ph-warning-circle", "save.needsAttention");
-  // A read that failed refused no change, so the result of an undo can replace it.
-  if (refused) sayRefusal(errorMessage(error));
-  else say(errorMessage(error), "error");
+  say(errorMessage(error), "error");
 }
 
 /** A refusal of Studio itself, with its text for the person. */
@@ -1490,22 +1433,12 @@ const pageLists = new Map<string, api.PageList | null>();
 const stepLedgers = new Map<string, StepLedger>();
 api.watchWrites({
   wrote(project, transaction) {
-    queue.runningFor(project)?.made.push(transaction);
     stepLedgers.get(project)?.wrote(transaction);
     // An own edit that waited is the newest step now. The question is old.
     stepQuestion.close(project);
   },
-  took(project, direction, transaction, answer) {
-    // Here, and not at the end of the action: what comes after it can fail.
-    const fate = queue.runningFor(project);
-    if (fate) fate.took = transaction;
-    stepLedgers.get(project)?.took(direction, transaction, answer);
-  },
-  lostWrite(project, request) {
-    const fate = queue.runningFor(project);
-    if (fate) fate.lost = true;
-    stepLedgers.get(project)?.lostWrite(request);
-  },
+  took: (project, direction, transaction, answer) => stepLedgers.get(project)?.took(direction, transaction, answer),
+  lostWrite: (project, request) => stepLedgers.get(project)?.lostWrite(request),
   looksFor: (project) => stepLedgers.get(project)?.looksFor() ?? [],
   lostStep: (project, direction, transaction) => stepLedgers.get(project)?.lost(direction, transaction),
 });
@@ -1571,7 +1504,7 @@ function followPages(project: string, attempt = 0): void {
     if (page !== api.activePage(project)) void guard("follow pages", () => refresh(), "background");
     else if (polling) followShownPage(project, state.document.id);
   }).catch((error: unknown) => {
-    if (attempt === 0) report("pages", error, false);
+    if (attempt === 0) report("pages", error);
     // The change that asked for this read has no second event.
     const wait = api.isRefusal(error) ? undefined : RETRY_DELAYS[attempt];
     if (wait === undefined) return;
@@ -1632,7 +1565,8 @@ function showDocument(project: string, doc: Document): void {
 }
 
 /** The presses on Undo and Redo that are not completed. */
-const waitingSteps = new Set<Press>();
+interface WaitingStep { project: string; direction: Direction; done: boolean }
+const waitingSteps = new Set<WaitingStep>();
 
 /**
  * Undo and Redo work on the full project, so the page list says whether they
@@ -1974,14 +1908,14 @@ el("rulers").addEventListener("pointerdown", (event) => {
   if (ruler) guideGesture.begin(event, ruler.classList.contains("ruler-top") ? "horizontal" : "vertical", null);
 });
 
-/** Queues an action that belongs to the project on the screen now. `edits` names the kind of an undo or a redo. */
-async function guardProject(what: string, run: (project: string) => Promise<void>, writes = true, edits: boolean | StepKind = false): Promise<void> {
+/** Queues an action that belongs to the project on the screen now. */
+async function guardProject(what: string, run: (project: string) => Promise<void>, writes = true, edits = false): Promise<void> {
   const project = state.project;
   if (!project) return;
   await guard(what, async () => {
     requireProject(project);
     await run(project);
-  }, writes ? "write" : "read", edits ? project : undefined, typeof edits === "object" ? edits : undefined);
+  }, writes ? "write" : "read", edits ? project : undefined);
 }
 
 /**
@@ -2061,12 +1995,12 @@ function duplicatePageOf(page: string, basis?: PageBasis): void {
 }
 
 /** Shows another page of the visible project. The page on the screen stays when it does not load. */
-async function showPage(page: string, tell = say): Promise<void> {
+async function showPage(page: string): Promise<void> {
   const project = state.project;
   if (!project) return;
   await refresh(page, true);
   const ids = visiblePageIds();
-  tell(translate("pages.shown", { index: ids.indexOf(shownPage() ?? "") + 1, count: ids.length }));
+  say(translate("pages.shown", { index: ids.indexOf(shownPage() ?? "") + 1, count: ids.length }));
 }
 
 /** The position of a page id in a page list change result, for messages. */
@@ -2272,8 +2206,8 @@ function applyDocument(doc: Document, pagesRead = false): void {
 /** `pagesRead` says that the page list was read together with the document. */
 function refreshDocumentPanels(pagesRead = false): void {
   if (!pagesRead && state.project && pageLists.get(state.project)) followPages(state.project);
-  void loadPresets().catch((error: unknown) => report("presets", error, false));
-  void drawHistory().catch((error: unknown) => report("history", error, false));
+  void loadPresets().catch((error: unknown) => report("presets", error));
+  void drawHistory().catch((error: unknown) => report("history", error));
 }
 
 /** Reads the presets without holding anything open. Later reads win. */
@@ -2475,7 +2409,7 @@ function requestPreview(attempt = 0): void {
       // queue, so nothing else would say it: a render the engine refused (a
       // missing font, say) must reach the person, not the console.
       if (signal.aborted || api.isAbort(error)) return;
-      if (attempt === 0) report("preview", error, false);
+      if (attempt === 0) report("preview", error);
       const wait = api.isRefusal(error) ? undefined : RETRY_DELAYS[attempt];
       if (wait === undefined) {
         // Given up for now. The next change of the view asks again.
@@ -2683,7 +2617,7 @@ function refreshRegion(): void {
       // Not a failure of the document: this view has no sharp region. The
       // base image stays, and a region of another view can still be shown.
       if (error instanceof api.ApiError && error.code === "previewTooLarge") regionRefused = key;
-      else if (api.isRefusal(error)) report("preview", error, false);
+      else if (api.isRefusal(error)) report("preview", error);
       else retryRegion(key, error);
       return;
     }
@@ -2727,7 +2661,7 @@ function refreshRegion(): void {
 /** Asks for a failed region again after a growing wait. The error is said one time. */
 function retryRegion(key: string, error: unknown): void {
   const failure = { key, count: regionFailure?.key === key ? regionFailure.count + 1 : 1 };
-  if (failure.count === 1) report("preview", error, false);
+  if (failure.count === 1) report("preview", error);
   const wait = RETRY_DELAYS[failure.count - 1];
   // Given up for now. The next change of the view asks again.
   regionFailure = wait === undefined ? null : failure;
@@ -5403,8 +5337,9 @@ async function submitRuns(draft: RunsDraft): Promise<RunsSubmit> {
     takeOver(from, doc);
     applyDocument(doc);
     say(translate("status.editDone", { version: result.version }));
-  }, { edits: draft.capture.project, onError: (error) => report("apply runs", error) });
+  }, { edits: draft.capture.project });
   if (outcome.status === "applied") return { status: "applied" };
+  report("apply runs", outcome.error);
   return { status: acknowledged ? "committed" : outcome.error instanceof api.ApiError && !api.isUncertain(outcome.error) ? "refused" : "unknown", error: acknowledged ? translate("runs.committed") : outcome.error instanceof api.ApiError ? apiErrorMessage(outcome.error) : `${translate("runs.failed")} ${String(outcome.error)}` };
 }
 
@@ -5951,7 +5886,7 @@ function loseGesture(drag: NonNullable<State["drag"]>): void {
   else cancelResizeGesture();
   if (silent) return;
   noteRefusal();
-  sayRefusal(translate("status.layersChanged"));
+  say(translate("status.layersChanged"), "error");
 }
 
 /**
@@ -6671,8 +6606,8 @@ function beginInlineTextEdit(id: string, button = buttonUse()): void {
       }
       textDrafts.set(key, { text: next, from: layer.text });
       if (now?.type === "text" && !state.drag && !pendingResize && !state.editingText && !queue.size) beginInlineTextEdit(now.id, used);
-      if (state.editingText?.id !== layer.id) sayRefusal(translate("status.textKept"));
-      else if (error instanceof api.ApiError && error.code === "versionConflict") sayRefusal(translate("status.textKeptOpen"));
+      if (state.editingText?.id !== layer.id) say(translate("status.textKept"), "error");
+      else if (error instanceof api.ApiError && error.code === "versionConflict") say(translate("status.textKeptOpen"), "error");
     }, target, basis);
   };
   closeTextEditor = () => finish("leave");
@@ -7892,22 +7827,21 @@ window.addEventListener("click", (event) => {
  */
 function startStep(direction: Direction): void {
   if (stepQuestion.isOpen() || !state.project) return;
+  const before = queue.lastWrite;
   const questions = stepQuestion.count();
   // An undo that waits is what a redo after it takes, and the opposite.
   const last = [...waitingSteps].filter((step) => step.project === state.project).at(-1);
-  const at = { before: queue.lastWrite, opposite: last && last.direction !== direction ? last : null, trail: queue.trail(state.project) };
-  const own = newPress(state.project, direction);
+  const opposite = last && last.direction !== direction ? last : null;
+  const own: WaitingStep = { project: state.project, direction, done: false };
   waitingSteps.add(own);
   drawUndoState();
   void guardProject(direction, async (project) => {
-    if (!goesOn(own, at, stepQuestion.count() !== questions)) {
-      sayNothingDone(direction, !own.asked);
-      return;
-    }
+    // An edit that is not saved is not there to undo: the step before it stays.
+    // And a press from before a question is not an answer to it.
+    if (before?.failed || stepQuestion.count() !== questions || opposite && !opposite.done) return;
     await takeKnownStep(project, direction);
     own.done = stepQuestion.count() === questions;
-    own.asked = !own.done;
-  }, true, { direction }).finally(() => {
+  }, true, true).finally(() => {
     waitingSteps.delete(own);
     drawUndoState();
   });
@@ -7949,7 +7883,7 @@ function askStep(project: string, direction: Direction, list: api.PageList, chan
   const step = direction === "undo" ? list.undoStep : list.redoStep;
   if (!step) {
     stepLedgers.get(project)?.none(direction);
-    sayResult(translate(direction === "undo" ? "steps.nothingToUndo" : "steps.nothingToRedo"));
+    say(translate(direction === "undo" ? "steps.nothingToUndo" : "steps.nothingToRedo"));
     return;
   }
   const index = list.pages.findIndex((page) => page.pageId === step.pageId);
@@ -7971,7 +7905,7 @@ function askStep(project: string, direction: Direction, list: api.PageList, chan
         if (!stepIsAnother(error)) throw error;
         askStep(project, direction, await readSteps(project), true);
       }
-    }, true, { direction, named: true }),
+    }, true, true),
   });
   // The page can show what the other client made while the person decides.
   void guard("follow", () => refresh(), "background");
@@ -7999,11 +7933,11 @@ async function takeStep(
   if (step?.list) {
     movePageBases(project, before, visiblePageIds());
     await refresh(step.page);
-    sayResult(translate(direction === "undo" ? "status.undoPagesDone" : "status.redoPagesDone"));
+    say(translate(direction === "undo" ? "status.undoPagesDone" : "status.redoPagesDone"));
     return;
   }
-  sayResult(translate(direction === "undo" ? "status.undoDone" : "status.redoDone", { version: result.version }));
-  if (step && step.page !== shown) await showPage(step.page, sayResult);
+  say(translate(direction === "undo" ? "status.undoDone" : "status.redoDone", { version: result.version }));
+  if (step && step.page !== shown) await showPage(step.page);
   else {
     // Another version says that the step was not the one after this page.
     const next = from && result.version === api.versionOf(from) + (direction === "undo" ? -1 : 1);
@@ -9219,7 +9153,7 @@ configureActivity({
       }
       try {
         const result = await api.undoAgentStep(entry.project, entry.transaction, entry.version);
-        sayResult(translate("status.undoDone", { version: result.version }));
+        say(translate("status.undoDone", { version: result.version }));
       } catch (error) {
         if (error instanceof api.ApiError && (error.code === "agentStepChanged" || error.code === "versionConflict")) {
           await refresh();
@@ -9229,7 +9163,7 @@ configureActivity({
         throw error;
       }
       await refresh();
-    }, "write", entry.project, { direction: "undo", named: true });
+    }, "write", entry.project);
   },
 });
 
