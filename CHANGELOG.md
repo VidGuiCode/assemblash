@@ -45,6 +45,7 @@ Each of these faults was also in 1.17.10.
 - MCP: a cancellation that arrives before its request has no effect. An answer can still arrive after a cancellation.
 - MCP: when an agent sends a request with the id of a request that still waits, only one of the two gets an answer. MCP does not permit such an id.
 - MCP: when an agent does not read its answers, `assemblash mcp` keeps the project locked until the agent reads them or stops.
+- MCP: through a running editor, `import_asset` cannot import a file of 3 MiB or more, as before. The agent gets an error with `413`, or for a larger file the message that the editor did not answer and that it is not known if the change was made. Nothing was imported. With `assemblash mcp` and no editor, a file of 12 MiB or more gets no answer. The [automation guide](docs/automation.md) has the limits.
 - Studio: after a button of the toolbar, zoom or undo, Backspace deletes the selected layer, as before. So does Backspace after a double click on a project in the project menu.
 - Studio: after a button of a panel, Backspace can do nothing until you press on the page or select a layer. An arrow key after a project tab, zoom or undo in the command search, and an assistive tool that only moves the keyboard to a layer do not change this.
 - Studio: when another client locks or removes a layer while the command search is open, **Rename in Layers** and **Edit text** can still open their field. Studio then refuses to save, and nothing changes in the project.
