@@ -1209,6 +1209,23 @@ try {
     check(now.text === "Mine" && now.off === false && now.error, `the editor has ${JSON.stringify(now)}`);
     await run(`document.querySelector("#runs-cancel")?.click();`);
   });
+  await testCase("styled text that is refused, then its undo: the reason first, and the undo does nothing", async (check) => {
+    await select("t");
+    await run(`document.querySelector("#runs-edit").click();`);
+    await wait(`document.querySelector("#runs-add")`, "the editor for styled text");
+    await run(`document.querySelector("#runs-add").click();`);
+    await wait(`document.querySelector("textarea[data-run-text]")`, "a part of the text");
+    await run(`type(document.querySelector("textarea[data-run-text]"), "Mine");`);
+    await otherClient();
+    await run(`gate.slow = 400; document.querySelector("#runs-apply").click(); document.querySelector("#undo").click();`);
+    await pause(600);
+    await quiet();
+    await run("gate.slow = 0;");
+    const now = await page.evaluate(`({ first: document.querySelector("#status").textContent, kind: document.querySelector("#status").dataset.kind, second: document.querySelector("#status-result")?.textContent ?? "" })`);
+    check(now.kind === "error" && !/changed nothing/.test(now.first) && /^The last Undo changed nothing/.test(now.second), `Studio says ${JSON.stringify(now)}`);
+    check(layer(await read(), "c").name === "Theirs", "the undo took the change of the other client");
+    await run(`document.querySelector("#runs-cancel")?.click();`);
+  });
   await testCase("styled text that is refused leaves the keyboard in another field", async (check) => {
     await select("t");
     await run(`document.querySelector("#runs-edit").click();`);

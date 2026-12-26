@@ -225,6 +225,8 @@ export const fr: Record<keyof typeof en, string> = {
   "steps.person": "Une personne",
   "steps.nothingToUndo": "Il n’y a rien à annuler.",
   "steps.nothingToRedo": "Il n’y a rien à rétablir.",
+  "steps.notUndone": "La dernière annulation n’a rien changé, car une action précédente n’a pas été confirmée.",
+  "steps.notRedone": "Le dernier rétablissement n’a rien changé, car une action précédente n’a pas été confirmée.",
   "common.done": "Terminé",
   "common.save": "Enregistrer",
   "common.name": "Nom",

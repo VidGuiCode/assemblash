@@ -1,5 +1,6 @@
-// Browser acceptance for a copy of a project behind an undo that asks, and
-// for text that the person typed and that was not saved.
+// Browser acceptance for a copy of a project behind an undo that asks, for text
+// that the person typed and that was not saved, and for an undo behind an edit
+// that the server refuses.
 //
 // Each case has a new project. The check holds requests of Studio in the
 // browser, so the order of the actions does not depend on the computer.
@@ -462,6 +463,215 @@ try {
     await key("Tab");
     await quiet();
     check((await layers())[0].text === "Start", `the text is ${JSON.stringify((await layers())[0].text)}`);
+  });
+
+  // --- an undo behind an edit that the server refuses ------------------------
+  const NOT_UNDONE = "The last Undo changed nothing, because an action before it was not completed.";
+  const NOT_REDONE = "The last Redo changed nothing, because an action before it was not completed.";
+  const pageCount = async () => (await call("/pages")).pages.length;
+  await testCase("an edit is refused, a page removal is cancelled, undo: no page goes away", async (check) => {
+    await addShape();
+    await quiet();
+    await page.click("#page-add");
+    await wait(`/2 \\/ 2/.test(document.querySelector("#page-indicator").textContent)`, "page 2");
+    await quiet();
+    await hold(POST);
+    await addShape();
+    await held();
+    await run("gate.yes = false;");
+    await page.click('[aria-label="More page options"]');
+    const remove = `[...document.querySelectorAll('[role="menuitem"]')].find((node) => node.textContent.trim() === "Remove page")`;
+    await wait(`${remove}?.getBoundingClientRect().height > 0`, "Remove page");
+    await run(`${remove}.click();`);
+    // The menu can still have the keyboard, so this is no Ctrl+Z.
+    await run(`document.querySelector("#undo").click();`);
+    await answers("refuse");
+    check(await pageCount() === 2, "the undo took the page away");
+    await is(check, REASON, "error", NOT_UNDONE, ATTENTION);
+    // The next undo is for the step that the person sees.
+    await ctrlZ();
+    await quiet();
+    check(await pageCount() === 1, "the next undo did nothing");
+    await is(check, /page change undone|Page 1 of 1/i, "info", "", SAVED);
+  });
+  await testCase("refused, saved, undo, undo: the older layer stays", async (check) => {
+    await addShape();
+    await quiet();
+    await hold(POST);
+    await addShape();
+    await held();
+    await addShape();
+    await ctrlZ();
+    await ctrlZ();
+    await answers("refuse", "pass");
+    check((await layers()).length === 1, `${(await layers()).length} layers`);
+    // The message of the saved layer replaced the reason, so the result stands alone.
+    check((await says()).first === NOT_UNDONE, "nothing says that the second undo did nothing");
+    await is(check, /./, "error", "", ATTENTION);
+  });
+  await testCase("saved, refused, undo, undo: the reason stays, and the result is below it", async (check) => {
+    await addShape();
+    await quiet();
+    await hold(POST);
+    await addShape();
+    await held();
+    await addShape();
+    await ctrlZ();
+    await ctrlZ();
+    await answers("pass", "refuse");
+    check((await layers()).length === 1, `${(await layers()).length} layers`);
+    await is(check, REASON, "error", /^Undone/, ATTENTION);
+  });
+  await testCase("refused, undo, redo: both do nothing", async (check) => {
+    await addShape();
+    await quiet();
+    await hold(POST);
+    await addShape();
+    await held();
+    await ctrlZ();
+    await ctrlShiftZ();
+    await answers("refuse");
+    check((await layers()).length === 1, `${(await layers()).length} layers`);
+    await is(check, REASON, "error", NOT_REDONE, ATTENTION);
+  });
+  await testCase("a refusal that the person can read, then an undo: its result replaces the reason", async (check) => {
+    await addShape();
+    await quiet();
+    await hold(POST);
+    await addShape();
+    await answers("refuse");
+    await is(check, REASON, "error", "", ATTENTION);
+    await ctrlZ();
+    await quiet();
+    check((await layers()).length === 0, `${(await layers()).length} layers`);
+    await is(check, /^Undone/, "info", "", SAVED);
+  });
+  await testCase("an undo that asks, and one behind it: no error", async (check) => {
+    await twoSteps();
+    await hold(STEPS);
+    await page.click("#undo");
+    await held();
+    await ctrlZ();
+    await pass();
+    await question();
+    await quiet();
+    check((await layers()).length === 2, `${(await layers()).length} layers`);
+    check((await says()).first === NOT_UNDONE, "nothing says that the second undo did nothing");
+    await is(check, /./, "info", "", SAVED);
+  });
+  await testCase("an old refusal, then an undo that asks and one behind it: the old reason goes at the end", async (check) => {
+    await twoSteps();
+    await hold(POST);
+    await addShape();
+    await answers("refuse");
+    await is(check, REASON, "error", "", ATTENTION);
+    await hold(STEPS);
+    await ctrlZ();
+    await held();
+    await ctrlZ();
+    await pass();
+    await question();
+    await quiet();
+    check((await says()).first === NOT_UNDONE, "nothing says that the second undo did nothing");
+    await is(check, /./, "info", "", SAVED);
+  });
+  await testCase("a refusal, and one more action before the end: the indicator does not stay at Saving", async (check) => {
+    await addShape();
+    await quiet();
+    await hold(POST);
+    await addShape();
+    await held();
+    await addShape();
+    await pass("refuse", true);
+    await wait(`document.querySelector("#status").dataset.kind === "error"`, "the reason");
+    await held();
+    await ctrlZ();
+    await answers("refuse");
+    check((await layers()).length === 1, `${(await layers()).length} layers`);
+    await is(check, REASON, "error", NOT_UNDONE, ATTENTION);
+  });
+  await testCase("the next message clears both lines", async (check) => {
+    await addShape();
+    await quiet();
+    await hold(POST);
+    await addShape();
+    await held();
+    await ctrlZ();
+    await answers("refuse");
+    await is(check, REASON, "error", NOT_UNDONE, ATTENTION);
+    await addShape();
+    await quiet();
+    const now = await says();
+    check(!REASON.test(now.first) && now.kind === "info" && now.second === "" && now.save === SAVED, `Studio says ${JSON.stringify(now)}`);
+  });
+
+  // --- messages of others during an undo -------------------------------------
+  for (const [name, which, done] of [["undo", "undo", /^Undone/], ["redo", "redo", /^Redone/]]) await testCase(`${name} on its way, nothing to paste: the notice is no refusal, and the indicator ends`, async (check) => {
+    await addShape();
+    await quiet();
+    if (which === "redo") { await ctrlZ(); await quiet(); }
+    await hold(`/^POST .*(undo|redo)/`);
+    await (which === "undo" ? ctrlZ() : ctrlShiftZ());
+    await held();
+    await run(`document.querySelector("#canvas").focus();`);
+    await key("v", { modifiers: 2 });
+    check(/copy|paste|clipboard/i.test((await says()).first), `no notice: ${JSON.stringify(await says())}`);
+    await pass();
+    await quiet();
+    await is(check, done, "info", "", SAVED);
+  });
+  await testCase("an undo behind a refused edit opens another page: the reason stays", async (check) => {
+    await addShape();
+    await quiet();
+    const first = `document.querySelector("#page-indicator").textContent`;
+    await page.click("#page-add");
+    await wait(`/2 \\/ 2/.test(${first})`, "page 2");
+    await quiet();
+    await addShape();
+    await quiet();
+    await page.click("#page-previous");
+    await wait(`/1 \\/ 2/.test(${first})`, "page 1");
+    await quiet();
+    await hold(POST);
+    await addShape();
+    await held();
+    await ctrlZ();
+    await ctrlZ();
+    await answers("refuse");
+    check(/2 \/ 2/.test(await read(first)), "page 2 does not show");
+    check(await read(`document.querySelectorAll(".layer").length`) === 0, "the edit of page 2 is there");
+    await is(check, REASON, "error", /^Page 2 of 2/, ATTENTION);
+  });
+  await testCase("an undo opens another page, without a refusal: the message names the page", async (check) => {
+    await addShape();
+    await quiet();
+    await page.click("#page-add");
+    await wait(`/2 \\/ 2/.test(document.querySelector("#page-indicator").textContent)`, "page 2");
+    await quiet();
+    await addShape();
+    await quiet();
+    await page.click("#page-previous");
+    await wait(`/1 \\/ 2/.test(document.querySelector("#page-indicator").textContent)`, "page 1");
+    await quiet();
+    await ctrlZ();
+    await quiet();
+    await is(check, /^Page 2 of 2/, "info", "", SAVED);
+  });
+  await testCase("text, a refused edit, and an undo that does nothing: the text and the reason stay", async (check) => {
+    const move = await mover(), layer = await words();
+    await writeText(layer);
+    await saveText();
+    await move();
+    await ctrlZ();
+    await remove(layer);
+    await answers("pass", "refuse");
+    await is(check, /You typed: Recover this sentence$/, "error", REASON, ATTENTION);
+    // A new edit of the same kind: the text goes with it, and the undo has its line again.
+    await hold(POST);
+    await move();
+    await ctrlZ();
+    await answers("refuse");
+    await is(check, REASON, "error", NOT_UNDONE, ATTENTION);
   });
 
   result.pageErrors = page.events.filter((event) => /exception/i.test(event));
