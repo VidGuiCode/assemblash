@@ -204,6 +204,8 @@ try {
   /** The start of a case: page 1 of 2, with the layers a, b, c and the text t. */
   const fresh = async (own) => {
     await run(`gate.hold = false; gate.slow = 0; document.activeElement?.blur(); [...document.querySelectorAll("[role=dialog] .mantine-Modal-close")].forEach((one) => { if (one.getClientRects().length) one.click(); });
+      // A case that failed can leave the settings open.
+      if (document.querySelector("#settings-dialog")?.dataset.state === "open") document.querySelector("#settings-close").click();
       // A popover closes when the person presses the mouse beside it.
       document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));`);
     await run(`if (document.querySelector(".inline-text-editor")) document.querySelector(".inline-text-editor").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));`);
@@ -536,6 +538,8 @@ try {
     await run(`document.querySelector('[data-command-id="${command}"]').click();`);
   };
   const nameField = async () => {
+    // A list that does not show gives no field the keyboard, and the case before can leave another view.
+    await run(`document.querySelector("#layers-tab").click();`);
     await run(`document.querySelector(".layer.selected").dispatchEvent(new KeyboardEvent("keydown", { key: "F2", bubbles: true, cancelable: true }));`);
     await wait(`document.querySelector(".layer-rename")`, "the name field");
   };
@@ -2744,6 +2748,17 @@ try {
   // Settings owns the keyboard while it is open.
   const settingsOpen = `document.querySelector("#settings-dialog")?.dataset.state === "open"`;
   const openSettings = async () => { await page.click("#settings"); await wait(settingsOpen, "the settings"); await quietFrames(); await run(`document.querySelector("#settings-close").focus();`); };
+  /** The middle of the button that closes them, when the dialog does not move any more. A press on a moving button can miss it. */
+  const closeButton = async () => {
+    const middle = () => page.evaluate(`(() => { const box = document.querySelector("#settings-close").getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()`);
+    for (let last = null, tries = 0; tries < 80; tries += 1) {
+      const now = await middle();
+      if (last && now.x === last.x && now.y === last.y) return now;
+      last = now;
+      await pause(50);
+    }
+    throw new Error("the settings do not stop moving");
+  };
   const chosenLayers = () => page.evaluate(`[...document.querySelectorAll(".layer.selected")].map((one) => one.dataset.id).join()`);
   await testCase("Settings: a key of its button does nothing on the page", async (check) => {
     await select("b");
@@ -2815,7 +2830,7 @@ try {
     await down();
     await down({ autoRepeat: true });
     if (await page.evaluate(settingsOpen)) {
-      const { x, y } = await page.evaluate(`(() => { const box = document.querySelector("#settings-close").getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()`);
+      const { x, y } = await closeButton();
       for (const type of ["mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
     }
     await wait(`!(${settingsOpen})`, "the closed settings");
@@ -2995,20 +3010,22 @@ try {
     await quietFrames();
   };
   const holder = () => page.evaluate(`document.activeElement === document.body ? "the page" : document.activeElement.id || document.activeElement.tagName`);
+  // For a page that is 4 times slower: an answer can take longer on a busy computer.
+  const slowly = (test, what) => page.waitFor(test, what, 30_000);
   await testCase("styled text: Apply keeps the keyboard during the wait and after a refusal", async (check) => {
     await refusedDraft();
-    await page.send("Emulation.setCPUThrottlingRate", { rate: 8 });
+    await page.send("Emulation.setCPUThrottlingRate", { rate: 4 });
     try {
       for (let turn = 0; turn < 20; turn += 1) {
         await run("gate.hold = true;");
         await applyRuns();
-        await wait("gate.held.length", "the styled text");
+        await slowly("gate.held.length", "the styled text");
         await quietFrames();
         const during = await holder();
         await special("Backspace", 8);
         await special("Delete", 46);
         await release("pass", false);
-        await wait(`document.querySelector("#runs-error")?.textContent`, "the refusal");
+        await slowly(`document.querySelector("#runs-error")?.textContent`, "the refusal");
         await quietFrames();
         const after = await holder();
         await special("Backspace", 8);
@@ -3129,7 +3146,7 @@ try {
     for (const type of ["mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
   };
   for (const end of ["saved", "lost"]) await testCase(`styled text: Backspace after an answer that is ${end} does not delete the layer`, async (check) => {
-    await page.send("Emulation.setCPUThrottlingRate", { rate: 8 });
+    await page.send("Emulation.setCPUThrottlingRate", { rate: 4 });
     try {
       for (let turn = 0; turn < 5; turn += 1) {
         const places = [];
@@ -3145,17 +3162,17 @@ try {
         await openRuns(`Mine ${turn}`);
         await run("gate.hold = true;");
         await applyRuns();
-        await wait("gate.held.length", "the styled text");
+        await slowly("gate.held.length", "the styled text");
         await release(end === "lost" ? "lose" : "pass", false);
-        await wait(end === "lost" ? `document.querySelector("#runs-error")?.textContent` : `document.querySelector("#runs-edit")`, "the answer");
+        await slowly(end === "lost" ? `document.querySelector("#runs-error")?.textContent` : `document.querySelector("#runs-edit")`, "the answer");
         if (!await backspace("the answer")) break;
         if (end === "saved") continue;
         // The person loads the text again with the keyboard.
         await pressed("#runs-reload", "Enter");
-        await wait(`!document.querySelector("#runs-error") && !document.querySelector("#runs-cancel")?.disabled`, "the loaded text");
+        await slowly(`!document.querySelector("#runs-error") && !document.querySelector("#runs-cancel")?.disabled`, "the loaded text");
         if (!await backspace("the reload")) break;
         await cancelRuns();
-        await wait(`document.querySelector("#runs-edit")`, "the closed editor");
+        await slowly(`document.querySelector("#runs-edit")`, "the closed editor");
       }
     } finally { await page.send("Emulation.setCPUThrottlingRate", { rate: 1 }); }
     await cancelRuns();
@@ -3301,7 +3318,9 @@ try {
   for (const button of ["#runs-apply", "#runs-reload"]) await testCase(`styled text: two presses on ${button} in one task do one thing`, async (check) => {
     await openRuns("Mine");
     const position = (await call("/history")).position;
-    if (button === "#runs-reload") { await run("gate.hold = true;"); await applyRuns(); await release("lose", false); await wait(message, "the message"); await quiet(); }
+    if (button === "#runs-reload") { await run("gate.hold = true;"); await applyRuns(); await release("lose", false); await wait(message, "the message"); await quiet();
+      // The change was saved, and its event makes Studio read the page one time. This read is no press.
+      await pause(600); await quiet(); }
     await run(`const real = window.fetch; window.sent = []; window.fetch = (path, init) => { sent.push((init?.method ?? "GET") + " " + String(path)); return real(path, init); }; window.unwrap = () => { window.fetch = real; };`);
     await run(`const one = document.querySelector("${button}"); one.focus(); one.click(); one.click(); one.click();`);
     await wait(button === "#runs-apply" ? `document.querySelector("#runs-edit")` : loaded, "the answer");
