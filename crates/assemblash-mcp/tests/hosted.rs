@@ -300,6 +300,25 @@ fn raw_answer(port: u16, host: &str, origin: Option<&str>, body: &str) -> (u16, 
     read_answer(stream)
 }
 
+/// The status for a body above the limit. The endpoint reads one byte more
+/// than the limit, refuses, and closes. So the test sends no more than that:
+/// a connection that closes with unread bytes is reset, and the client can
+/// lose the refusal.
+fn raw_too_large(port: u16, host: &str, body: &str) -> u16 {
+    let mut stream = connect(port);
+    write!(
+        stream,
+        "POST {MCP_PATH} HTTP/1.1\r\nHost: {host}\r\n\
+         Content-Type: application/json\r\nAccept: application/json, text/event-stream\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    )
+    .unwrap();
+    let limit = 4 * 1024 * 1024;
+    stream.write_all(&body.as_bytes()[..=limit]).unwrap();
+    read_answer(stream).0
+}
+
 /// The same with a body in parts: the head gives no length.
 fn raw_chunks(port: u16, host: &str, parts: &[&str]) -> (u16, String) {
     let mut stream = connect(port);
@@ -1082,14 +1101,12 @@ fn the_text_of_a_message_is_checked_between_the_access_and_the_session() {
     assert!(text.contains("-32600"), "{text}");
 
     // The limit for the size comes first, as before.
-    let mut large = Client::new(&editor);
-    large.expect_continue = true;
     let long = "a".repeat(5 * 1024 * 1024);
     let text = DOUBLE.replace(
         r#""dryRun":true,"#,
         &format!(r#""dryRun":true,"z":"{long}","#),
     );
-    assert_eq!(large.post_text(&text).0, 413);
+    assert_eq!(raw_too_large(port, &own, &text), 413);
     assert!(editor.root.join("projects/kept/document.json").is_file());
 }
 
