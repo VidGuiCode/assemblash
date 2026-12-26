@@ -673,6 +673,21 @@ try {
     await answers("refuse");
     await is(check, REASON, "error", NOT_UNDONE, ATTENTION);
   });
+  await testCase("a picture of the page fails while an undo is on its way: this is no refusal, and the undo has the first line", async (check) => {
+    const move = await mover();
+    await hold(`/^POST .*(operations|operation-batches|undo)/`);
+    await move();
+    await held("the move");
+    await ctrlZ();
+    await run(`window.before = window.fetch; window.failed = 0;
+      window.fetch = (path, init) => /preview/.test(String(path)) && !failed++ ? Promise.reject(new TypeError("Failed to fetch")) : before(path, init);`);
+    await pass("pass", true);
+    await wait(`failed && document.querySelector("#status").dataset.kind === "error"`, "the message about the picture");
+    await pass();
+    await quiet();
+    await run("window.fetch = before;");
+    await is(check, /^Undone/, "info", "", SAVED);
+  });
 
   result.pageErrors = page.events.filter((event) => /exception/i.test(event));
   if (result.pageErrors.length) failures.push(`page errors: ${JSON.stringify(result.pageErrors)}`);

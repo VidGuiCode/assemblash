@@ -1221,7 +1221,7 @@ try {
     await pause(600);
     await quiet();
     await run("gate.slow = 0;");
-    const now = await page.evaluate(`({ first: document.querySelector("#status").textContent, kind: document.querySelector("#status").dataset.kind, second: document.querySelector("#status-result")?.textContent ?? "" })`);
+    const now = await page.evaluate(`({ first: document.querySelector("#status").textContent, kind: document.querySelector("#status").dataset.kind, second: document.querySelector("#status-second")?.textContent ?? "" })`);
     check(now.kind === "error" && !/changed nothing/.test(now.first) && /^The last Undo changed nothing/.test(now.second), `Studio says ${JSON.stringify(now)}`);
     check(layer(await read(), "c").name === "Theirs", "the undo took the change of the other client");
     await run(`document.querySelector("#runs-cancel")?.click();`);

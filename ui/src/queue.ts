@@ -96,8 +96,6 @@ export class ActionQueue {
   private readonly pending: PendingEntry[] = [];
   private running: QueuedAction | null = null;
   private runningFate: WriteFate = newFate();
-  /** The running action has its result. The queue only tells it now. */
-  private runningEnded = false;
   private readonly watches = new Set<{ project: string; refused: { error: unknown } | null }>();
 
   /**
@@ -146,7 +144,7 @@ export class ActionQueue {
 
   /** The action of a project that runs, to note what the server says about it. */
   runningFor(project: string): WriteFate | null {
-    return this.running?.edits === project && !this.runningEnded ? this.runningFate : null;
+    return this.running?.edits === project ? this.runningFate : null;
   }
 
   /** How many actions are waiting. Exposed for diagnostics, not decisions. */

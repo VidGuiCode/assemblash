@@ -342,6 +342,33 @@ test("known limit a: a redo after the end of an undo that did nothing takes the 
   assert.equal(now.undo.at(-1), "r0", "Undo brings it back");
 });
 
+// The same cause with more actions: the undo that stopped leaves one redo without a step, and a later redo takes the older one.
+for (const [order, older, before, after] of [["xnuurr", 4, "b3 b2 b2 b3", "- b3 b3 r0"], ["xnuxrr", 1, "b0 - b0", "- - r0"], ["xnufrr", 1, "b0 - b0", "- - r0"]]) {
+  test(`known limit a: ${[...order].join(" ")}, all waiting: the last redo takes the older step to redo`, async () => {
+    const old = await play(oldRule, order, [], { older, redos: 1 }), end = await play(goesOn, order, [], { older, redos: 1 });
+    assert.deepEqual([did(old), did(end)], [before, after]);
+    assert.deepEqual([old.redo, end.redo], [["r0"], []]);
+    assert.equal(end.undo.at(-1), "r0", "Undo takes it away again");
+  });
+}
+
+// These two are not limit a. In 1.17.11 the first undo goes out for the older step too, and only the cut connection keeps that step.
+test("known limit: a redo between two undos of a refused edit, and a cut connection", async () => {
+  assert.deepEqual((await play(oldRule, "xnuru", [], { older: 1 })).undo, [], "with a good connection 1.17.11 ends the same");
+  assert.deepEqual((await play(goesOn, "xnuru", [], { older: 1 })).undo, []);
+  assert.deepEqual((await play(oldRule, "xnvru", [], { older: 1 })).undo, ["b0"]);
+  const now = await play(goesOn, "xnvru", [], { older: 1 });
+  assert.deepEqual([now.undo, now.redo], [[], ["b0"]], "Redo brings it back");
+});
+test("known limit: after an edit without an answer, a later undo takes it", async () => {
+  const times = [0, 0, 0, 0, 0, 3];
+  assert.equal(did(await play(oldRule, "xnuluu", times, { older: 1 })), "b0 - off");
+  assert.equal(did(await play(oldRule, "xnuluu", times)), "b3 - l3", "with more older steps 1.17.11 does it too");
+  const now = await play(goesOn, "xnuluu", times, { older: 1 });
+  assert.equal(did(now), "- - l3");
+  assert.deepEqual([now.undo, now.redo], [["b0"], ["l3"]], "Redo brings it back");
+});
+
 test("known limit b: an action that fails between two undos of a refused edit: both do nothing, and the next one works", async () => {
   assert.equal(did(await play(oldRule, "xnufu")), "b3 -");
   assert.equal(did(await play(goesOn, "xnufu")), "- -");

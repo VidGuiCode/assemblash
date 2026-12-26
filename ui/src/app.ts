@@ -946,7 +946,7 @@ async function guard(what: string, run: () => Promise<void>, kind: "write" | "re
         throw error;
       }
     },
-    onError: (error) => report(what, error),
+    onError: (error) => report(what, error, kind !== "background"),
   });
 }
 
@@ -1043,10 +1043,12 @@ function connectionMessage(error: api.ConnectionError): string {
 }
 
 /** Shows a translated known refusal or the unchanged diagnostic for an unknown code. */
-function report(_what: string, error: unknown): void {
+function report(_what: string, error: unknown, refused = true): void {
   noteRefusal();
   setSaveState("ph-warning-circle", "save.needsAttention");
-  sayRefusal(errorMessage(error));
+  // A read that failed refused no change, so the result of an undo can replace it.
+  if (refused) sayRefusal(errorMessage(error));
+  else say(errorMessage(error), "error");
 }
 
 /** A refusal of Studio itself, with its text for the person. */
@@ -1569,7 +1571,7 @@ function followPages(project: string, attempt = 0): void {
     if (page !== api.activePage(project)) void guard("follow pages", () => refresh(), "background");
     else if (polling) followShownPage(project, state.document.id);
   }).catch((error: unknown) => {
-    if (attempt === 0) report("pages", error);
+    if (attempt === 0) report("pages", error, false);
     // The change that asked for this read has no second event.
     const wait = api.isRefusal(error) ? undefined : RETRY_DELAYS[attempt];
     if (wait === undefined) return;
@@ -2270,8 +2272,8 @@ function applyDocument(doc: Document, pagesRead = false): void {
 /** `pagesRead` says that the page list was read together with the document. */
 function refreshDocumentPanels(pagesRead = false): void {
   if (!pagesRead && state.project && pageLists.get(state.project)) followPages(state.project);
-  void loadPresets().catch((error: unknown) => report("presets", error));
-  void drawHistory().catch((error: unknown) => report("history", error));
+  void loadPresets().catch((error: unknown) => report("presets", error, false));
+  void drawHistory().catch((error: unknown) => report("history", error, false));
 }
 
 /** Reads the presets without holding anything open. Later reads win. */
@@ -2473,7 +2475,7 @@ function requestPreview(attempt = 0): void {
       // queue, so nothing else would say it: a render the engine refused (a
       // missing font, say) must reach the person, not the console.
       if (signal.aborted || api.isAbort(error)) return;
-      if (attempt === 0) report("preview", error);
+      if (attempt === 0) report("preview", error, false);
       const wait = api.isRefusal(error) ? undefined : RETRY_DELAYS[attempt];
       if (wait === undefined) {
         // Given up for now. The next change of the view asks again.
@@ -2681,7 +2683,7 @@ function refreshRegion(): void {
       // Not a failure of the document: this view has no sharp region. The
       // base image stays, and a region of another view can still be shown.
       if (error instanceof api.ApiError && error.code === "previewTooLarge") regionRefused = key;
-      else if (api.isRefusal(error)) report("preview", error);
+      else if (api.isRefusal(error)) report("preview", error, false);
       else retryRegion(key, error);
       return;
     }
@@ -2725,7 +2727,7 @@ function refreshRegion(): void {
 /** Asks for a failed region again after a growing wait. The error is said one time. */
 function retryRegion(key: string, error: unknown): void {
   const failure = { key, count: regionFailure?.key === key ? regionFailure.count + 1 : 1 };
-  if (failure.count === 1) report("preview", error);
+  if (failure.count === 1) report("preview", error, false);
   const wait = RETRY_DELAYS[failure.count - 1];
   // Given up for now. The next change of the view asks again.
   regionFailure = wait === undefined ? null : failure;
