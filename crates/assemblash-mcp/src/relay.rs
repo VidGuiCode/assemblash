@@ -40,6 +40,12 @@
 //! The editor ends a session that stays idle (five minutes by default). The
 //! relay then starts a new session and sends the request again.
 //!
+//! # A client without `initialize`
+//!
+//! Since the protocol 2026-07-28, a client can start no session. The relay
+//! then sends an `initialize` of its own when the first request shows such a
+//! client. All of the above is the same for both; see [`crate::stateless`].
+//!
 //! # Every request is answered
 //!
 //! A request that cannot be delivered, whose answer stream ends early, or
@@ -57,8 +63,10 @@
 //! Every line written to stdout is one JSON-RPC message, written whole under
 //! one lock. Diagnostics go to stderr.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::hash::{BuildHasher as _, Hasher as _};
 use std::io::{BufRead, BufReader, Write as _};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -70,6 +78,8 @@ use rmcp::ServiceExt as _;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
 
+use crate::messages::{self, Holds, Refusal, Text};
+use crate::stateless;
 use crate::{AssemblashMcp, Backend, McpError, MCP_PATH};
 
 /// How often the relay asks whether an editor runs.
@@ -136,7 +146,8 @@ struct RemoteInner {
     endpoint: String,
     token: Option<String>,
     session: Mutex<Option<Session>>,
-    /// The client's `initialize`, for a session that must be started again.
+    /// The `initialize` of the client, or the own one for a client that sends
+    /// none, for a session that must be started again.
     initialize: Mutex<Option<Value>>,
     /// Held while a new session is started, so two requests that both find
     /// the session expired start one new session, not two.
@@ -162,40 +173,67 @@ struct Local {
     writer: tokio::io::WriteHalf<tokio::io::DuplexStream>,
     /// Passes the local server's messages on; ends when the server closes.
     reader: tokio::task::JoinHandle<()>,
+    /// Where the reader writes to.
+    output: Output,
+    /// Whether the server has a client; see [`stateless::opens`].
+    opened: bool,
 }
 
 /// Writes whole lines to stdout, one at a time.
 #[derive(Debug, Clone)]
 struct Output {
     stdout: Arc<Mutex<std::io::Stdout>>,
-    /// Ids of replayed requests whose answers the client must not see.
-    swallow: Arc<Mutex<HashSet<String>>>,
-    /// Requests sent to the local server and not answered yet, by id.
+    /// Requests of the client that have no answer yet, by id. The reason is
+    /// the text for one that gets none, and `null` when the client cancelled
+    /// it.
+    ///
+    /// A request gets one answer: from the first one that takes it out of
+    /// here. See [`Output::claim`].
     pending: Arc<Mutex<HashMap<String, Value>>>,
+    /// The local server that writes here has gone, so its answers are late.
+    gone: Arc<AtomicBool>,
 }
 
 impl Output {
     fn new() -> Self {
         Self {
             stdout: Arc::new(Mutex::new(std::io::stdout())),
-            swallow: Arc::new(Mutex::new(HashSet::new())),
             pending: Arc::new(Mutex::new(HashMap::new())),
+            gone: Arc::default(),
         }
     }
 
-    /// Sends one message to the client, unless it answers a replay.
-    fn send(&self, message: &Value) {
-        if let Some(id) = response_id(message) {
-            let key = id.to_string();
-            if let Ok(mut pending) = self.pending.lock() {
-                pending.remove(&key);
-            }
-            if let Ok(mut swallow) = self.swallow.lock() {
-                if swallow.remove(&key) {
-                    return;
-                }
-            }
+    /// The same output, for the answers of a new local server.
+    fn for_local(&self) -> Self {
+        Self {
+            gone: Arc::default(),
+            ..self.clone()
         }
+    }
+
+    /// Sends one message to the client. The answer to a request goes out only
+    /// when the request has none yet. The client did not send a replay, so it
+    /// gets no answer to it either.
+    fn send(&self, message: &Value) {
+        if response_id(message).is_none_or(|id| self.claim(id)) {
+            self.write(message);
+        }
+    }
+
+    /// Whether the caller may answer the request with this id. An answer
+    /// without a usable id has `null`, and always goes out.
+    fn claim(&self, id: &Value) -> bool {
+        self.pending.lock().is_ok_and(|mut pending| {
+            let open = !self.is_gone() && pending.remove(&id.to_string()).is_some();
+            open || id.is_null()
+        })
+    }
+
+    fn is_gone(&self) -> bool {
+        self.gone.load(Ordering::Acquire)
+    }
+
+    fn write(&self, message: &Value) {
         let Ok(mut line) = serde_json::to_string(message) else {
             return;
         };
@@ -206,32 +244,50 @@ impl Output {
         }
     }
 
-    fn swallow(&self, id: &Value) {
-        if let Ok(mut swallow) = self.swallow.lock() {
-            swallow.insert(id.to_string());
+    fn expect_answer(&self, request: &Value) {
+        if let (Some(id), Ok(mut pending)) = (request_id(request), self.pending.lock()) {
+            let reason = lost_answer(
+                request,
+                "the request was not answered: the MCP server changed while it was in progress; \
+                 send it again",
+                "the MCP server changed while the request was in progress",
+            );
+            pending.insert(id.to_string(), json!({ "id": id, "reason": reason }));
         }
     }
 
-    fn expect_answer(&self, id: &Value) {
+    /// The client stopped a request. It waits for no answer, and it needs no
+    /// advice to send the request again.
+    fn cancelled(&self, id: &Value) {
         if let Ok(mut pending) = self.pending.lock() {
-            pending.insert(id.to_string(), id.clone());
+            if let Some(request) = pending.get_mut(&id.to_string()) {
+                request["reason"] = Value::Null;
+            }
         }
     }
 
-    /// Answers every request the local server did not answer.
-    fn fail_pending(&self, reason: &str) {
-        let ids: Vec<Value> = match self.pending.lock() {
-            Ok(mut pending) => pending.drain().map(|(_, id)| id).collect(),
+    fn is_expected(&self, id: &Value) -> bool {
+        self.pending.lock().is_ok_and(|pending| {
+            pending
+                .get(&id.to_string())
+                .is_some_and(|request| request["reason"].is_string())
+        })
+    }
+
+    /// Answers every request that the local server did not answer. What this
+    /// server still says about one comes too late: the client can have a new
+    /// request with the same id.
+    fn fail_pending(&self) {
+        let left: Vec<Value> = match self.pending.lock() {
+            Ok(mut pending) => {
+                self.gone.store(true, Ordering::Release);
+                pending.drain().map(|(_, request)| request).collect()
+            }
             Err(_) => Vec::new(),
         };
-        for id in ids {
-            let swallowed = self
-                .swallow
-                .lock()
-                .map(|mut swallow| swallow.remove(&id.to_string()))
-                .unwrap_or(false);
-            if !swallowed {
-                self.send(&error_for(&id, reason));
+        for request in left {
+            if let Some(reason) = request["reason"].as_str() {
+                self.write(&error_for(&request["id"], reason));
             }
         }
     }
@@ -262,6 +318,7 @@ fn error_for(id: &Value, reason: &str) -> Value {
 /// What the stdin thread reports.
 enum Input {
     Message(Value),
+    Refused(Refusal),
     End,
 }
 
@@ -292,6 +349,7 @@ pub fn relay(workspace: Workspace, reclaim_stale_locks: bool) -> Result<(), McpE
         target: Target::None,
         initialize: None,
         initialized: false,
+        own_session: false,
         last_check: None,
         last_record: None,
         failed_checks: 0,
@@ -305,6 +363,9 @@ pub fn relay(workspace: Workspace, reclaim_stale_locks: bool) -> Result<(), McpE
     loop {
         match receive.recv_timeout(CHECK_EVERY) {
             Ok(Input::Message(message)) => relay.handle(message),
+            Ok(Input::Refused(refusal)) => {
+                refuse(&refusal, |answer| relay.output.write(answer));
+            }
             Ok(Input::End) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 // A client that is quiet still must not hold projects the
@@ -326,13 +387,18 @@ fn read_stdin(send: &mpsc::Sender<Input>) {
         if line.trim().is_empty() {
             continue;
         }
-        match serde_json::from_str::<Value>(&line) {
-            Ok(message) => {
-                if send.send(Input::Message(message)).is_err() {
-                    return;
-                }
+        // Here, and not in the server behind the relay: a `Value` has only the
+        // last one of two equal names.
+        let input = match messages::read(line.as_bytes()) {
+            Text::Message(message) => Input::Message(message),
+            Text::Refused(refusal) => Input::Refused(refusal),
+            Text::Unreadable(error) => {
+                eprintln!("assemblash mcp: ignored a line that is not JSON: {error}");
+                continue;
             }
-            Err(error) => eprintln!("assemblash mcp: ignored a line that is not JSON: {error}"),
+        };
+        if send.send(input).is_err() {
+            return;
         }
     }
     let _ = send.send(Input::End);
@@ -346,10 +412,15 @@ struct Relay {
     backend: Backend,
     output: Output,
     target: Target,
-    /// The client's own `initialize` request, once it was sent to a target.
+    /// The `initialize` of the client, once it was sent to a target, or the
+    /// own one for a client that sends none. With it, a client is connected.
     initialize: Option<Value>,
     /// Whether the client has said `notifications/initialized`.
     initialized: bool,
+    /// Whether `initialize` is the own one. Then only an editor gets it: the
+    /// server in this process needs no session, and with one it gives such a
+    /// client other answers.
+    own_session: bool,
     last_check: Option<Instant>,
     /// An editor can restart with the same address between two probes.
     last_record: Option<assemblash_server::instance::Running>,
@@ -388,11 +459,31 @@ impl Relay {
                 self.choose_target(true);
             }
             self.initialize = Some(message.clone());
+            self.own_session = false;
             if let Target::Remote(remote) = &self.target {
                 remote.set_initialize(&message);
             }
         } else {
+            if method == "notifications/cancelled" {
+                self.output.cancelled(&message["params"]["requestId"]);
+            }
+            // No request of this client is at a target that could use such a
+            // notification, and the local server stops when it is the first
+            // message.
+            let notification = !method.is_empty() && request_id(&message).is_none();
+            let opened = |target: &Target| matches!(target, Target::Local(local) if local.opened);
+            if notification && self.initialize.is_none() && !opened(&self.target) {
+                return;
+            }
             self.choose_target(false);
+            if notification && matches!(self.target, Target::Local(_)) && !opened(&self.target) {
+                return;
+            }
+            if self.initialize.is_none() {
+                if let Some(initialize) = stateless::own_initialize(&message) {
+                    self.start_for_client(initialize);
+                }
+            }
         }
         if method == "notifications/initialized" {
             self.initialized = true;
@@ -401,6 +492,7 @@ impl Relay {
             Target::Remote(remote) => {
                 let remote = remote.clone();
                 let output = self.output.clone();
+                self.output.expect_answer(&message);
                 if method == "initialize" {
                     // Inline: its answer carries the session every later
                     // request needs.
@@ -418,9 +510,13 @@ impl Relay {
                 }
             }
             Target::Local(local) => {
-                if let Some(id) = request_id(&message) {
-                    self.output.expect_answer(id);
+                // An editor checks this itself.
+                if let Some(refusal) = messages::misplaced(&message, Holds::Workspace) {
+                    refuse(&refusal, |answer| self.output.write(answer));
+                    return;
                 }
+                local.opened = local.opened || stateless::opens(&message);
+                self.output.expect_answer(&message);
                 let mut line = message.to_string();
                 line.push('\n');
                 let writer = &mut local.writer;
@@ -431,13 +527,16 @@ impl Relay {
                     answer_error(&self.output, &message, "the local MCP server stopped");
                 }
             }
-            Target::None => answer_error(
-                &self.output,
-                &message,
-                self.unclear
-                    .as_deref()
-                    .unwrap_or("the editor is starting or restarting. Try again when it is ready"),
-            ),
+            Target::None => {
+                self.output.expect_answer(&message);
+                answer_error(
+                    &self.output,
+                    &message,
+                    self.unclear.as_deref().unwrap_or(
+                        "the editor is starting or restarting. Try again when it is ready",
+                    ),
+                );
+            }
         }
     }
 
@@ -622,6 +721,18 @@ impl Relay {
         }
     }
 
+    /// Starts the session of a client that sends no `initialize`, at the
+    /// target that is chosen now and at each later one.
+    fn start_for_client(&mut self, initialize: Value) {
+        if let Target::Remote(remote) = &self.target {
+            remote.set_initialize(&initialize);
+        }
+        self.initialize = Some(initialize);
+        self.initialized = true;
+        self.own_session = true;
+        self.replay();
+    }
+
     /// Sends the client's `initialize` to a new target, keeping its answer
     /// from the client.
     fn replay(&mut self) {
@@ -640,11 +751,14 @@ impl Relay {
                     remote.post(&initialized_notification(), &self.output);
                 }
             }
+            Target::Local(_) if self.own_session => {}
             Target::Local(local) => {
                 let mut replayed = initialize;
-                let id = json!("assemblash-relay-replay-local");
-                replayed["id"] = id.clone();
-                self.output.swallow(&id);
+                // Not the id of a request that the client sends now: that one
+                // would get this answer. So the id is random.
+                let random = std::hash::RandomState::new().build_hasher().finish();
+                replayed["id"] = json!(format!("assemblash-relay-replay-{random:016x}"));
+                local.opened = true;
                 let mut lines = format!("{replayed}\n");
                 if self.initialized {
                     lines.push_str(&format!("{}\n", initialized_notification()));
@@ -665,7 +779,8 @@ impl Relay {
         let (client, server) = tokio::io::duplex(64 * 1024);
         let (client_read, client_write) = tokio::io::split(client);
         let backend = self.backend.clone();
-        let output = self.output.clone();
+        let output = self.output.for_local();
+        let reader_output = output.clone();
 
         self.runtime.spawn(async move {
             match AssemblashMcp::new(backend).serve(server).await {
@@ -679,13 +794,15 @@ impl Relay {
             let mut lines = tokio::io::BufReader::new(client_read).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 if let Ok(message) = serde_json::from_str::<Value>(&line) {
-                    output.send(&message);
+                    reader_output.send(&message);
                 }
             }
         });
         Local {
             writer: client_write,
             reader,
+            output,
+            opened: false,
         }
     }
 
@@ -720,10 +837,7 @@ impl Relay {
                 });
                 // Anything the local server still did not answer — a request
                 // the cancellation reached too late — is answered here.
-                self.output.fail_pending(
-                    "the request was not answered: the MCP server changed while it was in \
-                     progress; send it again",
-                );
+                local.output.fail_pending();
                 // Backstop only: with the work cancelled this returns at
                 // once, in every ordinary case.
                 if !self.backend.close_and_wait(LOCAL_DRAIN) {
@@ -764,8 +878,11 @@ enum PostError {
     /// The editor no longer knows the session: it was idle too long, or the
     /// editor ended it.
     SessionExpired,
-    /// Anything else, as a message for the client.
+    /// Anything else, as a message for the client. Nothing was done.
     Failed(String),
+    /// The message went out, and no answer came: what the editor did is not
+    /// known.
+    Lost(String),
 }
 
 impl Remote {
@@ -792,6 +909,13 @@ impl Remote {
         if let Ok(mut slot) = self.inner.initialize.lock() {
             *slot = Some(initialize.clone());
         }
+    }
+
+    fn has_initialize(&self) -> bool {
+        self.inner
+            .initialize
+            .lock()
+            .is_ok_and(|slot| slot.is_some())
     }
 
     fn session(&self) -> Option<Session> {
@@ -947,6 +1071,22 @@ impl Remote {
     /// Posts one message and passes every answer on. A request always gets
     /// an answer.
     fn post(&self, message: &Value, output: &Output) {
+        if self.session().is_none() && !self.has_initialize() {
+            // The local server reads the call in this order too.
+            if let Some(refusal) = messages::misplaced(message, Holds::Workspace) {
+                return refuse(&refusal, |answer| output.send(answer));
+            }
+            let reason = "no session was started, so the editor cannot get the request. Nothing \
+                          was changed. Send `initialize` first, and then the request again";
+            return answer_error(output, message, reason);
+        }
+        let translated = match stateless::to_session(message) {
+            Some(Err(refusal)) => return refuse(&refusal, |answer| output.send(answer)),
+            Some(Ok(message)) => Some(message),
+            None => None,
+        };
+        let is_translated = translated.is_some();
+        let message = translated.as_ref().unwrap_or(message);
         let session = self.session();
         // Without a session, the message would go to whatever answers there.
         let sent = match &session {
@@ -965,19 +1105,25 @@ impl Remote {
         };
         match result {
             Ok(mut response) => {
-                let answers = read_response(&mut response, message.get("id"));
-                for answer in &answers {
+                let mut answers = read_response(&mut response, message.get("id"));
+                for answer in &mut answers {
+                    if is_translated && response_id(answer) == message.get("id") {
+                        stateless::from_session(&message["method"], answer);
+                    }
                     output.send(answer);
                 }
-                if request_id(message).is_some() && !answered(&answers, message.get("id")) {
-                    answer_error(
-                        output,
-                        message,
-                        "the editor closed the answer stream before it answered; send the \
-                         request again",
-                    );
+                if answered(&answers, message.get("id")) {
+                    return;
                 }
+                answer_lost(
+                    output,
+                    message,
+                    "the editor closed the answer stream before it answered; send the request \
+                     again",
+                    "the editor closed the answer stream before it answered",
+                );
             }
+            Err(PostError::Lost(error)) => answer_lost(output, message, &error, &error),
             Err(error) => answer_error(output, message, &error_text(&error)),
         }
     }
@@ -1010,10 +1156,14 @@ impl Remote {
             request = request.header("Authorization", format!("Bearer {token}"));
         }
         let mut response = request.send(message.to_string()).map_err(|error| {
-            PostError::Failed(format!(
-                "the editor at {} did not answer: {error}",
-                self.inner.base
-            ))
+            let reason = format!("the editor at {} did not answer: {error}", self.inner.base);
+            match error {
+                // Nothing was sent.
+                ureq::Error::Io(cause) if cause.kind() == std::io::ErrorKind::ConnectionRefused => {
+                    PostError::Failed(reason)
+                }
+                _ => PostError::Lost(reason),
+            }
         })?;
         let status = response.status().as_u16();
         if (200..300).contains(&status) {
@@ -1060,7 +1210,9 @@ impl Remote {
 /// a change with `expectedRevision` or `expectedTransaction` would not be
 /// checked. An argument with the value `null` counts too. An editor before
 /// 1.17.9 also ignores a guard that the tool cannot obey, such as a dry run of
-/// `delete_project`; see [`crate::guards`].
+/// `delete_project`, and one before 1.17.11 ignores more of them, and each
+/// name beside `arguments`; see [`crate::guards`] and [`crate::messages`]. A
+/// newer editor checks this itself, and it can know more tools and guards.
 ///
 /// An editor before 1.17.10 makes one step for each value of `fill_template`,
 /// so a call can stop after the first one. It also exports a page that was
@@ -1074,7 +1226,10 @@ fn needs_newer_editor(message: &Value, editor: &str) -> Option<String> {
         .map_while(|part| part.parse::<u64>().ok());
     let version = [(); 3].map(|()| parts.next().unwrap_or(0));
     let params = message.get("params")?;
-    if version < [1, 17, 9] {
+    if version < [1, 17, 11] {
+        if let Some(refusal) = messages::misplaced(message, Holds::Workspace) {
+            return Some(refusal.reason);
+        }
         let router = crate::AssemblashMcp::all_tools();
         let refusal = router
             .get(params["name"].as_str()?)
@@ -1133,7 +1288,7 @@ fn needs_newer_editor(message: &Value, editor: &str) -> Option<String> {
 fn error_text(error: &PostError) -> String {
     match error {
         PostError::SessionExpired => "the editor ended the session".to_owned(),
-        PostError::Failed(message) => message.clone(),
+        PostError::Failed(message) | PostError::Lost(message) => message.clone(),
     }
 }
 
@@ -1192,6 +1347,42 @@ fn answered(answers: &[Value], id: Option<&Value>) -> bool {
     answers.iter().any(|answer| response_id(answer) == Some(id))
 }
 
+/// Why a request has no answer. `plain` can say to send it again. For a tool
+/// that writes, that would do the work two times when it was done, so the
+/// text starts with `cause` and says that the result is not known.
+fn lost_answer(message: &Value, plain: &str, cause: &str) -> String {
+    let writes = message["method"] == "tools/call"
+        && message["params"]["name"]
+            .as_str()
+            .is_some_and(crate::guards::can_change);
+    if !writes {
+        return plain.to_owned();
+    }
+    format!(
+        "{cause}. It is not known if the change was made. Read the project or the list of \
+         projects or fonts before you send the request again"
+    )
+}
+
+/// Answers a request that went out and got no answer; see [`lost_answer`]. A
+/// client that cancelled its request waits for none. An editor closes the
+/// connection of such a request.
+fn answer_lost(output: &Output, message: &Value, plain: &str, cause: &str) {
+    if request_id(message).is_some_and(|id| !output.is_expected(id)) {
+        return;
+    }
+    answer_error(output, message, &lost_answer(message, plain, cause));
+}
+
+/// Answers a message that no tool may get. `write` is [`Output::send`] when
+/// the output expects the answer, and [`Output::write`] else.
+fn refuse(refusal: &Refusal, write: impl Fn(&Value)) {
+    eprintln!("assemblash mcp: {}", refusal.reason);
+    if let Some(answer) = refusal.answer() {
+        write(&answer);
+    }
+}
+
 /// Answers a request that could not be delivered. A notification has no
 /// answer to give.
 fn answer_error(output: &Output, message: &Value, reason: &str) {
@@ -1208,6 +1399,88 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    /// Only a call that can have changed something gets the text for it.
+    #[test]
+    fn a_lost_answer_says_to_send_again_only_when_that_is_safe() {
+        let message = |method: &str, tool: &str| json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": { "name": tool } });
+        for tool in [
+            "move_layer",
+            "export_document",
+            "delete_project",
+            "future_tool",
+        ] {
+            let text = lost_answer(&message("tools/call", tool), "plain", "The cause");
+            assert!(text.starts_with("The cause. It is not known"), "{text}");
+            assert!(!text.contains("plain"), "{text}");
+        }
+        for (method, tool) in [
+            ("tools/call", "get_document_state"),
+            ("tools/call", "open_project"),
+            ("tools/list", ""),
+            ("ping", ""),
+            ("initialize", ""),
+        ] {
+            let text = lost_answer(&message(method, tool), "plain", "The cause");
+            assert_eq!(text, "plain", "{method} {tool}");
+        }
+    }
+
+    /// The client stopped the request, so nothing is said about it later.
+    #[test]
+    fn a_cancelled_request_is_not_expected_any_more() {
+        let output = Output::new();
+        let request = |id: Value| json!({ "id": id, "method": "tools/call", "params": { "name": "move_layer" } });
+        output.expect_answer(&request(json!(1)));
+        output.expect_answer(&request(json!("1")));
+        output.expect_answer(&json!({ "method": "notifications/initialized" }));
+        output.cancelled(&json!(1));
+        output.cancelled(&json!(9));
+        output.cancelled(&Value::Null);
+        assert!(!output.is_expected(&json!(1)));
+        assert!(output.is_expected(&json!("1")));
+        // An answer that the server had sent before still goes out.
+        assert!(output.claim(&json!(1)));
+        assert!(!output.claim(&json!(9)));
+    }
+
+    /// The first one that answers a request takes it.
+    #[test]
+    fn a_request_gets_one_answer() {
+        let output = Output::new();
+        let expect = |id: Value| output.expect_answer(&json!({ "id": id, "method": "ping" }));
+        // A number and a text with the same characters are two requests.
+        expect(json!(1));
+        expect(json!("1"));
+        assert!(output.claim(&json!(1)));
+        assert!(!output.claim(&json!(1)));
+        assert!(output.claim(&json!("1")));
+        assert!(!output.claim(&json!("1")));
+        // The client can use an id again after its answer.
+        expect(json!(1));
+        assert!(output.claim(&json!(1)));
+        // Nobody can say which request an answer without an id is for.
+        assert!(output.claim(&Value::Null));
+        // A replay of the relay, which no client asked for.
+        assert!(!output.claim(&json!("assemblash-relay-replay-1")));
+    }
+
+    /// The relay answered in the place of the local server, which is late.
+    #[test]
+    fn a_server_that_has_gone_answers_no_request() {
+        let output = Output::new();
+        let (first, second) = (output.for_local(), output.for_local());
+        let request = json!({ "id": 1, "method": "ping" });
+        output.expect_answer(&request);
+        first.fail_pending();
+        assert!(!first.claim(&json!(1)));
+        // The client uses the id again, for the next target.
+        output.expect_answer(&request);
+        assert!(!first.claim(&json!(1)));
+        assert!(second.claim(&json!(1)));
+        output.expect_answer(&request);
+        assert!(output.claim(&json!(1)));
+    }
 
     #[test]
     fn a_stream_that_ends_before_the_answer_is_not_an_answer() {
@@ -1237,15 +1510,16 @@ mod tests {
     #[test]
     fn unanswered_local_requests_are_answered_with_an_error_once() {
         let output = Output::new();
-        output.expect_answer(&json!(1));
-        output.expect_answer(&json!(2));
+        for id in [1, 2] {
+            output.expect_answer(&json!({ "id": id, "method": "ping" }));
+        }
         // The server answered request 1.
         if let Ok(mut pending) = output.pending.lock() {
             pending.remove(&json!(1).to_string());
         }
         let left: Vec<String> = output.pending.lock().unwrap().keys().cloned().collect();
         assert_eq!(left, [json!(2).to_string()]);
-        output.fail_pending("gone");
+        output.fail_pending();
         assert!(output.pending.lock().unwrap().is_empty());
     }
 
@@ -1366,6 +1640,18 @@ mod tests {
             ("delete_project", json!({ "dryRun": true }), "no dry run"),
             ("delete_project", json!({ "expectedVersion": 1 }), "version"),
             ("export_document", json!({ "dry_run": true }), "no dry run"),
+            // From 1.17.9, the editor refuses the calls above, but not these.
+            ("open_project", json!({ "dryRun": true }), "no dry run"),
+            (
+                "export_document",
+                json!({ "expectedVersion": 1 }),
+                "does not check",
+            ),
+            (
+                "move_layer",
+                json!({ "expectedRevision": "1-a" }),
+                "does not check",
+            ),
             ("undo", json!({ "dryrun": true }), "`dryRun`"),
             (
                 "undo",
@@ -1384,15 +1670,15 @@ mod tests {
             ),
         ] {
             let message = call(tool, arguments);
-            for old in ["1.17.8", "1.17.0", "1.9.12", "unknown"] {
+            for old in ["1.17.10", "1.17.8", "1.17.0", "1.9.12", "unknown"] {
                 let reason = needs_newer_editor(&message, old).unwrap();
                 assert!(reason.contains("Nothing was changed"), "{reason}");
                 assert!(reason.contains(hint), "{reason}");
                 // A newer editor refuses the call too.
                 assert!(!reason.contains("newer"), "{reason}");
             }
-            // From 1.17.9, the editor refuses the call itself.
-            assert_eq!(needs_newer_editor(&message, "1.17.9"), None);
+            // From 1.17.11, the editor refuses the call itself.
+            assert_eq!(needs_newer_editor(&message, "1.17.11"), None);
             assert_eq!(needs_newer_editor(&message, "1.18.0"), None);
         }
         for (tool, arguments) in [

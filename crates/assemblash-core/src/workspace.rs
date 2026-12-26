@@ -391,9 +391,14 @@ impl Workspace {
     /// program that only reads. It creates nothing.
     ///
     /// Without a workspace, this directory does not exist, and no font is
-    /// installed. What [`Workspace::open_default`] refuses is refused here
-    /// too: something else in the place of a directory, or a configuration
-    /// that cannot be read. So a broken workspace is not an empty one.
+    /// installed. Something else in the place of a directory is refused, as
+    /// [`Workspace::open_default`] refuses it, and so is a configuration that
+    /// cannot be read. So a broken workspace is not an empty one.
+    ///
+    /// A `config.toml` that is a link to nothing counts as no configuration.
+    /// `open_default` makes the file then, or refuses when it cannot. This
+    /// function does not say which: it would have to know what `open_default`
+    /// makes first.
     pub fn default_fonts_dir() -> Result<PathBuf, WorkspaceError> {
         let root = Self::default_dir()?;
         let fonts = root.join(FONTS_DIR);

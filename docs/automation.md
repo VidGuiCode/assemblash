@@ -638,7 +638,7 @@ args = ['mcp']
 
 Use the full path of the executable. A downloaded binary is not on your `PATH`. Use the bare name `assemblash` only when a package or `cargo install` put the executable on your `PATH`. On macOS or Linux, the full path has the form `/Users/you/Downloads/assemblash`. Add `"--workspace", "<path>"` to `args` when the editor uses another workspace.
 
-`assemblash mcp` finds the editor on the same workspace and sends the agent's requests to it. It opens no project itself while the editor runs, so it cannot lock you out of a project. When no editor runs, it serves the workspace itself. It checks about once a second. If the agent starts first, it releases its projects when the editor starts. It moves back when the editor stops. A request in progress at the move can fail. Send it again.
+`assemblash mcp` finds the editor on the same workspace and sends the agent's requests to it. It opens no project itself while the editor runs, so it cannot lock you out of a project. When no editor runs, it serves the workspace itself. It checks about once a second. If the agent starts first, it releases its projects when the editor starts. It moves back when the editor stops. From 1.17.11, this is the same for an agent that sends no `initialize` (protocol 2026-07-28). A request in progress at the move can fail. When the answer to a change does not arrive, the relay says that it is not known if the change was made. Then read the project, or the list of projects or fonts, before you send the request again.
 
 Clients that take a URL can connect to `http://127.0.0.1:8787/mcp` (Streamable HTTP). Use the command form when the client supports it. The editor uses another port when 8787 is in use, and the command finds the editor on any port.
 
@@ -649,9 +649,10 @@ The relay obeys these rules:
 - From 1.17.7, the relay and the editor keep to the folder that they started in. When a link has a new target or another folder has the name now, the program that sees it refuses each request and says that the folder was replaced. The HTTP code is `folderReplaced`. Nothing changes. It continues when the path leads to its folder again. To work in the new folder, start the editor and the agent again. When only one of the two sees a different folder, the agent gets the refusal too.
 - An editor before 1.17.7 follows a link that has a new target. The relay asks such an editor for its workspace before each request. A link that changes after this question is not seen.
 - When the editor does not confirm its workspace, the relay asks again about once a second.
-- It sends the workspace access token when the workspace has one.
+- It sends the workspace access token when the workspace has one. It reads the token at its start. After you set or change the token, start the agent again too.
 - A server bound to a wider address is not recorded. Connect to its URL directly, with the token.
 - The editor ends an MCP session after five minutes without activity. The relay starts a new session. A client that connects to the URL directly must start a new session.
+- The project that `open_project` selects is kept in the session. The selection ends when the editor starts or stops, and when an idle session ends. Give `project` in each call.
 - It forwards requests and answers. It does not open the optional event stream for server-started messages. The Assemblash server sends no such messages today.
 
 Add `--project /path/to/project` to serve one project instead of the workspace. This mode does not look for a running editor.
@@ -664,16 +665,30 @@ These tools have no `dryRun`, no `expectedVersion`, and no undo: `create_project
 
 From 1.17.9, the MCP server refuses these calls and says that nothing was changed:
 
-- A call with `dryRun` to a tool in this list, or to one of the four tools for generated layers. The values `false` and `null` do not ask for a dry run. The read tools ignore `dryRun`.
+- A call with `dryRun` to a tool in this list, or to one of the four tools for generated layers. The values `false` and `null` do not ask for a dry run. The read tools ignore `dryRun`. From 1.17.11, `open_project` refuses it, because it selects the project for the next calls.
 - `change_pages` with `dryRun` in `change`. Put it beside `change`.
 - `delete_project` and `rename_project` with `expectedVersion`. These tools do not check a version.
 - Another spelling of `dryRun`, `expectedVersion`, `expectedRevision`, or `expectedTransaction`, for example `dry_run`, when the tool knows the correct name. The refusal gives the correct name. Another spelling has other letter case, or other characters that are not letters or digits, for example `dry-run`.
 
 Omit `dryRun` when you do not want a dry run. `duplicate_project`, `import_asset`, and `change_pages` refuse each argument that they do not know, also with the value `false` or `null`. A tool that has `dryRun` in its schema refuses `null` for it.
 
-Send a dry run as one `dryRun` in `arguments`. A `dryRun` beside `arguments` does not count. When a message has the same name two times, the last one counts.
+From 1.17.11, the MCP server also refuses these calls and says that nothing was changed:
 
-An earlier version ignored most of these arguments and did the action. When the running editor is older, the relay (1.17.9 and newer) refuses these calls. From 1.17.10, the relay also refuses a `fill_template` of more than one slot and an `export_document` with `pages` when the running editor is older than 1.17.10. Nothing is changed then. Start the editor again with the new version.
+- A call that has the same name two times in one object, also with equal values. Earlier, only the last one counted.
+- A guard that the tool does not check, for example `expectedVersion` for `export_document`, or `expectedRevision` for `move_layer`. The guards are `dryRun`, `expectedVersion`, `expectedRevision`, `expectedTransaction` and `expectedPages`. A guard in one of the `variants` of `render_variants` is refused too. The value `null` asks for nothing. The read tools ignore a guard.
+- A guard beside `arguments`, beside `params`, or directly in a `_meta` or a `task` there. Put it in `arguments`. The read tools ignore it.
+- The target of the call beside `arguments` or beside `params`, for example `project`, `pageId` or `layerId`, when the tool knows this argument. This applies also to the tools that only read, for example `list_layers` with `project` beside `arguments`.
+- A guard or a target directly in an object that the tool does not know, for example `"options": {"dryRun": true}`. The rules are the same as beside `arguments`.
+
+A guard or a target in one of these places is permitted when `arguments` has the same value under the name that the tool knows. A target that the tool does not know is permitted too, because it has no meaning there.
+
+These places are not checked: an object in a list that the tool does not know, an object in an object that the tool does not know, a text with JSON in it, `inputResponses` and `requestState` beside `arguments`, and the objects that have your data, such as `value`, `values`, `properties` and `metadata`. In `_meta` beside `params` or beside `arguments`, and in a `task` beside `arguments`, only a guard is checked, and not a target such as `project`, `pageId` or `layerId`. A `_meta` in `arguments` is an object that the tool does not know, so its guards and its targets are checked. What is not checked has no effect.
+
+An earlier version ignored most of these arguments and did the action. When the running editor is older, the relay refuses these calls.
+
+After an update, start your agents again, and not only the editor. An agent starts `assemblash mcp`, and this relay keeps its version until the agent starts it again. An earlier relay sends only the last one of two equal names to the new editor, so the editor cannot refuse the call. An earlier relay also loses an agent that sends no `initialize` when the editor starts.
+
+From 1.17.10, the relay also refuses a `fill_template` of more than one slot and an `export_document` with `pages` when the running editor is older than 1.17.10. Nothing is changed then. Start the editor again with the new version.
 
 | Tool family | Examples |
 | --- | --- |
@@ -692,7 +707,7 @@ In the `insert_layer_tree` input schema, the `children` of a group is an untyped
 - `set_layer_box` sets absolute position, size, and rotation in one undoable change.
 - `apply_operations` applies 1 to 500 operations of the operation schema in order, as one change with one undo step. It takes `label` (1 to 120 characters) and `operations`, and the usual `expectedVersion` and `dryRun`. From 1.17.5, it also takes `expectedRevision`. If one operation is refused, nothing changes. `created` lists the new layer ids in order. The HTTP route with the same limits is `POST /api/projects/{id}/operation-batches`.
 - `add_shape_layer` and `add_image_layer` take optional `clip` and `effects`, with the same values as `update_layer`. The create and the update are one change.
-- `import_asset` imports an image or an SVG from `filename` and `dataBase64` (standard base64, at most 64 MiB after decoding). It returns the asset id for `add_image_layer` or `add_svg_layer`. It uses the same rules as `POST /api/projects/{id}/assets`, and it sanitizes an SVG. It takes no path. The import is not an undo step.
+- `import_asset` imports an image or an SVG from `filename` and `dataBase64` (standard base64). The message has a size limit. Through a running editor or `/mcp`, the limit is 4 MiB, so the file must be smaller than 3 MiB. With `assemblash mcp` and no editor, the limit is 16 MiB, so the file must be smaller than 12 MiB. An SVG can have at most 4 MiB. For a larger image, use the command `assemblash add-image` or `POST /api/projects/{id}/assets`. `import_asset` returns the asset id for `add_image_layer` or `add_svg_layer`. It uses the same rules as `POST /api/projects/{id}/assets`, and it sanitizes an SVG. It takes no path. The import is not an undo step.
 - `add_svg_layer` draws an imported SVG asset.
 - `render_document` returns the vector render of the document as text.
 - `find_overlaps` returns the same pairs and order as the CLI and the HTTP API.
@@ -720,7 +735,7 @@ A change to a text layer reports the same warnings immediately, in the `warnings
 The top bar shows the connected agents and the active tool.
 Select the agent indicator to open **Activity**.
 The editor uses the MCP client name when a hosted write has no explicit actor label.
-`get_document_state` answers with the `revision` of the page from 1.17.5. `update_canvas` and `apply_operations` take it as `expectedRevision`. From 1.17.7, `add_chart_layer`, `add_table_layer`, `add_qr_layer` and `regenerate_layer` take it too. The other tools ignore `expectedRevision`. `create_project`, `export_document`, `render_variants`, and the font tools ignore `expectedVersion`. When the running editor is too old for a check, the MCP server refuses the call and names the version, and nothing changes.
+`get_document_state` answers with the `revision` of the page from 1.17.5. `update_canvas` and `apply_operations` take it as `expectedRevision`. From 1.17.7, `add_chart_layer`, `add_table_layer`, `add_qr_layer` and `regenerate_layer` take it too. From 1.17.11, each other tool that writes refuses `expectedRevision`. `create_project`, `export_document`, `render_variants`, and the font tools refuse `expectedVersion`. Earlier, these tools ignored it. When the running editor is too old for a check, the MCP server refuses the call and names the version, and nothing changes.
 
 MCP undo and redo check `expectedVersion` when you supply it. From 1.17.7, they also take `expectedTransaction`: the `transaction` of the step in `undoStep` or `redoStep` of `list_pages`. When another step is next, the tool refuses, and nothing changes. Both checks also apply to a dry run.
 The MCP server provides 65 tools.

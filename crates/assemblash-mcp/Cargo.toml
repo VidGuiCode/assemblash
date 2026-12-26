@@ -24,6 +24,9 @@ rmcp = { version = "3.9.0", default-features = false, features = [
     "transport-streamable-http-server",
 ] }
 schemars = "1.2.2"
+# The check of a message before the hosted endpoint reads it. The same crate,
+# with no other feature, that `assemblash-server` mounts the endpoint with.
+axum = { version = "0.8.9", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.151", features = ["preserve_order"] }
 thiserror = "2.0.19"

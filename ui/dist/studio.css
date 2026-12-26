@@ -597,10 +597,11 @@ body.stopped .topbar-actions { opacity: 0.45; pointer-events: none; }
   width: var(--structure-width); min-width: 0; min-height: 0; overflow: hidden;
 }
 /* Hide all panels: only the canvas, the zoom pill and the status line stay. */
-.toolrail, .add-panel, .structure, .contextual-toolbar { transition: opacity var(--transition-fast), visibility var(--transition-fast); }
+/* A panel that shows again can have the keyboard at once, so only the way out has a time for the visibility. */
+.toolrail, .add-panel, .structure, .contextual-toolbar { transition: opacity var(--transition-fast); }
 .workspace.panels-hidden { --rail-space: 0px; --drawer-space: 0px; --inspector-space: 0px; --pill-space: 0px; --rail-bottom-space: 0px; }
 .workspace.panels-hidden > .toolrail, .workspace.panels-hidden > .add-panel,
-.workspace.panels-hidden > .structure, .workspace.panels-hidden .contextual-toolbar { visibility: hidden; opacity: 0; pointer-events: none; }
+.workspace.panels-hidden > .structure, .workspace.panels-hidden .contextual-toolbar { visibility: hidden; opacity: 0; pointer-events: none; transition: opacity var(--transition-fast), visibility var(--transition-fast); }
 #properties-panel { min-width: 0; overflow-x: hidden; }
 .property-grid, .position-fields { display: grid; min-width: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
 .field { display: grid; min-width: 0; gap: var(--space-1); color: var(--color-ink-soft); font-size: var(--text-sm); }

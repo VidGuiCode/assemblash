@@ -310,7 +310,7 @@ fn interrupted_insert(at: &'static str) -> (tempfile::TempDir, DocumentId) {
     single_page(dir.path());
     let ids = &mut UlidIdSource;
     let mut pages = ProjectPages::open(dir.path(), None).unwrap();
-    pages
+    let second = pages
         .insert_blank(1, A4_W, A4_H, &human(), None, ids)
         .unwrap();
     stop_at(Some(at));
@@ -324,7 +324,8 @@ fn interrupted_insert(at: &'static str) -> (tempfile::TempDir, DocumentId) {
         .filter_map(Result::ok)
         .filter(|e| e.path().is_dir())
         .map(|e| DocumentId::new(e.file_name().to_string_lossy().into_owned()))
-        .max()
+        // Two ids of one millisecond have no order.
+        .find(|page| *page != second)
         .unwrap();
     (dir, new_page)
 }

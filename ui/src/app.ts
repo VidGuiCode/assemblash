@@ -68,6 +68,8 @@ import { mountLayoutGuides } from "./layout-guides-mantine.js";
 import { mountStepQuestion } from "./step-question-mantine.js";
 import { StepLedger, type Direction } from "./steps.js";
 import { dropdownOf, KEY_CONTROLS, KeyboardOwner, panelHome, placeOf } from "./panel-focus.js";
+import { buttonHasKeys, buttonUse, clickFor, layerMoved, leaveButton, studioActs, tabUsed } from "./used-button.js";
+import { enterPresses } from "./enter-key.js";
 import { pressHold } from "./press-hold.js";
 import { CHART_TYPE_LABELS, mountGeneratedDialog } from "./generated-mantine.js";
 import { mountSettings, type SettingsGroup } from "./settings-mantine.js";
@@ -533,6 +535,8 @@ function localizedSpan(key: MessageKey): HTMLSpanElement {
 const settings = mountSettings();
 const palette = mountCommandPalette(el("command-palette-root"));
 let layerQuery = "";
+/** The layer whose name field the list opens. A new object for each request. */
+let layerRename: { id: string } | null = null;
 let historySnapshot: api.HistoryResponse | null = null;
 let activeDock: DockView = "layers";
 /** The layers and their order from the start of a drag in the Layers panel. */
@@ -670,7 +674,6 @@ const dom = {
   overlay: el<HTMLDivElement>("overlay"),
   pageStack: el<HTMLDivElement>("page-stack"),
   structure: el<HTMLElement>("structure-panel"),
-  layers: el<HTMLUListElement>("layers"),
   layerSearch: el<HTMLInputElement>("layer-search"),
   inspector: el<HTMLDivElement>("inspector"),
   advancedInspector: el<HTMLDivElement>("advanced-inspector"),
@@ -748,7 +751,7 @@ mountStatusChrome(
 mountAgentIndicator(el<HTMLElement>("agents-indicator-root"));
 
 const projectPicker = mountProjectPicker({
-  openProject: (projectId) => openFromQueue(projectId),
+  openProject: (projectId) => { tabUsed(); openFromQueue(projectId); },
   search: () => { void guard("search", async () => { await loadProjects(undefined, true); }, "read"); },
   openPageSet: (name) => {
     cancelDrag();
@@ -2023,7 +2026,7 @@ setPageActions({
     if (content) heldBases.add(content);
   },
   duplicate: () => { if (openedPages) duplicatePageOf(openedPages.page, openedPages.basis); },
-  addImages: () => { imagesFor = openedPages; pageImagesInput.click(); },
+  addImages: () => { imagesFor = openedPages; clickFor(pageImagesInput); },
   moveUp: () => movePage(-1),
   moveDown: () => movePage(1),
   remove: () => { if (openedPages) removePage(openedPages); },
@@ -2659,16 +2662,18 @@ function refreshPreviews(): void {
   refreshRegion();
 }
 
-function drawLayers(): void {
+/** `now`: the panel is drawn before this returns. */
+function drawLayers(now = false): void {
   structurePanel.setSnapshot({
     document: state.document,
     selectedIds: state.selection,
     pressed: selectionPresses.held(),
     query: layerQuery,
+    rename: layerRename,
     history: historySnapshot,
     dock: activeDock,
     thumbnails: layerThumbnailSource(),
-  });
+  }, now);
 }
 
 let thumbnailProject: string | null = null;
@@ -4758,6 +4763,8 @@ function beginSlotEdit(row: HTMLElement, slot: api.Slot): void {
   }));
   row.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
+      // Cancel does what its label says. The browser presses it.
+      if (event.target instanceof Node && cancelHost.contains(event.target)) { event.stopPropagation(); return; }
       event.preventDefault();
       finish(true);
     }
@@ -4859,7 +4866,7 @@ interface Basis {
   /** The document that was compared last, with the same state. */
   checked: Document | null;
 }
-interface PendingEdit { target: EditTarget; operations: api.OperationBatchCommand[]; layers: string[]; basis: Basis | null; dropped: boolean; started: number; selection: readonly string[]; opened: Basis | null }
+interface PendingEdit { target: EditTarget; operations: api.OperationBatchCommand[]; layers: string[]; basis: Basis | null; dropped: boolean; started: number; selection: readonly string[]; opened: Basis | null; button: number }
 /** The edits on their way, in the order of the person. */
 const pendingEdits = new Set<PendingEdit>();
 /** The bases of what is open: the text editor, a menu, a dialog. */
@@ -5123,7 +5130,7 @@ function showEdits(doc: Document): boolean {
 
 /** Puts an edit on its way and shows it, when its page is on the screen. */
 function startEdit(target: EditTarget, operations: api.OperationBatchCommand[], basis = basisNow(target, operations)): PendingEdit {
-  const edit: PendingEdit = { target, operations, layers: layersOfEdit(operations), basis, dropped: false, started: ++editsStarted, selection: state.selection, opened: actingFor };
+  const edit: PendingEdit = { target, operations, layers: layersOfEdit(operations), basis, dropped: false, started: ++editsStarted, selection: state.selection, opened: actingFor, button: buttonUse() };
   pendingEdits.add(edit);
   if (state.document && targetIsShown(target) && hasGeometry(edit) && showEdits(state.document)) {
     // Geometry changes the canvas handles immediately. Rebuild the inspector
@@ -5219,7 +5226,10 @@ async function writeEdit(
     throw error;
   }
   pendingEdits.delete(edit);
-  if (result.created?.length && targetIsShown(target) && selectionIsFree(edit)) state.selection = lastCreated = result.created;
+  if (result.created?.length && targetIsShown(target) && selectionIsFree(edit)) {
+    state.selection = lastCreated = result.created;
+    leaveButton(edit.button);
+  }
   // The response carries the document when the server offers it: the
   // read-after-write round trip disappears, and the version the next
   // queued action sends is the one this write produced.
@@ -6473,17 +6483,29 @@ function setZoom(next: number | null, anchor = viewportCentre()): void {
   touchView();
 }
 
-function beginInlineTextEdit(id: string): void {
-  const target = shownTarget();
-  if (!state.document || !target) return;
-  // The text and the basis come from the same document, the one on the page now.
+/**
+ * The text layer that the editor on the page can open for, and where its
+ * parents put it. Without an answer, no editor opens: the layer is no text, it
+ * is locked, or it is in a rotated group. The commands ask this too, because
+ * the next key of the person is for the editor.
+ */
+function inlineTextPlace(id: string) {
+  if (!state.document) return null;
   const flat = api.flatten(api.layersOf(state.document));
-  const found = flat.find(({ layer: one }) => one.id === id);
-  const layer = found?.layer;
-  if (layer?.type !== "text" || !editableLayer(layer)) return;
-  const offset = ancestorOffset(flat, found?.parent ?? null);
+  const found = flat.find(({ layer }) => layer.id === id);
+  if (found?.layer.type !== "text" || !editableLayer(found.layer)) return null;
+  const offset = ancestorOffset(flat, found.parent);
+  return offset && { layer: found.layer, offset };
+}
+
+/** `button` is the use of a button that was there when the person asked for this. */
+function beginInlineTextEdit(id: string, button = buttonUse()): void {
+  const target = shownTarget();
+  // The text and the basis come from the same document, the one on the page now.
+  const place = inlineTextPlace(id);
   const basis = basisOf(target);
-  if (!offset || !basis) return;
+  if (!state.document || !target || !place || !basis) return;
+  const { layer, offset } = place;
   dom.overlay.querySelector(".inline-text-editor")?.remove();
   // Text that was not saved comes back. When it was typed on another text than
   // the layer has now, a warning stays beside it, and only Ctrl+Enter saves it.
@@ -6524,6 +6546,7 @@ function beginInlineTextEdit(id: string): void {
   const own = state;
   own.editingText = { id: layer.id, original: layer.text };
   heldBases.add(basis);
+  leaveButton(button);
   textarea.focus();
   textarea.select();
   let finished = false;
@@ -6548,6 +6571,7 @@ function beginInlineTextEdit(id: string): void {
     }
     textDrafts.delete(key);
     if (action === "discard" || !typed) return drawOverlay();
+    const used = buttonUse();
     void send("edit text", { op: "update", id: layer.id, text: next } as Operation, (error) => {
       const shown = state.document && targetIsShown(target) ? state.document : null;
       const now = shown && api.flatten(api.layersOf(shown)).find((one) => one.layer.id === layer.id)?.layer;
@@ -6559,7 +6583,7 @@ function beginInlineTextEdit(id: string): void {
         return;
       }
       textDrafts.set(key, { text: next, from: layer.text });
-      if (now?.type === "text" && !state.drag && !pendingResize && !state.editingText && !queue.size) beginInlineTextEdit(now.id);
+      if (now?.type === "text" && !state.drag && !pendingResize && !state.editingText && !queue.size) beginInlineTextEdit(now.id, used);
       if (state.editingText?.id !== layer.id) say(translate("status.textKept"), "error");
       else if (error instanceof api.ApiError && error.code === "versionConflict") say(translate("status.textKeptOpen"), "error");
     }, target, basis);
@@ -6778,6 +6802,8 @@ function moveLayerOrder(where: "front" | "forward" | "backward" | "back"): void 
 }
 
 function openContextMenu(x: number, y: number): void {
+  // The menu is for the layers, so the person is there now.
+  leaveButton();
   contextMenuController.open(selectionCommands(selectedLayers(), openFor("menu")), x, y);
 }
 
@@ -6792,9 +6818,16 @@ function selectionCommands(layers: Layer[], opened: Basis | null): ContextMenuIt
   const add = (labelKey: MessageKey, icon: string, run: () => void, disabled = false, needs?: "layers" | "page"): void => {
     items.push({ kind: "item", key: labelKey, icon, disabled, run: () => { actOn(opened, run, needs); } });
   };
+  /** The next keys are for the field. When none opens, they are not for the layer. */
+  const addField = (labelKey: MessageKey, open: () => void, disabled: boolean): void => {
+    items.push({ kind: "item", key: labelKey, icon: "ph-pencil-simple", disabled, run: () => {
+      actOn(opened, open, "layers");
+      if (!document.activeElement?.matches(".layer-rename, .inline-text-editor")) tabUsed();
+    } });
+  };
   const divider = (): void => { items.push({ kind: "separator" }); };
   if (one?.type === "text") {
-    add("context.editText", "ph-pencil-simple", () => beginInlineTextEdit(one.id), !editable, "layers");
+    addField("context.editText", () => beginInlineTextEdit(one.id), !inlineTextPlace(one.id));
     divider();
   }
   add("context.cut", "ph-scissors", () => { if (copySelection()) deleteSelection("cut layers"); }, !editable);
@@ -6820,15 +6853,7 @@ function selectionCommands(layers: Layer[], opened: Basis | null): ContextMenuIt
   add(one?.visible === false ? "context.show" : "context.hide", one?.visible === false ? "ph-eye" : "ph-eye-slash", () => {
     if (one) void send(one.visible === false ? "show layer" : "hide layer", { op: "setVisible", id: one.id, visible: one.visible === false } as Operation);
   }, !one || !editable);
-  add("context.rename", "ph-pencil-simple", () => {
-    if (!one) return;
-    showDock("layers");
-    const row = dom.layers.querySelector<HTMLElement>(`[data-id="${CSS.escape(one.id)}"]`);
-    if (row) {
-      row.focus();
-      row.dispatchEvent(new KeyboardEvent("keydown", { key: "F2", bubbles: true }));
-    }
-  }, !one || !editable, "layers");
+  addField("context.rename", () => { if (one) renameLayer(one.id); }, !one || !editable);
   divider();
   add("context.alignLeft", "ph-align-left-simple", () => alignFromContextMenu("left"), !editable);
   add("context.alignHorizontalCenters", "ph-align-center-horizontal", () => alignFromContextMenu("centerHorizontal"), !editable);
@@ -7473,6 +7498,12 @@ function panelsHidden(): boolean {
   return dom.workspace.classList.contains("panels-hidden");
 }
 
+/** The person hides or shows the panels, and goes on with the page or in another place. */
+function togglePanels(): void {
+  leaveButton();
+  setPanelsHidden(!panelsHidden());
+}
+
 /** Hides or shows the rail, the drawer, the inspector and the contextual pill. */
 function setPanelsHidden(hidden: boolean, announce = true): void {
   if (hidden === panelsHidden()) return;
@@ -7600,6 +7631,7 @@ class NoFonts extends Error {}
 async function createTextPreset(preset: TextPreset): Promise<void> {
   const target = shownTarget();
   if (!target) return;
+  const button = buttonUse();
   await queueEdit(`add ${preset}`, startEdit(target, []), (on, doc) => writeTextPreset(preset, on, doc), {
     done: ({ created }) => {
       const presetKey = { plain: "text.plain", heading: "text.heading", subheading: "text.subheading", body: "text.body", caption: "text.caption" }[preset] as MessageKey;
@@ -7607,7 +7639,7 @@ async function createTextPreset(preset: TextPreset): Promise<void> {
       // The editor opens only for the new text. The person can have selected
       // another layer while the new text was on its way.
       const [added] = created ?? [];
-      if (added && state.selection.join() === added) beginInlineTextEdit(added);
+      if (added && state.selection.join() === added) beginInlineTextEdit(added, button);
     },
     // Text needs a font, and this is a browser: sending somebody to a command
     // line for the one thing the page just refused to do is the defect, not
@@ -8014,10 +8046,26 @@ dom.stageViewport.addEventListener("drop", (event) => {
   addAssetFile(file, file.type === "image/svg+xml" ? "svg" : "image", point);
 });
 
-function showDock(view: DockView): void {
+/**
+ * Shows the row of a layer in the list, and opens its name field. Both are
+ * drawn now, so no key and no press can come before the field has the keyboard.
+ */
+function renameLayer(id: string): void {
+  const button = buttonUse();
+  if (compactLayout()) closeAddPanel();
+  setStructureOpen(true);
+  // The search of the list can hide the layer.
+  if (!document.querySelector(`#layers .layer[data-id="${CSS.escape(id)}"]`)) layerQuery = "";
+  openFor("rename", [id]);
+  layerRename = { id };
+  showDock("layers", true);
+  if (document.activeElement?.matches(".layer-rename")) leaveButton(button);
+}
+
+function showDock(view: DockView, now = false): void {
   activeDock = view;
   if (state.project) savePanelPreference("view", view);
-  drawLayers();
+  drawLayers(now);
 }
 
 dom.historyShortcut.addEventListener("click", () => showDock("history"));
@@ -8160,7 +8208,7 @@ dom.zoomIn.addEventListener("click", () => setZoom(currentZoomScale() * 1.2));
 dom.zoomValue.addEventListener("click", () => setZoom(null));
 dom.zoom100.addEventListener("click", () => setZoom(1));
 dom.zoomFit.addEventListener("click", () => setZoom(null));
-dom.panelsToggle.addEventListener("click", () => setPanelsHidden(!panelsHidden()));
+dom.panelsToggle.addEventListener("click", togglePanels);
 // The canvas settings are in the Properties view while no layer is selected.
 dom.editCanvas.addEventListener("click", () => {
   contextMenuController.close();
@@ -8309,6 +8357,8 @@ dom.stageViewport.addEventListener("pointerdown", (event) => {
   event.preventDefault();
   event.stopPropagation();
   finishActivePan?.();
+  // The press is for the page, also when it starts on a button beside a page.
+  leaveButton();
   let last = { x: event.clientX, y: event.clientY };
   dom.stageViewport.classList.add("panning");
   const move = (next: PointerEvent): void => {
@@ -8340,8 +8390,9 @@ dom.stageViewport.addEventListener("pointerdown", (event) => {
       click.preventDefault();
       click.stopPropagation();
     };
+    const end = studioActs();
     window.addEventListener("click", swallow, { capture: true, once: true });
-    window.setTimeout(() => window.removeEventListener("click", swallow, { capture: true }), 0);
+    window.setTimeout(() => { window.removeEventListener("click", swallow, { capture: true }); end(); }, 0);
   };
   finishActivePan = finish;
   window.addEventListener("pointermove", move);
@@ -8424,29 +8475,29 @@ function typingInAField(target: EventTarget | null): boolean {
 function showCommands(): void {
   if (state.drag || pendingResize || state.editingText || settings.isOpen() || palette.isOpen()) return;
   const commands: StudioCommand[] = [];
-  const action = (key: MessageKey, icon: string, run: () => void, group: MessageKey = "commands.actions", keywords?: string) => {
+  const action = (key: MessageKey, icon: string, run: () => void, group: MessageKey = "commands.actions", keywords?: string, now?: boolean) => {
     const shortcut = SHORTCUTS.find((item) => item.label === key);
-    commands.push({ id: key, label: translate(key), group: translate(group), icon, run, keywords,
+    commands.push({ id: key, label: translate(key), group: translate(group), icon, run, keywords, now,
       hint: shortcut ? shortcutHint(shortcut.id) : undefined });
   };
-  action("projects.newButton", "ph-plus", () => dom.newProject.click());
-  action("settings.openButton", "ph-gear-six", () => dom.settings.click());
+  action("projects.newButton", "ph-plus", () => clickFor(dom.newProject));
+  action("settings.openButton", "ph-gear-six", () => clickFor(dom.settings));
   action("shortcuts.title", "ph-keyboard", palette.shortcuts);
-  action("agents.dialogTitle", "ph-plugs-connected", () => dom.agents.click());
+  action("agents.dialogTitle", "ph-plugs-connected", () => clickFor(dom.agents));
   action("fonts.openTools", "ph-text-aa", () => { void guard("fonts", () => openFontManager(), "read"); });
   const doc = state.document;
   if (doc) {
     action("home.button", "ph-house", requestHome);
-    action("export.openButton", "ph-export", () => dom.exportButton.click());
-    action("projects.reloadButton", "ph-arrows-clockwise", () => dom.reload.click());
-    if (!dom.undo.disabled) action("history.undo", "ph-arrow-counter-clockwise", () => dom.undo.click());
-    if (!dom.redo.disabled) action("history.redo", "ph-arrow-clockwise", () => dom.redo.click());
-    action("shortcuts.panelsToggle", "ph-sidebar", () => dom.panelsToggle.click());
+    action("export.openButton", "ph-export", () => clickFor(dom.exportButton));
+    action("projects.reloadButton", "ph-arrows-clockwise", () => clickFor(dom.reload));
+    if (!dom.undo.disabled) action("history.undo", "ph-arrow-counter-clockwise", () => clickFor(dom.undo));
+    if (!dom.redo.disabled) action("history.redo", "ph-arrow-clockwise", () => clickFor(dom.redo));
+    action("shortcuts.panelsToggle", "ph-sidebar", () => clickFor(dom.panelsToggle));
     // The English word too: many programs use it in each language.
     const guideWords = `guide ${translate("guides.section")}`;
-    action("editor.canvasSizeBackground", "ph-frame-corners", () => dom.editCanvas.click(), undefined, guideWords);
+    action("editor.canvasSizeBackground", "ph-frame-corners", () => clickFor(dom.editCanvas), undefined, guideWords);
     action("guides.add", "ph-line-segments", () => {
-      dom.editCanvas.click();
+      clickFor(dom.editCanvas);
       const field = document.querySelector<HTMLInputElement>("#guide-new-position");
       field?.focus();
       field?.scrollIntoView({ block: "center" });
@@ -8464,12 +8515,15 @@ function showCommands(): void {
       });
     }
     for (const [, key, button] of addSections) {
-      if (button !== dom.addFonts) action(key, "ph-plus", () => button.click());
+      if (button !== dom.addFonts) action(key, "ph-plus", () => clickFor(button));
     }
     for (const item of selectionCommands(selectedLayers(), openFor("palette"))) {
-      if (item.kind === "item" && !item.disabled) action(item.key, item.icon, item.run, "editor.selectionTools");
+      if (item.kind !== "item" || item.disabled) continue;
+      // These two open a field, and the next key is for it.
+      const now = item.key === "context.rename" || item.key === "context.editText";
+      action(item.key, item.icon, item.run, "editor.selectionTools", undefined, now);
     }
-    action("canvas.zoomFitButton", "ph-corners-out", () => dom.zoomFit.click(), "canvas.zoomLabel");
+    action("canvas.zoomFitButton", "ph-corners-out", () => clickFor(dom.zoomFit), "canvas.zoomLabel");
     for (const percent of [25, 50, 100, 200, 400, 800]) {
       commands.push({ id: `zoom-${percent}`, group: translate("canvas.zoomLabel"), label: `${percent}%`,
         icon: "ph-magnifying-glass", run: () => setZoom(percent / 100) });
@@ -8555,7 +8609,7 @@ window.addEventListener("keydown", (event) => {
   const panelScopes = shortcutScopes("panels.toggle", event);
   if (panelScopes.includes("global")) {
     event.preventDefault();
-    setPanelsHidden(!panelsHidden());
+    togglePanels();
     return;
   }
   // Never steal a key from someone editing a value. A guide field or a field of
@@ -8569,6 +8623,7 @@ window.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && sent && dom.structure.contains(event.target) && !dom.canvas.hidden) {
     // The person is done with the field: the arrow keys move the layer again.
     event.preventDefault();
+    leaveButton();
     dom.canvas.focus({ preventScroll: true });
     return;
   }
@@ -8589,7 +8644,7 @@ window.addEventListener("keydown", (event) => {
     && !(document.activeElement instanceof Element && document.activeElement.closest("[data-resize-handle], .rotation-handle"))
   ) {
     event.preventDefault();
-    setPanelsHidden(!panelsHidden());
+    togglePanels();
     return;
   }
   if (
@@ -8614,7 +8669,7 @@ window.addEventListener("keydown", (event) => {
   }
   if (matches("undo") || matches("redo")) {
     event.preventDefault();
-    (event.shiftKey ? dom.redo : dom.undo).click();
+    clickFor(event.shiftKey ? dom.redo : dom.undo);
     return;
   }
 
@@ -8686,6 +8741,7 @@ window.addEventListener("keydown", (event) => {
 
   const layer = selectedLayer();
   const layers = selectedLayers();
+  if (event.key === "Enter" && enterPresses(event.target)) return;
   if (matches("edit") && layer?.type === "text" && editableLayer(layer)) {
     event.preventDefault();
     beginInlineTextEdit(layer.id);
@@ -8695,6 +8751,7 @@ window.addEventListener("keydown", (event) => {
 
   if (matches("delete")) {
     event.preventDefault();
+    if (buttonHasKeys()) return;
     deleteSelection();
     return;
   }
@@ -8713,6 +8770,7 @@ window.addEventListener("keydown", (event) => {
     event.preventDefault();
     const ids = outermost(layers.map((one) => one.id));
     const target = shownTarget();
+    layerMoved();
     void sendBatch("nudge selection", ids.map((id) => ({ op: "move", id, dx: nudge[0], dy: nudge[1] } as Operation)), target, basisOf(target, ids));
   }
 });
@@ -8983,13 +9041,15 @@ async function activityTarget(entry: ActivityEntry): Promise<boolean> {
   return true;
 }
 
-function focusLayer(id: string): void {
+/** `button` is the use of a button that was there when the person asked for this. */
+function focusLayer(id: string, button = buttonUse()): void {
   const bounds = state.document && activityBox(state.document, id);
   if (!bounds) {
     say(translate("activity.layerMissing"), "error");
     return;
   }
   state.selection = [id];
+  leaveButton(button);
   drawOverlay();
   drawInspector();
   drawLayers();
@@ -9013,6 +9073,7 @@ function focusLayer(id: string): void {
  * while following is off.
  */
 function showReviewed(entry: ReviewTarget): void {
+  const button = buttonUse();
   void guardProject("show page", async (project) => {
     await showPage(entry.pageId);
     // Another project or page is on the screen when the page is gone.
@@ -9021,9 +9082,10 @@ function showReviewed(entry: ReviewTarget): void {
       say(translate("activity.layerMissing"), "error");
       return;
     }
-    if (entry.layerId !== null) focusLayer(entry.layerId);
+    leaveButton(button);
+    if (entry.layerId !== null) focusLayer(entry.layerId, button);
     else if (entry.canvas) {
-      dom.editCanvas.click();
+      clickFor(dom.editCanvas);
       // The panel shows the new form a moment later. Before that, the field
       // takes no focus.
       const field = () => document.querySelector<HTMLInputElement>("#canvas-margins-top");
@@ -9049,9 +9111,10 @@ configureActivity({
     document.getElementById("activity-tab")?.focus();
   },
   focus(entry) {
+    const button = buttonUse();
     void guard("focus layer", async () => {
       if (!entry.canFocus || !entry.layerId || !await activityTarget(entry)) return;
-      focusLayer(entry.layerId);
+      focusLayer(entry.layerId, button);
     }, "read");
   },
   undo(entry) {

@@ -4968,6 +4968,10 @@ test("editor interaction journeys use the real compiled interface", { timeout: J
     fixture.reset();
     await openProject(page, fixture);
     await waitForSaved(page);
+    // The test before leaves Properties open. A row of a hidden list cannot get
+    // a double click, and a name field that cannot have the keyboard closes.
+    await page.click("#layers-tab");
+    await page.waitFor(`document.querySelector('.layer[data-id="layer_text"] .name').getBoundingClientRect().width > 0`, "the layer list to show");
 
     // Enter commits exactly one rename operation.
     fixture.writes.length = 0;

@@ -1,4 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { Group, Kbd, Modal, Stack, Text, TextInput, UnstyledButton } from "@mantine/core";
 import { t } from "./i18n.js";
 import { commandIndex, searchCommands, type SearchItem } from "./command-search.js";
@@ -9,6 +10,8 @@ export interface StudioCommand extends SearchItem {
   id: string;
   icon: string;
   hint?: string;
+  /** Runs in the task of the choice, so the next key is for what it opens. */
+  now?: boolean;
   run(): void;
 }
 
@@ -96,6 +99,8 @@ export function mountCommandPalette(target: HTMLElement) {
     return <Modal opened={view !== null} onClose={close} size="lg" id="command-dialog" transitionProps={{ duration: 0 }}
       title={t(view === "shortcuts" ? "shortcuts.title" : "commands.title")} closeButtonProps={{ "aria-label": t("common.close") }}>
       {view === "shortcuts" ? <Shortcuts /> : view && <Search commands={view} choose={(item) => {
+        // The search must be closed first, or it takes the keyboard back from what opens.
+        if (item.now) { flushSync(close); item.run(); return; }
         close();
         requestAnimationFrame(() => item.run());
       }} />}

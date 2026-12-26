@@ -1138,6 +1138,14 @@ impl Backend {
         Ok(summary)
     }
 
+    /// The name of the project when this server holds only one.
+    pub(crate) fn single_project_name(&self) -> Option<&str> {
+        match &self.root {
+            Root::Workspace(_) => None,
+            Root::SingleProject { name, .. } => Some(name),
+        }
+    }
+
     /// The font store this server renders with.
     pub(crate) fn font_store(&self) -> Result<assemblash_renderer::FontStore, ApiError> {
         self.fonts()
@@ -1330,12 +1338,7 @@ impl Backend {
                 // something else.
                 if let Some(asked) = project {
                     if asked != name {
-                        return Err(ApiError::new(
-                            axum_status_not_found(),
-                            "noSuchProject",
-                            format!("this server holds only {name:?}, and was asked for {asked:?}"),
-                        )
-                        .with_details(serde_json::json!({ "id": asked, "holds": name })));
+                        return Err(holds_another_project(name, asked));
                     }
                 }
                 self.single_session(directory)
@@ -1480,6 +1483,16 @@ impl Backend {
             Ok((self.project_name(project), session.document().clone()))
         })
     }
+}
+
+/// The refusal of a server with one project, for another one.
+pub(crate) fn holds_another_project(name: &str, asked: &str) -> ApiError {
+    ApiError::new(
+        axum_status_not_found(),
+        "noSuchProject",
+        format!("this server holds only {name:?}, and was asked for {asked:?}"),
+    )
+    .with_details(serde_json::json!({ "id": asked, "holds": name }))
 }
 
 pub(crate) fn no_such_layer(id: &str) -> ApiError {

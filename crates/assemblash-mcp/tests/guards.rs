@@ -2,8 +2,9 @@
 //!
 //! An argument that a tool does not know was ignored. So `delete_project`
 //! with `dryRun: true` deleted the project. The same calls run here against
-//! the three ways an agent reaches a tool: the stdio server, the endpoint of
-//! the editor, and the relay to a running editor.
+//! each way an agent reaches a tool: the stdio server of a workspace and of
+//! one project, the endpoint of the editor, and the relay to a running
+//! editor.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -70,7 +71,7 @@ fn editor(root: &Path) -> (Process, String) {
 /// One way to reach the tools.
 enum Agent {
     Stdio {
-        _child: Process,
+        child: Process,
         stdin: ChildStdin,
         stdout: BufReader<std::process::ChildStdout>,
     },
@@ -82,9 +83,13 @@ enum Agent {
 
 impl Agent {
     fn stdio(root: &Path) -> Self {
+        Self::spawn("--workspace", root)
+    }
+
+    fn spawn(place: &str, folder: &Path) -> Self {
         let mut child = Command::new(support::binary())
-            .args(["mcp", "--workspace"])
-            .arg(root)
+            .args(["mcp", place])
+            .arg(folder)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -93,7 +98,7 @@ impl Agent {
         Self::Stdio {
             stdin: child.stdin.take().unwrap(),
             stdout: BufReader::new(child.stdout.take().unwrap()),
-            _child: Process(child),
+            child: Process(child),
         }
         .initialized()
     }
@@ -104,6 +109,17 @@ impl Agent {
             session: None,
         }
         .initialized()
+    }
+
+    /// Closes the input and waits. The server gives its project back.
+    fn end(self) {
+        if let Self::Stdio {
+            mut child, stdin, ..
+        } = self
+        {
+            drop(stdin);
+            assert!(child.0.wait().unwrap().success());
+        }
     }
 
     fn initialized(mut self) -> Self {
@@ -430,6 +446,73 @@ fn refused(project: &str, pages: &[Value], layer: &Value) -> Vec<(&'static str, 
             "`expectedRevision`",
         );
     }
+
+    // A guard that another tool checks, with its correct name. This tool
+    // does not check it, and it did not say so.
+    let move_ = json!({ "project": project, "layerId": layer, "dx": 1.0, "dy": 0.0 });
+    let variants = json!({ "project": project,
+        "variants": [{ "name": "one", "values": { "tone": "#00ff00" } }] });
+    let insert = json!({ "project": project, "change": { "action": "insert" } });
+    let new = json!({ "project": created, "width": 10.0, "height": 10.0 });
+    let export = json!({ "project": project, "name": "new" });
+    for (tool, arguments, name, value) in [
+        ("move_layer", &move_, "expectedRevision", json!("1-a")),
+        ("move_layer", &move_, "expected_transaction", json!("txn_x")),
+        ("move_layer", &move_, "expectedPages", json!([pages[0]])),
+        ("undo", &delete, "expectedRevision", json!("1-a")),
+        ("change_pages", &insert, "expectedVersion", json!(1)),
+        ("change_pages", &insert, "expectedRevision", json!("1-a")),
+        ("export_document", &export, "expectedVersion", json!(1)),
+        ("export_document", &export, "expectedRevision", json!("1-a")),
+        ("render_variants", &variants, "expectedVersion", json!(1)),
+        ("create_project", &new, "expectedVersion", json!(1)),
+        ("delete_project", &delete, "expectedRevision", json!("1-a")),
+        // It selects the project for the next calls.
+        ("open_project", &delete, "expected_version", json!(9)),
+        ("open_project", &delete, "expectedRevision", json!("1-a")),
+    ] {
+        add(
+            tool,
+            with(arguments, name, value),
+            // It checks this one in another place.
+            &if (tool, name) == ("change_pages", "expectedRevision") {
+                "only in `change`, with the action removeUnchanged".to_owned()
+            } else {
+                format!("{tool} does not check")
+            },
+        );
+    }
+    add(
+        "open_project",
+        with(&delete, "dryRun", json!(true)),
+        "open_project has no dry run",
+    );
+    // In a page change, each guard but `expectedRevision` has the wrong place.
+    for (name, value) in [
+        ("expectedVersion", json!(99)),
+        ("expected_pages", json!(["x"])),
+        ("expectedTransaction", json!("txn_x")),
+    ] {
+        let change = with(&json!({ "action": "insert" }), name, value);
+        add(
+            "change_pages",
+            json!({ "project": project, "change": change }),
+            &format!("`{name}`"),
+        );
+    }
+    for (name, value) in [
+        ("dryRun", json!(true)),
+        ("dry_run", json!(true)),
+        ("expectedVersion", json!(1)),
+        ("expectedRevision", json!("1-a")),
+    ] {
+        let variant = with(&variants["variants"][0], name, value);
+        add(
+            "render_variants",
+            json!({ "project": project, "variants": [variants["variants"][0], variant] }),
+            &format!("`{name}`"),
+        );
+    }
     calls
 }
 
@@ -490,11 +573,11 @@ fn still_works(root: &Path, agent: &mut Agent) {
         "list_layers",
         "render_document",
         "validate_document",
-        "open_project",
     ] {
         agent.ok(tool, with(&used, "dryRun", json!(true)));
         agent.ok(tool, with(&used, "expected_version", json!(9)));
     }
+    agent.ok("open_project", with(&used, "dryRun", json!(false)));
     // The correct names do what they say.
     let before = files(&projects);
     let checked = agent.ok(
@@ -510,10 +593,9 @@ fn still_works(root: &Path, agent: &mut Agent) {
     assert_eq!(checked["dryRun"], json!(true));
     assert_eq!(files(&projects), before);
 
-    // An export checks no version, and it did not say that it does.
     agent.ok(
         "export_document",
-        json!({ "project": "used", "name": "again", "expectedVersion": 1, "dryRun": false }),
+        json!({ "project": "used", "name": "again", "expectedVersion": null, "dryRun": false }),
     );
     // `false` and `null` ask for nothing, in each spelling and place.
     agent.ok(
@@ -550,6 +632,32 @@ fn the_stdio_server_obeys_or_refuses_a_guard() {
     let scratch = tempfile::tempdir().unwrap();
     let root = workspace(scratch.path());
     check(&root, &mut Agent::stdio(&root));
+}
+
+/// This server has one project, and each guard has the same meaning there.
+#[test]
+fn the_server_of_one_project_refuses_a_guard() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = workspace(scratch.path());
+    let projects = root.join("projects");
+    let mut agent = Agent::stdio(&root);
+    let (pages, layer) = project(&mut agent, "sample");
+    agent.end();
+    let mut agent = Agent::spawn("--project", &projects.join("sample"));
+    let before = files(&projects);
+    let mut broken = Vec::new();
+    for (tool, arguments, hint) in refused("sample", &pages, &layer) {
+        let answer = agent.call(tool, arguments.clone());
+        let told = answer
+            .as_ref()
+            .is_err_and(|text| text.contains("othing was changed") && text.contains(&hint));
+        let same = files(&projects) == before;
+        if !told || !same {
+            broken.push(format!("{tool} {arguments}: same files {same}, {answer:?}"));
+        }
+    }
+    assert!(broken.is_empty(), "{}", broken.join("\n"));
+    agent.end();
 }
 
 #[test]

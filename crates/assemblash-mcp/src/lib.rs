@@ -25,8 +25,11 @@ pub mod backend;
 mod guards;
 pub mod hosted;
 pub mod layer_schema;
+mod messages;
+mod project_stdio;
 pub mod relay;
 pub mod server;
+mod stateless;
 pub mod templates;
 pub mod write_tools;
 pub mod writes;
@@ -36,7 +39,6 @@ pub use hosted::{http_service, http_service_with_sessions, AgentSessions, Hostin
 pub use relay::relay;
 pub use server::AssemblashMcp;
 
-use rmcp::transport::stdio;
 use rmcp::ServiceExt;
 
 /// Something that stopped the server.
@@ -52,7 +54,8 @@ pub enum McpError {
     Serving(String),
 }
 
-/// Serves MCP over stdio until the client closes the connection.
+/// Serves one project over stdio until the client closes the connection. For
+/// a workspace, see [`relay()`].
 ///
 /// The client owns the lifetime: an MCP server is spawned by the agent and
 /// exits when its standard input closes.
@@ -64,7 +67,12 @@ pub async fn serve(backend: Backend) -> Result<(), McpError> {
     // person whose agent simply closed a pipe.
     let projects = backend.clone();
 
-    let started = AssemblashMcp::new(backend).serve(stdio()).await;
+    let transport = project_stdio::ProjectStdio::new(
+        tokio::io::stdin(),
+        tokio::io::stdout(),
+        backend.single_project_name().unwrap_or_default().to_owned(),
+    );
+    let started = AssemblashMcp::new(backend).serve(transport).await;
     let service = match started {
         Ok(service) => service,
         Err(error) => {

@@ -8,6 +8,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 The document schema version is tracked separately from the release version; a
 schema change is always noted explicitly.
 
+## [1.17.11] — 2026-12-26
+
+**Safer agent messages and keyboard after buttons**
+
+`schemaVersion` stays 1. The document format, the operations, the export formats and the list of MCP tools do not change. After the update, start your agents again too: `assemblash mcp` keeps its version until then.
+
+The checks ran in a headless browser, on Linux. They did not run on a real screen, on Windows or on macOS.
+
+### Fixed
+
+Each of these faults was also in 1.17.10.
+
+- MCP: `delete_project` with `dryRun` two times in one message, first `true` and then `false`, deleted the project. So did `dryRun` beside `arguments`. Now a call with two equal names in one object is refused, and a guard in a place where no tool reads it is refused too. The guards are `dryRun`, `expectedVersion`, `expectedRevision`, `expectedTransaction` and `expectedPages`, with the exceptions in the [automation guide](docs/automation.md). This applies to `assemblash mcp`, to `assemblash mcp --project` and to `/mcp`.
+- MCP: with `project`, `pageId`, `layerId` or another target beside `arguments`, a call could work on another project or page. Now it is refused, also for the tools that only read. The same value as in `arguments` is permitted.
+- MCP: an agent that sends no `initialize` (protocol 2026-07-28) works through a running editor. Before, each call failed when the editor started after the agent. An agent that did nothing kept its projects locked for the editor.
+- MCP: when the answer to a change does not arrive, `assemblash mcp` says that it is not known if the change was made. Before, it said to send the request again, and the change could be made two times. A request that the agent cancelled gets no such message.
+- MCP: when an editor started while the agent did not read its answers, one request could get an error and then a success. Now it gets one answer.
+- Studio: after a button of the Properties panel, the page bar, the project tabs or the activity list, also the list on Home, and after you open a project in the project menu, Backspace and Delete remove no layer. Before, the button lost the keyboard when the panel was drawn again, and the key deleted the selected layer. Select the layer again, or press on the page, to delete it.
+- Studio: **Rename in Layers**, in the menu of a layer and in the command search, opens the name field in the Layers panel. Before, no field showed, and the keys that you pressed were for Studio: Backspace deleted the layer.
+- Studio: after **Edit text** in the command search, the next key is for the text. Before, Backspace could delete the layer when Studio was slow to open the text.
+- Studio: **Edit text** is not available, in the menu of a layer and in the command search, for a text in a rotated group. Studio cannot open such a text on the page. Before, the command did nothing, and the next Backspace deleted the layer. To edit the text, set the rotation of the group to 0. When **Edit text** or **Rename in Layers** opens no field, because another client changed the layer, Backspace and Delete remove no layer until you press on the page or on a layer.
+- Studio: a name field in the Layers panel does not open again when its layer goes away and comes back, for example after an undo of another client. Before, the name that you typed could go to the wrong layer.
+- Studio: Enter presses the button that you reached with Tab. Before, it opened the text of the selected layer. After a press with the mouse, Enter opens the text as before.
+- Studio: a held Enter presses a button one time. Before, it made many undo steps, or it changed the text of a layer into empty lines.
+- Studio: Enter on **Cancel** cancels in the form of a slot and in the dialog for a name. Before, it saved.
+
+### Changed
+
+- MCP: a tool that writes refuses each guard that it does not check, with the exceptions in the guide. For example, `export_document` refuses `expectedVersion`, and `move_layer` refuses `expectedRevision`. `open_project` refuses `dryRun` and `expectedVersion`. Before, these calls ignored the guard.
+
+### Known limits
+
+- MCP: a guard is not found in a list, in a text with JSON or in an object of an object that the tool does not know, or in the objects that have your data, such as `values` and `properties`. It has no effect there.
+- MCP: an `assemblash mcp` of an earlier version in front of the new editor sends only the last one of two equal names. Start the agent again.
+- MCP: a cancellation that arrives before its request has no effect. An answer can still arrive after a cancellation.
+- MCP: when an agent sends a request with the id of a request that still waits, only one of the two gets an answer. MCP does not permit such an id.
+- MCP: when an agent does not read its answers, `assemblash mcp` keeps the project locked until the agent reads them or stops.
+- MCP: through a running editor, `import_asset` cannot import a file of 3 MiB or more, as before. The agent gets an error with `413`, or for a larger file the message that the editor did not answer and that it is not known if the change was made. Nothing was imported. With `assemblash mcp` and no editor, a file of 12 MiB or more gets no answer. The [automation guide](docs/automation.md) has the limits.
+- Studio: after a button of the toolbar, zoom or undo, Backspace deletes the selected layer, as before. So does Backspace after a double click on a project in the project menu.
+- Studio: after a button of a panel, Backspace can do nothing until you press on the page or select a layer. An arrow key after a project tab, zoom or undo in the command search, and an assistive tool that only moves the keyboard to a layer do not change this.
+- Studio: when another client locks or removes a layer while the command search is open, **Rename in Layers** and **Edit text** can still open their field. Studio then refuses to save, and nothing changes in the project.
+- Studio: **Edit text on canvas** in the Properties panel does nothing for a text in a rotated group, as before. Backspace deletes no layer after it.
+- Studio: when you press a button with Tab and Enter, a second Enter can open the text of the selected layer. Use Space. Enter can also open the text when Studio saves a change of the panel after you pressed Tab.
+- The other known limits of 1.17.10 stay, except those that are corrected here.
+
 ## [1.17.10] — 2026-12-25
 
 **Workflow checks and defect sweep**

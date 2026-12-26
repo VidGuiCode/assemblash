@@ -68,9 +68,15 @@ class CdpPage {
     this.nextId = 1;
     this.pending = new Map();
     this.events = [];
+    // Why no answer can come any more, and the dialog that holds the page.
+    this.lost = null;
+    this.dialog = null;
     socket.addEventListener("message", (event) => {
       const message = JSON.parse(event.data);
       if (!message.id) {
+        if (message.method === "Inspector.targetCrashed") this.lose("the page crashed");
+        if (message.method === "Page.javascriptDialogOpening") this.dialog = message.params;
+        if (message.method === "Page.javascriptDialogClosed") this.dialog = null;
         if (message.method === "Runtime.exceptionThrown") {
           this.events.push(message.params.exceptionDetails.exception?.description ?? message.params.exceptionDetails.text);
         }
@@ -87,18 +93,27 @@ class CdpPage {
     });
   }
 
+  /** Ends each command that waits. A page that is only busy keeps the time limit. */
+  lose(reason) {
+    this.lost ??= reason;
+    for (const { reject } of this.pending.values()) reject(new Error(this.lost));
+    this.pending.clear();
+  }
+
   // A command whose answer never arrives — a browser that died, a socket that
   // closed under us, an `awaitPromise` on a promise the page never settles —
   // used to leave an entry in `pending` that nothing would ever resolve.
   send(method, params = {}) {
     const id = this.nextId++;
     const answer = new Promise((resolve, reject) => {
+      if (this.lost) return reject(new Error(`${this.lost}, before ${method}`));
       this.pending.set(id, { resolve, reject });
       this.socket.send(JSON.stringify({ id, method, params }));
     });
     return withTimeout(answer, `the browser to answer ${method}`, COMMAND_MS)
       .catch((error) => {
         this.pending.delete(id);
+        if (this.dialog) error.message += `, while a dialog of the page is open (${this.dialog.type}: ${this.dialog.message})`;
         throw error;
       });
   }
@@ -255,12 +270,19 @@ export async function startBrowser(url, width = 1400, height = 900, beforeNaviga
       STARTUP_MS,
     );
     const page = new CdpPage(socket);
+    // Else a browser that is gone looks like a page that is busy.
+    socket.addEventListener("close", () => { if (!stopped) page.lose("the connection to the browser is closed"); });
+    child.once("exit", (code, signal) => { if (!stopped) page.lose(`the browser ended (${signal ?? code})`); });
     await page.send("Runtime.enable");
     await page.send("Page.enable");
+    await page.send("Inspector.enable");
     await page.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: scale === 1 ? 1 : 0, mobile: false });
     if (beforeNavigate) await beforeNavigate(page);
     await page.send("Page.navigate", { url });
     await page.waitFor(`document.readyState === "complete" && document.querySelector("#status")?.textContent?.toLowerCase().includes("ready")`, "editor startup", STARTUP_MS);
+    // A swipe to the right goes back to the empty page before this one. Studio
+    // then asks before it closes, and no command gets an answer.
+    await page.send("Page.resetNavigationHistory");
     return { page, child, profile, close: stop };
   } catch (error) {
     await stop();
