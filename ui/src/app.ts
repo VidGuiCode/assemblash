@@ -68,7 +68,7 @@ import { mountLayoutGuides } from "./layout-guides-mantine.js";
 import { mountStepQuestion } from "./step-question-mantine.js";
 import { StepLedger, type Direction } from "./steps.js";
 import { dropdownOf, KEY_CONTROLS, KeyboardOwner, panelHome, placeOf } from "./panel-focus.js";
-import { buttonHasKeys, buttonUse, clickFor, layerMoved, leaveButton, studioActs } from "./used-button.js";
+import { buttonHasKeys, buttonUse, clickFor, layerMoved, leaveButton, studioActs, tabUsed } from "./used-button.js";
 import { enterPresses } from "./enter-key.js";
 import { pressHold } from "./press-hold.js";
 import { CHART_TYPE_LABELS, mountGeneratedDialog } from "./generated-mantine.js";
@@ -535,6 +535,8 @@ function localizedSpan(key: MessageKey): HTMLSpanElement {
 const settings = mountSettings();
 const palette = mountCommandPalette(el("command-palette-root"));
 let layerQuery = "";
+/** The layer whose groups the list opens. A new object for each request. */
+let layerShown: { id: string } | null = null;
 let historySnapshot: api.HistoryResponse | null = null;
 let activeDock: DockView = "layers";
 /** The layers and their order from the start of a drag in the Layers panel. */
@@ -672,7 +674,6 @@ const dom = {
   overlay: el<HTMLDivElement>("overlay"),
   pageStack: el<HTMLDivElement>("page-stack"),
   structure: el<HTMLElement>("structure-panel"),
-  layers: el<HTMLUListElement>("layers"),
   layerSearch: el<HTMLInputElement>("layer-search"),
   inspector: el<HTMLDivElement>("inspector"),
   advancedInspector: el<HTMLDivElement>("advanced-inspector"),
@@ -750,7 +751,7 @@ mountStatusChrome(
 mountAgentIndicator(el<HTMLElement>("agents-indicator-root"));
 
 const projectPicker = mountProjectPicker({
-  openProject: (projectId) => openFromQueue(projectId),
+  openProject: (projectId) => { tabUsed(); openFromQueue(projectId); },
   search: () => { void guard("search", async () => { await loadProjects(undefined, true); }, "read"); },
   openPageSet: (name) => {
     cancelDrag();
@@ -2667,6 +2668,7 @@ function drawLayers(): void {
     selectedIds: state.selection,
     pressed: selectionPresses.held(),
     query: layerQuery,
+    shown: layerShown,
     history: historySnapshot,
     dock: activeDock,
     thumbnails: layerThumbnailSource(),
@@ -6832,17 +6834,7 @@ function selectionCommands(layers: Layer[], opened: Basis | null): ContextMenuIt
   add(one?.visible === false ? "context.show" : "context.hide", one?.visible === false ? "ph-eye" : "ph-eye-slash", () => {
     if (one) void send(one.visible === false ? "show layer" : "hide layer", { op: "setVisible", id: one.id, visible: one.visible === false } as Operation);
   }, !one || !editable);
-  add("context.rename", "ph-pencil-simple", () => {
-    if (!one) return;
-    showDock("layers");
-    const row = dom.layers.querySelector<HTMLElement>(`[data-id="${CSS.escape(one.id)}"]`);
-    if (row) {
-      row.focus();
-      // A row in a list that does not show yet cannot have the keyboard.
-      if (document.activeElement === row) leaveButton();
-      row.dispatchEvent(new KeyboardEvent("keydown", { key: "F2", bubbles: true }));
-    }
-  }, !one || !editable, "layers");
+  add("context.rename", "ph-pencil-simple", () => { if (one) renameLayer(one.id); }, !one || !editable, "layers");
   divider();
   add("context.alignLeft", "ph-align-left-simple", () => alignFromContextMenu("left"), !editable);
   add("context.alignHorizontalCenters", "ph-align-center-horizontal", () => alignFromContextMenu("centerHorizontal"), !editable);
@@ -7515,9 +7507,7 @@ function setPanelsHidden(hidden: boolean, announce = true): void {
       templates.setOpen(false);
       dom.openTemplates.hidden = false;
     }
-    // A saved edit can take the button with the keyboard away. The person who
-    // hides the panels then works on the page too.
-    if (inPanel || (announce && focused === document.body)) {
+    if (inPanel) {
       const target = !dom.canvas.hidden ? dom.canvas
         : dom.panelsToggle.getClientRects().length > 0 ? dom.panelsToggle : dom.home;
       target.focus();
@@ -8036,6 +8026,30 @@ dom.stageViewport.addEventListener("drop", (event) => {
   };
   addAssetFile(file, file.type === "image/svg+xml" ? "svg" : "image", point);
 });
+
+/** Shows the row of a layer in the list, and opens its name field. */
+function renameLayer(id: string): void {
+  const button = buttonUse();
+  const rowOf = () => document.querySelector<HTMLElement>(`#layers .layer[data-id="${CSS.escape(id)}"]`);
+  if (compactLayout()) closeAddPanel();
+  setStructureOpen(true);
+  layerShown = { id };
+  // The search of the list can hide the layer.
+  if (!rowOf()) layerQuery = "";
+  showDock("layers");
+  // The list shows with the next drawing of the panel, and a hidden field cannot have the keyboard.
+  const open = (frames: number): void => {
+    const row = rowOf();
+    if (!row?.getClientRects().length) {
+      if (frames) requestAnimationFrame(() => open(frames - 1));
+      return;
+    }
+    leaveButton(button);
+    row.scrollIntoView({ block: "nearest" });
+    row.dispatchEvent(new KeyboardEvent("keydown", { key: "F2", bubbles: true }));
+  };
+  open(30);
+}
 
 function showDock(view: DockView): void {
   activeDock = view;

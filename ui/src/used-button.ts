@@ -24,6 +24,9 @@ let ownActs = 0;
 /** The key that goes down now. The browser moves the keyboard for Tab before the next task. */
 let keyNow: string | null = null;
 
+/** The place of each list and menu. One that closes still shows for a moment, and no button names it then. */
+const popups = new WeakMap<Element, string | null>();
+
 /** The place around an element. An open list or menu belongs to the place of its button. */
 function placeOf(element: Element): string | null {
   // The picture of another page is the page, and no button for it.
@@ -32,7 +35,8 @@ function placeOf(element: Element): string | null {
     const place = PLACES.find((one) => at!.matches(one));
     if (place) return place;
     const opener = at.id && document.querySelector(`[aria-controls="${CSS.escape(at.id)}"]`);
-    if (opener && !at.contains(opener)) return placeOf(opener);
+    if (opener && !at.contains(opener)) popups.set(at, placeOf(opener));
+    if (popups.has(at)) return popups.get(at) ?? null;
   }
   return null;
 }
@@ -50,13 +54,26 @@ function use(target: EventTarget | null): void {
   else if (place !== last?.place) last = null;
 }
 
-// An assistive tool can click without a press, so both count.
-for (const type of ["pointerdown", "click"]) window.addEventListener(type, (event) => use(event.target), true);
+/** A press came, and its click did not come yet. */
+let pressed = false;
+window.addEventListener("pointerdown", (event) => { pressed = true; use(event.target); }, true);
+// An assistive tool and a key can click without a press. The click of a press
+// says nothing new: after a release beside the button, its target is the page.
+window.addEventListener("click", (event) => {
+  const again = pressed && event.detail > 0;
+  pressed = false;
+  if (!again) use(event.target);
+}, true);
 window.addEventListener("keydown", (event) => {
-  keyNow = event.ctrlKey || event.altKey || event.metaKey ? null : event.key;
+  // In Safari, Option+Tab goes to a button.
+  keyNow = event.ctrlKey || event.metaKey || (event.altKey && event.key !== "Tab") ? null : event.key;
   window.setTimeout(() => { keyNow = null; }, 0);
 }, true);
-window.addEventListener("focusin", (event) => { if (keyMoves() === "tab") use(event.target); }, true);
+window.addEventListener("focusin", ({ target }) => {
+  if (keyMoves() === "tab") use(target);
+  // A menu that opens has the keyboard, and its place is known from now on.
+  else if (target instanceof Element) placeOf(target);
+}, true);
 
 /** Whether the person moves the keyboard now, with Tab or inside a list of buttons. Else Studio or the browser does. */
 export function keyMoves(): "tab" | "arrow" | null {
@@ -69,6 +86,11 @@ export const buttonHasKeys = (): boolean => last !== null;
 
 /** The use of a button that is there now. A command keeps it, to end only this one. */
 export const buttonUse = (): number => last?.use ?? 0;
+
+/** The person opened a project in the project menu. This is the same as a press on its tab. */
+export function tabUsed(): void {
+  last = { place: ".project-tabs", use: ++uses };
+}
 
 /** The person went to the page or to a layer with a command. */
 export function leaveButton(use = buttonUse()): void {

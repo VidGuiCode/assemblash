@@ -3418,6 +3418,17 @@ try {
     }
     return true;
   };
+  const tabTo = async (selector) => {
+    await wait(visible(selector), selector);
+    await run(`${visible(selector)}.focus();`);
+    await special("Tab", 9, { modifiers: 8 });
+    await tab();
+    await quietFrames();
+    assert.ok(await page.evaluate(`document.activeElement.matches(${JSON.stringify(selector)})`), `Tab came to ${await holder()}`);
+  };
+  const editing = () => page.evaluate(`Boolean(document.querySelector(".inline-text-editor"))`);
+  const DRAWER = `!document.querySelector("#add-panel").classList.contains("collapsed")`;
+  const closeDrawer = async () => { if (await page.evaluate(DRAWER)) await clickAt("#add-panel-close"); };
   const properties = async (name = "t") => {
     await page.click("#layers-tab");
     await select(name);
@@ -3425,7 +3436,7 @@ try {
     const closed = `[...document.querySelectorAll("#advanced-inspector .dock-section-control[aria-expanded=false]")]`;
     for (let tries = 0; tries < 5 && await page.evaluate(`${closed}.length > 0`); tries += 1) { await run(`for (const one of ${closed}) one.click();`); await settled(); }
     // The person has just selected the layer, and used no button.
-    await run(`document.querySelector("#canvas").focus();`);
+    await select(name);
     await settled();
   };
   const styled = async () => {
@@ -3474,13 +3485,21 @@ try {
     await release(end === "lose" ? "lose" : "pass", false);
     check(await keeps(), "the layer is deleted");
   });
+  const PANELS_HIDDEN = `document.querySelector(".workspace").classList.contains("panels-hidden")`;
+  const panels = async () => { await special(".", 190, { code: "Period", modifiers: 2 }); await quietFrames(); };
+  const openSearch = async () => { await ctrl("k"); await wait(`document.activeElement.id === "command-search"`, "the search"); await pause(120); };
+  const command = async (text) => { await openSearch(); await page.send("Input.insertText", { text }); await pause(150); await pressKey("Enter"); await pause(250); };
   // The person goes on: the keys are for the layer again.
   const GOES_ON = {
     "the row of the layer": async () => { await page.click("#layers-tab"); await clickAt(`.layer[data-id="${id.t}"]`); },
     "the layer on the page": () => clickAt(`.layer-hitbox[data-id="${id.t}"]`),
     "an arrow key": () => special("ArrowRight", 39),
     "zoom": () => clickAt("#zoom-in"),
-    "the hidden panels": async () => { await special(".", 190, { code: "Period", modifiers: 2 }); await quietFrames(); },
+    "the hidden panels": () => panels(),
+    "the button for the panels": () => clickAt("#panels-toggle"),
+    "the panels in the command search": () => command("Hide or show all panels"),
+    "the text in the command search, then Escape": async () => { await command("Edit text"); assert.ok(await editing(), "no text editor"); await special("Escape", 27); },
+    "the layer in the command search": () => command("Start"),
     "the menu of the layer": async () => { await special("F10", 121, { modifiers: 8 }); await wait(visible("#context-menu [role=menuitem]"), "the menu"); await special("Escape", 27); await pause(200); },
     "a field, then Escape": async () => { await clickAt("#transform-x"); await special("Escape", 27); },
   };
@@ -3490,7 +3509,7 @@ try {
     await settled();
     await go();
     check(!await keeps("t", ["Backspace"]), "the layer is there");
-    if (name === "the hidden panels") await special(".", 190, { code: "Period", modifiers: 2 });
+    if (await page.evaluate(PANELS_HIDDEN)) await panels();
   });
   await testCase("Properties, a preset, then a copy with Ctrl+D: Backspace deletes the copy", async (check) => {
     await styled();
@@ -3503,21 +3522,28 @@ try {
     await settled();
     check(length === 5 && (await read()).layers.length === 4, `${length} layers, then ${(await read()).layers.length}`);
   });
+  const cancelled = async () => {
+    await settled();
+    await edit({ op: "rename", id: id.c, name: "Theirs" });
+    await pause(200);
+    await run(`document.activeElement.blur();`);
+    await ctrl("z");
+    await wait(visible("[data-step-cancel]"), "the question");
+    await special("Escape", 27);
+    await wait(`!${visible("[data-step-cancel]")}`, "the closed question");
+    assert.equal(await holder(), "canvas");
+  };
   // These are no step to another place.
   const STAYS = {
     "Ctrl+C": () => ctrl("c"),
     "Ctrl+Z": async () => { await ctrl("z"); await settled(); },
-    "Undo in the command search": async () => { await ctrl("k"); await wait(`document.activeElement.matches("input")`, "the search"); await page.send("Input.insertText", { text: "Undo" }); await pause(150); await pressKey("Enter"); await pause(200); },
-    "a question that the person cancels": async () => {
-      await settled();
-      await edit({ op: "rename", id: id.c, name: "Theirs" });
-      await pause(200);
-      await run(`document.activeElement.blur();`);
-      await ctrl("z");
-      await wait(visible("[data-step-cancel]"), "the question");
-      await special("Escape", 27);
-      await wait(`!${visible("[data-step-cancel]")}`, "the closed question");
-    },
+    "Undo in the command search": () => command("Undo"),
+    "a drawer in the command search": () => command("Elements"),
+    "the settings": async () => { await command("Settings"); await special("Escape", 27); await pause(200); },
+    "a question that the person cancels": () => cancelled(),
+    // The page has the keyboard, and gets it back when the search closes.
+    "a cancelled question and the command search": async () => { await cancelled(); await openSearch(); await special("Escape", 27); await pause(200); },
+    "a cancelled question and Tab in the command search": async () => { await cancelled(); await openSearch(); await tab(); await special("Escape", 27); await pause(200); },
     "the free part of the panel": async () => {
       const { x, y } = await page.evaluate(`(() => { const box = document.querySelector("#properties-panel").getBoundingClientRect(); return { x: box.x + 2, y: box.y + box.height / 2 }; })()`);
       assert.ok(await page.evaluate(`Boolean(document.elementFromPoint(${x}, ${y})?.closest("#properties-panel") && !document.elementFromPoint(${x}, ${y}).closest("button, input"))`), "a control is there");
@@ -3530,6 +3556,7 @@ try {
     await settled();
     await go();
     check(await keeps(), "the layer is deleted");
+    await closeDrawer();
   });
   await testCase("Properties, a preset during the wait for a copy: Backspace keeps the copy", async (check) => {
     await styled();
@@ -3670,17 +3697,195 @@ try {
     } finally { await bothTabs(); }
   });
 
+  // Studio shows the drawer of the project again. The person did not go there.
+  const DRAWERS = {
+    "another drawer": async () => { await clickAt("#add-text"); await panels(); await clickAt(DECK); },
+    "another drawer, and the other tab closed": async () => { await clickAt("#add-text"); await panels(); await clickAt('[data-tab-close="other"]'); },
+    "a closed drawer": async () => { await clickAt("#add-text"); await clickAt("#add-panel-close"); await panels(); await clickAt(DECK); },
+    "the same drawer": async () => { await panels(); await clickAt(DECK); },
+  };
+  for (const [name, go] of Object.entries(DRAWERS)) await testCase(`Tabs, ${name} and hidden panels in the other project: Backspace keeps the layer`, async (check) => {
+    try {
+      await clickAt("#add-shape");
+      await clickAt(`.layer-hitbox[data-id="${id.t}"]`);
+      await clickAt(OTHER);
+      await wait(`document.querySelector("${OTHER}[aria-selected=true]")`, "the other project");
+      await settled();
+      await go();
+      await wait(`document.querySelector("${DECK}[aria-selected=true]")`, "the project");
+      check(await keeps("t", ["Backspace"]), "the layer is deleted");
+    } finally {
+      if (await page.evaluate(PANELS_HIDDEN)) await panels();
+      await closeDrawer();
+      await bothTabs();
+    }
+  });
+  for (const how of ["mouse", " ", "Enter"]) await testCase(`Home, Undo in the activity, ${how === " " ? "Space" : how}: Backspace keeps the layer`, async (check) => {
+    await edit({ op: "rename", id: id.c, name: "Theirs" });
+    await clickAt(`.layer-hitbox[data-id="${id.t}"]`);
+    await clickAt("#home-button");
+    await clickAt("#home-activity-toggle");
+    const undo = '#home-activity li[data-project="deck"] .activity-undo:enabled';
+    await wait(visible(undo), "an undo");
+    await pause(300);
+    if (how === "mouse") await clickAt(undo); else { await tabTo(undo); await pressKey(how); }
+    await wait(`document.querySelector("${DECK}[aria-selected=true]") && !document.querySelector("#canvas").hidden`, "the project");
+    await pause(300);
+    check(layer(await read(), "c").name === "c", "the step is not undone");
+    check(await keeps(), "the layer is deleted");
+  });
+  await testCase("Home, the name of a layer in the activity: Backspace deletes the layer that it selects", async (check) => {
+    await edit({ op: "rename", id: id.c, name: "Theirs" });
+    await clickAt(`.layer-hitbox[data-id="${id.t}"]`);
+    await clickAt("#home-button");
+    await clickAt("#home-activity-toggle");
+    await pause(300);
+    await clickAt('#home-activity li[data-project="deck"] .activity-focus:enabled');
+    await wait(`document.querySelector("${DECK}[aria-selected=true]") && !document.querySelector("#canvas").hidden`, "the project");
+    await pause(300);
+    check(!await keeps("c", ["Backspace"]), "the layer is there");
+  });
+
+  for (const how of ["a press", "Enter"]) await testCase(`Project menu, a project that is open, with ${how}: Backspace keeps the layer`, async (check) => {
+    await clickAt(`.layer-hitbox[data-id="${id.t}"]`);
+    await clickAt(OTHER);
+    await wait(`document.querySelector("${OTHER}[aria-selected=true]")`, "the other project");
+    await settled();
+    await clickAt("#project-add");
+    const option = '#project-options [data-project-id="deck"]';
+    await wait(visible(option), "the menu");
+    if (how === "a press") await clickAt(option);
+    else { await page.send("Input.insertText", { text: "deck" }); await wait(`document.querySelectorAll("#project-options [data-project-id]").length === 1`, "one project"); await pressKey("Enter"); }
+    await wait(`document.querySelector("${DECK}[aria-selected=true]")`, "the project");
+    await pause(200);
+    check(await keeps("t", ["Backspace"]), "the layer is deleted");
+    await clickAt(`.layer-hitbox[data-id="${id.t}"]`);
+    check(!await keeps("t", ["Backspace"]), "after a press on the page, the layer is there");
+  });
+  // These buttons are on the page, and they are no part of it.
+  const ON_PAGE = {
+    "Tab to a button beside the page": () => tabTo(BESIDE),
+    "a press on a button beside the page that ends on the page": () => dragOff(BESIDE, "#canvas"),
+    "a press on a preset that ends on the page": async () => { await styled(); await dragOff(PRESET, "#canvas"); },
+  };
+  const dragOff = async (from, to) => {
+    const middle = (selector) => page.evaluate(`(() => { const box = ${visible(selector)}.getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()`);
+    await wait(visible(from), from);
+    await run(`${visible(from)}.scrollIntoView({ block: "center" });`);
+    await quietFrames();
+    const pages = await pagesOf(), start = await middle(from), end = await middle(to);
+    assert.ok(await page.evaluate(`Boolean(document.elementFromPoint(${start.x}, ${start.y})?.closest(${JSON.stringify(from)}))`), "the press is not on the button");
+    await page.send("Input.dispatchMouseEvent", { type: "mousePressed", ...start, button: "left", clickCount: 1 });
+    await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...end, button: "left" });
+    await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...end, button: "left", clickCount: 1 });
+    await settled();
+    assert.equal((await pagesOf()).join(), pages.join(), "a page was added");
+  };
+  for (const [name, go] of Object.entries(ON_PAGE)) await testCase(`Pages, ${name}: Backspace keeps the layer`, async (check) => {
+    await clickAt(`.layer-hitbox[data-id="${id.t}"]`);
+    await settled();
+    await go();
+    check(await keeps(), "the layer is deleted");
+  });
+  // The second press comes while the menu closes.
+  const twice = async (selector) => {
+    await wait(visible(selector), selector);
+    const { x, y } = await page.evaluate(`(() => { const box = ${visible(selector)}.getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()`);
+    for (const clickCount of [1, 2]) for (const type of ["mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount });
+    await pause(300);
+    await settled();
+  };
+  const pageItem = async (text) => { await clickAt(".page-controls button[aria-haspopup]"); await wait(visible("[role=menuitem]"), "the menu"); await pause(200); await run(`[...document.querySelectorAll("[role=menuitem]")].find((one) => one.textContent.trim() === ${JSON.stringify(text)}).dataset.probe = "item";`); };
+  const TWICE = {
+    "Move page down": async () => { await pageItem("Move page down"); await twice("[data-probe=item]"); },
+    "Move page up": async () => { await page.click("#page-next"); await settled(); await run(`document.querySelector("#page-previous").click();`); await settled(); await clickAt(`.layer-hitbox[data-id="${id.t}"]`); await call("/pages", { action: "move", pageId: root, to: 1, actor }); await settled(); await pause(200); await pageItem("Move page up"); await twice("[data-probe=item]"); },
+    "a blend mode": async () => { await styled(); await clickAt("[data-picker=blend]"); await pause(250); await run(`(() => { const list = document.getElementById(${visible("[data-picker=blend]")}.getAttribute("aria-controls")), one = [...list.querySelectorAll("button, [role=option], [role=menuitemradio], [role=radio]")].filter((item) => item.getClientRects().length)[2]; one.dataset.probe = "item"; })();`); await twice("[data-probe=item]"); },
+    "a press in a menu that Escape closes": async () => { await pageItem("Move page down"); const { x, y } = await page.evaluate(`(() => { const box = document.querySelector("[data-probe=item]").getBoundingClientRect(); return { x: box.x + 8, y: box.y + box.height / 2 }; })()`); await special("Escape", 27); for (const type of ["mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 }); await pause(300); },
+  };
+  for (const [name, go] of Object.entries(TWICE)) await testCase(`Double click, ${name}: Backspace keeps the layer`, async (check) => {
+    await clickAt(`.layer-hitbox[data-id="${id.t}"]`);
+    await settled();
+    await go();
+    check(await keeps("t", ["Backspace"]), "the layer is deleted");
+  });
+  await testCase("Hidden panels with no control that has the keyboard: Tab goes to a control and shows no panels", async (check) => {
+    await select("t");
+    await run("document.activeElement.blur();");
+    assert.equal(await holder(), "the page");
+    await panels();
+    try {
+      await tab();
+      check(await page.evaluate(PANELS_HIDDEN), "the panels show");
+      check(await page.evaluate(`document.activeElement !== document.body && document.activeElement.id !== "canvas"`), `the keyboard is on ${await holder()}`);
+    } finally { if (await page.evaluate(PANELS_HIDDEN)) await panels(); }
+  });
+  await testCase("Option+Tab to a button of a panel is Tab", async (check) => {
+    await styled();
+    // Safari moves the keyboard to a button with Option+Tab. The browser of this test does not.
+    await run(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", altKey: true, bubbles: true })); ${visible(UP)}.focus();`);
+    check(await keeps("t", ["Backspace"]), "the layer is deleted");
+    await pressKey("Enter");
+    await settled();
+    check(!await editing() && layer(await read(), "t").effects[0].type === "brightness", "Enter did not press the button");
+  });
+  await testCase("Enter that ends a composition: the held key makes lines in the text", async (check) => {
+    await openEditor();
+    const stopped = await page.evaluate(`(() => {
+      const area = document.querySelector(".inline-text-editor"), key = (more) => { const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...more }); area.dispatchEvent(event); return event.defaultPrevented; };
+      key({ isComposing: true }); return key({ repeat: true });
+    })()`);
+    check(!stopped, "the held key does nothing");
+    await special("Escape", 27);
+  });
+  const DOCK_OPEN = `document.querySelector("#dock-toggle").getAttribute("aria-expanded") === "true"`;
+  const size = async (width) => { await page.send("Emulation.setDeviceMetricsOverride", { width, height: 1000, deviceScaleFactor: 1, mobile: false }); await pause(300); await settled(); };
+  const VIEWS = {
+    "the Layers view": () => page.click("#layers-tab"),
+    "the Properties view": () => page.click("#properties-tab"),
+    "the closed side panel": async () => { await page.click("#properties-tab"); if (await page.evaluate(DOCK_OPEN)) await clickAt("#dock-toggle"); },
+    "hidden panels": () => panels(),
+    "a window of 390 pixels": () => size(390),
+    "a closed group and a search in the list": async () => {
+      await page.click("#layers-tab");
+      await edit({ op: "group", ids: [id.b, id.t] });
+      await wait(visible("[data-layer-toggle]"), "the group");
+      await clickAt("[data-layer-toggle]");
+      await wait(`!${visible(`.layer[data-id="${id.t}"]`)}`, "the closed group");
+      await run(`type(document.querySelector("#layer-search"), "zzz");`);
+      await settled();
+    },
+  };
+  for (const [name, go] of Object.entries(VIEWS)) for (const how of ["the menu", "the command search"]) await testCase(`Rename in ${how}, with ${name}: the name field has the keyboard`, async (check) => {
+    try {
+      await go();
+      await clickAt(`.layer-hitbox[data-id="${id.t}"]`);
+      await settled();
+      if (how === "the menu") {
+        await special("F10", 121, { modifiers: 8 });
+        await wait(visible("#context-menu [role=menuitem]"), "the menu");
+        await run(`[...document.querySelectorAll("#context-menu [role=menuitem]")].find((one) => one.textContent.trim() === "Rename in Layers").dataset.probe = "rename";`);
+        await clickAt("[data-probe=rename]");
+      } else await command("Rename in Layers");
+      await wait(`document.activeElement.matches(".layer-rename")`, "the name field");
+      await page.send("Input.insertText", { text: "Mines" });
+      await special("Backspace", 8);
+      check(await page.evaluate("document.activeElement.value") === "Mine", `the field has ${await page.evaluate("document.activeElement.value")}`);
+      await pressKey("Enter");
+      await settled();
+      const now = JSON.stringify((await read()).layers);
+      check(now.includes(id.t) && now.includes('"name":"Mine"'), "the layer is deleted, or has no new name");
+    } finally {
+      const group = (await read()).layers.find((one) => one.type === "group");
+      if (group) await edit({ op: "ungroup", id: group.id });
+      await size(1500);
+      if (await page.evaluate(PANELS_HIDDEN)) await panels();
+      if (!await page.evaluate(DOCK_OPEN)) await clickAt("#dock-toggle");
+      await run(`type(document.querySelector("#layer-search"), "");`);
+    }
+  });
+
   // Enter on a button that the person reached with Tab presses the button, also
   // while a text layer is selected.
-  const tabTo = async (selector) => {
-    await wait(visible(selector), selector);
-    await run(`${visible(selector)}.focus();`);
-    await special("Tab", 9, { modifiers: 8 });
-    await tab();
-    await quietFrames();
-    assert.ok(await page.evaluate(`document.activeElement.matches(${JSON.stringify(selector)})`), `Tab came to ${await holder()}`);
-  };
-  const editing = () => page.evaluate(`Boolean(document.querySelector(".inline-text-editor"))`);
   const indicator = () => page.evaluate(`document.querySelector("#page-indicator").textContent.trim()`);
   const BY_ENTER = {
     "a preset": [styled, PRESET, async () => layer(await read(), "t").opacity === 0.8],
@@ -3722,6 +3927,50 @@ try {
     await pressKey("Enter");
     check(await editing(), "the text editor is not open");
   });
+
+  // Something opens and closes, and the button has the keyboard again. A Tab in
+  // it does not say how the person came to the button.
+  const OPENS = {
+    "the command search": { button: "#undo", before: async () => { await special("ArrowRight", 39); await settled(); await special("ArrowRight", 39); await settled(); }, press: false, open: openSearch, middle: "#command-search" },
+    "the settings": { button: "#settings", open: () => wait(visible("#settings-close"), "the settings") },
+    "the export": { button: "#export", open: () => wait(visible("#export-confirm"), "the export"), middle: "#export-summary" },
+    "the project menu": { button: "#project-add", open: () => wait(`document.querySelector('#project-options [data-project-id="other"]')`, "the menu"), middle: "#project-search" },
+    "the page menu": { button: ".page-controls button[aria-haspopup]", open: () => wait(visible("[role=menuitem]"), "the menu") },
+    "a list in Properties": { prepare: styled, button: "[data-picker=blend]", open: () => wait(`document.activeElement.closest(".inspector-picker-options, [role=dialog], [role=listbox], [role=menu]")`, "the list") },
+    "a drawer": { button: "#add-shape", open: () => wait(DRAWER, "the drawer"), middle: "#add-panel-title" },
+    "a cancelled question": { button: "#undo", before: async () => { await edit({ op: "rename", id: id.c, name: "Theirs" }); await pause(250); }, open: () => wait(visible("[data-step-cancel]"), "the question") },
+  };
+  await run(`window.pressed = 0; window.addEventListener("click", () => { window.pressed += 1; }, true);`);
+  for (const [name, one] of Object.entries(OPENS)) for (const came of ["a press", "Tab"]) for (const between of ["nothing", "Tab", "a press"]) {
+    if (between === "a press" && !one.middle) continue;
+    const text = came === "a press" || between === "a press";
+    await testCase(`Enter after ${came} on a button, ${name} with ${between} in it, and Escape ${text ? "opens the text" : "presses the button"}`, async (check) => {
+      try {
+        await one.prepare?.();
+        await clickAt(`.layer-hitbox[data-id="${id.t}"]`);
+        await settled();
+        await one.before?.();
+        if (came === "Tab") { await tabTo(one.button); if (one.press !== false) await pressKey(" "); }
+        else { await clickAt(one.button); await settled(); }
+        await one.open();
+        await pause(200);
+        if (between === "Tab") { await tab(); await pause(80); }
+        if (between === "a press") await clickAt(one.middle);
+        await special("Escape", 27);
+        await pause(300);
+        await settled();
+        check(await page.evaluate(`document.activeElement.matches(${JSON.stringify(one.button)})`), `the keyboard is on ${await holder()}`);
+        await run("window.pressed = 0;");
+        await pressKey("Enter");
+        await pause(100);
+        const pressed = await page.evaluate("window.pressed");
+        check(await editing() === text && Boolean(pressed) !== text, `the text editor is ${await editing() ? "open" : "closed"}, and there are ${pressed} presses`);
+      } finally {
+        for (let left = 2; left > 0; left -= 1) { await special("Escape", 27); await pause(200); }
+        await closeDrawer();
+      }
+    });
+  }
 
   // A key that is still down is no second press.
   const holdEnter = async () => {

@@ -17,6 +17,8 @@ export interface StructureSnapshot {
   query: string;
   history: { entries: readonly api.HistoryEntry[]; position: number; head: number } | null;
   dock?: DockView;
+  /** A layer whose groups the list opens, so that its row shows. */
+  shown?: { id: string } | null;
   /** The project that layer thumbnails come from. Null shows type icons only. */
   thumbnails?: ThumbnailSource | null;
 }
@@ -235,6 +237,12 @@ export function LayerTree({ snapshot, commands }: { snapshot: StructureSnapshot;
     return result;
   }, [data]);
   const expandedState = useMemo(() => Object.fromEntries([...lookup.keys()].map((id) => [id, expanded[id] ?? true])), [lookup, expanded]);
+  // Opens the groups around a layer, so that its row shows.
+  useEffect(() => {
+    const groups: Record<string, boolean> = {};
+    for (let at = lookup.get(snapshot.shown?.id ?? "")?.parent; at; at = lookup.get(at)?.parent) groups[at] = true;
+    if (Object.keys(groups).length) setExpanded((now) => ({ ...now, ...groups }));
+  }, [snapshot.shown]);
   const tree = useTree({
     multiple: true,
     selectedState: [...snapshot.selectedIds],

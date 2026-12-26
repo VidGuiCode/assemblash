@@ -25,7 +25,8 @@ Each of these faults was also in 1.17.10.
 - MCP: an agent that sends no `initialize` (protocol 2026-07-28) works through a running editor. Before, each call failed when the editor started after the agent. An agent that did nothing kept its projects locked for the editor.
 - MCP: when the answer to a change does not arrive, `assemblash mcp` says that it is not known if the change was made. Before, it said to send the request again, and the change could be made two times. A request that the agent cancelled gets no such message.
 - MCP: when an editor started while the agent did not read its answers, one request could get an error and then a success. Now it gets one answer.
-- Studio: after a button of the Properties panel, the page bar, the project tabs or the activity list, also the list on Home, Backspace and Delete remove no layer. Before, the button lost the keyboard when the panel was drawn again, and the key deleted the selected layer. Select the layer again, or press on the page, to delete it.
+- Studio: after a button of the Properties panel, the page bar, the project tabs or the activity list, also the list on Home, and after you open a project in the project menu, Backspace and Delete remove no layer. Before, the button lost the keyboard when the panel was drawn again, and the key deleted the selected layer. Select the layer again, or press on the page, to delete it.
+- Studio: **Rename in Layers**, in the menu of a layer and in the command search, opens the name field in the Layers panel. Before, no field showed, and the keys that you pressed were for Studio: Backspace deleted the layer.
 - Studio: Enter presses the button that you reached with Tab. Before, it opened the text of the selected layer. After a press with the mouse, Enter opens the text as before.
 - Studio: a held Enter presses a button one time. Before, it made many undo steps, or it changed the text of a layer into empty lines.
 - Studio: Enter on **Cancel** cancels in the form of a slot and in the dialog for a name. Before, it saved.
@@ -41,8 +42,9 @@ Each of these faults was also in 1.17.10.
 - MCP: a cancellation that arrives before its request has no effect. An answer can still arrive after a cancellation.
 - MCP: when an agent sends a request with the id of a request that still waits, only one of the two gets an answer. MCP does not permit such an id.
 - MCP: when an agent does not read its answers, `assemblash mcp` keeps the project locked until the agent reads them or stops.
-- Studio: after a button of the toolbar, zoom or undo, and after you open a project in the project menu, Backspace deletes the selected layer, as before.
-- Studio: when you press a button with Tab and Enter, a second Enter can open the text of the selected layer. Use Space.
+- Studio: after a button of the toolbar, zoom or undo, Backspace deletes the selected layer, as before. So does Backspace after a double click on a project in the project menu.
+- Studio: after a button of a panel, Backspace can do nothing until you press on the page or select a layer. An arrow key after a project tab, zoom or undo in the command search, and an assistive tool that only moves the keyboard to a layer do not change this.
+- Studio: when you press a button with Tab and Enter, a second Enter can open the text of the selected layer. Use Space. Enter can also open the text when Studio saves a change of the panel after you pressed Tab.
 - The other known limits of 1.17.10 stay, except those that are corrected here.
 
 ## [1.17.10] — 2026-12-25
