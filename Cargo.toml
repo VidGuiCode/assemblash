@@ -81,10 +81,6 @@ opt-level = 3
 # Each change and each undo writes the page and makes its revision.
 [profile.release.package.assemblash-core]
 opt-level = 3
-# Reads and writes each document, each request and each agent message. An agent
-# message can hold a complete image as text.
-[profile.release.package.serde_json]
-opt-level = 3
 
 # Vector PDF writing, font reading and font subsetting are CPU-bound. Size
 # optimization slows multi-page exports several times; compiling these packages
