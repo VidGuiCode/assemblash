@@ -6483,18 +6483,29 @@ function setZoom(next: number | null, anchor = viewportCentre()): void {
   touchView();
 }
 
+/**
+ * The text layer that the editor on the page can open for, and where its
+ * parents put it. Without an answer, no editor opens: the layer is no text, it
+ * is locked, or it is in a rotated group. The commands ask this too, because
+ * the next key of the person is for the editor.
+ */
+function inlineTextPlace(id: string) {
+  if (!state.document) return null;
+  const flat = api.flatten(api.layersOf(state.document));
+  const found = flat.find(({ layer }) => layer.id === id);
+  if (found?.layer.type !== "text" || !editableLayer(found.layer)) return null;
+  const offset = ancestorOffset(flat, found.parent);
+  return offset && { layer: found.layer, offset };
+}
+
 /** `button` is the use of a button that was there when the person asked for this. */
 function beginInlineTextEdit(id: string, button = buttonUse()): void {
   const target = shownTarget();
-  if (!state.document || !target) return;
   // The text and the basis come from the same document, the one on the page now.
-  const flat = api.flatten(api.layersOf(state.document));
-  const found = flat.find(({ layer: one }) => one.id === id);
-  const layer = found?.layer;
-  if (layer?.type !== "text" || !editableLayer(layer)) return;
-  const offset = ancestorOffset(flat, found?.parent ?? null);
+  const place = inlineTextPlace(id);
   const basis = basisOf(target);
-  if (!offset || !basis) return;
+  if (!state.document || !target || !place || !basis) return;
+  const { layer, offset } = place;
   dom.overlay.querySelector(".inline-text-editor")?.remove();
   // Text that was not saved comes back. When it was typed on another text than
   // the layer has now, a warning stays beside it, and only Ctrl+Enter saves it.
@@ -6809,7 +6820,7 @@ function selectionCommands(layers: Layer[], opened: Basis | null): ContextMenuIt
   };
   const divider = (): void => { items.push({ kind: "separator" }); };
   if (one?.type === "text") {
-    add("context.editText", "ph-pencil-simple", () => beginInlineTextEdit(one.id), !editable, "layers");
+    add("context.editText", "ph-pencil-simple", () => beginInlineTextEdit(one.id), !inlineTextPlace(one.id), "layers");
     divider();
   }
   add("context.cut", "ph-scissors", () => { if (copySelection()) deleteSelection("cut layers"); }, !editable);

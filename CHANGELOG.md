@@ -28,6 +28,8 @@ Each of these faults was also in 1.17.10.
 - Studio: after a button of the Properties panel, the page bar, the project tabs or the activity list, also the list on Home, and after you open a project in the project menu, Backspace and Delete remove no layer. Before, the button lost the keyboard when the panel was drawn again, and the key deleted the selected layer. Select the layer again, or press on the page, to delete it.
 - Studio: **Rename in Layers**, in the menu of a layer and in the command search, opens the name field in the Layers panel. Before, no field showed, and the keys that you pressed were for Studio: Backspace deleted the layer.
 - Studio: after **Edit text** in the command search, the next key is for the text. Before, Backspace could delete the layer when Studio was slow to open the text.
+- Studio: **Edit text** is not available, in the menu of a layer and in the command search, for a text in a rotated group. Studio cannot open such a text on the page. Before, the command did nothing, and the next Backspace deleted the layer. To edit the text, set the rotation of the group to 0.
+- Studio: a name field in the Layers panel does not open again when its layer goes away and comes back, for example after an undo of another client. Before, the name that you typed could go to the wrong layer.
 - Studio: Enter presses the button that you reached with Tab. Before, it opened the text of the selected layer. After a press with the mouse, Enter opens the text as before.
 - Studio: a held Enter presses a button one time. Before, it made many undo steps, or it changed the text of a layer into empty lines.
 - Studio: Enter on **Cancel** cancels in the form of a slot and in the dialog for a name. Before, it saved.
@@ -45,6 +47,8 @@ Each of these faults was also in 1.17.10.
 - MCP: when an agent does not read its answers, `assemblash mcp` keeps the project locked until the agent reads them or stops.
 - Studio: after a button of the toolbar, zoom or undo, Backspace deletes the selected layer, as before. So does Backspace after a double click on a project in the project menu.
 - Studio: after a button of a panel, Backspace can do nothing until you press on the page or select a layer. An arrow key after a project tab, zoom or undo in the command search, and an assistive tool that only moves the keyboard to a layer do not change this.
+- Studio: when another client locks or removes a layer while the command search is open, **Rename in Layers** and **Edit text** can still open their field. Studio then refuses to save, and nothing changes in the project.
+- Studio: when another client rotates the group of a text while the menu of the text is open, **Edit text** in this menu does nothing, and the next Backspace deletes the layer, as before.
 - Studio: when you press a button with Tab and Enter, a second Enter can open the text of the selected layer. Use Space. Enter can also open the text when Studio saves a change of the panel after you pressed Tab.
 - The other known limits of 1.17.10 stay, except those that are corrected here.
 

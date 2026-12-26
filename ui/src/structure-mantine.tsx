@@ -254,6 +254,14 @@ export function LayerTree({ snapshot, commands }: { snapshot: StructureSnapshot;
       setExpanded((now) => ({ ...now, ...groups }));
     }
   }
+  // Without its row, the field is gone. It must not open again with the row,
+  // because the person can work on another layer then. A layer that another
+  // client locks keeps its row, and its field keeps the keys.
+  if (renaming !== null) {
+    let at = lookup.get(renaming);
+    while (at?.parent && (expanded[at.parent] ?? true)) at = lookup.get(at.parent);
+    if (!at || at.parent) setRenaming(null);
+  }
   const expandedState = useMemo(() => Object.fromEntries([...lookup.keys()].map((id) => [id, expanded[id] ?? true])), [lookup, expanded]);
   const tree = useTree({
     multiple: true,

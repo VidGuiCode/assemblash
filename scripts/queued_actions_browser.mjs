@@ -3938,6 +3938,102 @@ try {
     }
   });
 
+  // An open name field, and the row of the layer goes away. When the row comes
+  // back, no field shows: the person works on another layer then.
+  const FIELD = `Boolean(document.querySelector(".layer-rename"))`;
+  const rowOf = (name) => visible(`.layer[data-id="${id[name]}"]`);
+  const byF2 = async () => {
+    // The keyboard is on the row, and the layer is not selected.
+    await page.click("#layers-tab");
+    await run(`document.querySelector('#layers [role=treeitem][data-value="${id.t}"]').focus();`);
+    await special("F2", 113);
+    await wait(`document.activeElement.matches(".layer-rename")`, "the name field");
+  };
+  /** Each has what goes before, how the row goes away, and how it comes back. */
+  const GOES_AWAY = {
+    "the layer is deleted during the search": [async () => {
+      await clickAt(`.layer-hitbox[data-id="${id.t}"]`);
+      await openSearch();
+      await page.send("Input.insertText", { text: "Rename in Layers" });
+      await pause(150);
+    }, async () => { await edit({ op: "delete", id: id.t }); await pause(200); await pressKey("Enter"); }, () => call("/undo", { actor })],
+    "the layer is deleted": [byF2, () => edit({ op: "delete", id: id.t }), () => call("/undo", { actor })],
+    "the layer goes into a closed group": [async () => {
+      await page.click("#layers-tab");
+      await edit({ op: "group", ids: [id.b, id.c] });
+      await clickAt("[data-layer-toggle]");
+      await wait(`!${rowOf("b")}`, "the closed group");
+      await byF2();
+    }, async () => edit({ op: "reorder", id: id.t, to: { at: "in", parent: (await read()).layers.find((one) => one.type === "group").id, index: 0 } }), () => clickAt("[data-layer-toggle]")],
+    "the search in the list hides it": [byF2, () => run(`type(document.querySelector("#layer-search"), "zzz");`), () => run(`type(document.querySelector("#layer-search"), "");`)],
+  };
+  for (const [name, [open, away, back]] of Object.entries(GOES_AWAY)) await testCase(`Rename, ${name} and comes back: no name field`, async (check) => {
+    try {
+      await open();
+      await away();
+      await wait(`!${rowOf("t")}`, "the row is gone");
+      await settled();
+      await clickAt(`.layer-hitbox[data-id="${id.a}"]`);
+      await back();
+      await wait(rowOf("t"), "the row");
+      await pause(300);
+      check(!await page.evaluate(FIELD), "a name field shows");
+      await page.send("Input.insertText", { text: "Late" });
+      await pressKey("Enter");
+      await settled();
+      check(!JSON.stringify((await read()).layers).includes("Late"), "the name went to a layer");
+    } finally { await run(`type(document.querySelector("#layer-search"), "");`); }
+  });
+  for (const undo of [true, false]) await testCase(`Rename, another client locks the layer${undo ? " and unlocks it" : ""}: the name field keeps the keys`, async (check) => {
+    await clickAt(`.layer-hitbox[data-id="${id.a}"]`);
+    await byF2();
+    for (const locked of undo ? [true, false] : [true]) { await edit({ op: "setLocked", id: id.t, locked }); await pause(300); }
+    await page.send("Input.insertText", { text: "Mines" });
+    await special("Backspace", 8);
+    await pressKey("Enter");
+    await settled();
+    const doc = await read();
+    check(at(doc, "a") !== -1, "the selected layer is deleted");
+    check(layer(doc, "t").name === (undo ? "Mine" : "t"), `the name is ${layer(doc, "t").name}`);
+  });
+  // The editor on the page cannot open in a rotated group, so the command does not show.
+  const grouped = async (turns) => {
+    for (const [index, turn] of turns.entries()) {
+      const { layers } = await read(), inner = layers.find((entry) => entry.type === "group")?.id;
+      const wanted = index ? [id.c, inner] : [id.b, id.t];
+      await edit({ op: "group", ids: layers.map((entry) => entry.id).filter((one) => wanted.includes(one)) });
+      const { id: group } = (await read()).layers.find((entry) => entry.type === "group");
+      if (turn) await edit({ op: "rotate", id: group, degrees: turn });
+    }
+    await page.click("#layers-tab");
+    await wait(rowOf("t"), "the row");
+    await clickAt(`.layer[data-id="${id.t}"] .name`);
+    await settled();
+  };
+  for (const [name, turns, opens] of [["a rotated group", [20], false], ["a group in a rotated group", [0, 20], false], ["a group without a rotation", [0], true]]) {
+    for (const key of ["Backspace", "Delete"]) await testCase(`Edit text in the command search, the text is in ${name}, then ${key}: the layer stays`, async (check) => {
+      await grouped(turns);
+      await openSearch();
+      await page.send("Input.insertText", { text: "Edit text" });
+      await pause(150);
+      check(await page.evaluate(`Boolean(document.querySelector('[data-command-id="context.editText"]'))`) === opens, `the command ${opens ? "does not show" : "shows"}`);
+      await pressKey("Enter");
+      await pause(320);
+      check(await editing() === opens, `the editor is ${opens ? "not " : ""}open`);
+      await special(key, key === "Delete" ? 46 : 8);
+      await settled();
+      check(JSON.stringify((await read()).layers).includes(id.t), "the layer is deleted");
+      await special("Escape", 27);
+      await settled();
+    });
+    await testCase(`Edit text in the menu, the text is in ${name}: the item is ${opens ? "" : "not "}available`, async (check) => {
+      await grouped(turns);
+      await openMenu();
+      check(await page.evaluate(`[...document.querySelectorAll("#context-menu [role=menuitem]")].find((one) => one.textContent.trim() === "Edit text").disabled`) === !opens, "it is the other way");
+      await special("Escape", 27);
+    });
+  }
+
   // Enter on a button that the person reached with Tab presses the button, also
   // while a text layer is selected.
   const indicator = () => page.evaluate(`document.querySelector("#page-indicator").textContent.trim()`);
