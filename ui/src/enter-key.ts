@@ -6,13 +6,26 @@
  * only kept the keyboard, and Enter is for the layer.
  */
 
+import { keyMoves } from "./used-button.js";
+
 /** Whether the person came here with Tab, and not with a pointer. A new page has no press. */
 let withTab = true;
+/** The number of presses. A press ends each way with Tab before it. */
+let presses = 0;
+/** How the person came to a control before: the number of presses then, or -1 without Tab. */
+const came = new WeakMap<Element, number>();
+/** These have an own rule for Enter, so a Tab in them says nothing about the control that opened them. */
+const POPUPS = 'dialog, [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
 
-window.addEventListener("keydown", (event) => {
-  if (event.key === "Tab" && !event.ctrlKey && !event.altKey && !event.metaKey) withTab = true;
+window.addEventListener("pointerdown", () => { withTab = false; presses += 1; }, true);
+window.addEventListener("focusin", ({ target }) => {
+  if (!(target instanceof Element) || target.closest(POPUPS)) return;
+  const key = keyMoves();
+  if (key === "tab") withTab = true;
+  // Something closed, and the control has the keyboard again.
+  else if (!key && came.has(target)) withTab = came.get(target) === presses;
+  came.set(target, withTab ? presses : -1);
 }, true);
-window.addEventListener("pointerdown", () => { withTab = false; }, true);
 
 /** Whether Enter presses the control that has the keyboard. The handles on the page belong to the layer. */
 export function enterPresses(target: EventTarget | null): boolean {

@@ -68,7 +68,7 @@ import { mountLayoutGuides } from "./layout-guides-mantine.js";
 import { mountStepQuestion } from "./step-question-mantine.js";
 import { StepLedger, type Direction } from "./steps.js";
 import { dropdownOf, KEY_CONTROLS, KeyboardOwner, panelHome, placeOf } from "./panel-focus.js";
-import { buttonHasKeys, buttonUse, clickFor, giveKeyboard, layerMoved, leaveButton, studioActs } from "./used-button.js";
+import { buttonHasKeys, buttonUse, clickFor, layerMoved, leaveButton, studioActs } from "./used-button.js";
 import { enterPresses } from "./enter-key.js";
 import { pressHold } from "./press-hold.js";
 import { CHART_TYPE_LABELS, mountGeneratedDialog } from "./generated-mantine.js";
@@ -6480,7 +6480,8 @@ function setZoom(next: number | null, anchor = viewportCentre()): void {
   touchView();
 }
 
-function beginInlineTextEdit(id: string): void {
+/** `button` is the use of a button that was there when the person asked for this. */
+function beginInlineTextEdit(id: string, button = buttonUse()): void {
   const target = shownTarget();
   if (!state.document || !target) return;
   // The text and the basis come from the same document, the one on the page now.
@@ -6531,6 +6532,7 @@ function beginInlineTextEdit(id: string): void {
   const own = state;
   own.editingText = { id: layer.id, original: layer.text };
   heldBases.add(basis);
+  leaveButton(button);
   textarea.focus();
   textarea.select();
   let finished = false;
@@ -6555,6 +6557,7 @@ function beginInlineTextEdit(id: string): void {
     }
     textDrafts.delete(key);
     if (action === "discard" || !typed) return drawOverlay();
+    const used = buttonUse();
     void send("edit text", { op: "update", id: layer.id, text: next } as Operation, (error) => {
       const shown = state.document && targetIsShown(target) ? state.document : null;
       const now = shown && api.flatten(api.layersOf(shown)).find((one) => one.layer.id === layer.id)?.layer;
@@ -6566,7 +6569,7 @@ function beginInlineTextEdit(id: string): void {
         return;
       }
       textDrafts.set(key, { text: next, from: layer.text });
-      if (now?.type === "text" && !state.drag && !pendingResize && !state.editingText && !queue.size) beginInlineTextEdit(now.id);
+      if (now?.type === "text" && !state.drag && !pendingResize && !state.editingText && !queue.size) beginInlineTextEdit(now.id, used);
       if (state.editingText?.id !== layer.id) say(translate("status.textKept"), "error");
       else if (error instanceof api.ApiError && error.code === "versionConflict") say(translate("status.textKeptOpen"), "error");
     }, target, basis);
@@ -6835,6 +6838,8 @@ function selectionCommands(layers: Layer[], opened: Basis | null): ContextMenuIt
     const row = dom.layers.querySelector<HTMLElement>(`[data-id="${CSS.escape(one.id)}"]`);
     if (row) {
       row.focus();
+      // A row in a list that does not show yet cannot have the keyboard.
+      if (document.activeElement === row) leaveButton();
       row.dispatchEvent(new KeyboardEvent("keydown", { key: "F2", bubbles: true }));
     }
   }, !one || !editable, "layers");
@@ -7482,14 +7487,18 @@ function panelsHidden(): boolean {
   return dom.workspace.classList.contains("panels-hidden");
 }
 
+/** The person hides or shows the panels, and goes on with the page or in another place. */
+function togglePanels(): void {
+  leaveButton();
+  setPanelsHidden(!panelsHidden());
+}
+
 /** Hides or shows the rail, the drawer, the inspector and the contextual pill. */
 function setPanelsHidden(hidden: boolean, announce = true): void {
   if (hidden === panelsHidden()) return;
   // With no project on the page, the button that shows the panels again is
   // not there. The panels stay.
   if (hidden && dom.canvas.hidden) return;
-  // The person sees the page now, or goes on in another place.
-  leaveButton();
   // A hidden panel cannot keep the keyboard.
   const focused = document.activeElement;
   const templateTools = dom.templatesPanel;
@@ -7568,7 +7577,7 @@ function closeAddPanelFromKeyboard(): void {
   closeAddPanel();
   drawerOpener = null;
   if (opener && opener.isConnected && opener.getClientRects().length > 0) opener.focus();
-  else if (!dom.canvas.hidden) giveKeyboard(dom.canvas);
+  else if (!dom.canvas.hidden) dom.canvas.focus();
 }
 
 dom.addPanelClose.addEventListener("click", closeAddPanel);
@@ -7613,6 +7622,7 @@ class NoFonts extends Error {}
 async function createTextPreset(preset: TextPreset): Promise<void> {
   const target = shownTarget();
   if (!target) return;
+  const button = buttonUse();
   await queueEdit(`add ${preset}`, startEdit(target, []), (on, doc) => writeTextPreset(preset, on, doc), {
     done: ({ created }) => {
       const presetKey = { plain: "text.plain", heading: "text.heading", subheading: "text.subheading", body: "text.body", caption: "text.caption" }[preset] as MessageKey;
@@ -7620,7 +7630,7 @@ async function createTextPreset(preset: TextPreset): Promise<void> {
       // The editor opens only for the new text. The person can have selected
       // another layer while the new text was on its way.
       const [added] = created ?? [];
-      if (added && state.selection.join() === added) beginInlineTextEdit(added);
+      if (added && state.selection.join() === added) beginInlineTextEdit(added, button);
     },
     // Text needs a font, and this is a browser: sending somebody to a command
     // line for the one thing the page just refused to do is the defect, not
@@ -8173,7 +8183,7 @@ dom.zoomIn.addEventListener("click", () => setZoom(currentZoomScale() * 1.2));
 dom.zoomValue.addEventListener("click", () => setZoom(null));
 dom.zoom100.addEventListener("click", () => setZoom(1));
 dom.zoomFit.addEventListener("click", () => setZoom(null));
-dom.panelsToggle.addEventListener("click", () => setPanelsHidden(!panelsHidden()));
+dom.panelsToggle.addEventListener("click", togglePanels);
 // The canvas settings are in the Properties view while no layer is selected.
 dom.editCanvas.addEventListener("click", () => {
   contextMenuController.close();
@@ -8571,7 +8581,7 @@ window.addEventListener("keydown", (event) => {
   const panelScopes = shortcutScopes("panels.toggle", event);
   if (panelScopes.includes("global")) {
     event.preventDefault();
-    setPanelsHidden(!panelsHidden());
+    togglePanels();
     return;
   }
   // Never steal a key from someone editing a value. A guide field or a field of
@@ -8585,6 +8595,7 @@ window.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && sent && dom.structure.contains(event.target) && !dom.canvas.hidden) {
     // The person is done with the field: the arrow keys move the layer again.
     event.preventDefault();
+    leaveButton();
     dom.canvas.focus({ preventScroll: true });
     return;
   }
@@ -8605,7 +8616,7 @@ window.addEventListener("keydown", (event) => {
     && !(document.activeElement instanceof Element && document.activeElement.closest("[data-resize-handle], .rotation-handle"))
   ) {
     event.preventDefault();
-    setPanelsHidden(!panelsHidden());
+    togglePanels();
     return;
   }
   if (
@@ -9002,13 +9013,15 @@ async function activityTarget(entry: ActivityEntry): Promise<boolean> {
   return true;
 }
 
-function focusLayer(id: string): void {
+/** `button` is the use of a button that was there when the person asked for this. */
+function focusLayer(id: string, button = buttonUse()): void {
   const bounds = state.document && activityBox(state.document, id);
   if (!bounds) {
     say(translate("activity.layerMissing"), "error");
     return;
   }
   state.selection = [id];
+  leaveButton(button);
   drawOverlay();
   drawInspector();
   drawLayers();
@@ -9032,6 +9045,7 @@ function focusLayer(id: string): void {
  * while following is off.
  */
 function showReviewed(entry: ReviewTarget): void {
+  const button = buttonUse();
   void guardProject("show page", async (project) => {
     await showPage(entry.pageId);
     // Another project or page is on the screen when the page is gone.
@@ -9040,7 +9054,8 @@ function showReviewed(entry: ReviewTarget): void {
       say(translate("activity.layerMissing"), "error");
       return;
     }
-    if (entry.layerId !== null) focusLayer(entry.layerId);
+    leaveButton(button);
+    if (entry.layerId !== null) focusLayer(entry.layerId, button);
     else if (entry.canvas) {
       clickFor(dom.editCanvas);
       // The panel shows the new form a moment later. Before that, the field
@@ -9068,9 +9083,10 @@ configureActivity({
     document.getElementById("activity-tab")?.focus();
   },
   focus(entry) {
+    const button = buttonUse();
     void guard("focus layer", async () => {
       if (!entry.canFocus || !entry.layerId || !await activityTarget(entry)) return;
-      focusLayer(entry.layerId);
+      focusLayer(entry.layerId, button);
     }, "read");
   },
   undo(entry) {

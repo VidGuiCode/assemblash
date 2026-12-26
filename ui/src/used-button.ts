@@ -8,19 +8,21 @@
  * goes to the page, to a layer or to another place.
  *
  * There is one state, and the code that deletes asks it. No other key does.
+ *
+ * Only the person ends it: with a press, with Tab, or with a command that says
+ * so with `leaveButton`. A panel that Studio shows again does not, and also not
+ * a page that has the keyboard again after a dialog or in another window.
  */
 
-const PLACES = ["#properties-panel", ".page-controls", "#page-stack", "#activity-view", ".project-tabs"];
-/** The page, the list of layers and the text editor on the page. */
-const LAYERS = "#canvas, #layers, .inline-text-editor";
+const PLACES = ["#properties-panel", ".page-controls", "#page-stack", "#activity-view", "#home-activity", ".project-tabs"];
 
 /** `use` is a new number for each use, so an old command cannot end a later one. */
 let last: { place: string; use: number } | null = null;
 let uses = 0;
-/** More than 0 while Studio itself clicks or gives the keyboard. */
+/** More than 0 while Studio itself clicks. */
 let ownActs = 0;
-/** Whether the last key was Tab, with no press after it. */
-let tabbed = false;
+/** The key that goes down now. The browser moves the keyboard for Tab before the next task. */
+let keyNow: string | null = null;
 
 /** The place around an element. An open list or menu belongs to the place of its button. */
 function placeOf(element: Element): string | null {
@@ -40,23 +42,27 @@ const dialogShows = (): boolean => [...document.querySelectorAll('[role="dialog"
   .some((dialog) => dialog.getClientRects().length > 0);
 
 function use(target: EventTarget | null): void {
-  if (ownActs || !(target instanceof Element) || dialogShows()) return;
+  if (ownActs || !(target instanceof Element)) return;
+  // The activity on Home is a dialog, and its Undo shows the project again.
+  if (dialogShows() && !target.closest("#home-activity button")) return;
   const place = placeOf(target);
   if (place && target.closest("button")) last = { place, use: ++uses };
   else if (place !== last?.place) last = null;
 }
 
 // An assistive tool can click without a press, so both count.
-for (const type of ["pointerdown", "click"]) window.addEventListener(type, (event) => {
-  if (type === "pointerdown") tabbed = false;
-  use(event.target);
+for (const type of ["pointerdown", "click"]) window.addEventListener(type, (event) => use(event.target), true);
+window.addEventListener("keydown", (event) => {
+  keyNow = event.ctrlKey || event.altKey || event.metaKey ? null : event.key;
+  window.setTimeout(() => { keyNow = null; }, 0);
 }, true);
-window.addEventListener("keydown", (event) => { tabbed = event.key === "Tab" && !event.ctrlKey && !event.altKey && !event.metaKey; }, true);
-window.addEventListener("focusin", (event) => {
-  if (ownActs || !(event.target instanceof Element)) return;
-  if (event.target.closest(LAYERS)) last = null;
-  else if (tabbed) use(event.target);
-}, true);
+window.addEventListener("focusin", (event) => { if (keyMoves() === "tab") use(event.target); }, true);
+
+/** Whether the person moves the keyboard now, with Tab or inside a list of buttons. Else Studio or the browser does. */
+export function keyMoves(): "tab" | "arrow" | null {
+  if (keyNow === "Tab") return "tab";
+  return keyNow && /^(Arrow|Home$|End$)/.test(keyNow) ? "arrow" : null;
+}
 
 /** Whether Backspace and Delete are for the place of a button, and not for the layers. */
 export const buttonHasKeys = (): boolean => last !== null;
@@ -64,7 +70,7 @@ export const buttonHasKeys = (): boolean => last !== null;
 /** The use of a button that is there now. A command keeps it, to end only this one. */
 export const buttonUse = (): number => last?.use ?? 0;
 
-/** The person went to the page: a command selected a layer or moved it. */
+/** The person went to the page or to a layer with a command. */
 export function leaveButton(use = buttonUse()): void {
   if (last?.use === use) last = null;
 }
@@ -74,7 +80,7 @@ export function layerMoved(): void {
   if (last?.place !== ".project-tabs") last = null;
 }
 
-/** Studio itself clicks or gives the keyboard from now on. Answers how to end this. */
+/** Studio itself clicks from now on. Answers how to end this. */
 export function studioActs(): () => void {
   ownActs += 1;
   return () => { ownActs -= 1; };
@@ -84,10 +90,4 @@ export function studioActs(): () => void {
 export function clickFor(element: HTMLElement): void {
   const end = studioActs();
   try { element.click(); } finally { end(); }
-}
-
-/** Gives the keyboard back. The person did not go there. */
-export function giveKeyboard(element: HTMLElement, options?: FocusOptions): void {
-  const end = studioActs();
-  try { element.focus(options); } finally { end(); }
 }
