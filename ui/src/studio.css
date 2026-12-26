@@ -672,7 +672,8 @@ body.stopped .topbar-actions { opacity: 0.45; pointer-events: none; }
   color: var(--color-ink-soft); font-size: var(--text-xs); line-height: 1.5;
   text-overflow: ellipsis; white-space: nowrap; pointer-events: auto;
 }
-#status { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.status-texts { min-width: 0; }
+#status, #status-result { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 #activity-polling { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); font-weight: 650; }
 #status[data-kind="error"] { color: var(--color-danger); font-weight: 700; }
 .notice-stack {

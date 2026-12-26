@@ -223,6 +223,8 @@ export const en = {
   "steps.person": "A person",
   "steps.nothingToUndo": "There is nothing to undo.",
   "steps.nothingToRedo": "There is nothing to redo.",
+  "steps.notUndone": "The last Undo changed nothing, because an action before it was not completed.",
+  "steps.notRedone": "The last Redo changed nothing, because an action before it was not completed.",
   "common.done": "Done",
   "common.save": "Save",
   "common.name": "Name",

@@ -24,6 +24,8 @@ interface Snapshot {
   defaultPack: DefaultPack | null;
   message: string;
   kind: "info" | "error";
+  /** The result of an undo or a redo, below the reason of a refusal. */
+  result: string;
   dimensions: string | null;
   agents: number | null;
   consentVisible: boolean;
@@ -36,6 +38,7 @@ let snapshot: Snapshot = {
   defaultPack: null,
   message: t("status.starting"),
   kind: "info",
+  result: "",
   dimensions: null,
   agents: null,
   consentVisible: false,
@@ -113,7 +116,10 @@ function StatusChrome({ onConsent, onDismiss }: {
       {polling && <span id="activity-polling" role="status" title={t("activity.fallback")}>
         <i className="ph ph-arrows-clockwise" aria-hidden="true" />{t("activity.polling")}
       </span>}
-      <div id="status" data-kind={state.kind} aria-live="polite" title={state.message}>{state.message}</div>
+      <div className="status-texts">
+        <div id="status" data-kind={state.kind} aria-live="polite" title={state.message}>{state.message}</div>
+        <div id="status-result" aria-live="polite" title={state.result}>{state.result}</div>
+      </div>
     </div>
   </>;
 }
@@ -160,7 +166,16 @@ export function mountAgentIndicator(target: HTMLElement): void {
 }
 
 export function setStatusMessage(message: string, kind: "info" | "error" = "info"): void {
-  updateSnapshot({ message, kind });
+  updateSnapshot({ message, kind, result: "" });
+}
+
+/** The second line. Each new message clears it. */
+export function setStatusResult(result: string): void {
+  updateSnapshot({ result });
+}
+
+export function currentStatusResult(): string {
+  return snapshot.result;
 }
 
 export function setStatusKind(kind: "info" | "error"): void {

@@ -225,6 +225,8 @@ export const de: Record<keyof typeof en, string> = {
   "steps.person": "Eine Person",
   "steps.nothingToUndo": "Es gibt nichts rückgängig zu machen.",
   "steps.nothingToRedo": "Es gibt nichts zu wiederholen.",
+  "steps.notUndone": "Das letzte Rückgängig hat nichts geändert, weil eine Aktion davor nicht abgeschlossen war.",
+  "steps.notRedone": "Das letzte Wiederholen hat nichts geändert, weil eine Aktion davor nicht abgeschlossen war.",
   "common.done": "Fertig",
   "common.save": "Speichern",
   "common.name": "Name",

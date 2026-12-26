@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { ActionQueue } from "./.test-dist/queue.js";
+import { goesOn } from "./.test-dist/undo-trail.js";
+import { allOrders, did, isTooFar, oldRule, play } from "./undo-orders.mjs";
 
 /** A promise the test resolves when it chooses to. */
 function deferred() {
@@ -306,4 +308,93 @@ test("an edit that a newer one replaced does not wait, and the newer one does", 
   gate.resolve();
   await last;
   assert.equal(queue.editWaits("p"), false);
+});
+
+// --- An undo behind a refused edit ---------------------------------------------
+//
+// The real queue, the real ledger and the real rule, with a small server. The
+// expected results come from the rules, and not from the code: an undo that was
+// pressed for a refused edit does nothing, and each other press does what
+// 1.17.11 did.
+// Letters: see `undo-orders.mjs`.
+
+/** The table of the plan. `b3` is the step before the waiting work, and `b2` the one before it. */
+for (const [name, order, expected, options] of [
+  ["saved", "eu", "e0"], ["saved, two undos", "euu", "e0 b3"], ["saved, undo and redo", "eur", "e0 e0"],
+  ["changes nothing", "nu", "b3"], ["changes nothing, two undos", "nuu", "b3 b2"], ["changes nothing, undo and redo", "nur", "b3 b3"],
+  ["refused", "xu", "-"], ["refused, two undos", "xuu", "- b3"], ["refused, undo and redo", "xur", "- -"],
+  ["two refused, two undos: both do nothing", "xxuu", "- -"], ["two refused, three undos", "xxuuu", "- - b3"],
+  ["refused, then saved", "xeu", "e1"], ["refused, then saved, two undos: the second one does nothing", "xeuu", "e1 -"],
+  ["refused, then saved, three undos", "xeuuu", "e1 - b3"], ["refused, then saved, undo and redo", "xeur", "e1 e1"],
+  ["saved, then refused, two undos", "exuu", "- e0"], ["saved, then refused, undo and redo", "exur", "- -"],
+  ["saved, refused, saved, three undos", "exeuuu", "e2 - e0"],
+  ["refused, then nothing to change: the undo does nothing", "xnu", "-"], ["refused, then nothing to change, two undos", "xnuu", "- b3"],
+  ["refused, then nothing to change, undo and redo", "xnur", "- -"],
+  ["saved without an answer", "lu", "-"], ["saved without an answer, two undos", "luu", "- l0"],
+  ["saved without an answer, then saved, two undos", "leuu", "e1 l0"],
+  ["first edit, saved, two undos", "euu", "e0 empty", { older: 0 }], ["first edit, refused, two undos", "xuu", "- empty", { older: 0 }],
+  ["another action fails, two undos", "fuu", "- b3"],
+  ["another client made a step, two undos", "auu", "asks -"], ["another client made a step, undo and redo", "aur", "asks -"],
+  ["the undo got no answer, then undo and redo", "vur", "failed - -"],
+  ["refused, redo", "xr", "-", { redos: 1 }], ["refused, nothing to change, redo", "xnr", "r0", { redos: 1 }],
+  ["refused, undo, redo, redo", "xurr", "- - r0", { redos: 1 }],
+]) {
+  test(`undo in a quick order: ${name}`, async () => {
+    assert.equal(did(await play(goesOn, order, [], options)), expected);
+  });
+}
+
+test("a refusal that the person saw before the press does not count", async () => {
+  assert.equal(did(await play(goesOn, "xnu", [0, 0, 2])), "b3");
+  assert.equal(did(await play(goesOn, "xeuu", [0, 0, 2, 2])), "e1 b3");
+});
+
+test("a yes to a question takes its own step only, and never stands for a refused edit", async () => {
+  // The undo asks. Then the yes, an edit that is refused, and an undo wait.
+  assert.equal(did(await play(goesOn, "auyxnu", [0, 0, 1, 1, 1, 1])), "asks a0 -");
+});
+
+// These undos are still for a step that is too old, as in 1.17.11. Before each
+// one an answer got lost, or a redo waits, so the trail says nothing.
+const tooFar = [["vuuu", [0, 0, 0, 2], 0], ["vuuu", [0, 0, 0, 2], 1], ["vvuu", [0, 0, 0, 2], 0], ["vvuu", [0, 0, 0, 2], 1],
+  ["lxnu", [0, 0, 0, 0], 0], ["lxnu", [0, 0, 0, 0], 1], ["rxnu", [0, 0, 0, 0], 1]];
+
+for (const [order, times, redos] of tooFar) {
+  test(`known limit: ${[...order].join(" ")} at ${times.join()} with ${redos} steps to redo is one step too far, as in 1.17.11`, async () => {
+    const now = await play(goesOn, order, times, { redos }), old = await play(oldRule, order, times, { redos });
+    assert.ok(now.log.some(isTooFar));
+    assert.equal(did(now), did(old));
+  });
+}
+
+test("known limit a: a redo after the end of an undo that did nothing takes the older step to redo", async () => {
+  assert.equal(did(await play(oldRule, "xnur", [0, 0, 0, 3], { redos: 1 })), "b3 b3");
+  const now = await play(goesOn, "xnur", [0, 0, 0, 3], { redos: 1 });
+  assert.equal(did(now), "- r0");
+  assert.equal(now.undo.at(-1), "r0", "Undo brings it back");
+});
+
+test("known limit b: an action that fails between two undos of a refused edit: both do nothing, and the next one works", async () => {
+  assert.equal(did(await play(oldRule, "xnufu")), "b3 -");
+  assert.equal(did(await play(goesOn, "xnufu")), "- -");
+  assert.equal(did(await play(goesOn, "xnufuu", [0, 0, 0, 0, 0, 5])), "- - b3");
+});
+
+test("known limit c: behind an edit without an answer and a refused one the undo does nothing, and the next one works", async () => {
+  assert.equal(did(await play(oldRule, "luxnu", [0, 0, 0, 0, 2])), "- l0");
+  assert.equal(did(await play(goesOn, "luxnu", [0, 0, 0, 0, 2])), "- -");
+  assert.equal(did(await play(goesOn, "luxnuu", [0, 0, 0, 0, 2, 5])), "- - l0");
+});
+
+test("all orders of up to four actions, at all times of the presses", async () => {
+  const { cases, corrected, far, lost, more, silent } = await allOrders();
+  assert.ok(cases > 150_000, `${cases} cases`);
+  assert.deepEqual([...new Set(far)].sort(), tooFar.map(([order, times, redos]) => `${order} ${times.join()} ${redos}`).sort(), "a step that is too old");
+  assert.deepEqual(lost, [], "1.17.11 took the correct step, and now nothing happens");
+  // Limit a. And in 1.17.11 the first undo of `xnvu` goes out for a step that is too old, and gets no answer.
+  // Now it does not go out, so the second one takes the step that it was pressed for.
+  assert.deepEqual(more.sort(), ["xnur 0,0,0,3 1: the meant one",
+    ...["0,0,0,0", "0,0,0,1", "0,0,0,2"].flatMap((times) => [0, 1].map((redos) => `xnvu ${times} ${redos}: the meant one`))], "a step that no press of 1.17.11 took");
+  assert.deepEqual(silent, [], "nothing, and no reason");
+  assert.ok(corrected > 0);
 });
