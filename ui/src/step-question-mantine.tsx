@@ -21,7 +21,7 @@ interface Question {
 
 interface Asked extends Question { number: number }
 /** `own`: the person closes the question. */
-interface Controller { show?(question: Asked | null, own?: boolean): void; closed?(): void }
+interface Controller { show?(question: Asked | null, own?: boolean): void; closed?(yes: boolean): void }
 
 function StepQuestionView({ controller }: { controller: Controller }) {
   useLocaleRevision();
@@ -30,7 +30,8 @@ function StepQuestionView({ controller }: { controller: Controller }) {
   const [opened, setOpened] = useState(false);
   const cancel = useRef<HTMLButtonElement>(null);
   const closing = useRef(false);
-  const close = useCallback(() => { controller.closed?.(); closing.current = true; setOpened(false); }, [controller]);
+  const answer = useCallback((yes: boolean) => { controller.closed?.(yes); closing.current = true; setOpened(false); }, [controller]);
+  const close = useCallback(() => answer(false), [answer]);
   // What had the keyboard before the question gets it back. It can be gone or
   // off by then, and a key for the page needs the canvas.
   const before = useRef<Element | null>(null);
@@ -90,7 +91,7 @@ function StepQuestionView({ controller }: { controller: Controller }) {
             <Button ref={cancel} type="button" variant="default" data-autofocus data-step-cancel data-once onClick={close}>
               {t("common.cancel")}
             </Button>
-            <Button type="button" data-step-confirm data-once onClick={() => { close(); question.confirm(); }}>
+            <Button type="button" data-step-confirm data-once onClick={() => { answer(true); question.confirm(); }}>
               {t(undoing ? "steps.undoThis" : "steps.redoThis")}
             </Button>
           </Flex>
@@ -106,6 +107,12 @@ export interface StepQuestion {
   isOpen(): boolean;
   /** How many questions there were, to know a press from before the last one. */
   count(): number;
+  /**
+   * The number of the newest question of a project, or 0 after a no. Each
+   * other end keeps it: a yes only starts the step, and a question that
+   * Studio closed has no answer.
+   */
+  withoutNo(project: string): number;
   /** Closes the question of a project, or any question. */
   close(project?: string): void;
 }
@@ -130,23 +137,30 @@ export function mountStepQuestion(): StepQuestion {
   mountMantinePortal("step-question", root, <StepQuestionView controller={controller} />);
   let asked = 0;
   let current: Question | null = null;
-  controller.closed = () => { current = null; };
+  const newest = new Map<string, number>();
+  const closed = (yes: boolean): void => {
+    if (current && !yes) newest.delete(current.project);
+    current = null;
+  };
+  controller.closed = closed;
   guardPresses();
   escape = () => {
     if (!current) return false;
-    current = null;
+    closed(false);
     controller.show?.(null, true);
     return true;
   };
   return {
     ask(question) {
       asked++;
+      newest.set(question.project, asked);
       const next = { ...question, changed: question.changed ?? false, number: asked };
       current = next;
       controller.show?.(next);
     },
     isOpen: () => current !== null,
     count: () => asked,
+    withoutNo: (project) => newest.get(project) ?? 0,
     close(project) {
       if (!current || (project !== undefined && current.project !== project)) return;
       current = null;

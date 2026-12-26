@@ -16,6 +16,12 @@
  * version conflict against their own session.
  */
 
+import { newFate, type WriteFate } from "./undo-trail.js";
+import type { Direction } from "./steps.js";
+
+/** What an undo or a redo is for: the newest step, or one step with a name. */
+export interface StepKind { direction: Direction; named?: boolean }
+
 /** One interface action, queued until every earlier action has settled. */
 export interface QueuedAction {
   /** What this action is called in status and error messages. */
@@ -37,6 +43,8 @@ export interface QueuedAction {
   coalesceKey: string | null;
   /** The project whose steps or pages this action changes: see `watchEdits`. */
   edits?: string | undefined;
+  /** An undo or a redo. It changes the project, and it is no new edit. */
+  step?: StepKind | undefined;
   /** Performs the action. Never called for an action that was superseded. */
   run: () => Promise<void>;
   /** Called when the action failed, with the error `run` rejected with. */
@@ -65,9 +73,6 @@ export interface QueueSettlement {
 /** Explicit outcomes for controls that retain a draft after a refused write. */
 export type ActionOutcome<T> = { status: "applied"; value: T } | { status: "refused"; error: unknown };
 
-/** How the last writing action ended, for an action that builds on it. */
-export interface WriteFate { failed: boolean }
-
 /** Whether an edit of a project was refused since a moment. */
 export interface EditWatch {
   /** The first refusal since then. */
@@ -90,7 +95,9 @@ interface PendingEntry {
 export class ActionQueue {
   private readonly pending: PendingEntry[] = [];
   private running: QueuedAction | null = null;
-  private runningFate: WriteFate = { failed: false };
+  private runningFate: WriteFate = newFate();
+  /** The running action has its result. The queue only tells it now. */
+  private runningEnded = false;
   private readonly watches = new Set<{ project: string; refused: { error: unknown } | null }>();
 
   /**
@@ -129,18 +136,36 @@ export class ActionQueue {
     return { get refused() { return watch.refused; }, stop: () => { this.watches.delete(watch); } };
   }
 
+  /** The edits, undos and redos of a project that are not settled, in their order. Each one says later how it ended. */
+  trail(project: string): WriteFate[] {
+    const running = this.runningFor(project);
+    return [...running ? [running] : [], ...this.pending.filter(({ action }) => action.edits === project).map(({ fate }) => fate)];
+  }
+
+  /** The action of a project that runs, to note what the server says about it. */
+  runningFor(project: string): WriteFate | null {
+    return this.running?.edits === project && !this.runningEnded ? this.runningFate : null;
+  }
+
+  /** Whether an own edit of a project runs or waits: then there is a step to undo soon. */
+  editWaits(project: string): boolean {
+    const running = this.running && !this.runningEnded ? [this.running] : [];
+    return [...running, ...this.pending.map(({ action }) => action)].some((action) => action.edits === project && !action.step);
+  }
+
   /** How many actions are waiting. Exposed for diagnostics, not decisions. */
   get size(): number {
     return this.pending.length;
   }
 
   /** Use the same queue without coalescing or treating refusal as success. */
-  async outcome<T>(label: string, run: () => Promise<T>, options: { background?: boolean; reads?: boolean; edits?: string } = {}): Promise<ActionOutcome<T>> {
+  async outcome<T>(label: string, run: () => Promise<T>, options: { background?: boolean; reads?: boolean; edits?: string; onError?: (error: unknown) => void } = {}): Promise<ActionOutcome<T>> {
     let outcome: ActionOutcome<T> | undefined;
     await this.enqueue({
       label, coalesceKey: null, background: options.background ?? false, reads: options.reads ?? options.background ?? false, edits: options.edits,
       run: async () => { outcome = { status: "applied", value: await run() }; },
-      onError: (error) => { outcome = { status: "refused", error }; },
+      // Before the next action starts, so its message stands before that of an undo behind it.
+      onError: (error) => { outcome = { status: "refused", error }; options.onError?.(error); },
     });
     return outcome!;
   }
@@ -175,7 +200,7 @@ export class ActionQueue {
       }
       this.pending.push({
         action,
-        fate: { failed: false },
+        fate: newFate(action.step?.direction, action.step?.named),
         settled,
         queuedAt: performance.now(),
       });
@@ -187,6 +212,7 @@ export class ActionQueue {
   private async pump(): Promise<void> {
     this.running = this.pending[0]?.action ?? null;
     this.runningFate = this.pending[0]?.fate ?? this.runningFate;
+    this.runningEnded = false;
     this.emitActive();
     try {
       for (;;) {
@@ -194,12 +220,15 @@ export class ActionQueue {
         if (!next) break;
         this.running = next.action;
         this.runningFate = next.fate;
+        this.runningEnded = false;
         const startedAt = performance.now();
         try {
           await next.action.run();
+          this.runningEnded = true;
           next.settled.resolve();
           this.emitSettled(next.action.label, true, false, next.queuedAt, startedAt);
         } catch (error) {
+          this.runningEnded = true;
           next.fate.failed = true;
           for (const watch of this.watches) if (watch.project === next.action.edits) watch.refused ??= { error };
           // One refusal must not discard the actions behind it: they are
