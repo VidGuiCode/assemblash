@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { flushSync } from "react-dom";
 import { ActionIcon, Box, Button, Group, Stack, Tabs, Text, TextInput, Tree, useTree, type RenderTreeNodePayload, type TreeNodeData } from "@mantine/core";
 import * as api from "./api.js";
 import { ActivityView, actorLabel, dateFormats, operationLabel } from "./activity-view.js";
@@ -17,8 +18,8 @@ export interface StructureSnapshot {
   query: string;
   history: { entries: readonly api.HistoryEntry[]; position: number; head: number } | null;
   dock?: DockView;
-  /** A layer whose groups the list opens, so that its row shows. */
-  shown?: { id: string } | null;
+  /** The list shows the row of this layer with its name field. A new object for each request. */
+  rename?: { id: string } | null;
   /** The project that layer thumbnails come from. Null shows type icons only. */
   thumbnails?: ThumbnailSource | null;
 }
@@ -100,13 +101,18 @@ function RenameField({ layer, finish }: { layer: api.Layer; finish(name: string 
   const input = useRef<HTMLInputElement>(null);
   const finished = useRef(false);
   const typed = useRef(false);
-  useEffect(() => { input.current?.focus(); input.current?.select(); }, []);
   const complete = (commit: boolean) => {
     if (finished.current) return;
     finished.current = true;
     // Without an input, the field can show an older name, or the kind of a layer without a name.
     finish(commit && typed.current ? input.current?.value.trim() ?? "" : null);
   };
+  useLayoutEffect(() => {
+    input.current?.focus();
+    input.current?.select();
+    // A field that cannot have the keyboard would get no key.
+    if (document.activeElement !== input.current) complete(false);
+  }, []);
   return <TextInput ref={input} size="xs" autoFocus defaultValue={layerName(layer)}
     classNames={{ input: "layer-rename" }} aria-label={t("layers.renameHint")}
     onClick={(event) => event.stopPropagation()} onInput={() => { typed.current = true; }} onBlur={() => complete(true)}
@@ -236,13 +242,19 @@ export function LayerTree({ snapshot, commands }: { snapshot: StructureSnapshot;
     append(data);
     return result;
   }, [data]);
+  // In this drawing, and not after it: the field must have the keyboard before the next key.
+  const [asked, setAsked] = useState(snapshot.rename);
+  if (snapshot.rename !== asked) {
+    setAsked(snapshot.rename);
+    const node = lookup.get(snapshot.rename?.id ?? "");
+    if (node && !node.guarded && api.isEditable(node.layer)) {
+      setRenaming(node.value);
+      const groups: Record<string, boolean> = {};
+      for (let at = node.parent; at; at = lookup.get(at)?.parent ?? null) groups[at] = true;
+      setExpanded((now) => ({ ...now, ...groups }));
+    }
+  }
   const expandedState = useMemo(() => Object.fromEntries([...lookup.keys()].map((id) => [id, expanded[id] ?? true])), [lookup, expanded]);
-  // Opens the groups around a layer, so that its row shows.
-  useEffect(() => {
-    const groups: Record<string, boolean> = {};
-    for (let at = lookup.get(snapshot.shown?.id ?? "")?.parent; at; at = lookup.get(at)?.parent) groups[at] = true;
-    if (Object.keys(groups).length) setExpanded((now) => ({ ...now, ...groups }));
-  }, [snapshot.shown]);
   const tree = useTree({
     multiple: true,
     selectedState: [...snapshot.selectedIds],
@@ -335,7 +347,11 @@ export function HistoryList({ snapshot }: { snapshot: StructureSnapshot }) {
 export function StructurePanel({ snapshot, commands }: { snapshot: StructureSnapshot; commands: StructureCommands }) {
   useLocaleRevision();
   const [dock, setDock] = useState<DockView>(snapshot.dock ?? "properties");
-  useEffect(() => { if (snapshot.dock) setDock(snapshot.dock); }, [snapshot.dock]);
+  const [asked, setAsked] = useState(snapshot.dock);
+  if (snapshot.dock !== asked) {
+    setAsked(snapshot.dock);
+    if (snapshot.dock) setDock(snapshot.dock);
+  }
   const flat = snapshot.document ? api.flatten(api.layersOf(snapshot.document)) : [];
   const selected = flat.filter((row) => snapshot.selectedIds.includes(row.layer.id));
   const canEdit = selected.length > 0 && selected.every((row) => {
@@ -405,5 +421,11 @@ export function mountStructurePanel(target: HTMLElement, initialSnapshot: Struct
     return <StructurePanel snapshot={snapshot} commands={commands} />;
   }
   const destroy = mountMantinePortal("structure", target, <Connected />);
-  return { setSnapshot: (snapshot: StructureSnapshot) => update(snapshot), destroy };
+  return {
+    setSnapshot(snapshot: StructureSnapshot, now = false) {
+      if (now) flushSync(() => update(snapshot));
+      else update(snapshot);
+    },
+    destroy,
+  };
 }

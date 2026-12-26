@@ -3770,8 +3770,11 @@ try {
   };
   const dragOff = async (from, to) => {
     const middle = (selector) => page.evaluate(`(() => { const box = ${visible(selector)}.getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()`);
+    // The cases before this one can leave the page in another place, with a panel over the button.
+    await page.click("#zoom-fit");
+    await settled();
     await wait(visible(from), from);
-    await run(`${visible(from)}.scrollIntoView({ block: "center" });`);
+    await run(`${visible(from)}.scrollIntoView({ block: "center", inline: "center" });`);
     await quietFrames();
     const pages = await pagesOf(), start = await middle(from), end = await middle(to);
     assert.ok(await page.evaluate(`Boolean(document.elementFromPoint(${start.x}, ${start.y})?.closest(${JSON.stringify(from)}))`), "the press is not on the button");
@@ -3839,6 +3842,57 @@ try {
   });
   const DOCK_OPEN = `document.querySelector("#dock-toggle").getAttribute("aria-expanded") === "true"`;
   const size = async (width) => { await page.send("Emulation.setDeviceMetricsOverride", { width, height: 1000, deviceScaleFactor: 1, mobile: false }); await pause(300); await settled(); };
+  /** Keys and presses that the browser gets together, without a wait between them. */
+  const rename = {
+    "the menu": async () => {
+      await special("F10", 121, { modifiers: 8 });
+      await wait(visible("#context-menu [role=menuitem]"), "the menu");
+      await run(`[...document.querySelectorAll("#context-menu [role=menuitem]")].find((one) => one.textContent.trim() === "Rename in Layers").focus();`);
+    },
+    "the command search": async () => { await openSearch(); await page.send("Input.insertText", { text: "Rename in Layers" }); await pause(150); },
+  };
+  const sendKey = (key, code, more = {}) => ["keyDown", "keyUp"].map((type) => page.send("Input.dispatchKeyEvent", { type, key, code: key, windowsVirtualKeyCode: code, ...(type === "keyDown" ? more : {}) }));
+  const AT_ONCE = {
+    Backspace: [() => sendKey("Backspace", 8), ""], Delete: [() => sendKey("Delete", 46), ""], "Ctrl+Z": [() => sendKey("z", 90, { modifiers: 2 }), "t"], "an arrow key": [() => sendKey("ArrowRight", 39), "t"],
+    "the held Enter": [() => [1, 2, 3].map(() => page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r", autoRepeat: true })), "t"],
+    Escape: [() => sendKey("Escape", 27), null], "a press on another layer": [({ x, y }) => ["mousePressed", "mouseReleased"].map((type) => page.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 })), null],
+  };
+  for (const [how, open] of Object.entries(rename)) for (const [name, [act, value]] of Object.entries(AT_ONCE)) await testCase(`Rename in ${how}, then ${name} at once: ${value === null ? "no name field" : "the name field has the key"}`, async (check) => {
+    await page.click("#properties-tab");
+    await clickAt(`.layer-hitbox[data-id="${id.t}"]`);
+    await settled();
+    const b = await centre("b"), before = content(await read());
+    await open();
+    // Each drawing comes late, so a command that waits for one is too late.
+    await run(`window.realFrame = window.requestAnimationFrame; window.requestAnimationFrame = (draw) => setTimeout(() => window.realFrame.call(window, draw), 300);`);
+    try {
+      await Promise.all([...sendKey("Enter", 13, { text: "\r" }).slice(0, name === "the held Enter" ? 1 : 2), ...act(b)]);
+      await pause(900);
+      const field = await page.evaluate(`document.querySelector(".layer-rename")?.value ?? null`);
+      check(field === value, `the field has ${JSON.stringify(field)}`);
+      check(value === null || await page.evaluate(`document.activeElement.matches(".layer-rename") && document.activeElement.closest(".layer").dataset.id === "${id.t}"`), `the keyboard is on ${await holder()}`);
+      if (name === "a press on another layer") check(await page.evaluate(`[...document.querySelectorAll(".layer.selected")].map((one) => one.dataset.id).join()`) === id.b, "another selection");
+      await special("Escape", 27);
+      await settled();
+      check(content(await read()) === before, "the page changed");
+    } finally { await run("window.requestAnimationFrame = window.realFrame;"); }
+  });
+  await testCase("Edit text in the command search, then Backspace at once: the text editor has the key", async (check) => {
+    await clickAt(`.layer-hitbox[data-id="${id.t}"]`);
+    await settled();
+    await openSearch();
+    await page.send("Input.insertText", { text: "Edit text" });
+    await pause(150);
+    await run(`window.realFrame = window.requestAnimationFrame; window.requestAnimationFrame = (draw) => setTimeout(() => window.realFrame.call(window, draw), 300);`);
+    try {
+      await Promise.all([...sendKey("Enter", 13, { text: "\r" }), ...sendKey("Backspace", 8)]);
+      await pause(900);
+      check(await editorText() === "", `the editor has ${JSON.stringify(await editorText())}`);
+      await special("Escape", 27);
+      await settled();
+      check(layer(await read(), "t")?.text === "Start", "the layer changed");
+    } finally { await run("window.requestAnimationFrame = window.realFrame;"); }
+  });
   const VIEWS = {
     "the Layers view": () => page.click("#layers-tab"),
     "the Properties view": () => page.click("#properties-tab"),

@@ -535,8 +535,8 @@ function localizedSpan(key: MessageKey): HTMLSpanElement {
 const settings = mountSettings();
 const palette = mountCommandPalette(el("command-palette-root"));
 let layerQuery = "";
-/** The layer whose groups the list opens. A new object for each request. */
-let layerShown: { id: string } | null = null;
+/** The layer whose name field the list opens. A new object for each request. */
+let layerRename: { id: string } | null = null;
 let historySnapshot: api.HistoryResponse | null = null;
 let activeDock: DockView = "layers";
 /** The layers and their order from the start of a drag in the Layers panel. */
@@ -2662,17 +2662,18 @@ function refreshPreviews(): void {
   refreshRegion();
 }
 
-function drawLayers(): void {
+/** `now`: the panel is drawn before this returns. */
+function drawLayers(now = false): void {
   structurePanel.setSnapshot({
     document: state.document,
     selectedIds: state.selection,
     pressed: selectionPresses.held(),
     query: layerQuery,
-    shown: layerShown,
+    rename: layerRename,
     history: historySnapshot,
     dock: activeDock,
     thumbnails: layerThumbnailSource(),
-  });
+  }, now);
 }
 
 let thumbnailProject: string | null = null;
@@ -8027,34 +8028,26 @@ dom.stageViewport.addEventListener("drop", (event) => {
   addAssetFile(file, file.type === "image/svg+xml" ? "svg" : "image", point);
 });
 
-/** Shows the row of a layer in the list, and opens its name field. */
+/**
+ * Shows the row of a layer in the list, and opens its name field. Both are
+ * drawn now, so no key and no press can come before the field has the keyboard.
+ */
 function renameLayer(id: string): void {
   const button = buttonUse();
-  const rowOf = () => document.querySelector<HTMLElement>(`#layers .layer[data-id="${CSS.escape(id)}"]`);
   if (compactLayout()) closeAddPanel();
   setStructureOpen(true);
-  layerShown = { id };
   // The search of the list can hide the layer.
-  if (!rowOf()) layerQuery = "";
-  showDock("layers");
-  // The list shows with the next drawing of the panel, and a hidden field cannot have the keyboard.
-  const open = (frames: number): void => {
-    const row = rowOf();
-    if (!row?.getClientRects().length) {
-      if (frames) requestAnimationFrame(() => open(frames - 1));
-      return;
-    }
-    leaveButton(button);
-    row.scrollIntoView({ block: "nearest" });
-    row.dispatchEvent(new KeyboardEvent("keydown", { key: "F2", bubbles: true }));
-  };
-  open(30);
+  if (!document.querySelector(`#layers .layer[data-id="${CSS.escape(id)}"]`)) layerQuery = "";
+  openFor("rename", [id]);
+  layerRename = { id };
+  showDock("layers", true);
+  if (document.activeElement?.matches(".layer-rename")) leaveButton(button);
 }
 
-function showDock(view: DockView): void {
+function showDock(view: DockView, now = false): void {
   activeDock = view;
   if (state.project) savePanelPreference("view", view);
-  drawLayers();
+  drawLayers(now);
 }
 
 dom.historyShortcut.addEventListener("click", () => showDock("history"));
@@ -8464,9 +8457,9 @@ function typingInAField(target: EventTarget | null): boolean {
 function showCommands(): void {
   if (state.drag || pendingResize || state.editingText || settings.isOpen() || palette.isOpen()) return;
   const commands: StudioCommand[] = [];
-  const action = (key: MessageKey, icon: string, run: () => void, group: MessageKey = "commands.actions", keywords?: string) => {
+  const action = (key: MessageKey, icon: string, run: () => void, group: MessageKey = "commands.actions", keywords?: string, now?: boolean) => {
     const shortcut = SHORTCUTS.find((item) => item.label === key);
-    commands.push({ id: key, label: translate(key), group: translate(group), icon, run, keywords,
+    commands.push({ id: key, label: translate(key), group: translate(group), icon, run, keywords, now,
       hint: shortcut ? shortcutHint(shortcut.id) : undefined });
   };
   action("projects.newButton", "ph-plus", () => clickFor(dom.newProject));
@@ -8507,7 +8500,10 @@ function showCommands(): void {
       if (button !== dom.addFonts) action(key, "ph-plus", () => clickFor(button));
     }
     for (const item of selectionCommands(selectedLayers(), openFor("palette"))) {
-      if (item.kind === "item" && !item.disabled) action(item.key, item.icon, item.run, "editor.selectionTools");
+      if (item.kind !== "item" || item.disabled) continue;
+      // These two open a field, and the next key is for it.
+      const now = item.key === "context.rename" || item.key === "context.editText";
+      action(item.key, item.icon, item.run, "editor.selectionTools", undefined, now);
     }
     action("canvas.zoomFitButton", "ph-corners-out", () => clickFor(dom.zoomFit), "canvas.zoomLabel");
     for (const percent of [25, 50, 100, 200, 400, 800]) {
