@@ -2371,6 +2371,28 @@ fn the_local_server_gets_no_session_that_the_client_did_not_start() {
     }
 }
 
+/// The relay starts the session of the client again at a new local server. The
+/// client does not see this, and any id that it uses is its own.
+#[test]
+fn no_id_of_the_client_gets_the_answer_to_an_initialize_of_the_relay() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = workspace(scratch.path());
+    let mut relay = Relay::start(&root);
+    relay.call("list_projects", json!({})).unwrap();
+    for id in ["assemblash-relay-replay-local", "assemblash-relay-replay-0"] {
+        let editor = Editor::start(&root, true);
+        relay.call("list_projects", json!({})).unwrap();
+        editor.stop();
+        relay.write(&json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": { "name": "list_projects", "arguments": {} } }));
+        let line = relay.lines.recv_timeout(Duration::from_secs(20)).unwrap();
+        let answer: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(answer["id"], id, "{answer}");
+        assert!(answer["result"]["content"].is_array(), "{answer}");
+    }
+    relay.finish();
+}
+
 /// A call before `initialize`, with an editor. The reason is the call itself
 /// when no tool may get it. Else the client learns what is missing.
 #[test]

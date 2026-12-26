@@ -682,7 +682,7 @@ From 1.17.11, the MCP server also refuses these calls and says that nothing was 
 
 A guard or a target in one of these places is permitted when `arguments` has the same value under the name that the tool knows. A target that the tool does not know is permitted too, because it has no meaning there.
 
-These places are not checked: an object in a list that the tool does not know, a text with JSON in it, a project name in `_meta` or `task`, `inputResponses` and `requestState` beside `arguments`, and the objects that have your data, such as `value`, `values`, `properties` and `metadata`. A guard there has no effect.
+These places are not checked: an object in a list that the tool does not know, a text with JSON in it, a project name in `_meta`, a project name in a `task` beside `arguments`, `inputResponses` and `requestState` beside `arguments`, and the objects that have your data, such as `value`, `values`, `properties` and `metadata`. A guard there has no effect.
 
 An earlier version ignored most of these arguments and did the action. When the running editor is older, the relay refuses these calls.
 

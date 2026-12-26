@@ -64,6 +64,7 @@
 //! one lock. Diagnostics go to stderr.
 
 use std::collections::HashMap;
+use std::hash::{BuildHasher as _, Hasher as _};
 use std::io::{BufRead, BufReader, Write as _};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -753,7 +754,10 @@ impl Relay {
             Target::Local(_) if self.own_session => {}
             Target::Local(local) => {
                 let mut replayed = initialize;
-                replayed["id"] = json!("assemblash-relay-replay-local");
+                // Not the id of a request that the client sends now: that one
+                // would get this answer. So the id is random.
+                let random = std::hash::RandomState::new().build_hasher().finish();
+                replayed["id"] = json!(format!("assemblash-relay-replay-{random:016x}"));
                 local.opened = true;
                 let mut lines = format!("{replayed}\n");
                 if self.initialized {
@@ -1457,7 +1461,8 @@ mod tests {
         assert!(output.claim(&json!(1)));
         // Nobody can say which request an answer without an id is for.
         assert!(output.claim(&Value::Null));
-        assert!(!output.claim(&json!("assemblash-relay-replay-local")));
+        // A replay of the relay, which no client asked for.
+        assert!(!output.claim(&json!("assemblash-relay-replay-1")));
     }
 
     /// The relay answered in the place of the local server, which is late.
