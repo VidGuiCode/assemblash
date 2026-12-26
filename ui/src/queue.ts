@@ -37,6 +37,8 @@ export interface QueuedAction {
   coalesceKey: string | null;
   /** The project whose steps or pages this action changes: see `watchEdits`. */
   edits?: string | undefined;
+  /** An undo or a redo. It changes the project, and it is no new edit. */
+  step?: boolean;
   /** Performs the action. Never called for an action that was superseded. */
   run: () => Promise<void>;
   /** Called when the action failed, with the error `run` rejected with. */
@@ -91,6 +93,8 @@ export class ActionQueue {
   private readonly pending: PendingEntry[] = [];
   private running: QueuedAction | null = null;
   private runningFate: WriteFate = { failed: false };
+  /** The running action has its result. The queue only tells it now. */
+  private runningEnded = false;
   private readonly watches = new Set<{ project: string; refused: { error: unknown } | null }>();
 
   /**
@@ -127,6 +131,12 @@ export class ActionQueue {
     const watch: { project: string; refused: { error: unknown } | null } = { project, refused: null };
     this.watches.add(watch);
     return { get refused() { return watch.refused; }, stop: () => { this.watches.delete(watch); } };
+  }
+
+  /** Whether an own edit of a project runs or waits: then there is a step to undo soon. */
+  editWaits(project: string): boolean {
+    const running = this.running && !this.runningEnded ? [this.running] : [];
+    return [...running, ...this.pending.map(({ action }) => action)].some((action) => action.edits === project && !action.step);
   }
 
   /** How many actions are waiting. Exposed for diagnostics, not decisions. */
@@ -187,6 +197,7 @@ export class ActionQueue {
   private async pump(): Promise<void> {
     this.running = this.pending[0]?.action ?? null;
     this.runningFate = this.pending[0]?.fate ?? this.runningFate;
+    this.runningEnded = false;
     this.emitActive();
     try {
       for (;;) {
@@ -194,12 +205,15 @@ export class ActionQueue {
         if (!next) break;
         this.running = next.action;
         this.runningFate = next.fate;
+        this.runningEnded = false;
         const startedAt = performance.now();
         try {
           await next.action.run();
+          this.runningEnded = true;
           next.settled.resolve();
           this.emitSettled(next.action.label, true, false, next.queuedAt, startedAt);
         } catch (error) {
+          this.runningEnded = true;
           next.fate.failed = true;
           for (const watch of this.watches) if (watch.project === next.action.edits) watch.refused ??= { error };
           // One refusal must not discard the actions behind it: they are

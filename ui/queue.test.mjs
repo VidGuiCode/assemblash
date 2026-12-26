@@ -264,3 +264,46 @@ test("an undo behind a copy that fails is for nothing, as behind each failed act
   await undo;
   assert.equal(taken, 0);
 });
+
+// --- Undo for the very first edit --------------------------------------------
+
+test("an edit of the project waits from its start to its end", async () => {
+  const queue = new ActionQueue();
+  const first = deferred(), second = deferred(), ends = [];
+  queue.onSettled = ({ label }) => ends.push([label, queue.editWaits("p")]);
+  assert.equal(queue.editWaits("p"), false);
+  queue.enqueue({ label: "one", coalesceKey: null, edits: "p", run: () => first.promise });
+  assert.equal(queue.editWaits("p"), true, "it runs");
+  assert.equal(queue.editWaits("q"), false, "another project");
+  const last = queue.enqueue({ label: "two", coalesceKey: null, edits: "p", run: async () => { await second.promise; throw new Error("refused"); } });
+  first.resolve();
+  await settle();
+  assert.equal(queue.editWaits("p"), true);
+  second.resolve();
+  await last;
+  assert.deepEqual(ends, [["one", true], ["two", false]], "at its own end an edit does not wait any more");
+  assert.equal(queue.editWaits("p"), false);
+});
+
+test("an undo, a redo and a read are no edit that waits", async () => {
+  const queue = new ActionQueue();
+  const gate = deferred();
+  queue.enqueue({ label: "undo", coalesceKey: null, edits: "p", step: true, run: () => gate.promise });
+  queue.enqueue({ label: "copy", coalesceKey: null, run: async () => {} });
+  const last = queue.enqueue({ label: "follow", coalesceKey: null, background: true, reads: true, run: async () => {} });
+  assert.equal(queue.editWaits("p"), false);
+  gate.resolve();
+  await last;
+});
+
+test("an edit that a newer one replaced does not wait, and the newer one does", async () => {
+  const queue = new ActionQueue();
+  const gate = deferred();
+  queue.enqueue({ label: "gate", coalesceKey: null, reads: true, run: () => gate.promise });
+  queue.enqueue({ ...passing("p"), coalesceKey: "same" });
+  const last = queue.enqueue({ ...passing("p"), coalesceKey: "same" });
+  assert.equal(queue.editWaits("p"), true);
+  gate.resolve();
+  await last;
+  assert.equal(queue.editWaits("p"), false);
+});

@@ -315,6 +315,8 @@ const perf: PerfRecord[] = [];
 let failures = 0;
 
 queue.onSettled = (settlement: QueueSettlement): void => {
+  // The newer edit in the place of a replaced one comes into the queue next.
+  if (!settlement.superseded) drawUndoState();
   if (!settlement.ok && !settlement.superseded) failures++;
   perf.push({
     label: settlement.label,
@@ -356,6 +358,7 @@ queue.onActiveChange = (active: boolean, background: boolean): void => {
     if (!background) oldRefusal = currentStatusKind() === "error" ? currentStatusMessage() : null;
   }
   queueBusy = active;
+  drawUndoState();
   if (background) return;
   if (active) {
     if (!refusalStands) setStatusKind("info");
@@ -849,13 +852,14 @@ let shapeControlErrorsSelection = "";
  * business now, so nothing here decides whether "now" is a good moment.
  */
 /** `edits` is the project whose steps or pages it changes: see `watchEdits`. */
-async function guard(what: string, run: () => Promise<void>, kind: "write" | "read" | "background" = "write", edits?: string): Promise<void> {
+async function guard(what: string, run: () => Promise<void>, kind: "write" | "read" | "background" = "write", edits?: string, step = false): Promise<void> {
   await queue.enqueue({
     label: what,
     coalesceKey: null,
     background: kind === "background",
     reads: kind !== "write",
     edits,
+    step,
     run: async () => {
       const target = shownTarget();
       try {
@@ -1412,6 +1416,9 @@ const stepLedgers = new Map<string, StepLedger>();
 api.watchWrites({
   wrote(project, transaction) {
     stepLedgers.get(project)?.wrote(transaction);
+    // The list that says so comes later. Undo stays on until then.
+    const list = pageLists.get(project);
+    if (list) list.canUndo = true;
     // An own edit that waited is the newest step now. The question is old.
     stepQuestion.close(project);
   },
@@ -1557,11 +1564,13 @@ function drawUndoState(): void {
   const had = document.activeElement;
   // A step that waits for its answer makes the opposite step possible.
   const waits = (direction: Direction) => [...waitingSteps].some((step) => step.project === state.project && step.direction === direction);
+  // So does an edit that waits, also the first one of the project.
+  const edit = queue.editWaits(state.project);
   if (list) {
-    enableStep(dom.undo, list.canUndo || waits("redo"));
+    enableStep(dom.undo, list.canUndo || waits("redo") || edit);
     enableStep(dom.redo, list.canRedo || waits("undo"));
   } else if (historySnapshot) {
-    enableStep(dom.undo, historySnapshot.position !== 0);
+    enableStep(dom.undo, historySnapshot.position !== 0 || edit);
     enableStep(dom.redo, historySnapshot.position < historySnapshot.head);
   }
   // A button that goes off loses the keyboard. The other one must not get it: a
@@ -1886,14 +1895,14 @@ el("rulers").addEventListener("pointerdown", (event) => {
   if (ruler) guideGesture.begin(event, ruler.classList.contains("ruler-top") ? "horizontal" : "vertical", null);
 });
 
-/** Queues an action that belongs to the project on the screen now. */
-async function guardProject(what: string, run: (project: string) => Promise<void>, writes = true, edits = false): Promise<void> {
+/** Queues an action that belongs to the project on the screen now. A `"step"` is an undo or a redo. */
+async function guardProject(what: string, run: (project: string) => Promise<void>, writes = true, edits: boolean | "step" = false): Promise<void> {
   const project = state.project;
   if (!project) return;
   await guard(what, async () => {
     requireProject(project);
     await run(project);
-  }, writes ? "write" : "read", edits ? project : undefined);
+  }, writes ? "write" : "read", edits ? project : undefined, edits === "step");
 }
 
 /**
@@ -7819,10 +7828,17 @@ function startStep(direction: Direction): void {
     if (before?.failed || stepQuestion.count() !== questions || opposite && !opposite.done) return;
     await takeKnownStep(project, direction);
     own.done = stepQuestion.count() === questions;
-  }, true, true).finally(() => {
+  }, true, "step").finally(() => {
     waitingSteps.delete(own);
     drawUndoState();
   });
+}
+
+/** Undo or redo for a command of the search. Its button can go off while the search is open. */
+function stepFor(direction: Direction): void {
+  const button = direction === "undo" ? dom.undo : dom.redo;
+  if (button.disabled) startStep(direction);
+  else clickFor(button);
 }
 
 async function takeKnownStep(project: string, direction: Direction): Promise<void> {
@@ -7883,7 +7899,7 @@ function askStep(project: string, direction: Direction, list: api.PageList, chan
         if (!stepIsAnother(error)) throw error;
         askStep(project, direction, await readSteps(project), true);
       }
-    }, true, true),
+    }, true, "step"),
   });
   // The page can show what the other client made while the person decides.
   void guard("follow", () => refresh(), "background");
@@ -8490,8 +8506,8 @@ function showCommands(): void {
     action("home.button", "ph-house", requestHome);
     action("export.openButton", "ph-export", () => clickFor(dom.exportButton));
     action("projects.reloadButton", "ph-arrows-clockwise", () => clickFor(dom.reload));
-    if (!dom.undo.disabled) action("history.undo", "ph-arrow-counter-clockwise", () => clickFor(dom.undo));
-    if (!dom.redo.disabled) action("history.redo", "ph-arrow-clockwise", () => clickFor(dom.redo));
+    if (!dom.undo.disabled) action("history.undo", "ph-arrow-counter-clockwise", () => stepFor("undo"));
+    if (!dom.redo.disabled) action("history.redo", "ph-arrow-clockwise", () => stepFor("redo"));
     action("shortcuts.panelsToggle", "ph-sidebar", () => clickFor(dom.panelsToggle));
     // The English word too: many programs use it in each language.
     const guideWords = `guide ${translate("guides.section")}`;
@@ -9134,7 +9150,7 @@ configureActivity({
         throw error;
       }
       await refresh();
-    }, "write", entry.project);
+    }, "write", entry.project, true);
   },
 });
 
