@@ -87,7 +87,11 @@ export const buttonHasKeys = (): boolean => last !== null;
 /** The use of a button that is there now. A command keeps it, to end only this one. */
 export const buttonUse = (): number => last?.use ?? 0;
 
-/** The person opened a project in the project menu. This is the same as a press on its tab. */
+/**
+ * This counts as a press on a tab, so an arrow key does not end it. The person
+ * opened a project in the project menu, or chose a command for a field and no
+ * field opened: the next keys are not for the layer.
+ */
 export function tabUsed(): void {
   last = { place: ".project-tabs", use: ++uses };
 }

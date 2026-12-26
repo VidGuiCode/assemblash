@@ -4034,6 +4034,41 @@ try {
     });
   }
 
+  await testCase("Edit text on canvas in Properties, the text is in a rotated group: the layer stays", async (check) => {
+    await grouped([20]);
+    await page.click("#properties-tab");
+    await clickAt("#edit-layer-text");
+    check(!await editing(), "the editor is open");
+    for (const [key, code] of [["Backspace", 8], ["Delete", 46]]) { await special(key, code); await settled(); }
+    check(JSON.stringify((await read()).layers).includes(id.t), "the layer is deleted");
+  });
+  // Another client changes the state while the menu is open, so the command opens no field.
+  const NO_FIELD = {
+    "Edit text": [() => grouped([0]), async () => edit({ op: "rotate", id: (await read()).layers.find((one) => one.type === "group").id, degrees: 20 }), () => {}],
+    "Rename in Layers": [() => clickAt(`.layer-hitbox[data-id="${id.t}"]`), () => edit({ op: "setLocked", id: id.t, locked: true }), () => edit({ op: "setLocked", id: id.t, locked: false })],
+  };
+  for (const [label, [prepare, before, after]] of Object.entries(NO_FIELD)) await testCase(`${label} in the menu opens no field after a change of another client: the layer stays until a press on it`, async (check) => {
+    const there = async () => JSON.stringify((await read()).layers).includes(id.t);
+    await prepare();
+    await settled();
+    await openMenu();
+    await before();
+    await pause(300);
+    await choose(label);
+    await settled();
+    check(!await page.evaluate(`Boolean(document.querySelector(".layer-rename, .inline-text-editor"))`), "a field shows");
+    await after();
+    await pause(300);
+    for (const [key, code] of [["Backspace", 8], ["Delete", 46], ["ArrowRight", 39], ["Backspace", 8]]) { await special(key, code); await settled(); }
+    check(await there(), "the layer is deleted");
+    if (!await there()) return;
+    await page.click("#layers-tab");
+    await clickAt(`.layer[data-id="${id.t}"] .name`);
+    await special("Backspace", 8);
+    await settled();
+    check(!await there(), "after a press on the layer, Backspace does not delete it");
+  });
+
   // Enter on a button that the person reached with Tab presses the button, also
   // while a text layer is selected.
   const indicator = () => page.evaluate(`document.querySelector("#page-indicator").textContent.trim()`);

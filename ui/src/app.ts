@@ -6818,9 +6818,16 @@ function selectionCommands(layers: Layer[], opened: Basis | null): ContextMenuIt
   const add = (labelKey: MessageKey, icon: string, run: () => void, disabled = false, needs?: "layers" | "page"): void => {
     items.push({ kind: "item", key: labelKey, icon, disabled, run: () => { actOn(opened, run, needs); } });
   };
+  /** The next keys are for the field. When none opens, they are not for the layer. */
+  const addField = (labelKey: MessageKey, open: () => void, disabled: boolean): void => {
+    items.push({ kind: "item", key: labelKey, icon: "ph-pencil-simple", disabled, run: () => {
+      actOn(opened, open, "layers");
+      if (!document.activeElement?.matches(".layer-rename, .inline-text-editor")) tabUsed();
+    } });
+  };
   const divider = (): void => { items.push({ kind: "separator" }); };
   if (one?.type === "text") {
-    add("context.editText", "ph-pencil-simple", () => beginInlineTextEdit(one.id), !inlineTextPlace(one.id), "layers");
+    addField("context.editText", () => beginInlineTextEdit(one.id), !inlineTextPlace(one.id));
     divider();
   }
   add("context.cut", "ph-scissors", () => { if (copySelection()) deleteSelection("cut layers"); }, !editable);
@@ -6846,7 +6853,7 @@ function selectionCommands(layers: Layer[], opened: Basis | null): ContextMenuIt
   add(one?.visible === false ? "context.show" : "context.hide", one?.visible === false ? "ph-eye" : "ph-eye-slash", () => {
     if (one) void send(one.visible === false ? "show layer" : "hide layer", { op: "setVisible", id: one.id, visible: one.visible === false } as Operation);
   }, !one || !editable);
-  add("context.rename", "ph-pencil-simple", () => { if (one) renameLayer(one.id); }, !one || !editable, "layers");
+  addField("context.rename", () => { if (one) renameLayer(one.id); }, !one || !editable);
   divider();
   add("context.alignLeft", "ph-align-left-simple", () => alignFromContextMenu("left"), !editable);
   add("context.alignHorizontalCenters", "ph-align-center-horizontal", () => alignFromContextMenu("centerHorizontal"), !editable);
