@@ -129,7 +129,9 @@ import {
   setSaveIndicator,
   setStatusKind,
   currentStatusMessage,
+  currentStatusSecond,
   setStatusMessage,
+  setStatusSecond,
   setUpdateBanner,
 } from "./status-chrome.js";
 import { positionPopoverIsOpen, setPositionPopoverOpen } from "./position-popover-mantine.js";
@@ -349,18 +351,28 @@ function noteRefusal(): void {
 }
 /** The refusal of the series before this one. It goes when this series succeeds. */
 let oldRefusal: string | null = null;
+/**
+ * The first line, while it has text that the person typed and that is in no
+ * other place. Each later message then goes to the second line. The next own
+ * action that starts in an empty queue ends this.
+ */
+let typedText: string | null = null;
 
 queue.onActiveChange = (active: boolean, background: boolean): void => {
   if (active && !queueBusy) {
     refusalStands = false;
-    if (!background) oldRefusal = currentStatusKind() === "error" ? currentStatusMessage() : null;
+    if (!background) {
+      oldRefusal = currentStatusKind() === "error" ? currentStatusMessage() : null;
+      typedText = null;
+    }
   }
   queueBusy = active;
   if (background) return;
   if (active) {
-    if (!refusalStands) setStatusKind("info");
+    if (!refusalStands && typedText === null) setStatusKind("info");
     setSaveState("ph-circle-notch", "save.working");
-  } else if (currentStatusKind() !== "error") {
+  } else if (typedText !== null) setSaveState("ph-warning-circle", "save.needsAttention");
+  else if (currentStatusKind() !== "error") {
     if (oldRefusal !== null && currentStatusMessage() === oldRefusal) say("");
     oldRefusal = null;
     setSaveState("ph-check-circle", "save.allChangesSaved");
@@ -816,7 +828,17 @@ function requestName(
 }
 
 function say(message: string, kind: "info" | "error" = "info"): void {
-  setStatusMessage(message, kind);
+  if (typedText === null) setStatusMessage(message, kind);
+  else setStatusSecond(message, kind);
+}
+
+/**
+ * Says text that the person typed, when this message is the only place for it.
+ * The newest text is in front: the line can be too narrow for two.
+ */
+function sayTyped(message: string): void {
+  typedText = typedText === null ? message : `${message} ${typedText}`;
+  setStatusMessage(typedText, "error");
 }
 
 /**
@@ -6579,7 +6601,7 @@ function beginInlineTextEdit(id: string, button = buttonUse()): void {
       if (now?.type === "text" && now.text === next) return;
       if (shown && !now) {
         // The layer is gone: the message is the only place for the text.
-        say(translate("status.textLayerGone", { text: next }), "error");
+        sayTyped(translate("status.textLayerGone", { text: next }));
         return;
       }
       textDrafts.set(key, { text: next, from: layer.text });
@@ -9125,7 +9147,10 @@ configureActivity({
     void guard("undo agent step", async () => {
       if (!entry.canUndo) return;
       // What waits behind it must know that nothing was undone.
-      if (!await activityTarget(entry)) throw new Refusal(currentStatusKind() === "error" ? currentStatusMessage() : translate("activity.layerMissing"));
+      if (!await activityTarget(entry)) {
+        const { message, kind } = typedText === null ? { message: currentStatusMessage(), kind: currentStatusKind() } : currentStatusSecond();
+        throw new Refusal(kind === "error" ? message : translate("activity.layerMissing"));
+      }
       try {
         const result = await api.undoAgentStep(entry.project, entry.transaction, entry.version);
         say(translate("status.undoDone", { version: result.version }));

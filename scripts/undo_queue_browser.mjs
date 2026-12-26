@@ -1,4 +1,5 @@
-// Browser acceptance for a copy of a project behind an undo that asks.
+// Browser acceptance for a copy of a project behind an undo that asks, and
+// for text that the person typed and that was not saved.
 //
 // Each case has a new project. The check holds requests of Studio in the
 // browser, so the order of the actions does not depend on the computer.
@@ -12,9 +13,11 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { startBrowser } from "../ui/browser-harness.mjs";
 import { cli, pause, serve, serveInterface } from "./page_view_server.mjs";
 
+const repo = join(dirname(fileURLToPath(import.meta.url)), "..");
 const options = Object.fromEntries(process.argv.slice(2).reduce((all, value, index, args) => {
   if (value.startsWith("--")) all.push([value.slice(2), args[index + 1]]);
   return all;
@@ -25,6 +28,8 @@ assert.ok(!existsSync(join(workspace, "projects")), "Use a fresh workspace");
 mkdirSync(dirname(output), { recursive: true });
 cli(binary, "workspace", "--workspace", workspace);
 writeFileSync(join(workspace, "config.toml"), "open-browser = false\nbind = '127.0.0.1'\n");
+
+cli(binary, "font", "add", join(repo, "crates/assemblash-renderer/tests/fonts/NotoSans-Subset.ttf"), "--license", "OFL-1.1", "--font-store", join(workspace, "fonts"));
 
 const result = { check: "undoQueue", ok: false, cases: 0 };
 const failures = [];
@@ -50,15 +55,17 @@ try {
   const wait = (test, what) => page.waitFor(test, what, 8000);
   await page.send("Emulation.setFocusEmulationEnabled", { enabled: true });
   // `gate.hold` names the requests that wait, as "METHOD path". `gate.pass()` lets
-  // the first one go: "pass", "drop" (it is not sent) or "lose" (no answer).
+  // the first one go: "pass", "drop" (it is not sent), "lose" (no answer) or
+  // "refuse" (the server says no).
   await run(`
     const real = window.fetch;
-    window.gate = { held: [], hold: null, said: [], undo: [] };
-    window.confirm = () => true;
+    window.gate = { held: [], hold: null, said: [], undo: [], yes: true };
+    window.confirm = () => gate.yes;
     window.fetch = async (path, init) => {
       const name = (init?.method ?? "GET") + " " + String(path);
       const fate = gate.hold?.test(name) ? await new Promise((go) => gate.held.push({ name, go })) : "pass";
       if (fate === "drop") throw new TypeError("Failed to fetch");
+      if (fate === "refuse") return new Response(JSON.stringify({ error: { code: "testRefusal", message: "The test says no." } }), { status: 422, headers: { "content-type": "application/json" } });
       const answer = await real(path, init);
       if (fate === "lose") throw new TypeError("Failed to fetch");
       return answer;
@@ -99,7 +106,7 @@ try {
   const can = (which) => read(`!document.querySelector("#${which}").disabled`);
   const status = () => read(`document.querySelector("#status").textContent`);
   const focus = () => read(`document.activeElement.id || document.activeElement.className || document.activeElement.tagName`);
-  const keyOf = { Enter: ["Enter", 13, "\r"], Tab: ["Tab", 9], Backspace: ["Backspace", 8], z: ["KeyZ", 90] };
+  const keyOf = { Enter: ["Enter", 13, "\r"], Tab: ["Tab", 9], Backspace: ["Backspace", 8], z: ["KeyZ", 90], v: ["KeyV", 86], k: ["KeyK", 75], ArrowRight: ["ArrowRight", 39] };
   const key = async (name, more = {}, up = true) => {
     const [code, number, text] = keyOf[name];
     await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: name, code, windowsVirtualKeyCode: number, ...(text ? { text } : {}), ...more });
@@ -147,13 +154,14 @@ try {
     }
     if (problems.length) failures.push(`${name}: ${problems.join("; ")} | said: ${JSON.stringify(await read("gate.said"))}`);
     // The next case starts without a dialog and without a request that waits.
-    await run(`gate.hold = null; while (gate.held.length) gate.pass();`);
+    await run(`gate.yes = true; gate.hold = null; while (gate.held.length) gate.pass();`);
     if (await asks()) await answer("cancel");
     await run(`for (const one of document.querySelectorAll("[role=dialog] .mantine-Modal-close")) if (one.getClientRects().length) one.click();
       if (document.querySelector("#settings-dialog")?.dataset.state === "open") document.querySelector("#settings-close").click(); document.querySelector("#canvas").focus();`);
     await quiet();
   };
 
+  const POST = `/^POST .*(operations|operation-batches)/`;
   // --- a copy behind an undo that asks ---------------------------------------
   /** An own step, and the step of an agent above it. Undo asks about it. */
   const twoSteps = async () => {
@@ -258,6 +266,202 @@ try {
     await confirmCopy();
     await wait(`document.querySelector('[role=tab][data-tab-id="${id}-copy"][aria-selected=true]')`, "the copy");
     check((await layers(`${id}-copy`)).length === 2, "the copy is not the page that shows");
+  });
+
+  // --- helpers for the messages ----------------------------------------------
+  /** Both lines of the status, and the indicator. */
+  const says = () => read(`({ first: document.querySelector("#status").textContent, kind: document.querySelector("#status").dataset.kind, second: document.querySelector("#status-second")?.textContent ?? "", save: document.querySelector("#save-state").textContent.trim() })`);
+  const is = async (check, first, kind, second, save) => {
+    const now = await says();
+    check(first.test(now.first) && now.kind === kind && (second instanceof RegExp ? second.test(now.second) : now.second === second) && now.save === save, `Studio says ${JSON.stringify(now)}`);
+  };
+  const REASON = /The test says no/, ATTENTION = "Changes need attention", SAVED = "All changes saved";
+  const ctrlShiftZ = () => key("z", { modifiers: 10 });
+  /** Some own edits, from the first request that waits to the last answer. */
+  const answers = async (...fates) => { for (const [index, fate] of fates.entries()) await pass(fate, index < fates.length - 1); await quiet(); };
+
+  // --- text that the person typed and that was not saved ----------------------
+  const SENTENCE = "Recover this sentence";
+  /** A text layer of another client. */
+  const words = async (text = "Start", pageId) => (await call("/operations", { actor: agent, ...(pageId ? { pageId } : {}), operation: { op: "create", type: "text", name: "t", position: { at: "root" }, transform: { x: 100, y: 500, width: 300, height: 80 }, text, fontFamily: "Noto Sans", fontSize: 32, color: "#101820" } })).created[0];
+  const writeText = async (layer, text = SENTENCE) => {
+    await wait(`document.querySelector('.layer-hitbox[data-id="${layer}"]')`, "the text layer");
+    await run(`document.querySelector('.layer-hitbox[data-id="${layer}"]').dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));`);
+    await wait(`document.querySelector(".inline-text-editor")`, "the text editor");
+    await run(`const area = document.querySelector(".inline-text-editor");
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(area, ${JSON.stringify(text)});
+      area.dispatchEvent(new Event("input", { bubbles: true }));`);
+  };
+  /** Saves the open text. The request waits. */
+  const saveText = async () => { await hold(POST); await key("Enter", { modifiers: 2, text: undefined }); await held(); };
+  const remove = (layer) => call("/operations", { actor: agent, operation: { op: "delete", id: layer } });
+  const visible = async (text = SENTENCE) => read(`[...document.querySelectorAll("#status, #status-second")].some((one) => one.getClientRects().length && one.textContent.includes(${JSON.stringify(text)})) || document.querySelector(".inline-text-editor")?.value === ${JSON.stringify(text)}`);
+  const kept = async (check, more = "") => check(await visible() && (await says()).save === ATTENTION, `the text is not on the screen${more}: ${JSON.stringify(await says())}`);
+  await testCase("text: the search with Undo is open when Undo goes off", async (check) => {
+    const layer = await words();
+    await writeText(layer);
+    await saveText();
+    await key("k", { modifiers: 2 });
+    await wait(`document.querySelector("#command-search")`, "the search");
+    await run(`type(document.querySelector("#command-search"), "undo");`);
+    await pause(300);
+    await call("/undo", { actor: agent });
+    await pass();
+    await wait(`document.querySelector("#undo").disabled && document.querySelector("#status").textContent.includes(${JSON.stringify(SENTENCE)})`, "the message with the text");
+    await key("Enter");
+    await quiet();
+    await kept(check);
+  });
+  await testCase("text: a copy of the project waits behind the refused text", async (check) => {
+    const layer = await words();
+    await writeText(layer);
+    await saveText();
+    await remove(layer);
+    await ctrlZ();
+    await copyForm(`${id}-copy`);
+    await confirmCopy();
+    await pass();
+    await quiet();
+    await kept(check);
+  });
+  /** A rectangle of the person, selected. The arrow key moves it, also when another client changes something else. */
+  const mover = async () => {
+    await addShape();
+    await quiet();
+    const one = (await layers()).find((layer) => layer.type === "shape").id;
+    return async () => {
+      await run(`document.querySelector('.layer[data-id="${one}"]').dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })); document.querySelector("#canvas").focus();`);
+      await wait(`document.querySelector('.layer.selected[data-id="${one}"]')`, "the selection");
+      await key("ArrowRight");
+    };
+  };
+  await testCase("text: a later edit in the same series is saved: the text stays, and the indicator ends", async (check) => {
+    const move = await mover(), layer = await words();
+    await writeText(layer);
+    await saveText();
+    await move();
+    await remove(layer);
+    await pass("pass", true);
+    await held("the first move");
+    // This edit starts after the refusal, so it has a message of its own.
+    await move();
+    await answers("pass", "pass");
+    await is(check, /You typed: Recover this sentence$/, "error", /^Edit complete/, ATTENTION);
+    // The next action ends it, as each old refusal.
+    await move();
+    await quiet();
+    await is(check, /^Edit complete|^Added/, "info", "", SAVED);
+  });
+  await testCase("text: two texts are refused: both are on the first line, the newest in front", async (check) => {
+    const first = await words(), second = await words("Other");
+    await writeText(first);
+    await saveText();
+    await writeText(second, "And this one");
+    await key("Enter", { modifiers: 2, text: undefined });
+    await remove(first);
+    await remove(second);
+    await pass();
+    await quiet();
+    await is(check, /You typed: And this one Your text .*You typed: Recover this sentence$/, "error", "", ATTENTION);
+  });
+  await testCase("text: a notice without an action, and then a refusal: both go to the second line", async (check) => {
+    const move = await mover(), layer = await words();
+    await writeText(layer);
+    await saveText();
+    await move();
+    await remove(layer);
+    await pass("pass", true);
+    await held("the second edit");
+    await run(`document.querySelector("#canvas").focus();`);
+    await key("v", { modifiers: 2 });
+    check(/copy|paste|clipboard/i.test((await says()).second), `no notice: ${JSON.stringify(await says())}`);
+    await answers("refuse");
+    await is(check, /You typed: Recover this sentence$/, "error", REASON, ATTENTION);
+    check(await read(`document.querySelector("#status-second")?.dataset.kind`) === "error", "the refusal has the colour of a notice");
+  });
+  await testCase("text: an own edit joins a read in the background: the text stays", async (check) => {
+    const move = await mover(), layer = await words();
+    await writeText(layer);
+    await saveText();
+    await remove(layer);
+    await pass();
+    await quiet();
+    await is(check, /You typed: Recover this sentence$/, "error", "", ATTENTION);
+    await hold(`/^GET .*\\/document/`);
+    await theirs("theirs");
+    await held("the read");
+    await move();
+    await run("gate.hold = null; while (gate.held.length) gate.pass();");
+    await quiet();
+    await is(check, /You typed: Recover this sentence$/, "error", /^Edit complete|^Added/, ATTENTION);
+  });
+  await testCase("text: Undo of an agent step that cannot go: the reason is its own", async (check) => {
+    const layer = await words();
+    await call("/pages", { action: "insert", at: 1, actor: agent });
+    await wait(`/1 \\/ 2/.test(document.querySelector("#page-indicator").textContent)`, "two pages");
+    await quiet();
+    await page.click("#agents-connected").catch(() => {});
+    await run(`document.querySelector("#activity-tab").click();`);
+    await writeText(layer);
+    await saveText();
+    await page.click("#page-next");
+    const row = `[...document.querySelectorAll("#activity-view .activity-undo")].find((one) => !one.disabled)`;
+    await wait(row, "the step of the agent");
+    await run(`${row}.click();`);
+    await remove(layer);
+    await pass();
+    await quiet();
+    const now = await says();
+    check(/You typed: Recover this sentence$/.test(now.first) && !/You typed/.test(now.second) && now.second !== "", `Studio says ${JSON.stringify(now)}`);
+  });
+  await testCase("x, Ctrl+Z, Ctrl+Z, Ctrl+Shift+Z in a copy with an old step to redo: the layer stays", async (check) => {
+    await addShape();
+    await quiet();
+    await copyForm(`${id}-copy`);
+    await confirmCopy();
+    id = `${id}-copy`;
+    await wait(`document.querySelector('[role=tab][data-tab-id="${id}"][aria-selected=true]')`, "the copy");
+    await quiet();
+    const [layer] = await layers();
+    const pick = async () => { await run(`document.querySelector('.layer[data-id="${layer.id}"]').dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })); document.querySelector("#canvas").focus();`); await wait(`document.querySelector(".layer.selected")`, "the selection"); };
+    await pick();
+    await key("Backspace");
+    await quiet();
+    await ctrlZ();
+    await quiet();
+    check((await layers()).length === 1 && !await can("undo") && await can("redo"), "the start of the case");
+    await pick();
+    await hold(POST);
+    await key("ArrowRight");
+    await held();
+    await ctrlZ();
+    await ctrlZ();
+    await ctrlShiftZ();
+    await answers("refuse");
+    check((await layers()).length === 1, "the redo deleted the layer again");
+  });
+  await testCase("text: Undo goes off while Tab goes to the buttons, then Enter and Backspace", async (check) => {
+    await words();
+    await copyForm(`${id}-copy`);
+    await confirmCopy();
+    id = `${id}-copy`;
+    await wait(`document.querySelector('[role=tab][data-tab-id="${id}"][aria-selected=true]')`, "the copy");
+    await quiet();
+    const [layer] = await layers();
+    await run(`document.querySelector('.layer[data-id="${layer.id}"]').dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })); document.querySelector("#canvas").focus();`);
+    await wait(`document.querySelector(".layer.selected")`, "the selection");
+    await hold(POST);
+    await key("ArrowRight");
+    await held();
+    await page.click("#history-shortcut");
+    await run(`document.querySelector("#history-shortcut").focus();`);
+    await key("Tab");
+    await answers("refuse");
+    await key("Enter");
+    await key("Backspace");
+    await key("Tab");
+    await quiet();
+    check((await layers())[0].text === "Start", `the text is ${JSON.stringify((await layers())[0].text)}`);
   });
 
   result.pageErrors = page.events.filter((event) => /exception/i.test(event));
