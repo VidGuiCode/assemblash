@@ -1,4 +1,5 @@
-// Browser acceptance for Undo while the first edit of a project waits.
+// Browser acceptance for Undo while the first edit of a project waits, and for
+// a copy of a project behind an undo that asks.
 //
 // Each case has a new project. The check holds requests of Studio in the
 // browser, so the order of the actions does not depend on the computer.
@@ -83,6 +84,7 @@ try {
     return answer;
   };
   const layers = async (project = id) => (await call("/document", undefined, project)).layers;
+  const projects = async () => (await (await fetch(`${server.base}/api/projects`)).json()).projects.map((one) => one.id);
   const theirs = (name, project = id) => call("/operations", { actor: agent, operation: { op: "create", type: "shape", name, position: { at: "root" }, transform: { x: 10, y: 10, width: 50, height: 50 }, shape: { kind: "rect" }, fill: "#336699" } }, project);
 
   const quiet = async () => {
@@ -119,6 +121,18 @@ try {
     await quiet();
   };
   const asks = () => read(`Boolean(document.querySelector("#step-question [data-step]")?.getClientRects().length)`);
+  const question = () => wait(`document.querySelector("#step-question [data-step-confirm]")?.getClientRects().length`, "the question");
+  const answer = (which) => run(`document.querySelector("#step-question [data-step-${which}]").click();`);
+  /** Opens the form for a copy and writes its name. */
+  const copyForm = async (name) => {
+    await run(`document.querySelector("#duplicate-project").click();`);
+    await wait(`document.querySelector("#name-dialog-input")?.getClientRects().length`, "the name of the copy");
+    await run(`type(document.querySelector("#name-dialog-input"), "${name}");`);
+    await wait(`!document.querySelector("#name-dialog-confirm").disabled`, "Copy");
+  };
+  const confirmCopy = () => run(`document.querySelector("#name-dialog-confirm").click();`);
+  const noCopy = /No copy was made, because an Undo or a Redo/;
+
   const testCase = async (name, body) => {
     if (options.only && !new RegExp(options.only).test(name)) return;
     if (count++ % parts !== part - 1) return;
@@ -135,6 +149,7 @@ try {
     if (problems.length) failures.push(`${name}: ${problems.join("; ")} | said: ${JSON.stringify(await read("gate.said"))}`);
     // The next case starts without a dialog and without a request that waits.
     await run(`gate.hold = null; while (gate.held.length) gate.pass();`);
+    if (await asks()) await answer("cancel");
     await run(`for (const one of document.querySelectorAll("[role=dialog] .mantine-Modal-close")) if (one.getClientRects().length) one.click();
       if (document.querySelector("#settings-dialog")?.dataset.state === "open") document.querySelector("#settings-close").click(); document.querySelector("#canvas").focus();`);
     await quiet();
@@ -249,6 +264,112 @@ try {
     check(!await can("undo"), "Undo is on in the other project");
     await open(first);
     check(await can("undo"), "Undo is off in the project of the edit");
+  });
+
+  // --- a copy behind an undo that asks ---------------------------------------
+  /** An own step, and the step of an agent above it. Undo asks about it. */
+  const twoSteps = async () => {
+    await addShape();
+    await quiet();
+    await theirs("theirs");
+    await wait(`document.querySelectorAll(".layer-hitbox").length === 2`, "the layer of the agent");
+    await quiet();
+  };
+  const made = async (name) => (await projects()).includes(name);
+  // The undo reads the steps before it asks. That request holds it.
+  const STEPS = `/^GET .*\\/pages/`;
+  /** Undo, then the copy: both wait. */
+  const undoThenCopy = async (name) => {
+    await hold(STEPS);
+    await page.click("#undo");
+    await held();
+    await copyForm(name);
+    await confirmCopy();
+  };
+  await testCase("undo that asks, then a copy: no copy, and Studio says why", async (check) => {
+    await twoSteps();
+    await undoThenCopy(`${id}-copy`);
+    await pass();
+    await question();
+    await quiet();
+    check(!await made(`${id}-copy`), "the copy was made without the undo");
+    check(noCopy.test(await status()), `Studio says ${await status()}`);
+    check(await asks(), "the question closed");
+    check((await layers()).length === 2, "the project changed");
+  });
+  for (const [which, end] of [["cancel", "the copy is made"], ["confirm", "no copy, and the step is undone"]]) await testCase(`undo that asks, a reload, a copy, and the answer ${which} before the copy: ${end}`, async (check) => {
+    await twoSteps();
+    await hold(STEPS);
+    await page.click("#undo");
+    await held();
+    // The reload is between them, so the person can answer before the copy.
+    await run(`document.querySelector("#reload").click();`);
+    await copyForm(`${id}-copy`);
+    await confirmCopy();
+    await run(`gate.hold = /^GET .*\\/document/; gate.pass();`);
+    await question();
+    await held("the reload");
+    await answer(which);
+    await run(`gate.hold = null; while (gate.held.length) gate.pass();`);
+    await quiet();
+    const yes = which === "confirm";
+    check(await made(`${id}-copy`) !== yes, yes ? "the copy was made without the undo" : "no copy");
+    check((await read("gate.said")).some((text) => noCopy.test(text)) === yes, "the message about the copy");
+    check((await layers()).length === (yes ? 1 : 2), `${(await layers()).length} layers`);
+  });
+  await testCase("undo that asks, a copy that is refused, then yes: the step, and still no copy", async (check) => {
+    await twoSteps();
+    await undoThenCopy(`${id}-copy`);
+    await pass();
+    await question();
+    await quiet();
+    await answer("confirm");
+    await quiet();
+    check((await layers()).length === 1, "the step was not undone");
+    check(!await made(`${id}-copy`), "the copy was made without the undo");
+    await copyForm(`${id}-again`);
+    await confirmCopy();
+    await wait(`document.querySelector('[role=tab][data-tab-id="${id}-again"][aria-selected=true]')`, "the new copy");
+    await quiet();
+    check((await layers(`${id}-again`)).length === 1, "the new copy is not the page that shows");
+  });
+  await testCase("undo that asks, an own edit that closes the question, then the copy: no copy", async (check) => {
+    await twoSteps();
+    await hold(STEPS);
+    await page.click("#undo");
+    await held();
+    await addShape();
+    await copyForm(`${id}-copy`);
+    await confirmCopy();
+    await pass();
+    await quiet();
+    check(!await asks(), "the question is open");
+    check(!await made(`${id}-copy`), "the copy was made without the undo");
+    check(noCopy.test(await status()), `Studio says ${await status()}`);
+    check((await layers()).length === 3, "the own edit is not saved");
+  });
+  await testCase("undo that asks, yes, then a copy: the copy has the undo", async (check) => {
+    await twoSteps();
+    await page.click("#undo");
+    await question();
+    await answer("confirm");
+    await quiet();
+    await copyForm(`${id}-copy`);
+    await confirmCopy();
+    await wait(`document.querySelector('[role=tab][data-tab-id="${id}-copy"][aria-selected=true]')`, "the copy");
+    check((await layers(`${id}-copy`)).length === 1, "the copy has the step");
+  });
+  await testCase("undo that asks, no with Escape, then a copy: the copy is made", async (check) => {
+    await twoSteps();
+    await page.click("#undo");
+    await question();
+    await run(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));`);
+    await quiet();
+    check(!await asks(), "the question is open");
+    await copyForm(`${id}-copy`);
+    await confirmCopy();
+    await wait(`document.querySelector('[role=tab][data-tab-id="${id}-copy"][aria-selected=true]')`, "the copy");
+    check((await layers(`${id}-copy`)).length === 2, "the copy is not the page that shows");
   });
 
   result.pageErrors = page.events.filter((event) => /exception/i.test(event));

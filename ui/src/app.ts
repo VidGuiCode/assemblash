@@ -8911,9 +8911,13 @@ function duplicateProjectFlow(id: string, currentName: string | null): void {
   requestName("projects.duplicateTitle", "common.name", "projects.duplicate", (name) => {
     // From here the watch belongs to this copy.
     formEdits = null;
+    const questions = stepQuestion.count();
     void guard("copy project", async () => {
       // With the reason: a later action can have replaced the message of the refusal.
       if (edits.refused) throw new Refusal(translate("projects.notDuplicated", { reason: errorMessage(edits.refused.error) }));
+      // An undo or a redo before it asked, so the project still has a step that
+      // the person took back. Only a no says that this is right.
+      if (stepQuestion.withoutNo(id) > questions) throw new Refusal(translate("projects.notDuplicatedStep"));
       if (!roomForProject()) return;
       const copy = await api.duplicateProject(id, name);
       // Said after the copy opens: opening says "Opened …", and that line

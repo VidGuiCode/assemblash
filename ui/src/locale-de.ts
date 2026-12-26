@@ -270,6 +270,7 @@ export const de: Record<keyof typeof en, string> = {
   "projects.duplicate": "Kopieren",
   "projects.duplicated": "{name} nach {newName} kopiert.",
   "projects.notDuplicated": "Es wurde keine Kopie erstellt. Studio konnte nicht bestätigen, dass eine Änderung an diesem Projekt gespeichert wurde. {reason}",
+  "projects.notDuplicatedStep": "Es wurde keine Kopie erstellt, weil davor ein Rückgängig oder Wiederholen nicht abgeschlossen wurde. Sehen Sie sich die Seite an und kopieren Sie das Projekt dann erneut.",
   "projects.reloadButton": "Projekt neu laden",
   "projects.deleteButton": "Projekt löschen",
   "settings.workspace": "Arbeitsbereich",

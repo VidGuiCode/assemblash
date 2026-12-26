@@ -268,6 +268,7 @@ export const en = {
   "projects.duplicate": "Copy",
   "projects.duplicated": "Copied {name} to {newName}.",
   "projects.notDuplicated": "No copy was made. Studio could not confirm that an edit of this project was saved. {reason}",
+  "projects.notDuplicatedStep": "No copy was made, because an Undo or a Redo before it was not completed. Look at the page, then copy the project again.",
   "projects.reloadButton": "Reload project",
   "projects.deleteButton": "Delete project",
   "settings.workspace": "Workspace",

@@ -270,6 +270,7 @@ export const fr: Record<keyof typeof en, string> = {
   "projects.duplicate": "Copier",
   "projects.duplicated": "{name} copié vers {newName}.",
   "projects.notDuplicated": "Aucune copie n’a été faite. Studio n’a pas pu confirmer qu’une modification de ce projet a été enregistrée. {reason}",
+  "projects.notDuplicatedStep": "Aucune copie n’a été faite, car une annulation ou un rétablissement demandé avant n’a pas été confirmé. Regardez la page, puis copiez à nouveau le projet.",
   "projects.reloadButton": "Recharger le projet",
   "projects.deleteButton": "Supprimer le projet",
   "settings.workspace": "Espace de travail",
