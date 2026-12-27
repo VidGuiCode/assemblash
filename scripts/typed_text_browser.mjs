@@ -6,7 +6,7 @@
 // Each case has a new project. The check holds requests of Studio in the
 // browser, so the order of the actions does not depend on the computer.
 //
-//   node scripts/undo_queue_browser.mjs --binary <assemblash> \
+//   node scripts/typed_text_browser.mjs --binary <assemblash> \
 //     --workspace <fresh folder> --output <result.json>
 //
 //   --ui <folder>   use this interface build, not the embedded one
@@ -33,12 +33,12 @@ writeFileSync(join(workspace, "config.toml"), "open-browser = false\nbind = '127
 
 cli(binary, "font", "add", join(repo, "crates/assemblash-renderer/tests/fonts/NotoSans-Subset.ttf"), "--license", "OFL-1.1", "--font-store", join(workspace, "fonts"));
 
-const result = { check: "undoQueue", ok: false, cases: 0 };
+const result = { check: "typedText", ok: false, cases: 0 };
 const failures = [];
 const [part, parts] = (options.part ?? "1/1").split("/").map(Number);
 let count = 0, browser, front;
 const server = await serve(binary, workspace);
-const agent = { kind: "agent", name: "undo-check" };
+const agent = { kind: "agent", name: "typed-text-check" };
 
 try {
   // The list of projects is read when Studio opens.
@@ -57,25 +57,19 @@ try {
   const wait = (test, what) => page.waitFor(test, what, 8000);
   await page.send("Emulation.setFocusEmulationEnabled", { enabled: true });
   // `gate.hold` names the requests that wait, as "METHOD path". `gate.pass()` lets
-  // the first one go: "pass", "drop" (it is not sent), "lose" (no answer) or
-  // "refuse" (the server says no).
+  // the first one go: "pass", or "refuse" (the server says no).
   await run(`
     const real = window.fetch;
-    window.gate = { held: [], hold: null, said: [], undo: [], yes: true };
-    window.confirm = () => gate.yes;
+    window.gate = { held: [], hold: null, said: [] };
     window.fetch = async (path, init) => {
       const name = (init?.method ?? "GET") + " " + String(path);
       const fate = gate.hold?.test(name) ? await new Promise((go) => gate.held.push({ name, go })) : "pass";
-      if (fate === "drop") throw new TypeError("Failed to fetch");
       if (fate === "refuse") return new Response(JSON.stringify({ error: { code: "testRefusal", message: "The test says no." } }), { status: 422, headers: { "content-type": "application/json" } });
-      const answer = await real(path, init);
-      if (fate === "lose") throw new TypeError("Failed to fetch");
-      return answer;
+      return real(path, init);
     };
     gate.pass = (fate = "pass") => gate.held.shift().go(fate);
-    const status = document.querySelector("#status"), undo = document.querySelector("#undo");
+    const status = document.querySelector("#status");
     new MutationObserver(() => gate.said.push(status.textContent)).observe(status, { childList: true, characterData: true, subtree: true });
-    new MutationObserver(() => gate.undo.push(!undo.disabled)).observe(undo, { attributeFilter: ["disabled"] });
     window.type = (input, text) => {
       input.focus();
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, text);
@@ -92,7 +86,6 @@ try {
     return answer;
   };
   const layers = async (project = id) => (await call("/document", undefined, project)).layers;
-  const projects = async () => (await (await fetch(`${server.base}/api/projects`)).json()).projects.map((one) => one.id);
   const theirs = (name, project = id) => call("/operations", { actor: agent, operation: { op: "create", type: "shape", name, position: { at: "root" }, transform: { x: 10, y: 10, width: 50, height: 50 }, shape: { kind: "rect" }, fill: "#336699" } }, project);
 
   const quiet = async () => {
@@ -106,8 +99,6 @@ try {
   /** Lets the first held request go. Without `more`, no later one waits. */
   const pass = async (fate = "pass", more = false) => { await held(); await run(`${more ? "" : "gate.hold = null;"} gate.pass(${JSON.stringify(fate)});`); };
   const can = (which) => read(`!document.querySelector("#${which}").disabled`);
-  const status = () => read(`document.querySelector("#status").textContent`);
-  const focus = () => read(`document.activeElement.id || document.activeElement.className || document.activeElement.tagName`);
   const keyOf = { Enter: ["Enter", 13, "\r"], Tab: ["Tab", 9], Backspace: ["Backspace", 8], z: ["KeyZ", 90], v: ["KeyV", 86], k: ["KeyK", 75], ArrowRight: ["ArrowRight", 39], Delete: ["Delete", 46], Escape: ["Escape", 27], Home: ["Home", 36], End: ["End", 35], c: ["KeyC", 67], R: ["KeyR", 82] };
   const key = async (name, more = {}, up = true) => {
     const [code, number, text] = keyOf[name];
@@ -129,7 +120,6 @@ try {
     await quiet();
   };
   const asks = () => read(`Boolean(document.querySelector("#step-question [data-step]")?.getClientRects().length)`);
-  const question = () => wait(`document.querySelector("#step-question [data-step-confirm]")?.getClientRects().length`, "the question");
   const answer = (which) => run(`document.querySelector("#step-question [data-step-${which}]").click();`);
   /** Opens the form for a copy and writes its name. */
   const copyForm = async (name) => {
@@ -153,14 +143,14 @@ try {
       await run(`if (document.querySelector(".structure").classList.contains("dock-closed")) document.querySelector("#dock-toggle").click();
         document.querySelector("#properties-tab").click(); document.querySelector("#zoom-fit").click();`);
       await quiet();
-      await run("gate.said.length = 0; gate.undo.length = 0;");
+      await run("gate.said.length = 0;");
       await body(check);
     } catch (error) {
       problems.push(error.message.slice(0, 400));
     }
     if (problems.length) failures.push(`${name}: ${problems.join("; ")} | said: ${JSON.stringify(await read("gate.said"))}`);
     // The next case starts without a dialog and without a request that waits.
-    await run(`gate.yes = true; gate.hold = null; while (gate.held.length) gate.pass();`);
+    await run(`gate.hold = null; while (gate.held.length) gate.pass();`);
     if (await asks()) await answer("cancel");
     await run(`for (const one of document.querySelectorAll("[role=dialog] .mantine-Modal-close")) if (one.getClientRects().length) one.click();
       if (document.querySelector("#settings-dialog")?.dataset.state === "open") document.querySelector("#settings-close").click(); document.querySelector("#canvas").focus();`);
