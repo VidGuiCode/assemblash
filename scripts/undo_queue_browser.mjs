@@ -1,5 +1,5 @@
 // Browser acceptance for text that the person typed and that was not saved: no
-// later message removes it.
+// later message removes it, and the lines of the status take no press from the page.
 //
 // Each case has a new project. The check holds requests of Studio in the
 // browser, so the order of the actions does not depend on the computer.
@@ -106,7 +106,7 @@ try {
   const can = (which) => read(`!document.querySelector("#${which}").disabled`);
   const status = () => read(`document.querySelector("#status").textContent`);
   const focus = () => read(`document.activeElement.id || document.activeElement.className || document.activeElement.tagName`);
-  const keyOf = { Enter: ["Enter", 13, "\r"], Tab: ["Tab", 9], Backspace: ["Backspace", 8], z: ["KeyZ", 90], v: ["KeyV", 86], k: ["KeyK", 75], ArrowRight: ["ArrowRight", 39] };
+  const keyOf = { Enter: ["Enter", 13, "\r"], Tab: ["Tab", 9], Backspace: ["Backspace", 8], z: ["KeyZ", 90], v: ["KeyV", 86], k: ["KeyK", 75], ArrowRight: ["ArrowRight", 39], R: ["KeyR", 82] };
   const key = async (name, more = {}, up = true) => {
     const [code, number, text] = keyOf[name];
     await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: name, code, windowsVirtualKeyCode: number, ...(text ? { text } : {}), ...more });
@@ -355,6 +355,101 @@ try {
     await key("Tab");
     await quiet();
     check((await layers())[0].text === "Start", `the text is ${JSON.stringify((await layers())[0].text)}`);
+  });
+
+  // --- the two lines take no press from the page ------------------------------
+  const size = async (width, height) => { await page.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false }); await pause(150); await quiet(); };
+  const mouse = (type, { x, y }) => page.send("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: type === "mouseMoved" ? 0 : 1 });
+  const drag = async (from, dx, dy) => {
+    await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...from });
+    await mouse("mousePressed", from);
+    for (const part of [0.5, 1]) await mouse("mouseMoved", { x: from.x + dx * part, y: from.y + dy * part });
+    await mouse("mouseReleased", { x: from.x + dx, y: from.y + dy });
+    await quiet();
+  };
+  const box = (selector) => read(`(() => { const { left, top, right, bottom } = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { left, top, right, bottom, x: (left + right) / 2, y: (top + bottom) / 2 }; })()`);
+  const under = ({ x, y }) => read(`(({ id, className, dataset }) => dataset.handle ?? (id || className))(document.elementFromPoint(${x}, ${y}))`);
+  const zoom = async (which) => { await run(`document.querySelector("#zoom-${which}").click();`); await pause(150); await quiet(); };
+  const shape = async (x, y, width, height) => (await call("/operations", { actor: agent, operation: { op: "create", type: "shape", name: "s", position: { at: "root" }, transform: { x, y, width, height }, shape: { kind: "rect" }, fill: "#336699" } })).created[0];
+  const pick = async (layer) => {
+    await run(`document.querySelector('.layer[data-id="${layer}"]').dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })); document.querySelector("#canvas").focus();`);
+    await wait(`document.querySelectorAll(".resize-handle").length === 8`, "the handles");
+  };
+  /** Typed text on the first line, and a refused copy on the second one. */
+  const twoLines = async (text = SENTENCE) => {
+    const layer = await words();
+    await writeText(layer, text);
+    await saveText();
+    await remove(layer);
+    await copyForm(`${id}-copy`);
+    await confirmCopy();
+    await pass();
+    await quiet();
+    const now = await says();
+    assert.ok(now.first.includes("You typed: ") && /^No copy was made/.test(now.second), `the two lines: ${JSON.stringify(now)}`);
+    await wait(`![...document.querySelectorAll(".mantine-Modal-overlay")].some((one) => one.getClientRects().length)`, "the end of the dialog");
+  };
+  const SIZES = [[1280, 800], [1440, 900], [1600, 1000], [800, 700]];
+  await testCase("lines: the box of two lines has the height of one, and all eight handles are free at Fit", async (check) => {
+    const low = await shape(300, 700, 200, 100);
+    const places = SIZES.flatMap((one) => [false, true].map((rulers) => [...one, rulers]));
+    const show = async ([width, height, rulers]) => {
+      await size(width, height);
+      if (await read(`document.querySelector(".workspace").classList.contains("show-rulers")`) !== rulers) { await run(`document.querySelector("#canvas").focus();`); await key("R", { modifiers: 8 }); }
+      await zoom("fit");
+    };
+    try {
+      const one = [];
+      for (const place of places) { await show(place); one.push(await box(".status-line")); }
+      await twoLines("A long text of a person. ".repeat(12));
+      await pick(low);
+      for (const [index, place] of places.entries()) {
+        await show(place);
+        const two = await box(".status-line"), name = place.join(" ");
+        check(await read(`document.querySelector(".workspace").classList.contains("show-rulers")`) === place[2], `${name}: the rulers`);
+        check(two.top > one[index].top - 0.5 && Math.abs(two.bottom - one[index].bottom) < 0.5, `${name}: one line ${one[index].top} to ${one[index].bottom}, two lines ${two.top} to ${two.bottom}`);
+        for (const handle of ["nw", "n", "ne", "e", "se", "s", "sw", "w"]) {
+          const hit = await under(await box(`.resize-handle[data-handle="${handle}"]`));
+          check(hit === handle, `${name}: ${hit} is over the handle ${handle}`);
+        }
+        // The pointer reaches both lines, so each one shows its complete text.
+        for (const which of ["status", "status-second"]) {
+          check(await under(await box(`#${which}`)) === which, `${name}: the pointer does not reach ${which}`);
+          check(await read(`(({ title, textContent, scrollWidth, clientWidth }) => title === textContent && (scrollWidth > clientWidth || ${which === "status-second"}))(document.querySelector("#${which}"))`), `${name}: the title of ${which}`);
+        }
+      }
+    } finally { await show([1280, 800, false]); await page.send("Emulation.clearDeviceMetricsOverride"); }
+  });
+  for (const [width, height] of [[1280, 800], [1440, 900]]) await testCase(`lines: a drag of the bottom handle at Fit, ${width} × ${height}`, async (check) => {
+    const low = await shape(300, 700, 200, 100);
+    try {
+      await size(width, height);
+      await twoLines();
+      await pick(low);
+      await zoom("fit");
+      await drag(await box('.resize-handle[data-handle="s"]'), 0, -35);
+      const now = (await layers()).find((one) => one.id === low).transform.height;
+      check(now < 90, `the height is ${now}`);
+    } finally { await page.send("Emulation.clearDeviceMetricsOverride"); }
+  });
+  await testCase("lines: at 100 %, a drag and a scroll that start on the page just above one line", async (check) => {
+    const all = await shape(0, 0, 800, 800);
+    try {
+      await size(1280, 800);
+      await zoom("100");
+      const one = await box(".status-line");
+      await twoLines();
+      const canvas = await box("#canvas"), from = { x: one.left + 100, y: one.top - 6 };
+      check(canvas.bottom > one.bottom && canvas.left < from.x && canvas.right > from.x, "the page is not under the lines");
+      await page.send("Input.dispatchMouseEvent", { type: "mouseWheel", ...from, deltaX: 0, deltaY: 40 });
+      await pause(300);
+      check((await box("#canvas")).top < canvas.top, "the page did not scroll");
+      check((await says()).second !== "", "the second line is gone");
+      await pick(all);
+      await drag(from, 40, -30);
+      const now = (await layers()).find((layer) => layer.id === all).transform;
+      check(now.x !== 0 && now.y !== 0, `the layer is at ${now.x}, ${now.y}`);
+    } finally { await page.send("Emulation.clearDeviceMetricsOverride"); }
   });
 
   result.pageErrors = page.events.filter((event) => /exception/i.test(event));
