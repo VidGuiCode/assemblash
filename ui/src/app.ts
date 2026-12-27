@@ -68,7 +68,7 @@ import { mountLayoutGuides } from "./layout-guides-mantine.js";
 import { mountStepQuestion } from "./step-question-mantine.js";
 import { StepLedger, type Direction } from "./steps.js";
 import { dropdownOf, KEY_CONTROLS, KeyboardOwner, panelHome, placeOf } from "./panel-focus.js";
-import { buttonHasKeys, buttonUse, clickFor, layerMoved, leaveButton, studioActs, tabUsed } from "./used-button.js";
+import { buttonHasKeys, buttonUse, clickFor, layerMoved, leaveButton, messagePressed, studioActs, tabUsed } from "./used-button.js";
 import { enterPresses } from "./enter-key.js";
 import { pressHold } from "./press-hold.js";
 import { CHART_TYPE_LABELS, mountGeneratedDialog } from "./generated-mantine.js";
@@ -8763,7 +8763,7 @@ window.addEventListener("keydown", (event) => {
 
   const layer = selectedLayer();
   const layers = selectedLayers();
-  if (event.key === "Enter" && enterPresses(event.target)) return;
+  if (event.key === "Enter" && (enterPresses(event.target) || messagePressed())) return;
   if (matches("edit") && layer?.type === "text" && editableLayer(layer)) {
     event.preventDefault();
     beginInlineTextEdit(layer.id);
