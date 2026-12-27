@@ -24,18 +24,22 @@ interface Snapshot {
   defaultPack: DefaultPack | null;
   message: string;
   kind: "info" | "error";
+  /** The line below it: a later message, while the first line stays. */
+  second: { message: string; kind: "info" | "error" };
   dimensions: string | null;
   agents: number | null;
   consentVisible: boolean;
   banner: Banner | null;
 }
 
+const NOTHING: Snapshot["second"] = { message: "", kind: "info" };
 let snapshot: Snapshot = {
   update: null,
   fontCount: null,
   defaultPack: null,
   message: t("status.starting"),
   kind: "info",
+  second: NOTHING,
   dimensions: null,
   agents: null,
   consentVisible: false,
@@ -113,7 +117,10 @@ function StatusChrome({ onConsent, onDismiss }: {
       {polling && <span id="activity-polling" role="status" title={t("activity.fallback")}>
         <i className="ph ph-arrows-clockwise" aria-hidden="true" />{t("activity.polling")}
       </span>}
-      <div id="status" data-kind={state.kind} aria-live="polite" title={state.message}>{state.message}</div>
+      <div className="status-texts">
+        <div id="status" data-kind={state.kind} aria-live="polite" title={state.message}>{state.message}</div>
+        <div id="status-second" data-kind={state.second.kind} aria-live="polite" title={state.second.message}>{state.second.message}</div>
+      </div>
     </div>
   </>;
 }
@@ -160,7 +167,16 @@ export function mountAgentIndicator(target: HTMLElement): void {
 }
 
 export function setStatusMessage(message: string, kind: "info" | "error" = "info"): void {
-  updateSnapshot({ message, kind });
+  updateSnapshot({ message, kind, second: NOTHING });
+}
+
+/** The second line. Each new message on the first line clears it. */
+export function setStatusSecond(message: string, kind: "info" | "error" = "info"): void {
+  updateSnapshot({ second: { message, kind } });
+}
+
+export function currentStatusSecond(): Snapshot["second"] {
+  return snapshot.second;
 }
 
 export function setStatusKind(kind: "info" | "error"): void {

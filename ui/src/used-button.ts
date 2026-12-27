@@ -7,14 +7,18 @@
  * `PLACES`, Backspace and Delete remove no layer. This ends when the person
  * goes to the page, to a layer or to another place.
  *
- * There is one state, and the code that deletes asks it. No other key does.
+ * The status line lies over the page. A press on it can be meant for something
+ * below it, so it counts as such a use too. Then Enter also opens no text.
+ *
+ * There is one state, and the code that deletes asks it. No other key does,
+ * except Enter after a press on the status line.
  *
  * Only the person ends it: with a press, with Tab, or with a command that says
  * so with `leaveButton`. A panel that Studio shows again does not, and also not
  * a page that has the keyboard again after a dialog or in another window.
  */
 
-const PLACES = ["#properties-panel", ".page-controls", "#page-stack", "#activity-view", "#home-activity", ".project-tabs"];
+const PLACES = ["#properties-panel", ".page-controls", "#page-stack", "#activity-view", "#home-activity", ".project-tabs", ".status-line"];
 
 /** `use` is a new number for each use, so an old command cannot end a later one. */
 let last: { place: string; use: number } | null = null;
@@ -50,7 +54,7 @@ function use(target: EventTarget | null): void {
   // The activity on Home is a dialog, and its Undo shows the project again.
   if (dialogShows() && !target.closest("#home-activity button")) return;
   const place = placeOf(target);
-  if (place && target.closest("button")) last = { place, use: ++uses };
+  if (place && target.closest("button, .status-line")) last = { place, use: ++uses };
   else if (place !== last?.place) last = null;
 }
 
@@ -83,6 +87,9 @@ export function keyMoves(): "tab" | "arrow" | null {
 
 /** Whether Backspace and Delete are for the place of a button, and not for the layers. */
 export const buttonHasKeys = (): boolean => last !== null;
+
+/** Whether the last press was on the status line. */
+export const messagePressed = (): boolean => last?.place === ".status-line";
 
 /** The use of a button that is there now. A command keeps it, to end only this one. */
 export const buttonUse = (): number => last?.use ?? 0;

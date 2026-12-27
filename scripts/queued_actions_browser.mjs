@@ -225,6 +225,13 @@ try {
     }
     await wait(`document.querySelector("#page-indicator").textContent.trim().endsWith("/ 2")`, "two pages");
     for (let tries = 0; tries < 3 && await page.evaluate(`document.querySelector("#page-indicator").textContent.trim() !== "1 / 2"`); tries += 1) { await page.click("#page-previous"); await quiet(); }
+    // Text that the person typed stays on the first line until their next edit.
+    if (await page.evaluate(`document.querySelector("#status").textContent.includes("You typed:")`)) {
+      await run(`document.querySelector(".layer").dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })); document.querySelector("#canvas").focus();`);
+      await press("ArrowRight");
+      await wait(`!document.querySelector("#status").textContent.includes("You typed:")`, "the end of the typed text");
+      await quiet();
+    }
     const doc = await read();
     const shape = (name, x) => ({ op: "create", type: "shape", name, position: { at: "root" }, transform: { x, y: 200, width: 80, height: 80 }, shape: { kind: "rect" }, fill: "#b5482f" });
     const { created } = await call("/operation-batches", { actor, pageId: root, label: "the start", expectedVersion: doc.version, commands: [

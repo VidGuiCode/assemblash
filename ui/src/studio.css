@@ -323,7 +323,8 @@ body.stopped .topbar-actions { opacity: 0.45; pointer-events: none; }
   --notice-height: 0px;
   --notice-space: 0px;
   --rail-bottom-space: 0px;
-  --status-space: 0px;
+  /* The status line has its own row above the zoom pill. The stage keeps it free at Fit. */
+  --status-space: 1.75rem;
   --inset-top: calc(var(--ruler-top) + var(--float-gap) + var(--pill-space) + var(--notice-space));
   --inset-left: calc(var(--ruler-left) + var(--float-gap) + var(--rail-space) + var(--drawer-space));
   --inset-right: calc(var(--float-gap) + var(--inspector-space));
@@ -664,17 +665,21 @@ body.stopped .topbar-actions { opacity: 0.45; pointer-events: none; }
 /* The status line and the notices float over the stage. */
 #status-chrome-root { position: absolute; z-index: 8; inset: 0; pointer-events: none; }
 .status-line {
-  position: absolute; bottom: calc(var(--float-gap) + var(--rail-bottom-space)); left: var(--inset-left);
+  position: absolute; bottom: calc(var(--float-gap) + var(--zoom-space) + var(--rail-bottom-space)); left: var(--inset-left);
   display: flex; align-items: center; gap: var(--space-2);
-  max-width: calc(100% - var(--inset-left) - var(--inset-right) - 25rem);
+  max-width: calc(100% - var(--inset-left) - var(--inset-right));
   padding: var(--space-1) var(--space-2); overflow: hidden; border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--color-surface) 84%, transparent);
   color: var(--color-ink-soft); font-size: var(--text-xs); line-height: 1.5;
   text-overflow: ellipsis; white-space: nowrap; pointer-events: auto;
 }
-#status { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.status-texts { min-width: 0; }
+/* Two lines take the place of one. A higher box lies over the bottom handles of
+   a page at Fit and takes their presses. */
+.status-line:has(#status-second:not(:empty)) { padding-block: 0; line-height: 1.11; }
+#status, #status-second { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 #activity-polling { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); font-weight: 650; }
-#status[data-kind="error"] { color: var(--color-danger); font-weight: 700; }
+#status[data-kind="error"], #status-second[data-kind="error"] { color: var(--color-danger); font-weight: 700; }
 .notice-stack {
   position: absolute; top: calc(var(--ruler-top) + var(--float-gap) + var(--pill-space)); right: var(--inset-right); left: var(--inset-left);
   display: grid; justify-items: center; gap: var(--space-2);
@@ -735,11 +740,6 @@ body.stopped .topbar-actions { opacity: 0.45; pointer-events: none; }
 @media (max-width: 1500px) {
   /* The save state keeps its icon. The words stay for assistive technology. */
   .save-text { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
-  /* The free area is too narrow for the status line and the zoom pill in one
-     row. The status line gets its own row above the zoom pill, with the full
-     width of the free area. The stage keeps that row free at Fit. */
-  .status-line { max-width: calc(100% - var(--inset-left) - var(--inset-right)); bottom: calc(var(--float-gap) + var(--zoom-space) + var(--rail-bottom-space)); }
-  .workspace { --status-space: 1.75rem; }
 }
 @media (max-width: 1280px) {
   :root { --structure-width: 17rem; }
