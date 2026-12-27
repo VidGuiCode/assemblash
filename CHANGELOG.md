@@ -22,13 +22,15 @@ These faults were also in 1.17.11.
 
 - Studio: when you type in a text layer and another client deletes this layer before Studio saves, a message shows your text. A later message does not remove it now. Your text stays on the first line until your next change or another action such as a click on another page. Later messages are on a second line below it. Before, for example, a copy of the project that waited replaced your text.
 - Studio: in a window wider than 1500 px, a long message lay over the zoom controls and the canvas size. The message now has its own row above them, as in a narrower window.
-- Studio: after a click on a message, **Delete** and Backspace do not remove the selected layer now, and Enter does not open its text. Before, a click on a message that lay over the page or over a button could cost you the layer. Click a layer, the page or another control, and the keys work again.
+- Studio: after a click on a message, **Delete** and Backspace do not remove the selected layer now, and Enter does not open its text. Before, a click on a message that lay over the page or over a button could cost you the layer. Click a layer, and the keys work again.
 
 ### Known limits
 
 - Studio: in a window wider than 1500 px, the page at **Fit** is up to 28 px less high than in 1.17.11, because the message has its own row.
 - Studio: at **Fit**, a long message covers a part of the round **+** between two pages, of **Add page** below the last page, and of the lower end of a vertical guide, as before in a window of 1500 px or less. A click on the covered part does nothing. Use the part that is free, or **Add page** in the zoom controls.
 - Studio: when your browser has a minimum font size of 20 px or more, a message can cover a part of the bottom handle of a layer at **Fit**.
+- Studio: in a window wider than 1500 px, at a zoom of 100 % or another zoom than **Fit**, a long message can cover a handle of the selected layer, as before, but at other places than in 1.17.11. Move the page until the handle is free.
+- Studio: at a high zoom of the browser, the question about update checks can cover **Duplicate page** and the **+** for a new page, as before. Choose **Check for updates** or **Don't check**, or make the zoom of the browser smaller.
 - Studio: after a click on a message, F2 and Ctrl+X still open or cut the selected layer, as before. Tab goes to the next control, as before, and then **Delete** and Backspace can remove the layer.
 - Studio: after a click on a message, **Delete**, Backspace and Enter can stay without effect longer than necessary: after you choose something in the command search, after Ctrl+Z, or when Studio opens a refused text again. Click the layer, and the keys work again.
 - Studio: text that you typed and that was not saved can still get lost, as before: when another client removes the page or locks the layer, when you type a second text for the same layer at once, when you rename the project, when Studio reloads, or when you go to another page. Then you must type the text again.

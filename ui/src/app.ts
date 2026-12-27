@@ -8763,10 +8763,10 @@ window.addEventListener("keydown", (event) => {
 
   const layer = selectedLayer();
   const layers = selectedLayers();
-  if (event.key === "Enter" && (enterPresses(event.target) || messagePressed())) return;
+  if (event.key === "Enter" && enterPresses(event.target)) return;
   if (matches("edit") && layer?.type === "text" && editableLayer(layer)) {
     event.preventDefault();
-    beginInlineTextEdit(layer.id);
+    if (!(event.key === "Enter" && messagePressed())) beginInlineTextEdit(layer.id);
     return;
   }
   if (layers.length === 0 || layers.some((one) => !editableLayer(one))) return;

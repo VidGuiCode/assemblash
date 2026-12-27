@@ -20968,9 +20968,9 @@ window.addEventListener("keydown", (e) => {
     return;
   }
   const i = dp(), c = kt();
-  if (e.key === "Enter" && (nP(e.target) || QN())) return;
+  if (e.key === "Enter" && nP(e.target)) return;
   if (t("edit") && i?.type === "text" && Tt(i)) {
-    e.preventDefault(), Nr(i.id);
+    e.preventDefault(), e.key === "Enter" && QN() || Nr(i.id);
     return;
   }
   if (c.length === 0 || c.some((m) => !Tt(m))) return;

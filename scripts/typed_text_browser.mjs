@@ -99,7 +99,7 @@ try {
   /** Lets the first held request go. Without `more`, no later one waits. */
   const pass = async (fate = "pass", more = false) => { await held(); await run(`${more ? "" : "gate.hold = null;"} gate.pass(${JSON.stringify(fate)});`); };
   const can = (which) => read(`!document.querySelector("#${which}").disabled`);
-  const keyOf = { Enter: ["Enter", 13, "\r"], Tab: ["Tab", 9], Backspace: ["Backspace", 8], z: ["KeyZ", 90], v: ["KeyV", 86], k: ["KeyK", 75], ArrowRight: ["ArrowRight", 39], Delete: ["Delete", 46], Escape: ["Escape", 27], Home: ["Home", 36], End: ["End", 35], c: ["KeyC", 67], R: ["KeyR", 82] };
+  const keyOf = { Enter: ["Enter", 13, "\r"], Tab: ["Tab", 9], Backspace: ["Backspace", 8], z: ["KeyZ", 90], v: ["KeyV", 86], k: ["KeyK", 75], ArrowRight: ["ArrowRight", 39], Delete: ["Delete", 46], Escape: ["Escape", 27], Home: ["Home", 36], End: ["End", 35], c: ["KeyC", 67], R: ["KeyR", 82], " ": ["Space", 32, " "] };
   const key = async (name, more = {}, up = true) => {
     const [code, number, text] = keyOf[name];
     await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: name, code, windowsVirtualKeyCode: number, ...(text ? { text } : {}), ...more });
@@ -667,6 +667,75 @@ try {
       await quiet();
       check((await layers()).length === 1 && await chosen() === "1,false", `after a tap, ${await chosen()}`);
     } finally { await page.send("Emulation.setTouchEmulationEnabled", { enabled: false }); }
+  });
+  // A swipe on the line, and a click without a press, leave the keyboard on the button that was used before.
+  for (const button of ["delete-layer", "undo", "redo"]) for (const what of ["text", "shape", "nothing"]) {
+    // Delete does not show when no layer is selected, so the keyboard cannot be on it.
+    if (button !== "delete-layer" || what !== "nothing") await testCase(`press: the line, with the keyboard on ${button} and ${what} selected`, async (check) => {
+    try {
+      for (const way of ["a swipe", "a click without a press"]) for (const name of ["Enter", "Delete", "Backspace", " "]) {
+        const title = `${way}, ${name === " " ? "Space" : name}`;
+        for (const { id: old } of await layers()) await remove(old);
+        const one = what === "text" ? await words() : await shape(50, 50, 200, 100);
+        await quiet();
+        await pick(one);
+        // One step back and one forward stay possible.
+        for (const press of ["ArrowRight", "ArrowRight", ...(button === "redo" ? ["undo", "undo", "redo"] : ["undo"])]) {
+          if (press === "ArrowRight") await key(press); else await click(await box(`#${press}`));
+          await quiet();
+        }
+        if (button === "delete-layer") {
+          // The release is beside the button, so the layer stays.
+          await run(`document.querySelector("#layers-tab").click();`);
+          await wait(`document.querySelector("#delete-layer").getClientRects().length`, "the button Delete");
+          await mouse("mousePressed", await box("#delete-layer"));
+          await mouse("mouseReleased", await box("#layers-tab"));
+          await quiet();
+        }
+        // The first Escape can go from a panel to the page.
+        if (what === "nothing") for (let n = 0; n < 3 && await chosen() !== "0,false"; n += 1) { await key("Escape"); await quiet(); }
+        if (way === "a swipe") {
+          await page.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+          const { x, y } = await onLine();
+          await page.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+          for (const by of [20, 40, 60]) await page.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: x + by, y }] });
+          await page.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+          await page.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+        } else await run(`document.querySelector("#status").click();`);
+        await quiet();
+        const state = async () => { const all = await layers(); return { count: all.length, x: all[0]?.transform.x, chosen: await chosen(), focus: await read("document.activeElement.id"), all: await whole() }; };
+        const before = await state();
+        await key(name);
+        await quiet();
+        const now = await state();
+        const effect = now.count < before.count ? "the layer is gone" : now.chosen.endsWith("true") ? "the text is open" : now.x < before.x ? "undo" : now.x > before.x ? "redo" : JSON.stringify(now) === JSON.stringify(before) ? "nothing" : "another change";
+        check(before.chosen === (what === "nothing" ? "0,false" : "1,false") && before.focus === button, `${title}: before the key, ${before.chosen} and the keyboard on ${before.focus}`);
+        // As in 1.17.11 the browser presses the button. Where 1.17.11 opened the text or removed the layer, nothing occurs.
+        const pressed = name === " " || (name === "Enter" && what !== "text");
+        const expected = !pressed ? "nothing" : button === "delete-layer" ? "the layer is gone" : button;
+        check(effect === expected, `${title}: ${effect}, and not ${expected}`);
+        await key("Escape");
+      }
+    } finally { await page.send("Emulation.setTouchEmulationEnabled", { enabled: false }); }
+  });
+  }
+  await testCase("press: the line, then Escape closes the Text drawer: Enter does not open it again", async (check) => {
+    const one = await words();
+    const open = () => read(`!document.querySelector("#add-panel").classList.contains("collapsed")`);
+    await quiet();
+    await pick(one);
+    await click(await box("#add-text"));
+    await quiet();
+    check(await open(), "the drawer is not open");
+    await click(await onLine());
+    await run(`document.querySelector("#add-panel button").focus();`);
+    await key("Escape");
+    await quiet();
+    check(!await open() && await read("document.activeElement.id") === "add-text" && await chosen() === "1,false", "after Escape, the keyboard is not on the button of the closed drawer");
+    await key("Enter");
+    await quiet();
+    check(!await open(), "Enter opened the drawer");
+    check(await chosen() === "1,false", "Enter opened the text");
   });
   for (const count of [2, 1]) await testCase(`press: the covered part of ${count === 2 ? "the round +" : "Add page"} at Fit, then each key`, async (check) => {
     const one = await shape(50, 50, 200, 100);
