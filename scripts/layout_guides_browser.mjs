@@ -1029,6 +1029,8 @@ for (const direction of ["undo", "redo"]) testCase(`a copy that fails, and ${dir
   await nameCopy(at, "zz-other");
   await at.click("#name-dialog-confirm");
   await at.wait("gate.held.length", "the copy");
+  // The first skipped command must not let a second one reach older work.
+  await at.page.evaluate(`document.querySelector("#${direction}").click()`);
   await at.page.evaluate(`document.querySelector("#${direction}").click()`);
   await pause(80);
   await at.page.evaluate("gate.holdCopy = false, gate.held.shift()('pass')");

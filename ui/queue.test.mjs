@@ -264,3 +264,42 @@ test("an undo behind a copy that fails is for nothing, as behind each failed act
   await undo;
   assert.equal(taken, 0);
 });
+
+test("cancelled page changes preserve the pending write for Undo without reporting another refusal", async () => {
+  const queue = new ActionQueue();
+  const gate = deferred();
+  queue.enqueue({ label: "read", reads: true, coalesceKey: null, run: () => gate.promise });
+  queue.enqueue(failing("p"));
+  const cancel = () => {
+    const previous = queue.lastWrite;
+    return queue.enqueue({ label: "remove page", edits: "p", coalesceKey: null, run: async () => queue.cancelledWrite(previous) });
+  };
+  const settled = [];
+  queue.onSettled = ({ label, ok }) => { if (label === "remove page") settled.push(ok); };
+  cancel();
+  const last = cancel();
+  const beforeUndo = queue.lastWrite;
+  gate.resolve();
+  await last;
+  assert.equal(beforeUndo.failed, true);
+  assert.deepEqual(settled, [true, true]);
+  await cancel();
+  assert.equal(queue.lastWrite, null);
+});
+
+test("history commands joining a later save share the refusal until the queue drains", async () => {
+  const queue = new ActionQueue();
+  const gate = deferred();
+  const refused = queue.enqueue(failing("p"));
+  const save = queue.enqueue({ ...passing("p"), run: () => gate.promise });
+  await refused;
+  const allowed = queue.historySinceRefusal("p");
+  assert.deepEqual([...allowed], []);
+  assert.equal(queue.historySinceRefusal("q"), undefined);
+  queue.wrote("q", "unrelated");
+  queue.wrote("p", "new");
+  assert.deepEqual([...allowed], ["new"]);
+  gate.resolve();
+  await save;
+  assert.equal(queue.historySinceRefusal("p"), undefined);
+});

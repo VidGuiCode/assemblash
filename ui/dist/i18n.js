@@ -684,9 +684,11 @@ const s = {
   "status.editNotSent": "Edit not sent because another project is open.",
   "status.layersChanged": "The last change was not saved, because another change came first. The page shows the current state.",
   "status.dialogOld": "Not saved: this layer changed after the dialog opened. Close the dialog and open it again to see the current state.",
+  "status.textRecovered": "Recovered draft. Press Ctrl+Enter to save it or Escape to discard it. Clicking outside keeps it for later.",
   "status.textDraftOld": "The text of this layer changed while you typed. Press Ctrl+Enter to replace it with yours, or Escape to discard yours. A click outside keeps yours for later.",
   "status.textKeptOpen": "Your text was not saved, because the page changed first. It is still in the editor. Press Ctrl+Enter to save it, or Escape to discard it.",
   "status.textKept": "Your text was not saved. Studio keeps it: open the text of the layer to continue.",
+  "status.textUnavailable": "Your unsaved text is “{text}”",
   "status.textLayerGone": "Your text was not saved, because its layer is gone. You typed: {text}",
   "status.editNotSentPage": "Edit not sent because another page is open.",
   "status.undoPagesDone": "Page change undone.",
@@ -1833,9 +1835,11 @@ const s = {
   "status.editNotSent": "Modification non envoyée : un autre projet est ouvert.",
   "status.layersChanged": "La dernière modification n’a pas été enregistrée, car une autre modification est arrivée avant. La page montre l’état actuel.",
   "status.dialogOld": "Non enregistré : ce calque a changé après l’ouverture de la fenêtre. Fermez-la et ouvrez-la à nouveau pour voir l’état actuel.",
+  "status.textRecovered": "Brouillon récupéré. Appuyez sur Ctrl+Entrée pour l’enregistrer ou sur Échap pour l’abandonner. Un clic à côté le conserve.",
   "status.textDraftOld": "Le texte de ce calque a changé pendant votre saisie. Appuyez sur Ctrl+Entrée pour le remplacer par le vôtre, ou sur Échap pour abandonner le vôtre. Un clic à côté garde le vôtre pour plus tard.",
   "status.textKeptOpen": "Votre texte n’a pas été enregistré, car la page a changé avant. Il est encore dans l’éditeur. Appuyez sur Ctrl+Entrée pour l’enregistrer ou sur Échap pour l’abandonner.",
   "status.textKept": "Votre texte n’a pas été enregistré. Studio le conserve : ouvrez le texte du calque pour continuer.",
+  "status.textUnavailable": "Votre texte non enregistré est « {text} »",
   "status.textLayerGone": "Votre texte n’a pas été enregistré, car son calque n’existe plus. Vous avez saisi : {text}",
   "status.editNotSentPage": "Modification non envoyée : une autre page est ouverte.",
   "status.undoPagesDone": "Modification des pages annulée.",
@@ -2982,9 +2986,11 @@ const s = {
   "status.editNotSent": "Änderungen konnten nicht gesendet werden.",
   "status.layersChanged": "Die letzte Änderung wurde nicht gespeichert, weil eine andere Änderung zuerst ankam. Die Seite zeigt den aktuellen Stand.",
   "status.dialogOld": "Nicht gespeichert: Diese Ebene hat sich geändert, nachdem der Dialog geöffnet wurde. Schließen Sie den Dialog und öffnen Sie ihn erneut, um den aktuellen Stand zu sehen.",
+  "status.textRecovered": "Entwurf wiederhergestellt. Strg+Eingabe speichert ihn. Escape verwirft ihn. Ein Klick daneben behält ihn für später.",
   "status.textDraftOld": "Der Text dieser Ebene hat sich geändert, während Sie getippt haben. Drücken Sie Strg+Eingabe, um ihn durch Ihren zu ersetzen, oder Escape, um Ihren zu verwerfen. Ein Klick daneben behält Ihren für später.",
   "status.textKeptOpen": "Ihr Text wurde nicht gespeichert, weil sich die Seite vorher geändert hat. Er steht noch im Editor. Drücken Sie Strg+Eingabe zum Speichern oder Escape zum Verwerfen.",
   "status.textKept": "Ihr Text wurde nicht gespeichert. Studio behält ihn: Öffnen Sie den Text der Ebene, um weiterzuarbeiten.",
+  "status.textUnavailable": "Ihr nicht gespeicherter Text ist „{text}“",
   "status.textLayerGone": "Ihr Text wurde nicht gespeichert, weil seine Ebene nicht mehr da ist. Sie haben eingegeben: {text}",
   "status.editNotSentPage": "Änderung nicht gesendet: Eine andere Seite ist geöffnet.",
   "status.undoPagesDone": "Seitenänderung rückgängig gemacht.",
@@ -3461,7 +3467,7 @@ function w() {
   }
 }
 let a = typeof window > "u" ? "en" : w();
-function z() {
+function j() {
   return a;
 }
 function A(e) {
@@ -3512,7 +3518,7 @@ function C(e, t, n = {}) {
   const r = c().plurals.select(t), i = `${e}.${r}`, o = `${e}.other`, l = Object.hasOwn(s, i) ? i : o;
   return g(l, { ...n, count: P(t) });
 }
-const j = /* @__PURE__ */ new Set(["title", "placeholder", "aria-label", "aria-description", "alt"]);
+const z = /* @__PURE__ */ new Set(["title", "placeholder", "aria-label", "aria-description", "alt"]);
 function h(e = document) {
   const t = [];
   e instanceof Element && t.push(e), t.push(...e.querySelectorAll("[data-i18n], [data-i18n-attr], [data-i18n-count]"));
@@ -3527,7 +3533,7 @@ function h(e = document) {
         const p = d.indexOf(":");
         if (p < 0) continue;
         const m = d.slice(0, p).trim(), f = d.slice(p + 1).trim();
-        j.has(m) && Object.hasOwn(s, f) && n.setAttribute(m, g(f));
+        z.has(m) && Object.hasOwn(s, f) && n.setAttribute(m, g(f));
       }
   }
 }
@@ -3547,7 +3553,7 @@ export {
   C as formatCount,
   P as formatNumber,
   D as formatTime,
-  z as getLocale,
+  j as getLocale,
   L as numberText,
   T as readNumber,
   A as setLocale,

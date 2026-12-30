@@ -448,7 +448,13 @@ test("the page on the screen, the page controls and the target of an edit agree"
     assert.equal(await page.evaluate(`document.querySelector(".inline-text-editor")`), null);
     assert.equal(fixture.page(ONE).layers[0].text, "One");
     untouched("text typed on page 1 changed page 2");
-    assert.match(await statusText(), /not saved.*keeps it/i);
+    assert.match(await statusText(), /unsaved text.*Typed on page 1/i);
+    await page.click("#page-previous");
+    await shows("1 / 2", 1000);
+    await page.evaluate(`document.querySelector('.layer-hitbox[data-id="layer_one"]').dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))`);
+    await page.waitFor(`document.querySelector(".inline-text-editor")?.value === "Typed on page 1"`, "the original draft");
+    await page.evaluate(`document.querySelector(".inline-text-editor").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
+    assert.equal(fixture.page(ONE).layers[0].text, "One");
   });
 
   await t.test("a page that does not load leaves page 1 on the screen, in the controls and as the target", async () => {

@@ -46,7 +46,7 @@ try {
     const response = await fetch(`${server.base}/api/projects`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: name, name, width: 800, height: 800, background: "#ffffff" }) });
     assert.ok(response.ok, await response.text());
   };
-  for (let number = 1; number <= 60; number += 1) await create(`p${number}`);
+  for (let number = 1; number <= 64; number += 1) await create(`p${number}`);
   await create("other");
   front = await serveInterface(options.ui ? resolve(options.ui) : null, server.base);
   browser = await startBrowser(front.base, 1500, 1000);
@@ -58,7 +58,7 @@ try {
   await page.send("Emulation.setFocusEmulationEnabled", { enabled: true });
   // `gate.hold` names the requests that wait, as "METHOD path". `gate.pass()` lets
   // the first one go: "pass", or "refuse" (the server says no).
-  await run(`
+  const installGate = () => run(`
     const real = window.fetch;
     window.gate = { held: [], hold: null, said: [] };
     window.fetch = async (path, init) => {
@@ -77,6 +77,7 @@ try {
     };
   `);
 
+  await installGate();
   let id = "";
   const call = async (path, body, project = id) => {
     const response = await fetch(`${server.base}/api/projects/${project}${path}`, body === undefined ? undefined
@@ -225,6 +226,50 @@ try {
       await key("ArrowRight");
     };
   };
+  await testCase("refusal: another client removes the page before save", async (check) => {
+    await call("/pages", { action: "insert", at: 1, actor: agent });
+    const first = (await call("/pages")).pages[0].pageId;
+    const layer = await words();
+    await writeText(layer);
+    await saveText();
+    await call("/pages", { action: "remove", pageId: first, actor: agent });
+    await answers("pass");
+    await kept(check);
+    const remaining = (await call("/pages")).pages;
+    check(remaining.length === 1 && remaining[0].pageId !== first, "the first page was not removed");
+    check((await call(`/document?pageId=${remaining[0].pageId}`)).layers.length === 0, "the text went to another page");
+  });
+  await testCase("refusal: another client locks the text before save", async (check) => {
+    const layer = await words();
+    await writeText(layer);
+    await saveText();
+    await call("/operations", { actor: agent, operation: { op: "setLocked", id: layer, locked: true } });
+    await answers("pass");
+    await kept(check);
+    const stored = (await layers()).find((one) => one.id === layer);
+    check(stored.locked && stored.text === "Start", "the locked text changed");
+  });
+  for (const fate of ["refuse", "pass"]) await testCase(`refusal: cancel page removal between a move and Undo (${fate})`, async (check) => {
+    await page.click("#page-add");
+    await wait('document.querySelector("#page-previous:not(:disabled)")', "the second page");
+    await page.click("#page-previous");
+    await wait('document.querySelector("#page-indicator").textContent.trim() === "1 / 2"', "the first page");
+    await quiet();
+    const move = await mover();
+    const before = await layers();
+    await hold(POST);
+    await move();
+    await held();
+    await run("gate.confirm = window.confirm; window.cancelled = false; window.confirm = () => { window.cancelled = true; return false; };");
+    await page.click('[aria-label="More page options"]');
+    const item = `[...document.querySelectorAll('[role="menuitem"]')].find((node) => node.textContent.trim() === "Remove page")`;
+    await wait(`${item}?.getClientRects().length`, "Remove page");
+    await run(`${item}.click(); document.querySelector("#undo").click();`);
+    await answers(fate);
+    check(await read("window.cancelled"), "no page removal question");
+    await run("window.confirm = gate.confirm;");
+    check(JSON.stringify(await layers()) === JSON.stringify(before), "Undo did not leave the original rectangle");
+  });
   await testCase("text: a later edit in the same series is saved: the text stays, and the indicator ends", async (check) => {
     const move = await mover(), layer = await words();
     await writeText(layer);
@@ -819,6 +864,140 @@ try {
       await wait(`document.querySelector('[role=tab][data-tab-id="${id}"][aria-selected=true]') && !document.querySelector("#canvas").hidden`, "the project again");
       await quiet();
     }
+  });
+
+  const reopenText = async (layer) => {
+    await wait(`document.querySelector('.layer-hitbox[data-id="${layer}"]')`, "the original text layer");
+    await run(`document.querySelector('.layer-hitbox[data-id="${layer}"]').dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));`);
+    await wait('document.querySelector(".inline-text-editor")', "the editor");
+    return read('document.querySelector(".inline-text-editor").value');
+  };
+  await testCase("recovery: two refusals of the same layer", async (check) => {
+    const layer = await words();
+    await writeText(layer, "First draft");
+    await saveText();
+    await writeText(layer, "Second draft");
+    await key("Enter", { modifiers: 2, text: undefined });
+    await answers("refuse", "refuse");
+    check(await visible("Second draft"), "second draft missing");
+    await key("Escape");
+    check(await reopenText(layer) === "First draft", "first draft missing");
+    await key("Escape");
+    check((await layers())[0].text === "Start", "a refused draft was saved");
+  });
+  await testCase("recovery: an earlier refusal while the next editor is open", async (check) => {
+    const layer = await words();
+    await writeText(layer);
+    await saveText();
+    await writeText(layer, "Later");
+    await answers("refuse");
+    await key("Escape");
+    check(await reopenText(layer) === SENTENCE, "Escape removed an earlier draft");
+    await key("Escape");
+  });
+  await testCase("recovery: rename after refusal", async (check) => {
+    const layer = await words();
+    await writeText(layer);
+    await saveText();
+    await answers("refuse");
+    await hold(POST);
+    await run('document.querySelector(".inline-text-editor").blur();');
+    await held();
+    await page.click("#rename-project");
+    await wait('document.querySelector("#name-dialog-input")?.getClientRects().length', "rename");
+    await run(`type(document.querySelector("#name-dialog-input"), "${id}-renamed");`);
+    await wait('!document.querySelector("#name-dialog-confirm").disabled', "confirm rename");
+    await confirmCopy();
+    await answers("refuse");
+    id += "-renamed";
+    await wait(`document.querySelector('[role=tab][data-tab-id="${id}"]')`, "renamed project");
+    check(await reopenText(layer) === SENTENCE, "rename dropped the draft");
+    await key("Escape");
+  });
+  for (const order of ["uu", "uurr", "uuurr"]) await testCase(`recovery: refused move then ${order}`, async (check) => {
+    const move = await mover();
+    const before = await layers();
+    await hold(POST);
+    await move();
+    await held();
+    for (const press of order) await (press === "u" ? ctrlZ() : ctrlShiftZ());
+    await answers("refuse");
+    check(JSON.stringify(await layers()) === JSON.stringify(before) && !await can("redo"), "history moved before the refused edit");
+    await ctrlZ();
+    await quiet();
+    check((await layers()).length === 0, "fresh Undo did not work");
+  });
+  for (const redo of [false, true]) await testCase(`recovery: refused move, saved rectangle, two undos, redo ${redo}`, async (check) => {
+    const move = await mover();
+    const before = await layers();
+    await hold(POST);
+    await move();
+    await held();
+    await addShape();
+    await ctrlZ();
+    await ctrlZ();
+    if (redo) { await ctrlShiftZ(); await ctrlShiftZ(); }
+    await answers("refuse", "pass");
+    const now = await layers();
+    check(now.length === (redo ? 2 : 1) && now.some(one => one.id === before[0].id), "wrong history position");
+  });
+  await testCase("recovery: second Undo arrives after refusal during a later save", async (check) => {
+    const move = await mover();
+    const before = await layers();
+    await hold(POST);
+    await move();
+    await held();
+    await addShape();
+    await ctrlZ();
+    await pass("refuse", true);
+    await held("the rectangle save");
+    await ctrlZ();
+    await answers("pass");
+    check(JSON.stringify(await layers()) === JSON.stringify(before), "late Undo reached older work");
+  });
+  await testCase("recovery: repeated presses cannot redo old deletions", async (check) => {
+    for (let i = 0; i < 3; i++) { await addShape(); await quiet(); }
+    const before = await layers();
+    const select = async (layer) => {
+      await run(`document.querySelector('.layer[data-id="${layer.id}"]').click(); document.querySelector("#canvas").focus();`);
+      await wait(`document.querySelector('.layer.selected[data-id="${layer.id}"]')`, "selected layer");
+    };
+    for (const layer of before.slice(0, 2)) { await select(layer); await key("Delete"); await quiet(); }
+    await ctrlZ(); await quiet(); await ctrlZ(); await quiet();
+    check(await can("redo") && (await layers()).length === 3, "missing older redo steps");
+    await hold(POST);
+    for (const layer of before) { await select(layer); await key("ArrowRight"); }
+    await held();
+    for (const command of "uuuurrr") await (command === "u" ? ctrlZ() : ctrlShiftZ());
+    await answers("refuse", "refuse", "refuse");
+    check(JSON.stringify(await layers()) === JSON.stringify(before), "a queued command changed earlier work");
+    await ctrlShiftZ(); await quiet();
+    check((await layers()).length === 2, "fresh Redo did not take exactly one step");
+  });
+  await testCase("recovery: the last Redo loses focus before Enter and Backspace", async (check) => {
+    const layer = await words();
+    await wait(`document.querySelector('.layer[data-id="${layer}"]')`, "text");
+    await run(`document.querySelector('.layer[data-id="${layer}"]').click(); document.querySelector("#canvas").focus();`);
+    await key("ArrowRight"); await quiet();
+    await ctrlZ(); await quiet();
+    await run('document.querySelector("#undo").focus();');
+    await key("Tab");
+    await wait('document.activeElement === document.querySelector("#redo")', "Tab reaches Redo");
+    await key("Enter"); await quiet();
+    await wait('document.querySelector("#redo").disabled && document.activeElement === document.querySelector("#redo").parentElement', "focus on the history group after Redo");
+    await key("Enter"); await key("Backspace"); await key("Tab"); await quiet();
+    check((await layers())[0]?.text === "Start", "a history key edited the text");
+  });
+  await testCase("recovery: reload before leaving a text editor", async (check) => {
+    const layer = await words();
+    await writeText(layer);
+    await page.reload();
+    await installGate();
+    await wait(`document.querySelector('[role=tab][data-tab-id="${id}"][aria-selected=true]')`, "restored project");
+    check(await reopenText(layer) === SENTENCE, "reload lost the draft");
+    await run('document.querySelector(".inline-text-editor").blur();');
+    await quiet();
+    check((await layers())[0].text === "Start", "reload saved the draft on blur");
   });
 
   result.pageErrors = page.events.filter((event) => /exception/i.test(event));

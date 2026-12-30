@@ -8,6 +8,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 The document schema version is tracked separately from the release version; a
 schema change is always noted explicitly.
 
+## [1.17.13] — 2026-12-30
+
+**Text drafts and queued Undo commands**
+
+The document schema stays at version 1. The operation API does not change.
+
+### Fixed
+
+- Studio keeps separate drafts when two text edits on one layer fail.
+  Press Escape to discard the current draft. Open the layer again to see the previous draft.
+- Studio keeps unsaved text when you rename a project in Studio.
+  If another client locks the layer or removes its page, copy the text from the message.
+- Studio uses session storage to keep drafts when you reload the same browser tab.
+  Open the text layer again. Press Ctrl+Enter to save the recovered draft.
+  Click outside the editor to keep the draft for later.
+  Closing the browser tab can discard drafts. Recovery requires available session storage.
+- After an edit fails, queued Undo and Redo commands can only change edits that Studio saved after that failure.
+  Wait for the queue to finish. Press Undo or Redo again to change older steps.
+- When Undo or Redo loses keyboard focus because it becomes unavailable, Enter and Backspace no longer edit the selected text.
+- The save indicator shows that an error needs attention when the queue finishes.
+
 ## [1.17.12] — 2026-12-27
 
 **Typed text stays in its message**

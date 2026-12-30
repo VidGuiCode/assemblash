@@ -37,6 +37,8 @@ export interface QueuedAction {
   coalesceKey: string | null;
   /** The project whose steps or pages this action changes: see `watchEdits`. */
   edits?: string | undefined;
+  /** A failed copy also blocks queued history, without changing the source. */
+  historyProject?: string;
   /** Performs the action. Never called for an action that was superseded. */
   run: () => Promise<void>;
   /** Called when the action failed, with the error `run` rejected with. */
@@ -92,6 +94,7 @@ export class ActionQueue {
   private running: QueuedAction | null = null;
   private runningFate: WriteFate = { failed: false };
   private readonly watches = new Set<{ project: string; refused: { error: unknown } | null }>();
+  private readonly afterRefusal = new Map<string, Set<string>>();
 
   /**
    * Observers for page chrome: busy indicators, instrumentation. Called on
@@ -119,14 +122,29 @@ export class ActionQueue {
     return waiting?.fate ?? (this.running && !this.running.reads ? this.runningFate : null);
   }
 
+  /** A cancelled action adds no step. A waiting Undo still targets the previous write. */
+  cancelledWrite(previous: WriteFate | null): void {
+    this.runningFate.failed = previous?.failed ?? false;
+  }
+
   /**
    * Watches the edits of a project from now on, also those that run or wait
    * now. A copy uses it: without a refused edit, it is not what the page showed.
    */
   watchEdits(project: string): EditWatch {
-    const watch: { project: string; refused: { error: unknown } | null } = { project, refused: null };
+    const watch = { project, refused: null, stop: () => { this.watches.delete(watch); } };
     this.watches.add(watch);
-    return { get refused() { return watch.refused; }, stop: () => { this.watches.delete(watch); } };
+    return watch;
+  }
+
+  /** An acknowledged edit adds one step. Reads and cancelled actions add none. */
+  wrote(project: string, transaction: string): void {
+    this.afterRefusal.get(project)?.add(transaction);
+  }
+
+  /** Commands joining a busy queue see the same refusal as commands already waiting. */
+  historySinceRefusal(project: string): ReadonlySet<string> | undefined {
+    return this.afterRefusal.get(project);
   }
 
   /** How many actions are waiting. Exposed for diagnostics, not decisions. */
@@ -201,7 +219,12 @@ export class ActionQueue {
           this.emitSettled(next.action.label, true, false, next.queuedAt, startedAt);
         } catch (error) {
           next.fate.failed = true;
-          for (const watch of this.watches) if (watch.project === next.action.edits) watch.refused ??= { error };
+          for (const watch of this.watches) {
+            if (watch.project !== next.action.edits) continue;
+            watch.refused ??= { error };
+          }
+          const project = next.action.historyProject ?? next.action.edits;
+          if (project) this.afterRefusal.set(project, new Set());
           // One refusal must not discard the actions behind it: they are
           // separate intents, each still owed a dispatch. Report and go on.
           try {
@@ -215,6 +238,7 @@ export class ActionQueue {
       }
     } finally {
       this.running = null;
+      this.afterRefusal.clear();
       this.emitActive();
     }
   }
