@@ -59,6 +59,7 @@ import type { FontSelector } from "./fonts.js";
 import { mountFontSelectorMantine as mountFontSelector } from "./font-selector-mantine.js";
 import { mountFontsMantine } from "./fonts-mantine.js";
 import { formatCount, formatNumber, getLocale, setLocale, t as translate, type MessageKey } from "./i18n.js";
+import { TextDrafts } from "./text-drafts.js";
 import { ActionQueue } from "./queue.js";
 import type { EditWatch, QueueSettlement } from "./queue.js";
 import { mountProjectCreate } from "./project-create-mantine.js";
@@ -371,8 +372,8 @@ queue.onActiveChange = (active: boolean, background: boolean): void => {
   if (active) {
     if (!refusalStands && typedText === null) setStatusKind("info");
     setSaveState("ph-circle-notch", "save.working");
-  } else if (typedText !== null) setSaveState("ph-warning-circle", "save.needsAttention");
-  else if (currentStatusKind() !== "error") {
+  } else if (typedText !== null || currentStatusKind() === "error") setSaveState("ph-warning-circle", "save.needsAttention");
+  else {
     if (oldRefusal !== null && currentStatusMessage() === oldRefusal) say("");
     oldRefusal = null;
     setSaveState("ph-check-circle", "save.allChangesSaved");
@@ -871,13 +872,13 @@ let shapeControlErrorsSelection = "";
  * business now, so nothing here decides whether "now" is a good moment.
  */
 /** `edits` is the project whose steps or pages it changes: see `watchEdits`. */
-async function guard(what: string, run: () => Promise<void>, kind: "write" | "read" | "background" = "write", edits?: string): Promise<void> {
+async function guard(what: string, run: () => Promise<void>, kind: "write" | "read" | "background" = "write", edits?: string, historyProject?: string): Promise<void> {
   await queue.enqueue({
     label: what,
     coalesceKey: null,
     background: kind === "background",
     reads: kind !== "write",
-    edits,
+    edits, historyProject,
     run: async () => {
       const target = shownTarget();
       try {
@@ -1434,6 +1435,7 @@ const stepLedgers = new Map<string, StepLedger>();
 api.watchWrites({
   wrote(project, transaction) {
     stepLedgers.get(project)?.wrote(transaction);
+    queue.wrote(project, transaction);
     // An own edit that waited is the newest step now. The question is old.
     stepQuestion.close(project);
   },
@@ -1957,10 +1959,11 @@ function editPages(what: string, plan: (pages: readonly string[], project: strin
   if (!basis) return;
   pageBases.add(basis);
   if (basis.project !== state.project) return report(what, new api.ApiError("editNotSent", "edit not sent", null));
+  const previous = queue.lastWrite;
   void guardProject(what, async (project) => {
     try {
       const planned = plan(basis.pages, project);
-      if (!planned) return;
+      if (!planned) return queue.cancelledWrite(previous);
       pagesBusy = true;
       drawPageControls();
       const before = basis.pages;
@@ -4911,7 +4914,7 @@ function answerOf(doc: Document): Document {
 
 // The browser asks before it closes a page with work that is not saved yet.
 window.addEventListener("beforeunload", (event) => {
-  if (queue.writing) event.preventDefault();
+  if (!textDrafts.save(tabStorage) || queue.writing) event.preventDefault();
 });
 
 function statesOf(doc: Document, { ids, content }: Pick<Basis, "ids" | "content">): Map<string, string> {
@@ -6531,9 +6534,9 @@ function beginInlineTextEdit(id: string, button = buttonUse()): void {
   dom.overlay.querySelector(".inline-text-editor")?.remove();
   // Text that was not saved comes back. When it was typed on another text than
   // the layer has now, a warning stays beside it, and only Ctrl+Enter saves it.
-  const key = textDraftKey(target, layer.id);
-  const draft = textDrafts.get(key);
-  const old = draft !== undefined && draft.from !== layer.text;
+  const address = { ...target, root: pageLists.get(target.project)?.root ?? target.document, layer: layer.id };
+  const draft = textDrafts.latest(address);
+  const old = draft !== undefined && (draft.confirm || draft.from !== layer.text);
   const textarea = document.createElement("textarea");
   textarea.className = "inline-text-editor";
   textarea.value = draft?.text ?? layer.text;
@@ -6558,8 +6561,9 @@ function beginInlineTextEdit(id: string, button = buttonUse()): void {
     warning.id = "text-draft-warning";
     warning.className = "inline-text-warning";
     warning.setAttribute("role", "alert");
-    warning.dataset["i18n"] = "status.textDraftOld";
-    warning.textContent = translate("status.textDraftOld");
+    const reason = draft.confirm ? "status.textRecovered" : "status.textDraftOld";
+    warning.dataset["i18n"] = reason;
+    warning.textContent = translate(reason);
     warning.style.left = textarea.style.left;
     warning.style.top = textarea.style.top;
     textarea.setAttribute("aria-describedby", warning.id);
@@ -6574,8 +6578,11 @@ function beginInlineTextEdit(id: string, button = buttonUse()): void {
   let finished = false;
   // Also an input that leaves the text the same: a waiting edit can hold another
   // text. Without an input, nothing goes out, except text that came back.
-  let typed = draft !== undefined;
-  textarea.addEventListener("input", () => { typed = true; });
+  let current = draft;
+  textarea.addEventListener("input", () => {
+    current ??= textDrafts.start(address, layer.text);
+    current.text = textarea.value;
+  });
   const finish = (action: "save" | "leave" | "discard"): void => {
     if (finished) return;
     finished = true;
@@ -6585,30 +6592,46 @@ function beginInlineTextEdit(id: string, button = buttonUse()): void {
     own.editingText = null;
     closeTextEditor = null;
     heldBases.delete(basis);
-    if (action === "leave" && old && next !== layer.text) {
-      textDrafts.set(key, { text: next, from: draft.from });
-      say(translate("status.textKept"), "error");
+    if (!current) return drawOverlay();
+    const submitted = current;
+    submitted.text = next;
+    if (action === "discard") {
+      textDrafts.remove(submitted);
+      return drawOverlay();
+    }
+    if (action === "leave" && old) {
+      if (next === layer.text) textDrafts.remove(submitted);
+      else say(translate("status.textKept"), "error");
       drawOverlay();
       return;
     }
-    textDrafts.delete(key);
-    if (action === "discard" || !typed) return drawOverlay();
+    submitted.pending = true;
     const used = buttonUse();
     void send("edit text", { op: "update", id: layer.id, text: next } as Operation, (error) => {
       const shown = state.document && targetIsShown(target) ? state.document : null;
       const now = shown && api.flatten(api.layersOf(shown)).find((one) => one.layer.id === layer.id)?.layer;
       // The answer was lost, but the text was saved.
       if (now?.type === "text" && now.text === next) return;
+      submitted.pending = false;
       if (shown && !now) {
-        // The layer is gone: the message is the only place for the text.
+        // The layer is gone. Keep a copy in case Undo brings it back.
+        submitted.confirm = true;
         sayTyped(translate("status.textLayerGone", { text: next }));
         return;
       }
-      textDrafts.set(key, { text: next, from: layer.text });
+      // After a page removal or a lock the draft cannot open. Show its text
+      // only in the project where the person typed it.
+      const pageGone = error instanceof api.ApiError && error.code === "noSuchPage";
+      if (state.project === target.project && (pageGone || !shown || !inlineTextPlace(layer.id))) {
+        sayTyped(translate("status.textUnavailable", { text: next }));
+        return;
+      }
       if (now?.type === "text" && !state.drag && !pendingResize && !state.editingText && !queue.size) beginInlineTextEdit(now.id, used);
       if (state.editingText?.id !== layer.id) say(translate("status.textKept"), "error");
       else if (error instanceof api.ApiError && error.code === "versionConflict") say(translate("status.textKeptOpen"), "error");
-    }, target, basis);
+    }, target, basis).then(() => {
+      if (submitted.pending) textDrafts.remove(submitted);
+    });
   };
   closeTextEditor = () => finish("leave");
   textarea.addEventListener("keydown", (event) => {
@@ -6625,9 +6648,19 @@ function beginInlineTextEdit(id: string, button = buttonUse()): void {
 
 /** Ends the open text editor, as a press beside it does. */
 let closeTextEditor: (() => void) | null = null;
-/** Text that was typed on the canvas and not saved, by page and layer, with the text that it changes. */
-const textDrafts = new Map<string, { text: string; from: string }>();
-const textDraftKey = (target: EditTarget, layer: string): string => `${target.project}\n${target.document}\n${layer}`;
+const textDrafts = new TextDrafts();
+const tabStorage = () => window.sessionStorage;
+textDrafts.restore(tabStorage);
+window.addEventListener("pagehide", () => textDrafts.save(tabStorage));
+
+/** A missing layer cannot open its editor. Its text must still be available to copy. */
+function showTextDrafts(): void {
+  if (!state.project || !state.document) return;
+  const root = pageLists.get(state.project)?.root ?? state.document.id;
+  for (const draft of textDrafts.takeReminders(state.project, root)) {
+    sayTyped(translate("status.textUnavailable", { text: draft.text }));
+  }
+}
 
 function renderPositionFields(layers: Layer[]): void {
   // An open panel keeps its layers.
@@ -7140,7 +7173,13 @@ function releaseCanvasImage(): void {
 /** Points the page at one tab's record, or at no project when `entry` is null. */
 function adoptTab(entry: TabEntry<TabRecord> | null): void {
   // A question about a step belongs to the project on the screen.
-  if (entry?.id !== state.project) stepQuestion.close();
+  if (entry?.id !== state.project) {
+    stepQuestion.close();
+    if (typedText !== null) {
+      typedText = null;
+      setStatusMessage("");
+    }
+  }
   tabs.activate(entry?.id ?? null);
   // A project that closed gets thumbnails again when it opens again.
   if (entry) {
@@ -7260,6 +7299,7 @@ async function showTab(entry: TabEntry<TabRecord>): Promise<void> {
   syncProjectButtons();
   drawTabs();
   say(translate("projects.opened", { name: tabName(entry) }));
+  showTextDrafts();
 }
 
 /**
@@ -7411,6 +7451,7 @@ async function openProject(templateDraft: TemplateDraft | null = null): Promise<
   syncProjectButtons();
   drawTabs();
   say(translate("projects.opened", { name: state.document?.name ?? state.project ?? "" }));
+  showTextDrafts();
 
   // The server drains a reclaimed lock the first time it is read after
   // clearing it, so one fetch here either finds nothing (the ordinary case)
@@ -7838,7 +7879,14 @@ function startStep(direction: Direction): void {
   void guardProject(direction, async (project) => {
     // An edit that is not saved is not there to undo: the step before it stays.
     // And a press from before a question is not an answer to it.
-    if (before?.failed || stepQuestion.count() !== questions || opposite && !opposite.done) return;
+    if (before?.failed || stepQuestion.count() !== questions) return;
+    const allowed = queue.historySinceRefusal(project);
+    if (allowed) {
+      // A refused edit breaks the assumed history. Only a transaction actually
+      // saved after it can satisfy an earlier press, in either direction.
+      const next = stepLedgers.get(project)?.next(direction);
+      if (!next || !("take" in next) || !allowed.has(next.take)) return;
+    } else if (opposite && !opposite.done) return;
     await takeKnownStep(project, direction);
     own.done = stepQuestion.count() === questions;
   }, true, true).finally(() => {
@@ -8650,8 +8698,13 @@ window.addEventListener("keydown", (event) => {
     return;
   }
   if (typingInAField(event.target) && !steps) return;
-  // The control that had the keyboard is gone, but the person did not leave it.
-  // The next key was for it, and must not delete or move a layer.
+  // A disabled history button gives its group focus. Repeated keys still
+  // belong to that group until the person moves focus elsewhere.
+  if (event.target === dom.undo.parentElement && (event.key === "Enter" || matches("delete"))) {
+    event.preventDefault();
+    return;
+  }
+  // The next key for a control that disappeared must not delete or move a layer.
   if (keyboardOwner.isGone() && event.key !== "Escape" && !matches("undo") && !matches("redo")) return;
   // On the canvas, and with no text edit, Tab hides the panels. In every
   // other place Tab moves the focus: a resize handle or the rotation handle
@@ -8876,6 +8929,7 @@ function renameProjectFlow(id: string, currentName: string | null): void {
   requestName("projects.renameTitle", "common.name", "projects.rename", (name) => {
     void guard("rename project", async () => {
       const result = await changeProjectFiles(id, () => api.renameProject(id, name));
+      textDrafts.rename(id, result.project);
       say(translate("projects.renamed", { oldName: currentName ?? id, newName: name }));
       // A project open in a tab keeps its tab, under the new id. The server
       // closed the project to rename it; the next read opens it again.
@@ -8926,7 +8980,7 @@ function duplicateProjectFlow(id: string, currentName: string | null): void {
       // would replace this one at once.
       if (!await openCreatedProject(copy.id)) return;
       say(translate("projects.duplicated", { name: currentName ?? id, newName: copy.id }));
-    }).finally(edits.stop);
+    }, "write", undefined, id).finally(edits.stop);
   });
 }
 
@@ -8944,6 +8998,7 @@ function deleteProjectFlow(id: string, name: string | null): void {
   if (!window.confirm(question)) return;
   void guard("delete project", async () => {
     await changeProjectFiles(id, () => api.deleteProject(id));
+    textDrafts.forget(id);
     await forgetTab(id);
     say(translate("projects.deleted", { name: label }));
     await loadProjects();
