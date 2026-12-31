@@ -14,7 +14,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -140,12 +140,13 @@ fn real_shape_atom() -> String {
     )
 }
 
-fn temp_dir(tag: &str) -> PathBuf {
-    let root =
-        std::env::temp_dir().join(format!("assemblash-upgrade-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
-    root
+/// A directory for one test. It is removed when the value goes out of scope,
+/// so the binary that a test copies into it does not stay on the disk.
+fn temp_dir(tag: &str) -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix(&format!("assemblash-upgrade-{tag}-"))
+        .tempdir()
+        .unwrap()
 }
 
 fn asset_name() -> String {
@@ -210,12 +211,13 @@ fn run(
 #[test]
 fn upgrade_check_prints_both_versions_over_a_local_feed() {
     let server = FixtureServer::start(vec![("/releases.atom".to_owned(), atom().into_bytes())]);
-    let workspace = temp_dir("check");
+    let workspace_dir = temp_dir("check");
+    let workspace = workspace_dir.path();
     let output = run(
         env!("CARGO_BIN_EXE_assemblash").as_ref(),
         &["upgrade", "--check"],
         Some(&server),
-        &workspace,
+        workspace,
         &[],
     );
     assert!(
@@ -241,12 +243,13 @@ fn upgrade_check_reads_the_tag_of_a_real_shape_feed() {
         "/releases.atom".to_owned(),
         real_shape_atom().into_bytes(),
     )]);
-    let workspace = temp_dir("check-real-shape");
+    let workspace_dir = temp_dir("check-real-shape");
+    let workspace = workspace_dir.path();
     let output = run(
         env!("CARGO_BIN_EXE_assemblash").as_ref(),
         &["upgrade", "--check"],
         Some(&server),
-        &workspace,
+        workspace,
         &[],
     );
     assert!(
@@ -263,12 +266,13 @@ fn upgrade_check_reads_the_tag_of_a_real_shape_feed() {
 
 #[test]
 fn upgrade_check_offline_is_a_typed_error() {
-    let workspace = temp_dir("offline");
+    let workspace_dir = temp_dir("offline");
+    let workspace = workspace_dir.path();
     let output = run(
         env!("CARGO_BIN_EXE_assemblash").as_ref(),
         &["upgrade", "--check"],
         None,
-        &workspace,
+        workspace,
         &[],
     );
     assert!(!output.status.success());
@@ -292,7 +296,8 @@ fn a_hash_mismatch_is_a_typed_refusal_and_the_old_binary_still_runs() {
     ]);
     // Test the standalone download even if the build also made a launcher.
     // A distribution without its ownership marker correctly requires repair.
-    let root = temp_dir("mismatch");
+    let root_dir = temp_dir("mismatch");
+    let root = root_dir.path();
     let workspace = root.join("workspace");
     let installed = root.join(format!("assemblash{}", std::env::consts::EXE_SUFFIX));
     std::fs::create_dir_all(&workspace).unwrap();
@@ -395,17 +400,19 @@ fn startup_removes_a_confirmed_standalone_backup() {
 #[test]
 fn mcp_mode_sends_nothing() {
     let server = FixtureServer::start(vec![("/releases.atom".to_owned(), atom().into_bytes())]);
-    let workspace = temp_dir("mcp");
+    let workspace_dir = temp_dir("mcp");
+    let workspace = workspace_dir.path();
     // The strongest possible setup: the check is consented, no cache exists,
     // and the feed endpoint is pointed at the counting server. `serve` would
     // fetch here; MCP mode must not.
     std::fs::write(workspace.join("config.toml"), "updateCheck = \"notify\"\n").unwrap();
-    let project = temp_dir("mcp-project");
+    let project_dir = temp_dir("mcp-project");
+    let project = project_dir.path();
     let created = run(
         env!("CARGO_BIN_EXE_assemblash").as_ref(),
         &["new", project.to_str().unwrap()],
         None,
-        &workspace,
+        workspace,
         &[],
     );
     assert!(
@@ -417,7 +424,7 @@ fn mcp_mode_sends_nothing() {
     let mut command = Command::new(env!("CARGO_BIN_EXE_assemblash"));
     command
         .args(["mcp", "--project", project.to_str().unwrap()])
-        .env("ASSEMBLASH_WORKSPACE", workspace_arg(&workspace));
+        .env("ASSEMBLASH_WORKSPACE", workspace_arg(workspace));
     for (key, value) in server.env() {
         command.env(key, value);
     }
